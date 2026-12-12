@@ -29,6 +29,8 @@ pub struct LoadedMap {
     pub npcs: Vec<NpcSpawn>,
     pub spawn_x: i32,
     pub spawn_y: i32,
+    /// obstacle kinds per region, keyed by (region x, region y)
+    pub obstacles: std::collections::HashMap<(i32, i32), jx_data::Obstacles>,
 }
 
 /// Read every `Region_S.dat` that exists under the map folder.
@@ -48,6 +50,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let map_dir = wor.parent()?.join(wor.file_stem()?);
     let mut npcs = Vec::new();
     let mut cells = 0usize;
+    let mut obstacles = std::collections::HashMap::new();
     if map_dir.is_dir() {
         if let Ok(rows) = fs::read_dir(&map_dir) {
             for row in rows.flatten() {
@@ -69,6 +72,13 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                     cells += 1;
                     if let Ok(bytes) = fs::read(&path) {
                         npcs.extend(npcs_in_region(&bytes));
+                        // v_<y>/<x>_Region_S.dat
+                        let ry = path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str())
+                            .and_then(|n| n.strip_prefix("v_")).and_then(|n| n.parse::<i32>().ok());
+                        let rx = name.split('_').next().and_then(|n| n.parse::<i32>().ok());
+                        if let (Some(rx), Some(ry), Some(grid)) = (rx, ry, jx_data::obstacles_of(&bytes)) {
+                            obstacles.insert((rx, ry), grid);
+                        }
                     }
                 }
             }
@@ -83,6 +93,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         npcs,
         spawn_x,
         spawn_y,
+        obstacles,
     })
 }
 

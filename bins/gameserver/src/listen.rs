@@ -29,6 +29,8 @@ struct World {
     frames: Mutex<u64>,
     /// (world, npc) for every NPC read from the Region_S files
     npcs: Vec<(i32, crate::region::NpcSpawn)>,
+    /// (world, region x, region y) -> obstacle kinds
+    obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
 }
 
 pub fn serve(port: u16, maps: &[LoadedMap]) -> std::io::Result<()> {
@@ -39,6 +41,10 @@ pub fn serve(port: u16, maps: &[LoadedMap]) -> std::io::Result<()> {
         spawn_x,
         spawn_y,
         frames: Mutex::new(0),
+        obstacles: maps
+            .iter()
+            .flat_map(|m| m.obstacles.iter().map(move |(k, g)| ((m.id, k.0, k.1), g.clone())))
+            .collect(),
         npcs: maps.iter().flat_map(|m| m.npcs.iter().map(move |n| (m.id, n.clone()))).collect(),
     });
     let listener = TcpListener::bind(("0.0.0.0", port))?;
@@ -173,6 +179,16 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
             let mut accounts = world.accounts.lock().expect("accounts");
             match accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                 Some(role) => {
+                    // A region with no file is empty: treat it as blocked. Inside
+                    // a loaded region only the cell's obstacle kind matters.
+                    let ((rx, ry), cell) = jx_data::locate(x, y);
+                    let free = world
+                        .obstacles
+                        .get(&(role.world, rx, ry))
+                        .is_some_and(|g| !jx_data::is_blocked(g, cell));
+                    if !free || (x - role.x).abs() > 1200 || (y - role.y).abs() > 2400 {
+                        return format!("fail blocked {} {}\n", role.x, role.y);
+                    }
                     role.x = x;
                     role.y = y;
                     format!("ok move {x} {y}\n")

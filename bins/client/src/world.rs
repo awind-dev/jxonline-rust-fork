@@ -20,6 +20,15 @@ pub struct MapView {
     pub dir: Option<PathBuf>,
     pub loaded: HashMap<(i32, i32), Entity>,
     pub missing: std::collections::HashSet<(i32, i32)>,
+    pub obstacles: HashMap<(i32, i32), jx_data::Obstacles>,
+}
+
+impl MapView {
+    /// Can the player stand at this scene point? Unknown regions are solid.
+    pub fn walkable(&self, x: f32, y: f32) -> bool {
+        let ((rx, ry), cell) = jx_data::locate(x as i32, y as i32);
+        self.obstacles.get(&(rx, ry)).is_some_and(|g| !jx_data::is_blocked(g, cell))
+    }
 }
 
 /// `MapList.ini`: `53=两湖区\巴陵县` -> `maps/两湖区/巴陵县`
@@ -190,6 +199,7 @@ pub fn stream(
         if let Some(e) = view.loaded.remove(&k) {
             commands.entity(e).despawn();
         }
+        view.obstacles.remove(&k);
     }
     let mut budget = 2; // regions decoded per frame
     for dy in -1..=1 {
@@ -203,6 +213,9 @@ pub fn stream(
                 continue;
             };
             budget -= 1;
+            if let Some(g) = jx_data::obstacles_of(&bytes) {
+                view.obstacles.insert(k, g);
+            }
             let Some(pixels) = render_region(&files, &bytes, k.0, k.1) else {
                 warn!("bad region {k:?}");
                 view.missing.insert(k);

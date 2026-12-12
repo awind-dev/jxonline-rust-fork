@@ -74,6 +74,8 @@ struct Sync {
     since_report: f32,
     incoming: Vec<(f32, f32, String)>,
     fresh: Option<Vec<(f32, f32, String)>>,
+    /// server rejected our position; go back here
+    snap: Option<Vec2>,
 }
 
 const WALK_SPEED: f32 = 260.0; // screen px per second
@@ -301,6 +303,8 @@ fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
             sync.incoming.push((n(1), n(2), parts[4..].join(" ").replace('_', " ")));
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
+        } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
+            sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
         } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
             // position acknowledged
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
@@ -381,13 +385,19 @@ fn walk(
     win: Query<&Window>,
     time: Res<Time>,
     f: Res<Form>,
+    mut sync: ResMut<Sync>,
     mut player: Query<(&mut Player, &mut Transform), Without<Camera2d>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
+    view: Res<world::MapView>,
 ) {
     if !f.in_game {
         return;
     }
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
+    if let Some(s) = sync.snap.take() {
+        p.pos = s;
+        p.target = None;
+    }
     if mouse.just_pressed(MouseButton::Left) {
         if let Some(c) = win.iter().next().and_then(|w| w.cursor_position()) {
             let sx = ct.translation.x + c.x - W / 2.0;
@@ -401,18 +411,32 @@ fn walk(
     if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
     let step = WALK_SPEED * time.delta_secs();
+    let mut delta = Vec2::ZERO; // scene units
     if d != Vec2::ZERO {
         p.target = None;
         let v = d.normalize() * step;
-        p.pos += Vec2::new(v.x, v.y * 2.0);
+        delta = Vec2::new(v.x, v.y * 2.0);
     } else if let Some(t) = p.target {
-        let to = Vec2::new(t.x - p.pos.x, (t.y - p.pos.y) / 2.0); // in screen px
+        let to = Vec2::new(t.x - p.pos.x, (t.y - p.pos.y) / 2.0); // screen px
         if to.length() <= step {
-            p.pos = t;
+            delta = t - p.pos;
             p.target = None;
         } else {
             let v = to.normalize() * step;
-            p.pos += Vec2::new(v.x, v.y * 2.0);
+            delta = Vec2::new(v.x, v.y * 2.0);
+        }
+    }
+    if delta != Vec2::ZERO {
+        let pos = p.pos;
+        // try the full step, then slide along one axis, otherwise stop
+        if view.walkable(pos.x + delta.x, pos.y + delta.y) {
+            p.pos += delta;
+        } else if view.walkable(pos.x + delta.x, pos.y) {
+            p.pos.x += delta.x;
+        } else if view.walkable(pos.x, pos.y + delta.y) {
+            p.pos.y += delta.y;
+        } else {
+            p.target = None;
         }
     }
     pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.00001);
