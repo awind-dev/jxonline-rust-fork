@@ -52,6 +52,7 @@ impl PakFile {
                 compress_flag: u32::from_le_bytes(chunk[12..16].try_into().unwrap()),
             });
         }
+        index.sort_by_key(|entry| entry.id);
         Ok(Self {
             path: path.to_path_buf(),
             file,

@@ -1,0 +1,235 @@
+use std::fs;
+use std::io::Write;
+
+use jx_data::{decode_gbk, DataRoot};
+
+use crate::world::{WorldSlot, WorldState};
+
+/// Bytes of `KSPNpc` before the variable-length script name.
+const NPC_FIXED: usize = 60;
+const NPC_SECTION: usize = 2;
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct NpcSpawn {
+    pub template: i32,
+    pub x: i32,
+    pub y: i32,
+    pub name: String,
+    pub level: i16,
+    pub kind: i16,
+    pub script: String,
+}
+
+#[derive(Debug)]
+pub struct LoadedMap {
+    pub id: i32,
+    pub folder: String,
+    pub cells: usize,
+    pub npcs: Vec<NpcSpawn>,
+    pub spawn_x: i32,
+    pub spawn_y: i32,
+}
+
+/// Read every `Region_S.dat` that exists under the map folder.
+/// Cells inside the `.wor` rect with no file are left empty.
+pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
+    let WorldState::Loaded {
+        left,
+        top,
+        right,
+        bottom,
+        ..
+    } = slot.state
+    else {
+        return None;
+    };
+    let wor = root.path(&format!(r"\maps\{}.wor", slot.folder))?;
+    let map_dir = wor.parent()?.join(wor.file_stem()?);
+    let mut npcs = Vec::new();
+    let mut cells = 0usize;
+    if map_dir.is_dir() {
+        if let Ok(rows) = fs::read_dir(&map_dir) {
+            for row in rows.flatten() {
+                let path = row.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Ok(files) = fs::read_dir(&path) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if !name.to_ascii_lowercase().ends_with("_region_s.dat") {
+                        continue;
+                    }
+                    cells += 1;
+                    if let Ok(bytes) = fs::read(&path) {
+                        npcs.extend(npcs_in_region(&bytes));
+                    }
+                }
+            }
+        }
+    }
+    let spawn_x = (left + right) / 2 * 512 + 256;
+    let spawn_y = (top + bottom) / 2 * 1024 + 512;
+    Some(LoadedMap {
+        id: slot.id,
+        folder: slot.folder.clone(),
+        cells,
+        npcs,
+        spawn_x,
+        spawn_y,
+    })
+}
+
+pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
+    let Some(blob) = section(bytes, NPC_SECTION) else {
+        return Vec::new();
+    };
+    if blob.len() < 12 {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(blob[0..4].try_into().unwrap()) as usize;
+    let mut pos = 12;
+    let mut npcs = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        if pos + NPC_FIXED > blob.len() {
+            break;
+        }
+        let template = i32::from_le_bytes(blob[pos..pos + 4].try_into().unwrap());
+        let x = i32::from_le_bytes(blob[pos + 4..pos + 8].try_into().unwrap());
+        let y = i32::from_le_bytes(blob[pos + 8..pos + 12].try_into().unwrap());
+        let name = text_field(&blob[pos + 16..pos + 48]);
+        let level = i16::from_le_bytes(blob[pos + 48..pos + 50].try_into().unwrap());
+        let kind = i16::from_le_bytes(blob[pos + 54..pos + 56].try_into().unwrap());
+        let script_len = u16::from_le_bytes(blob[pos + 58..pos + 60].try_into().unwrap()) as usize;
+        pos += NPC_FIXED;
+        if script_len > 128 || pos + script_len > blob.len() {
+            break;
+        }
+        let script = text_field(&blob[pos..pos + script_len]);
+        pos += script_len;
+        npcs.push(NpcSpawn {
+            template,
+            x,
+            y,
+            name,
+            level,
+            kind,
+            script,
+        });
+    }
+    npcs
+}
+
+fn section(bytes: &[u8], index: usize) -> Option<&[u8]> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    if count > 32 || index >= count {
+        return None;
+    }
+    let table = 4 + count * 8;
+    if bytes.len() < table {
+        return None;
+    }
+    let at = 4 + index * 8;
+    let offset = u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
+    let length = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
+    let start = table + offset;
+    bytes.get(start..start + length)
+}
+
+fn text_field(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    decode_gbk(&bytes[..end])
+        .trim_matches(char::from(0))
+        .trim()
+        .to_string()
+}
+
+pub fn load_all(root: &DataRoot, slots: &[WorldSlot]) -> Vec<LoadedMap> {
+    let mut maps = Vec::new();
+    for slot in slots {
+        if !matches!(slot.state, WorldState::Loaded { .. }) {
+            continue;
+        }
+        let Some(map) = load_map(root, slot) else {
+            eprintln!("  world {}  no region folder  {}", slot.id, slot.folder);
+            continue;
+        };
+        println!(
+            "  world {:3}  {} cells  {} npcs  {}",
+            map.id,
+            map.cells,
+            map.npcs.len(),
+            map.folder
+        );
+        let _ = std::io::stdout().flush();
+        maps.push(map);
+    }
+    maps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_one_npc_from_a_combined_region() {
+        let mut npc = Vec::new();
+        npc.extend_from_slice(&1u32.to_le_bytes());
+        npc.extend_from_slice(&0u32.to_le_bytes());
+        npc.extend_from_slice(&0u32.to_le_bytes());
+        let mut body = [0u8; NPC_FIXED];
+        body[0..4].copy_from_slice(&42i32.to_le_bytes());
+        body[4..8].copy_from_slice(&100i32.to_le_bytes());
+        body[8..12].copy_from_slice(&200i32.to_le_bytes());
+        body[16..22].copy_from_slice(&[0xc3, 0xb7, 0xbb, 0xa8, 0xc2, 0xb9]); // 梅花鹿
+        body[48..50].copy_from_slice(&3i16.to_le_bytes());
+        body[54..56].copy_from_slice(&0i16.to_le_bytes());
+        body[58..60].copy_from_slice(&1u16.to_le_bytes());
+        npc.extend_from_slice(&body);
+        npc.push(0);
+
+        let mut file = Vec::new();
+        file.extend_from_slice(&3u32.to_le_bytes());
+        for index in 0..3 {
+            let (offset, length) = if index == 2 {
+                (0u32, npc.len() as u32)
+            } else {
+                (0, 0)
+            };
+            file.extend_from_slice(&offset.to_le_bytes());
+            file.extend_from_slice(&length.to_le_bytes());
+        }
+        file.extend_from_slice(&npc);
+
+        let found = npcs_in_region(&file);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].template, 42);
+        assert_eq!(found[0].name, "梅花鹿");
+        assert_eq!(found[0].x, 100);
+        assert!(found[0].script.is_empty());
+    }
+
+    #[test]
+    fn baling_loads_its_npcs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else {
+            return;
+        };
+        let slots = crate::world::load_worlds(&root);
+        let Some(slot) = slots.iter().find(|slot| slot.id == 53) else {
+            return;
+        };
+        let map = load_map(&root, slot).expect("巴陵县");
+        assert!(map.cells > 500, "cells {}", map.cells);
+        assert!(map.npcs.len() > 1000, "npcs {}", map.npcs.len());
+    }
+}

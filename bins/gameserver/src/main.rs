@@ -1,0 +1,79 @@
+mod boot;
+mod listen;
+mod region;
+mod world;
+
+use std::env;
+use std::io::Write;
+use std::process::ExitCode;
+
+use jx_data::DataRoot;
+
+use crate::boot::{boot, print_report};
+use crate::region::load_all;
+
+fn main() -> ExitCode {
+    let mut args = env::args().skip(1);
+    let data = args.next().unwrap_or_else(|| "data/server".to_string());
+    let port = args
+        .next()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(6666);
+    let root = match DataRoot::open(&data) {
+        Ok(root) => root,
+        Err(err) => {
+            eprintln!("gameserver: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let report = boot(&root);
+    print_report(&root, &report);
+    println!("regions");
+    let _ = std::io::stdout().flush();
+    let maps = load_all(&root, &report.worlds);
+    let cells: usize = maps.iter().map(|map| map.cells).sum();
+    let npcs: usize = maps.iter().map(|map| map.npcs.len()).sum();
+    println!("loaded {} maps, {cells} cells, {npcs} npcs", maps.len());
+    let _ = std::io::stdout().flush();
+    if let Err(err) = listen::serve(port, &maps) {
+        eprintln!("gameserver: {err}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::WorldState;
+
+    fn server_data() -> Option<DataRoot> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        DataRoot::open(path).ok()
+    }
+
+    #[test]
+    fn boots_the_gameserver_tree() {
+        let Some(root) = server_data() else {
+            return;
+        };
+        let report = boot(&root);
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert!(report.lua_files >= 500);
+        assert_eq!(report.worlds.len(), 45);
+        let loaded = report
+            .worlds
+            .iter()
+            .filter(|slot| matches!(slot.state, WorldState::Loaded { .. }))
+            .count();
+        assert_eq!(loaded, 41);
+        let missing: Vec<i32> = report
+            .worlds
+            .iter()
+            .filter(|slot| slot.state == WorldState::MissingWor)
+            .map(|slot| slot.id)
+            .collect();
+        assert_eq!(missing, vec![63, 64, 88, 89]);
+        assert_eq!(report.timer_scripts_missing.len(), 3);
+    }
+}

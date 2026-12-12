@@ -3,7 +3,8 @@
 //! Layout: `data/client/...` and `data/server/...`, mirroring the virtual
 //! path. `\settings\tong\TongSet.ini` becomes `settings/tong/TongSet.ini`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -58,7 +59,9 @@ impl Catalog {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let command = env::args().nth(1).unwrap_or_default();
+    let result = if command == "client" { fill_client() } else { run() };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
@@ -163,7 +166,7 @@ fn run() -> Result<(), String> {
         }
 
         if job.path.to_ascii_lowercase().ends_with(".wor") {
-            expand_wor(&mut queue, &job.path, &bytes);
+            expand_wor(&mut queue, &job.path, &bytes, true, true);
         }
 
         if is_text_path(&job.path) {
@@ -216,6 +219,248 @@ fn run() -> Result<(), String> {
     for path in &missing_client {
         eprintln!("  client missing {path}");
     }
+    Ok(())
+}
+
+/// Fill `data/client` without touching `data/server`.
+///
+/// A path both sides open is copied from the server tree. A path only the
+/// client opens is unpacked from the 2003 client paks.
+fn fill_client() -> Result<(), String> {
+    let out_root = PathBuf::from(OUT_ROOT);
+    let server_root = out_root.join("server");
+    let client_root = out_root.join("client");
+    fs::create_dir_all(&client_root).map_err(|e| e.to_string())?;
+    let server_files = index_server(&server_root)?;
+    eprintln!("server files indexed: {}", server_files.len());
+
+    let mut on_client: HashSet<String> = HashSet::new();
+    let mut shared_script = 0u32;
+    let mut shared_settings = 0u32;
+    let mut shared_maps = 0u32;
+    for (key, path) in &server_files {
+        if key.starts_with(r"\script\") && (key.ends_with(".lua") || key.ends_with(".txt")) {
+            copy_server_file(&client_root, &server_root, path)?;
+            on_client.insert(key.clone());
+            shared_script += 1;
+        }
+    }
+    eprintln!("shared scripts copied: {shared_script}");
+
+    let mut catalog = Catalog::open()?;
+    let mut queue: VecDeque<Job> = VecDeque::new();
+    for (path, sides) in static_files() {
+        if unloaded_item(path) {
+            continue;
+        }
+        queue.push_back(Job {
+            path: path.to_string(),
+            sides,
+            required: true,
+        });
+    }
+
+    let mut seen: HashSet<(String, u8)> = HashSet::new();
+    let mut missing = Vec::new();
+    let mut unpacked_ui = 0u32;
+    let mut unpacked_settings = 0u32;
+    let mut unpacked_other = 0u32;
+    let mut region_ok = 0u32;
+    let mut region_miss = 0u32;
+    let mut last_region_log = 0u32;
+    let mut maps_expanded = false;
+    let mut themes_expanded = false;
+    let mut worldset: Option<Vec<u8>> = None;
+    let mut maplist: Option<Vec<u8>> = None;
+    let mut ui_setting: Option<Vec<u8>> = None;
+
+    while let Some(job) = queue.pop_front() {
+        let server = job.sides & SERVER != 0;
+        let client = job.sides & CLIENT != 0;
+        let need_server = server && seen.insert((job.path.clone(), SERVER));
+        let need_client = client && seen.insert((job.path.clone(), CLIENT));
+        if !need_server && !need_client {
+            continue;
+        }
+
+        let key = virtual_key_from_vpath(&job.path);
+        let disk = server_files.get(&key);
+        let bytes = if let Some(path) = disk {
+            fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?
+        } else if client {
+            match catalog.read(&job.path)? {
+                Some(bytes) => bytes,
+                None => {
+                    if job.required {
+                        missing.push(job.path);
+                    } else if job.path.to_ascii_lowercase().contains("region_c.dat") {
+                        region_miss += 1;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            continue;
+        };
+
+        if need_client {
+            if let Some(path) = disk {
+                if on_client.insert(key) {
+                    copy_server_file(&client_root, &server_root, path)?;
+                    let lower = job.path.to_ascii_lowercase();
+                    if lower.contains(r"\script\") {
+                        shared_script += 1;
+                    } else if lower.contains(r"\maps\") {
+                        shared_maps += 1;
+                    } else {
+                        shared_settings += 1;
+                    }
+                }
+            } else {
+                write_side(&out_root, "client", &job.path, &bytes)?;
+                if job.required {
+                    let lower = job.path.to_ascii_lowercase();
+                    if lower.starts_with(r"\ui\") {
+                        unpacked_ui += 1;
+                    } else if lower.starts_with(r"\settings\") {
+                        unpacked_settings += 1;
+                    } else {
+                        unpacked_other += 1;
+                    }
+                } else {
+                    region_ok += 1;
+                }
+            }
+        }
+
+        let lower = job.path.to_ascii_lowercase();
+        if lower.ends_with("worldset.ini") {
+            worldset = Some(bytes.clone());
+        } else if lower.ends_with("maplist.ini") {
+            maplist = Some(bytes.clone());
+        } else if lower.ends_with(r"\ui\setting.ini") {
+            ui_setting = Some(bytes.clone());
+        }
+        if !maps_expanded {
+            if let (Some(world), Some(list)) = (&worldset, &maplist) {
+                maps_expanded = true;
+                enqueue_maps(&mut queue, world, list);
+            }
+        }
+        if !themes_expanded {
+            if let Some(setting) = &ui_setting {
+                themes_expanded = true;
+                enqueue_themes(&mut queue, setting);
+            }
+        }
+        if lower.ends_with(".wor") {
+            expand_wor(&mut queue, &job.path, &bytes, false, true);
+        }
+        if is_text_path(&job.path) {
+            let (text, _, _) = GBK.decode(&bytes);
+            if lower.ends_with("npcs.txt") {
+                enqueue_npc_scripts(&mut queue, &text);
+            }
+            for found in find_virtual_paths(&text) {
+                let Some(sides) = sides_for_discovered(&found) else {
+                    continue;
+                };
+                queue.push_back(Job {
+                    path: found,
+                    sides,
+                    required: true,
+                });
+            }
+        } else if job.path.ends_with(".dat") {
+            for found in lua_paths_in_bytes(&bytes) {
+                let sides = sides_for_discovered(&found).unwrap_or(SERVER);
+                queue.push_back(Job {
+                    path: found,
+                    sides,
+                    required: true,
+                });
+            }
+        }
+
+        if region_ok > 0 && region_ok % 500 == 0 && region_ok != last_region_log {
+            last_region_log = region_ok;
+            eprintln!("client regions {region_ok}, queue {}", queue.len());
+        }
+    }
+
+    missing.sort();
+    missing.dedup();
+    write_report(&out_root.join("missing-client.txt"), &missing)?;
+    eprintln!();
+    eprintln!("shared script files copied: {shared_script}");
+    eprintln!("shared settings copied: {shared_settings}");
+    eprintln!("shared maps copied: {shared_maps}");
+    eprintln!("client settings unpacked: {unpacked_settings}");
+    eprintln!("client ui unpacked: {unpacked_ui}");
+    eprintln!("client other unpacked: {unpacked_other}");
+    eprintln!("client regions found/missing: {region_ok}/{region_miss}");
+    eprintln!("required client files still missing: {}", missing.len());
+    for path in &missing {
+        eprintln!("  missing {path}");
+    }
+    Ok(())
+}
+
+fn unloaded_item(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(r"\minebase.txt")
+        || lower.ends_with(r"\medmaterialbase.txt")
+        || lower.ends_with(r"\unique.txt")
+        || lower.ends_with(r"\golditem.txt")
+}
+
+fn index_server(root: &Path) -> Result<HashMap<String, PathBuf>, String> {
+    let mut files = HashMap::new();
+    if root.is_dir() {
+        index_dir(root, root, &mut files)?;
+    }
+    Ok(files)
+}
+
+fn index_dir(root: &Path, dir: &Path, files: &mut HashMap<String, PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            index_dir(root, &path, files)?;
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+        let key = format!(
+            "\\{}",
+            rel.components()
+                .map(|component| component.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join("\\")
+        );
+        files.insert(key, path);
+    }
+    Ok(())
+}
+
+fn virtual_key_from_vpath(path: &str) -> String {
+    let mut key = path.replace('/', "\\").to_ascii_lowercase();
+    if !key.starts_with('\\') {
+        key.insert(0, '\\');
+    }
+    key
+}
+
+fn copy_server_file(client_root: &Path, server_root: &Path, source: &Path) -> Result<(), String> {
+    let rel = source.strip_prefix(server_root).map_err(|e| e.to_string())?;
+    let dest = client_root.join(rel);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(source, &dest).map_err(|e| format!("copy {}: {e}", dest.display()))?;
     Ok(())
 }
 
@@ -456,7 +701,13 @@ fn write_report(path: &Path, lines: &[String]) -> Result<(), String> {
 /// After a `.wor` is written, the caller has already queued it as required.
 /// Region cells are expanded by scanning the written wor bytes via find? No.
 /// Hook: when the path ends with .wor, parse rect and enqueue regions.
-fn expand_wor(queue: &mut VecDeque<Job>, virtual_wor: &str, bytes: &[u8]) {
+fn expand_wor(
+    queue: &mut VecDeque<Job>,
+    virtual_wor: &str,
+    bytes: &[u8],
+    server: bool,
+    client: bool,
+) {
     let text = decode(bytes);
     let Some(rect) = ini_get(&text, "MAIN", "rect") else {
         return;
@@ -480,16 +731,20 @@ fn expand_wor(queue: &mut VecDeque<Job>, virtual_wor: &str, bytes: &[u8]) {
         .trim_end_matches(".WOR");
     for y in top..=bottom {
         for x in left..=right {
-            queue.push_back(Job {
-                path: format!(r"{folder}\v_{y:03}\{x:03}_Region_S.dat"),
-                sides: SERVER,
-                required: false,
-            });
-            queue.push_back(Job {
-                path: format!(r"{folder}\v_{y:03}\{x:03}_Region_C.dat"),
-                sides: CLIENT,
-                required: false,
-            });
+            if server {
+                queue.push_back(Job {
+                    path: format!(r"{folder}\v_{y:03}\{x:03}_Region_S.dat"),
+                    sides: SERVER,
+                    required: false,
+                });
+            }
+            if client {
+                queue.push_back(Job {
+                    path: format!(r"{folder}\v_{y:03}\{x:03}_Region_C.dat"),
+                    sides: CLIENT,
+                    required: false,
+                });
+            }
         }
     }
 }

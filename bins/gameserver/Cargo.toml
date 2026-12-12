@@ -1,0 +1,9 @@
+[package]
+name = "gameserver"
+version = "0.1.0"
+edition = "2021"
+description = "JX GameServer"
+license = "MIT"
+
+[dependencies]
+jx-data = { path = "../../crates/jx-data" }
