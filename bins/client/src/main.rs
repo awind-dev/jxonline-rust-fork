@@ -2,35 +2,27 @@
 //! Usage: client [data/client] [host:port]
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
+mod files;
+mod ui;
+mod world;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::asset::RenderAssetUsages;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
-const W: f32 = 800.0;
-const H: f32 = 600.0;
-
-#[derive(Clone, Copy)]
-struct Rect4 {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
+use files::Files;
+use ui::{Clicked, LoginUi, Rect4, H, W};
 
 #[derive(Resource)]
 struct Layout {
     account: Rect4,
     password: Rect4,
-    login: Rect4,
-    cancel: Rect4,
 }
 
 #[derive(Resource)]
@@ -46,68 +38,33 @@ struct Form {
     focus_pass: bool,
     status: String,
     in_game: bool,
+    started: bool,
+    spawn: Option<(i32, i32, i32)>,
+    role: String,
     auto: Option<(String, String)>,
     shot_at: Option<u32>,
     frame: u32,
 }
+
+#[derive(Resource)]
+struct CjkFont(Handle<Font>);
 
 #[derive(Component)]
 enum Label {
     Account,
     Password,
     Status,
-    Caret,
 }
 
-fn ini_rect(ini: &str, section: &str) -> Rect4 {
-    let mut cur = String::new();
-    let mut r = Rect4 { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
-    for line in ini.lines() {
-        let line = line.trim();
-        if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            cur = s.to_string();
-        } else if cur == section {
-            if let Some((k, v)) = line.split_once('=') {
-                let v: f32 = v.trim().parse().unwrap_or(0.0);
-                match k.trim() {
-                    "Left" => r.x = v,
-                    "Top" => r.y = v,
-                    "Width" => r.w = v,
-                    "Height" => r.h = v,
-                    _ => {}
-                }
-            }
-        }
-    }
-    r
-}
-
-fn read_bytes(root: &PathBuf, rel: &str) -> Option<Vec<u8>> {
-    match std::fs::read(root.join(rel)) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            warn!("missing {rel}: {e}");
-            None
-        }
-    }
-}
+#[derive(Component)]
+struct Hud;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("data/client"));
     let addr = args.get(2).cloned().unwrap_or("127.0.0.1:6666".into());
 
-    // Layout from the original ini (GBK); fall back to defaults if missing.
-    let ini = read_bytes(&root, "Ui/ui3/登陆.ini")
-        .map(|b| encoding_gbk(&b))
-        .unwrap_or_default();
-    let layout = Layout {
-        account: ini_rect(&ini, "Account"),
-        password: ini_rect(&ini, "Password"),
-        login: ini_rect(&ini, "Login"),
-        cancel: ini_rect(&ini, "Cancel"),
-    };
-
+    let files = Files::scan(&root);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
     std::thread::spawn(move || net_thread(addr, cmd_rx, rep_tx));
@@ -129,21 +86,141 @@ fn main() {
             }),
             ..default()
         }))
-        .insert_resource(ClearColor(Color::WHITE))
-        .insert_resource(layout)
+        .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(files)
         .insert_resource(form)
+        .insert_resource(Clicked::default())
+        .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
-        .insert_resource(Root(root))
         .add_systems(Startup, setup)
-        .add_systems(Update, (typing, clicks, network, refresh, autologin, shot))
+        .add_systems(
+            Update,
+            (
+                typing,
+                ui::buttons,
+                handle_clicks,
+                network,
+                refresh,
+                enter_game,
+                fly,
+                world::stream,
+                hud,
+                autologin,
+                shot,
+            ),
+        )
         .run();
 }
 
-#[derive(Resource)]
-struct Root(PathBuf);
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
+    files: Res<Files>,
+) {
+    commands.spawn(Camera2d);
+    match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+        Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
+        None => {
+            warn!("no CJK font in data/client/fonts; Chinese text will not render");
+            commands.insert_resource(CjkFont(Handle::default()));
+        }
+    }
 
-fn encoding_gbk(b: &[u8]) -> String {
-    jx_data::decode_gbk(b)
+    let sections = ui::spawn_ui(&mut commands, &files, &mut images, "Ui/ui3/登陆.ini");
+    let rect_of = |n: &str| {
+        sections
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(n))
+            .map(|s| s.rect())
+            .unwrap_or(Rect4 { x: 350.0, y: if n == "Account" { 238.0 } else { 278.0 }, w: 156.0, h: 14.0 })
+    };
+    let layout = Layout { account: rect_of("Account"), password: rect_of("Password") };
+
+    let text = |s: &str, c: Color, r: Rect4, label: Label, z: f32| {
+        let mut pos = r.top_left();
+        pos.y -= r.h / 2.0;
+        pos.x += 3.0;
+        pos.z = z;
+        (
+            Text2d::new(s),
+            TextFont { font_size: FontSize::Px(14.0), ..default() },
+            TextColor(c),
+            bevy::sprite::Anchor::CENTER_LEFT,
+            Transform::from_translation(pos),
+            label,
+            LoginUi,
+        )
+    };
+    let dark = Color::srgb_u8(22, 15, 9);
+    commands.spawn(text("", dark, layout.account, Label::Account, 5.0));
+    commands.spawn(text("", dark, layout.password, Label::Password, 5.0));
+    let st = Rect4 { x: 261.0, y: 365.0, w: 280.0, h: 20.0 };
+    commands.spawn(text("", Color::srgb(1.0, 0.4, 0.4), st, Label::Status, 5.0));
+    commands.insert_resource(layout);
+}
+
+fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
+    for e in ev.read() {
+        if !e.state.is_pressed() || f.in_game {
+            continue;
+        }
+        match &e.logical_key {
+            Key::Tab => f.focus_pass = !f.focus_pass,
+            Key::Backspace => {
+                if f.focus_pass { f.password.pop(); } else { f.account.pop(); }
+            }
+            Key::Enter => submit(&mut f, &net),
+            _ => {
+                if let Some(t) = &e.text {
+                    for ch in t.chars().filter(|c| !c.is_control()) {
+                        let s = if f.focus_pass { &mut f.password } else { &mut f.account };
+                        if s.len() < 80 {
+                            s.push(ch);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn submit(f: &mut Form, net: &Net) {
+    if f.account.is_empty() || f.password.is_empty() {
+        f.status = "enter account and password".into();
+        return;
+    }
+    f.status = "connecting...".into();
+    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
+}
+
+fn handle_clicks(
+    mouse: Res<ButtonInput<MouseButton>>,
+    win: Query<&Window>,
+    l: Option<Res<Layout>>,
+    mut clicked: ResMut<Clicked>,
+    mut f: ResMut<Form>,
+    net: Res<Net>,
+) {
+    if f.in_game {
+        clicked.0 = None;
+        return;
+    }
+    if let (Some(l), true) = (l, mouse.just_pressed(MouseButton::Left)) {
+        if let Some(p) = win.iter().next().and_then(|w| w.cursor_position()) {
+            if l.account.contains(p) { f.focus_pass = false }
+            if l.password.contains(p) { f.focus_pass = true }
+        }
+    }
+    match clicked.0.take().as_deref() {
+        Some("Login") => submit(&mut f, &net),
+        Some("Cancel") => {
+            f.account.clear();
+            f.password.clear();
+            f.status.clear();
+        }
+        _ => {}
+    }
 }
 
 fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
@@ -189,133 +266,127 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
     }
 }
 
-fn world(x: f32, y: f32, w: f32, h: f32) -> Vec3 {
-    Vec3::new(x + w / 2.0 - W / 2.0, H / 2.0 - (y + h / 2.0), 0.0)
-}
-
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, root: Res<Root>, l: Res<Layout>) {
-    commands.spawn(Camera2d);
-    let path = "Spr/Ui3/登入界面/登入-登入-填账号2.spr";
-    if let Some(spr) = read_bytes(&root.0, path).and_then(|b| jx_spr::decode(&b).map_err(|e| warn!("{path}: {e}")).ok()) {
-        if let Some(rgba) = spr.frames.first() {
-            let img = Image::new(
-                Extent3d { width: spr.width as u32, height: spr.height as u32, depth_or_array_layers: 1 },
-                TextureDimension::D2,
-                rgba.clone(),
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::default(),
-            );
-            commands.spawn((
-                Sprite::from_image(images.add(img)),
-                Transform::from_xyz(0.0, 0.0, -1.0),
-            ));
-        }
-    }
-    let text = |s: &str, size: f32, c: Color, r: Rect4, label: Label| {
-        (
-            Text2d::new(s),
-            TextFont { font_size: FontSize::Px(size), ..default() },
-            TextColor(c),
-            bevy::sprite::Anchor::CENTER_LEFT,
-            Transform::from_xyz(r.x - W / 2.0 + 3.0, H / 2.0 - (r.y + r.h / 2.0), 1.0),
-            label,
-        )
-    };
-    let dark = Color::srgb_u8(22, 15, 9);
-    commands.spawn(text("", 14.0, dark, l.account, Label::Account));
-    commands.spawn(text("", 14.0, dark, l.password, Label::Password));
-    commands.spawn(text("", 14.0, dark, l.account, Label::Caret));
-    let st = Rect4 { x: 261.0, y: 365.0, w: 280.0, h: 20.0 };
-    commands.spawn(text("", 14.0, Color::srgb(0.6, 0.0, 0.0), st, Label::Status));
-    let _ = world;
-}
-
-fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
-    for e in ev.read() {
-        if !e.state.is_pressed() || f.in_game {
-            continue;
-        }
-        match &e.logical_key {
-            Key::Tab => f.focus_pass = !f.focus_pass,
-            Key::Backspace => {
-                let focus = f.focus_pass;
-                if focus { f.password.pop(); } else { f.account.pop(); }
-            }
-            Key::Enter => submit(&mut f, &net),
-            _ => {
-                if let Some(t) = &e.text {
-                    for ch in t.chars().filter(|c| !c.is_control()) {
-                        let focus = f.focus_pass;
-                        let s = if focus { &mut f.password } else { &mut f.account };
-                        if s.len() < 80 { s.push(ch); }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn submit(f: &mut Form, net: &Net) {
-    if f.account.is_empty() || f.password.is_empty() {
-        f.status = "enter account and password".into();
-        return;
-    }
-    f.status = "connecting...".into();
-    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
-}
-
-fn inside(r: Rect4, p: Vec2) -> bool {
-    p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
-}
-
-fn clicks(
-    mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
-    l: Res<Layout>,
-    mut f: ResMut<Form>,
-    net: Res<Net>,
-) {
-    if !mouse.just_pressed(MouseButton::Left) || f.in_game {
-        return;
-    }
-    let Some(p) = win.iter().next().and_then(|w| w.cursor_position()) else { return };
-    if inside(l.account, p) { f.focus_pass = false }
-    else if inside(l.password, p) { f.focus_pass = true }
-    else if inside(l.login, p) { submit(&mut f, &net) }
-    else if inside(l.cancel, p) { f.account.clear(); f.password.clear(); f.status.clear(); }
-}
 
 fn network(net: Res<Net>, mut f: ResMut<Form>) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         info!("server: {msg}");
-        if msg.starts_with("ok") && !f.in_game && msg.split_whitespace().count() <= 2 {
+        let parts: Vec<&str> = msg.split_whitespace().collect();
+        if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
             // login ok -> enter with role name = capitalised account
             let mut role = f.account.clone();
-            if let Some(c) = role.get_mut(0..1) { c.make_ascii_uppercase(); }
+            if let Some(c) = role.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
             f.status = format!("login {msg}, entering as {role}...");
             let _ = net.tx.send(format!("enter {role}"));
-        } else if msg.starts_with("ok") {
+        } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            f.role = parts[1].to_string();
+            f.spawn = Some((n(2), n(3), n(4)));
             f.in_game = true;
-            f.status = format!("in game: {msg}");
         } else {
             f.status = msg;
         }
     }
 }
 
-fn refresh(f: Res<Form>, mut q: Query<(&Label, &mut Text2d, &mut Visibility)>, time: Res<Time>) {
-    let blink = (time.elapsed_secs() * 2.0) as u32 % 2 == 0;
-    for (l, mut t, mut v) in &mut q {
-        *v = if f.in_game && !matches!(l, Label::Status) { Visibility::Hidden } else { Visibility::Inherited };
+fn refresh(f: Res<Form>, mut q: Query<(&Label, &mut Text2d)>) {
+    for (l, mut t) in &mut q {
         t.0 = match l {
             Label::Account => f.account.clone(),
             Label::Password => "*".repeat(f.password.chars().count()),
             Label::Status => f.status.clone(),
-            Label::Caret => String::new(),
         };
-        let _ = blink;
     }
+}
+
+/// Tear down the login screen and start streaming the spawn map.
+fn enter_game(
+    mut commands: Commands,
+    mut f: ResMut<Form>,
+    login: Query<Entity, With<LoginUi>>,
+    mut cam: Query<&mut Transform, With<Camera2d>>,
+    files: Res<Files>,
+    mut view: ResMut<world::MapView>,
+    font: Res<CjkFont>,
+) {
+    if !f.in_game || f.started {
+        return;
+    }
+    f.started = true;
+    let Some((wid, x, y)) = f.spawn else { return };
+    for e in &login {
+        commands.entity(e).despawn();
+    }
+    if let Ok(mut t) = cam.single_mut() {
+        t.translation = Vec3::new(x as f32, -(y as f32) / 2.0, 0.0);
+    }
+    view.dir = world::map_dir(&files, wid);
+    if view.dir.is_none() {
+        warn!("no map directory for world {wid}");
+    }
+    // player marker at the spawn point
+    commands.spawn((
+        Sprite::from_color(Color::srgb(0.9, 0.1, 0.1), Vec2::new(10.0, 20.0)),
+        Transform::from_xyz(x as f32, -(y as f32) / 2.0 + 10.0, 10.0),
+    ));
+    commands.spawn((
+        Text2d::new(""),
+        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(16.0), ..default() },
+        TextColor(Color::WHITE),
+        bevy::sprite::Anchor::TOP_LEFT,
+        Transform::from_xyz(-W / 2.0 + 8.0, H / 2.0 - 8.0, 50.0),
+        Hud,
+    ));
+}
+
+/// Free camera: WASD / arrows. Until the server sends movement, this just
+/// lets us look around the streamed map.
+fn fly(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    f: Res<Form>,
+    mut cam: Query<&mut Transform, With<Camera2d>>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let mut d = Vec2::ZERO;
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y += 1.0 }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y -= 1.0 }
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
+    if let (Ok(mut t), true) = (cam.single_mut(), d != Vec2::ZERO) {
+        let v = d.normalize() * 400.0 * time.delta_secs();
+        t.translation.x += v.x;
+        t.translation.y += v.y;
+    }
+}
+
+fn hud(
+    f: Res<Form>,
+    cam: Query<&Transform, With<Camera2d>>,
+    view: Res<world::MapView>,
+    mut q: Query<(&mut Text2d, &mut Transform), (With<Hud>, Without<Camera2d>)>,
+) {
+    let (Ok((mut t, mut ht)), Ok(c), Some((wid, _, _))) = (q.single_mut(), cam.single(), f.spawn) else { return };
+    ht.translation = Vec3::new(c.translation.x - W / 2.0 + 8.0, c.translation.y + H / 2.0 - 8.0, 50.0);
+    let name = view
+        .dir
+        .as_ref()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    t.0 = format!(
+        "{} - {} ({})  x={} y={}  regions={}\nWASD: look around",
+        f.role,
+        name,
+        wid,
+        c.translation.x as i32,
+        (-c.translation.y * 2.0) as i32,
+        view.loaded.len()
+    );
 }
 
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
@@ -329,15 +400,23 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
     }
 }
 
-fn shot(mut commands: Commands, mut f: ResMut<Form>, mut exit: MessageWriter<AppExit>) {
+fn shot(mut commands: Commands, mut f: ResMut<Form>, view: Res<world::MapView>, mut exit: MessageWriter<AppExit>) {
     let Ok(path) = std::env::var("JX_SHOT") else { return };
-    if f.shot_at.is_none() && (f.in_game || (f.auto.is_none() && f.frame > 60 && std::env::var("JX_AUTOLOGIN").is_err())) {
+    let ready = if std::env::var("JX_AUTOLOGIN").is_ok() {
+        f.in_game && view.loaded.len() >= 4
+    } else {
+        f.frame > 60
+    };
+    if f.shot_at.is_none() && ready {
         f.shot_at = Some(f.frame + 20);
     }
     if f.shot_at == Some(f.frame) {
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if f.shot_at.is_some_and(|s| f.frame > s + 30) {
+        exit.write(AppExit::Success);
+    }
+    if f.frame > 1500 {
         exit.write(AppExit::Success);
     }
 }

@@ -1,0 +1,177 @@
+//! Map streaming: Region_C.dat -> pre-rendered 512x512 ground images.
+//!
+//! Scene space: a region is 512 x 1024 scene points; screen y = scene y / 2,
+//! so a region is 512 x 512 on screen. Ground nodes are 32x32 cells (16x16).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use bevy::sprite::Anchor;
+
+use crate::files::{rgba_image, Files};
+
+pub const REGION_W: i32 = 512;
+pub const REGION_H: i32 = 512; // on screen
+const CELL: i32 = 32;
+
+#[derive(Resource, Default)]
+pub struct MapView {
+    pub dir: Option<PathBuf>,
+    pub loaded: HashMap<(i32, i32), Entity>,
+    pub missing: std::collections::HashSet<(i32, i32)>,
+}
+
+/// `MapList.ini`: `53=两湖区\巴陵县` -> `maps/两湖区/巴陵县`
+pub fn map_dir(files: &Files, world: i32) -> Option<PathBuf> {
+    let text = files.text("settings/MapList.ini")?;
+    let want = format!("{world}=");
+    let line = text.lines().find(|l| l.trim().starts_with(&want))?;
+    let rel = line.trim()[want.len()..].trim().replace('\\', "/");
+    let dir = files.root.join("maps").join(rel);
+    dir.is_dir().then_some(dir)
+}
+
+fn region_file(dir: &PathBuf, rx: i32, ry: i32) -> PathBuf {
+    dir.join(format!("v_{ry:03}")).join(format!("{rx:03}_Region_C.dat"))
+}
+
+fn u32_at(d: &[u8], p: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(d.get(p..p + 4)?.try_into().ok()?) as usize)
+}
+fn u16_at(d: &[u8], p: usize) -> Option<usize> {
+    Some(u16::from_le_bytes(d.get(p..p + 2)?.try_into().ok()?) as usize)
+}
+
+fn name_of(b: &[u8]) -> String {
+    jx_data::decode_gbk(b.split(|&c| c == 0).next().unwrap_or(&[]))
+}
+
+/// Alpha-blend frame `src` (sw x sh RGBA) into the 512x512 canvas at (x, y).
+fn blit(canvas: &mut [u8], src: &[u8], sw: i32, sh: i32, x: i32, y: i32) {
+    for sy in 0..sh {
+        let dy = y + sy;
+        if !(0..REGION_H).contains(&dy) {
+            continue;
+        }
+        for sx in 0..sw {
+            let dx = x + sx;
+            if !(0..REGION_W).contains(&dx) {
+                continue;
+            }
+            let s = ((sy * sw + sx) * 4) as usize;
+            let a = src[s + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let d = ((dy * REGION_W + dx) * 4) as usize;
+            for c in 0..3 {
+                canvas[d + c] = ((src[s + c] as u32 * a + canvas[d + c] as u32 * (255 - a)) / 255) as u8;
+            }
+            canvas[d + 3] = 255;
+        }
+    }
+}
+
+/// Section `index` of a combined region file.
+fn section(d: &[u8], index: usize) -> Option<&[u8]> {
+    let n = u32_at(d, 0)?;
+    if index >= n {
+        return None;
+    }
+    let off = u32_at(d, 4 + index * 8)?;
+    let len = u32_at(d, 8 + index * 8)?;
+    let base = 4 + n * 8;
+    d.get(base + off..base + off + len)
+}
+
+pub fn render_region(files: &Files, d: &[u8], rx: i32, ry: i32) -> Option<Vec<u8>> {
+    let g = section(d, 4)?; // Ground.dat
+    let mut canvas = vec![0u8; (REGION_W * REGION_H * 4) as usize];
+    for px in canvas.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let nodes = u32_at(g, 0)?;
+    let objs = u32_at(g, 4)?;
+    let obj_off = u32_at(g, 8)?;
+    let mut p = 12;
+    for _ in 0..nodes {
+        let (h, v, frame, len) = (u16_at(g, p)?, u16_at(g, p + 2)?, u16_at(g, p + 4)?, u16_at(g, p + 6)?);
+        let name = name_of(g.get(p + 8..p + 8 + len)?);
+        p += 8 + len;
+        if let Some(s) = files.spr(&name) {
+            let f = s.frames.get(frame).or(s.frames.first());
+            if let Some(f) = f {
+                blit(&mut canvas, f, s.width as i32, s.height as i32, h as i32 * CELL, v as i32 * CELL);
+            }
+        }
+    }
+    // KSPRCoverGroundObj, pack(2): 4+4+128 name, w,h,frame u16, 1+1 bytes, i16 layer = 146
+    for i in 0..objs {
+        let q = obj_off + i * 146;
+        let o = g.get(q..q + 146)?;
+        let x = i32::from_le_bytes(o[0..4].try_into().unwrap());
+        let y = i32::from_le_bytes(o[4..8].try_into().unwrap());
+        let name = name_of(&o[8..136]);
+        let frame = u16::from_le_bytes([o[140], o[141]]) as usize;
+        if let Some(s) = files.spr(&name) {
+            if let Some(f) = s.frames.get(frame).or(s.frames.first()) {
+                blit(&mut canvas, f, s.width as i32, s.height as i32, x - rx * REGION_W, (y - ry * 1024) / 2);
+            }
+        }
+    }
+    Some(canvas)
+}
+
+pub fn stream(
+    mut commands: Commands,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut view: ResMut<MapView>,
+    cam: Query<&Transform, With<Camera2d>>,
+) {
+    let Some(dir) = view.dir.clone() else { return };
+    let Ok(t) = cam.single() else { return };
+    let cx = (t.translation.x / REGION_W as f32).floor() as i32;
+    let cy = (-t.translation.y / REGION_H as f32).floor() as i32;
+    // drop far regions
+    let far: Vec<_> = view
+        .loaded
+        .keys()
+        .filter(|(x, y)| (x - cx).abs() > 2 || (y - cy).abs() > 2)
+        .cloned()
+        .collect();
+    for k in far {
+        if let Some(e) = view.loaded.remove(&k) {
+            commands.entity(e).despawn();
+        }
+    }
+    let mut budget = 2; // regions decoded per frame
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let k = (cx + dx, cy + dy);
+            if k.0 < 0 || k.1 < 0 || view.loaded.contains_key(&k) || view.missing.contains(&k) || budget == 0 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(region_file(&dir, k.0, k.1)) else {
+                view.missing.insert(k); // holes in the bounding rect are normal
+                continue;
+            };
+            budget -= 1;
+            let Some(pixels) = render_region(&files, &bytes, k.0, k.1) else {
+                warn!("bad region {k:?}");
+                view.missing.insert(k);
+                continue;
+            };
+            let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, pixels));
+            let e = commands
+                .spawn((
+                    Sprite::from_image(img),
+                    Anchor::TOP_LEFT,
+                    Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), -5.0),
+                ))
+                .id();
+            view.loaded.insert(k, e);
+        }
+    }
+}

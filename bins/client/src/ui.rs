@@ -1,0 +1,171 @@
+//! Generic loader for the original UI `.ini` files (`Ui/ui3/*.ini`).
+//! Each section is an element: Left/Top/Width/Height, Image=*.spr, and for
+//! buttons Up/Down/Over frame numbers (CheckBox=1 toggles).
+
+use std::collections::HashMap;
+
+use bevy::prelude::*;
+use bevy::sprite::Anchor;
+
+use crate::files::{frame_image, Files};
+
+pub const W: f32 = 800.0;
+pub const H: f32 = 600.0;
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Rect4 {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect4 {
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
+    }
+    /// Top-left of this rect in Bevy world space (window centred on origin).
+    pub fn top_left(&self) -> Vec3 {
+        Vec3::new(self.x - W / 2.0, H / 2.0 - self.y, 0.0)
+    }
+}
+
+pub struct Section {
+    pub name: String,
+    pub keys: HashMap<String, String>,
+}
+
+impl Section {
+    pub fn num(&self, k: &str) -> Option<f32> {
+        self.keys.get(&k.to_ascii_lowercase())?.split(',').next()?.trim().parse().ok()
+    }
+    pub fn str(&self, k: &str) -> Option<&str> {
+        self.keys.get(&k.to_ascii_lowercase()).map(|s| s.as_str())
+    }
+    pub fn rect(&self) -> Rect4 {
+        Rect4 {
+            x: self.num("left").unwrap_or(0.0),
+            y: self.num("top").unwrap_or(0.0),
+            w: self.num("width").unwrap_or(0.0),
+            h: self.num("height").unwrap_or(0.0),
+        }
+    }
+    pub fn color(&self, k: &str) -> Option<Color> {
+        let v: Vec<u8> = self.str(k)?.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        (v.len() >= 3).then(|| Color::srgb_u8(v[0], v[1], v[2]))
+    }
+}
+
+pub fn parse_ini(text: &str) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(n) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            out.push(Section { name: n.to_string(), keys: HashMap::new() });
+        } else if let (Some((k, v)), Some(s)) = (line.split_once('='), out.last_mut()) {
+            s.keys.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    out
+}
+
+/// Marks everything created for the login screen so it can be torn down.
+#[derive(Component)]
+pub struct LoginUi;
+
+#[derive(Component)]
+pub struct Widget {
+    pub name: String,
+    pub rect: Rect4,
+    pub frames: Vec<Handle<Image>>,
+    pub up: usize,
+    pub down: usize,
+    pub over: usize,
+    pub checkbox: bool,
+    pub checked: bool,
+}
+
+/// Spawn every `Image=` element of a UI ini. Returns the parsed sections so the
+/// caller can pick up text fields (`Account`, `Password`) by name.
+pub fn spawn_ui(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    ini_path: &str,
+) -> Vec<Section> {
+    let Some(text) = files.text(ini_path) else {
+        warn!("missing UI ini {ini_path}");
+        return Vec::new();
+    };
+    let sections = parse_ini(&text);
+    for (i, s) in sections.iter().enumerate() {
+        let Some(img) = s.str("image") else { continue };
+        let Some(spr) = files.spr(img) else { continue };
+        let rect = s.rect();
+        let (w, h) = (spr.width as f32, spr.height as f32);
+        // Elements whose Width/Height is absent use the sprite size.
+        let rect = Rect4 { w: if rect.w > 0.0 { rect.w } else { w }, h: if rect.h > 0.0 { rect.h } else { h }, ..rect };
+        let frames: Vec<Handle<Image>> =
+            (0..spr.frames.len()).filter_map(|f| frame_image(&spr, f)).map(|im| images.add(im)).collect();
+        let Some(first) = frames.first().cloned() else { continue };
+        let is_main = s.name.eq_ignore_ascii_case("main");
+        let mut pos = rect.top_left();
+        pos.z = i as f32 * 0.01;
+        let mut sprite = Sprite::from_image(first);
+        if frames.len() > 1 {
+            // multi-frame art is a stack of button states, cropped to the rect
+            sprite.custom_size = Some(Vec2::new(w, h));
+        }
+        let mut e = commands.spawn((sprite, Anchor::TOP_LEFT, Transform::from_translation(pos), LoginUi));
+        if !is_main && frames.len() > 1 {
+            e.insert(Widget {
+                name: s.name.clone(),
+                rect,
+                frames,
+                up: s.num("up").unwrap_or(0.0) as usize,
+                down: s.num("down").unwrap_or(1.0) as usize,
+                over: s.num("over").unwrap_or(2.0) as usize,
+                checkbox: s.num("checkbox").unwrap_or(0.0) > 0.0,
+                checked: false,
+            });
+        }
+    }
+    sections
+}
+
+#[derive(Resource, Default)]
+pub struct Clicked(pub Option<String>);
+
+pub fn buttons(
+    mouse: Res<ButtonInput<MouseButton>>,
+    win: Query<&Window>,
+    mut q: Query<(&mut Widget, &mut Sprite)>,
+    mut clicked: ResMut<Clicked>,
+) {
+    let cursor = win.iter().next().and_then(|w| w.cursor_position());
+    let pressed = mouse.pressed(MouseButton::Left);
+    let released = mouse.just_released(MouseButton::Left);
+    for (mut w, mut sprite) in &mut q {
+        let hot = cursor.is_some_and(|p| w.rect.contains(p));
+        if hot && released {
+            if w.checkbox {
+                w.checked = !w.checked;
+            }
+            clicked.0 = Some(w.name.clone());
+        }
+        let f = if w.checkbox {
+            if w.checked { w.down } else { w.up }
+        } else if hot && pressed {
+            w.down
+        } else if hot {
+            w.over
+        } else {
+            w.up
+        };
+        if let Some(h) = w.frames.get(f) {
+            if sprite.image != *h {
+                sprite.image = h.clone();
+            }
+        }
+    }
+}

@@ -8,6 +8,8 @@ const SIGNATURE: &[u8; 4] = b"PACK";
 const TYPE_NONE: u32 = 0x0000_0000;
 const TYPE_UCL: u32 = 0x0100_0000;
 const TYPE_FILTER: u32 = 0xff00_0000;
+const TYPE_FRAME: u32 = 0x1000_0000;
+const TYPE_METHOD: u32 = 0x0f00_0000;
 
 #[derive(Debug)]
 struct IndexEntry {
@@ -78,6 +80,11 @@ impl PakFile {
         self.file
             .read_exact(&mut compressed)
             .map_err(|e| format!("read data {}: {e}", self.path.display()))?;
+        if method & TYPE_FRAME != 0 {
+            return unpack_frames(&compressed, method & TYPE_METHOD)
+                .map(Some)
+                .map_err(|e| format!("{e} in {}", self.path.display()));
+        }
         match method {
             TYPE_NONE => {
                 if stored != raw_size {
@@ -218,3 +225,45 @@ pub fn read_first(list: &PackageList, id: u32) -> Result<(PathBuf, Vec<u8>), Str
     Err(format!("id {id:#x} not found in {}", list.source.display()))
 }
 
+
+/// TYPE_FRAME sprites: header, palette, (csize,size) per frame, then each frame
+/// stored/compressed on its own. Rebuild a plain SPR with an (offset,len) table.
+/// A negative `size` means the frame is stored raw with `-size` bytes.
+fn unpack_frames(src: &[u8], method: u32) -> Result<Vec<u8>, String> {
+    let rd = |p: usize| -> Result<i32, String> {
+        src.get(p..p + 4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "truncated frame spr".to_string())
+    };
+    if src.len() < 32 || &src[0..3] != b"SPR" {
+        return Err("bad frame spr".into());
+    }
+    let frames = u16::from_le_bytes([src[12], src[13]]) as usize;
+    let colors = u16::from_le_bytes([src[14], src[15]]) as usize;
+    let list = 32 + colors * 3;
+    let mut pos = list + frames * 8;
+    let mut out = src[..list].to_vec();
+    let mut table = Vec::new();
+    let mut body: Vec<u8> = Vec::new();
+    for f in 0..frames {
+        let csize = rd(list + f * 8)? as usize;
+        let size = rd(list + f * 8 + 4)?;
+        let chunk = src.get(pos..pos + csize).ok_or("truncated frame data")?;
+        pos += csize;
+        let data = if size < 0 {
+            chunk.to_vec()
+        } else if method == TYPE_UCL {
+            nrv2b_decompress(chunk, size as usize)?
+        } else if method == TYPE_NONE {
+            chunk.to_vec()
+        } else {
+            return Err(format!("unsupported frame method {method:#x}"));
+        };
+        table.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        table.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        body.extend_from_slice(&data);
+    }
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&body);
+    Ok(out)
+}

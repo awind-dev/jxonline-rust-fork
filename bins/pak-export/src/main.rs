@@ -60,7 +60,12 @@ impl Catalog {
 
 fn main() -> ExitCode {
     let command = env::args().nth(1).unwrap_or_default();
-    let result = if command == "client" { fill_client() } else { run() };
+    let result = match command.as_str() {
+        "client" => fill_client(),
+        "spr" => export_spr(),
+        "ground" => export_ground(),
+        _ => run(),
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -954,4 +959,152 @@ fn default_list(root: &Path) -> Result<PathBuf, String> {
         }
     }
     Err("no package list".into())
+}
+
+/// Extract every `.spr` / `.wav`-free sprite path named by a client text file.
+/// The paks are hash-indexed, so names must come from ini/txt/lua references.
+fn export_spr() -> Result<(), String> {
+    let client_root = PathBuf::from(OUT_ROOT).join("client");
+    let mut catalog = Catalog::open()?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let (mut ok, mut miss) = (0u32, Vec::new());
+    let mut stack = vec![client_root.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "maps" || n == "Spr") {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "ini" | "txt" | "lua") {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else { continue };
+            for found in spr_paths(&decode(&bytes)) {
+                if !seen.insert(found.to_ascii_lowercase()) {
+                    continue;
+                }
+                match catalog.read(&found) {
+                    Ok(Some(b)) => {
+                        // canonical top dir so Linux sees one `Spr/` tree
+                        let canon = match found.get(..5) {
+                            Some(h) if h.eq_ignore_ascii_case("\\spr\\") => format!("\\Spr\\{}", &found[5..]),
+                            _ => found.clone(),
+                        };
+                        write_side(&PathBuf::from(OUT_ROOT), "client", &canon, &b)?;
+                        ok += 1;
+                    }
+                    Ok(None) => miss.push(found),
+                    Err(e) => {
+                        eprintln!("skip {found}: {e}");
+                        miss.push(found);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("spr exported {ok}, missing {}", miss.len());
+    write_report(&PathBuf::from(OUT_ROOT).join("missing-spr.txt"), &miss)
+}
+
+fn spr_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(".spr") {
+        let end = from + i + 4;
+        let head = &text[..from + i];
+        let start = head
+            .rfind(|c: char| !(is_path_char(c) || c == ' '))
+            .map(|p| p + head[p..].chars().next().unwrap().len_utf8())
+            .unwrap_or(0);
+        let raw = text[start..end].trim().replace('/', "\\");
+        let raw = if raw.starts_with('\\') { raw } else { format!("\\{raw}") };
+        let mut raw = raw;
+        while raw.contains("\\\\") {
+            raw = raw.replace("\\\\", "\\");
+        }
+        if raw.len() > 8 && raw.len() < 200 {
+            out.push(raw);
+        }
+        from = end;
+    }
+    out
+}
+
+/// Pull every sprite named by Ground.dat in the client region files.
+fn export_ground() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let mut catalog = Catalog::open()?;
+    let mut names: HashSet<String> = HashSet::new();
+    let mut stack = vec![root.join("client/maps")];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.to_string_lossy().ends_with("_Region_C.dat") {
+                if let Ok(b) = fs::read(&path) {
+                    ground_names(&b, &mut names);
+                }
+            }
+        }
+    }
+    eprintln!("ground sprite names: {}", names.len());
+    let (mut ok, mut miss) = (0u32, Vec::new());
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort();
+    for n in names {
+        match catalog.read(&n) {
+            Ok(Some(b)) => {
+                write_side(&root, "client", &n, &b)?;
+                ok += 1;
+            }
+            Ok(None) => miss.push(n),
+            Err(e) => {
+                eprintln!("skip {n}: {e}");
+                miss.push(n);
+            }
+        }
+    }
+    eprintln!("ground exported {ok}, missing {}", miss.len());
+    write_report(&root.join("missing-ground.txt"), &miss)
+}
+
+fn ground_names(d: &[u8], out: &mut HashSet<String>) {
+    let u32_at = |p: usize| d.get(p..p + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let Some(n) = u32_at(0) else { return };
+    if n < 5 || n > 16 {
+        return;
+    }
+    let base = 4 + 8 * n;
+    let (Some(off), Some(len)) = (u32_at(4 + 8 * 4), u32_at(8 + 8 * 4)) else { return };
+    let Some(g) = d.get(base + off..base + off + len) else { return };
+    let rd16 = |p: usize| g.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let Some(nodes) = g.get(0..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return };
+    let mut p = 12;
+    for _ in 0..nodes {
+        let Some(l) = rd16(p + 6) else { return };
+        let Some(name) = g.get(p + 8..p + 8 + l) else { return };
+        let name = name.split(|&b| b == 0).next().unwrap_or(&[]);
+        out.insert(decode(name));
+        p += 8 + l;
+    }
+    // cover-ground objects: 4+4+128+2+2+2+1+1+2 = 146 bytes with pack(2)
+    let objs = g.get(4..8).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).unwrap_or(0);
+    let off = g.get(8..12).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).unwrap_or(p);
+    for i in 0..objs {
+        let q = off + i * 146;
+        let Some(name) = g.get(q + 8..q + 136) else { break };
+        let name = name.split(|&b| b == 0).next().unwrap_or(&[]);
+        if !name.is_empty() {
+            out.insert(decode(name));
+        }
+    }
 }
