@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["crates/jx-pak", "bins/pak-unpack", "bins/pak-export"]
+members = ["crates/jx-pak", "crates/jx-data", "bins/pak-unpack", "bins/pak-export", "bins/gameserver", "crates/jx-spr", "bins/client"]
