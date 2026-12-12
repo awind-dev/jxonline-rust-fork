@@ -99,7 +99,11 @@ fn main() {
     }
 
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+        .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
+            // the text shaper warns once per Chinese string; it is harmless
+            filter: "info,wgpu=error,naga=warn,icu_segmenter=off,icu_provider=off".into(),
+            ..default()
+        }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "JX Online".into(),
                 resolution: (W as u32, H as u32).into(),
@@ -373,6 +377,7 @@ fn enter_game(
     commands.entity(pe).insert(Player { pos: Vec2::new(x as f32, y as f32), target: None });
     commands.spawn((
         Text2d::new(""),
+        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
         TextFont { font: font.0.clone().into(), font_size: FontSize::Px(16.0), ..default() },
         TextColor(Color::WHITE),
         bevy::sprite::Anchor::TOP_LEFT,
@@ -511,6 +516,7 @@ fn show_npcs(
         let e = figure(&mut commands, &mut images, &files, path, x, y);
         commands.entity(e).insert(NpcMark).with_child((
             Text2d::new(name),
+            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
             TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
             TextColor(Color::srgb(1.0, 1.0, 0.6)),
             Transform::from_xyz(0.0, 90.0, 0.001),
@@ -557,7 +563,7 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
 fn shot(mut commands: Commands, mut f: ResMut<Form>, view: Res<world::MapView>, mut exit: MessageWriter<AppExit>) {
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_AUTOLOGIN").is_ok() {
-        f.in_game && view.loaded.len() >= 4
+        f.in_game && view.loaded.len() >= 9
     } else {
         f.frame > 60
     };

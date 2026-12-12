@@ -10,8 +10,18 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use jx_spr::Spr;
 
-#[derive(Resource)]
-pub struct Files {
+/// Cheap to clone: region decoding runs on worker threads.
+#[derive(Resource, Clone)]
+pub struct Files(std::sync::Arc<FilesInner>);
+
+impl std::ops::Deref for Files {
+    type Target = FilesInner;
+    fn deref(&self) -> &FilesInner {
+        &self.0
+    }
+}
+
+pub struct FilesInner {
     pub root: PathBuf,
     index: HashMap<String, PathBuf>,
     sprites: Mutex<HashMap<String, Option<Arc<Spr>>>>,
@@ -45,8 +55,11 @@ impl Files {
             }
         }
         info!("indexed {} client files", index.len());
-        Self { root: root.to_path_buf(), index, sprites: Mutex::new(HashMap::new()) }
+        Self(std::sync::Arc::new(FilesInner { root: root.to_path_buf(), index, sprites: Mutex::new(HashMap::new()) }))
     }
+}
+
+impl FilesInner {
 
     pub fn find(&self, vpath: &str) -> Option<&PathBuf> {
         self.index.get(&key(vpath))

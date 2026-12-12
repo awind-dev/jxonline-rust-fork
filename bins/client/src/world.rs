@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
+use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+use std::sync::Arc;
 
 use crate::files::{rgba_image, Files};
 
@@ -18,6 +20,10 @@ const CELL: i32 = 32;
 #[derive(Resource, Default)]
 pub struct MapView {
     pub dir: Option<PathBuf>,
+    /// regions being decoded on worker threads
+    pending: HashMap<(i32, i32), Task<Option<Prepared>>>,
+    /// one GPU image per (sprite, frame), shared by every object using it
+    images: HashMap<(String, usize), Handle<Image>>,
     pub loaded: HashMap<(i32, i32), Entity>,
     pub missing: std::collections::HashSet<(i32, i32)>,
     pub obstacles: HashMap<(i32, i32), jx_data::Obstacles>,
@@ -177,6 +183,27 @@ pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
     out
 }
 
+/// Everything about a region that can be computed off the main thread.
+struct Prepared {
+    pixels: Vec<u8>,
+    bios: Vec<(Bio, Arc<jx_spr::Spr>)>,
+    obstacles: Option<jx_data::Obstacles>,
+}
+
+fn prepare(files: &Files, path: &PathBuf, rx: i32, ry: i32) -> Option<Prepared> {
+    let bytes = std::fs::read(path).ok()?; // holes in the bounding rect are normal
+    let pixels = render_region(files, &bytes, rx, ry)?;
+    let bios = buildin_objects(&bytes)
+        .into_iter()
+        .filter_map(|b| files.spr(&b.name).map(|s| (b, s)))
+        .collect();
+    Some(Prepared { pixels, bios, obstacles: jx_data::obstacles_of(&bytes) })
+}
+
+const LOAD_RADIUS: i32 = 2;
+const KEEP_RADIUS: i32 = 3;
+const MAX_PENDING: usize = 6;
+
 pub fn stream(
     mut commands: Commands,
     files: Res<Files>,
@@ -188,64 +215,83 @@ pub fn stream(
     let Ok(t) = cam.single() else { return };
     let cx = (t.translation.x / REGION_W as f32).floor() as i32;
     let cy = (-t.translation.y / REGION_H as f32).floor() as i32;
-    // drop far regions
-    let far: Vec<_> = view
-        .loaded
-        .keys()
-        .filter(|(x, y)| (x - cx).abs() > 2 || (y - cy).abs() > 2)
-        .cloned()
-        .collect();
-    for k in far {
+    let far = |k: &(i32, i32)| (k.0 - cx).abs() > KEEP_RADIUS || (k.1 - cy).abs() > KEEP_RADIUS;
+
+    // drop far regions (and cancel their unfinished work)
+    let gone: Vec<_> = view.loaded.keys().filter(|k| far(k)).cloned().collect();
+    for k in gone {
         if let Some(e) = view.loaded.remove(&k) {
             commands.entity(e).despawn();
         }
         view.obstacles.remove(&k);
     }
-    let mut budget = 2; // regions decoded per frame
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let k = (cx + dx, cy + dy);
-            if k.0 < 0 || k.1 < 0 || view.loaded.contains_key(&k) || view.missing.contains(&k) || budget == 0 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(region_file(&dir, k.0, k.1)) else {
-                view.missing.insert(k); // holes in the bounding rect are normal
-                continue;
+    view.pending.retain(|k, _| !far(k));
+
+    // collect finished regions
+    let done: Vec<_> = view.pending.keys().cloned().collect();
+    for k in done {
+        let Some(result) = view.pending.get_mut(&k).and_then(|t| block_on(future::poll_once(t))) else { continue };
+        view.pending.remove(&k);
+        let Some(p) = result else {
+            view.missing.insert(k);
+            continue;
+        };
+        if let Some(g) = p.obstacles {
+            view.obstacles.insert(k, g);
+        }
+        let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, p.pixels));
+        let e = commands
+            .spawn((
+                Sprite::from_image(img),
+                Anchor::TOP_LEFT,
+                Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), -5.0),
+            ))
+            .id();
+        for (bio, spr) in p.bios {
+            let key = (bio.name.to_lowercase(), bio.frame);
+            let handle = match view.images.get(&key) {
+                Some(h) => h.clone(),
+                None => {
+                    let Some(img) = crate::files::frame_image(&spr, bio.frame) else { continue };
+                    let h = images.add(img);
+                    view.images.insert(key, h.clone());
+                    h
+                }
             };
-            budget -= 1;
-            if let Some(g) = jx_data::obstacles_of(&bytes) {
-                view.obstacles.insert(k, g);
-            }
-            let Some(pixels) = render_region(&files, &bytes, k.0, k.1) else {
-                warn!("bad region {k:?}");
-                view.missing.insert(k);
-                continue;
-            };
-            let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, pixels));
-            let e = commands
+            let child = commands
                 .spawn((
-                    Sprite::from_image(img),
+                    Sprite::from_image(handle),
                     Anchor::TOP_LEFT,
-                    Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), -5.0),
+                    Transform::from_xyz(
+                        (bio.x - k.0 * REGION_W) as f32,
+                        -((bio.y - k.1 * REGION_H) as f32),
+                        5.0 + depth(bio.foot),
+                    ),
                 ))
                 .id();
-            for bio in buildin_objects(&bytes) {
-                let Some(spr) = files.spr(&bio.name) else { continue };
-                let Some(img) = crate::files::frame_image(&spr, bio.frame) else { continue };
-                let child = commands
-                    .spawn((
-                        Sprite::from_image(images.add(img)),
-                        Anchor::TOP_LEFT,
-                        Transform::from_xyz(
-                            (bio.x - k.0 * REGION_W) as f32,
-                            -((bio.y - k.1 * REGION_H) as f32),
-                            5.0 + depth(bio.foot),
-                        ),
-                    ))
-                    .id();
-                commands.entity(e).add_child(child);
-            }
-            view.loaded.insert(k, e);
+            commands.entity(e).add_child(child);
         }
+        view.loaded.insert(k, e);
+    }
+
+    // start new regions, nearest first
+    let mut want: Vec<(i32, i32)> = Vec::new();
+    for dy in -LOAD_RADIUS..=LOAD_RADIUS {
+        for dx in -LOAD_RADIUS..=LOAD_RADIUS {
+            let k = (cx + dx, cy + dy);
+            if k.0 >= 0 && k.1 >= 0 && !view.loaded.contains_key(&k) && !view.pending.contains_key(&k) && !view.missing.contains(&k) {
+                want.push(k);
+            }
+        }
+    }
+    want.sort_by_key(|k| (k.0 - cx).pow(2) + (k.1 - cy).pow(2));
+    for k in want {
+        if view.pending.len() >= MAX_PENDING {
+            break;
+        }
+        let files = files.clone();
+        let path = region_file(&dir, k.0, k.1);
+        let task = AsyncComputeTaskPool::get().spawn(async move { prepare(&files, &path, k.0, k.1) });
+        view.pending.insert(k, task);
     }
 }
