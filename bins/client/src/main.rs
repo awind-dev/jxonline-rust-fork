@@ -59,6 +59,25 @@ enum Label {
 #[derive(Component)]
 struct Hud;
 
+/// The local player, in scene coordinates (x, y); screen y = y / 2.
+#[derive(Component)]
+struct Player {
+    pos: Vec2,
+    target: Option<Vec2>,
+}
+
+#[derive(Component)]
+struct NpcMark;
+
+#[derive(Resource, Default)]
+struct Sync {
+    since_report: f32,
+    incoming: Vec<(f32, f32, String)>,
+    fresh: Option<Vec<(f32, f32, String)>>,
+}
+
+const WALK_SPEED: f32 = 260.0; // screen px per second
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("data/client"));
@@ -90,6 +109,7 @@ fn main() {
         .insert_resource(files)
         .insert_resource(form)
         .insert_resource(Clicked::default())
+        .insert_resource(Sync::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -102,7 +122,9 @@ fn main() {
                 network,
                 refresh,
                 enter_game,
-                fly,
+                walk,
+                report,
+                show_npcs,
                 world::stream,
                 hud,
                 autologin,
@@ -256,7 +278,9 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                 }
                 Ok(_) => {
                     let l = line.trim();
-                    if l.starts_with("ok") || l.starts_with("fail") {
+                    if l.starts_with("npc ") {
+                        let _ = replies.send(l.to_string());
+                    } else if l.starts_with("ok") || l.starts_with("fail") {
                         let _ = replies.send(l.to_string());
                         break;
                     }
@@ -267,12 +291,19 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 }
 
 
-fn network(net: Res<Net>, mut f: ResMut<Form>) {
+fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         info!("server: {msg}");
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
+        if parts.first() == Some(&"npc") && parts.len() >= 5 {
+            let n = |i: usize| parts[i].parse::<f32>().unwrap_or(0.0);
+            sync.incoming.push((n(1), n(2), parts[4..].join(" ").replace('_', " ")));
+        } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
+            sync.fresh = Some(std::mem::take(&mut sync.incoming));
+        } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
+            // position acknowledged
+        } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
             // login ok -> enter with role name = capitalised account
             let mut role = f.account.clone();
             if let Some(c) = role.get_mut(0..1) {
@@ -329,7 +360,9 @@ fn enter_game(
     // player marker at the spawn point
     commands.spawn((
         Sprite::from_color(Color::srgb(0.9, 0.1, 0.1), Vec2::new(10.0, 20.0)),
-        Transform::from_xyz(x as f32, -(y as f32) / 2.0 + 10.0, 10.0),
+        bevy::sprite::Anchor::BOTTOM_CENTER,
+        Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.00001),
+        Player { pos: Vec2::new(x as f32, y as f32), target: None },
     ));
     commands.spawn((
         Text2d::new(""),
@@ -341,26 +374,92 @@ fn enter_game(
     ));
 }
 
-/// Free camera: WASD / arrows. Until the server sends movement, this just
-/// lets us look around the streamed map.
-fn fly(
+/// Left click sets a walking target, WASD/arrows walk directly. The camera follows.
+fn walk(
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    win: Query<&Window>,
     time: Res<Time>,
     f: Res<Form>,
+    mut player: Query<(&mut Player, &mut Transform), Without<Camera2d>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
 ) {
     if !f.in_game {
         return;
     }
+    let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
+    if mouse.just_pressed(MouseButton::Left) {
+        if let Some(c) = win.iter().next().and_then(|w| w.cursor_position()) {
+            let sx = ct.translation.x + c.x - W / 2.0;
+            let sy = -(ct.translation.y) + c.y - H / 2.0; // screen-space y, down positive
+            p.target = Some(Vec2::new(sx, sy * 2.0));
+        }
+    }
     let mut d = Vec2::ZERO;
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y += 1.0 }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y -= 1.0 }
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
     if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
-    if let (Ok(mut t), true) = (cam.single_mut(), d != Vec2::ZERO) {
-        let v = d.normalize() * 400.0 * time.delta_secs();
-        t.translation.x += v.x;
-        t.translation.y += v.y;
+    let step = WALK_SPEED * time.delta_secs();
+    if d != Vec2::ZERO {
+        p.target = None;
+        let v = d.normalize() * step;
+        p.pos += Vec2::new(v.x, v.y * 2.0);
+    } else if let Some(t) = p.target {
+        let to = Vec2::new(t.x - p.pos.x, (t.y - p.pos.y) / 2.0); // in screen px
+        if to.length() <= step {
+            p.pos = t;
+            p.target = None;
+        } else {
+            let v = to.normalize() * step;
+            p.pos += Vec2::new(v.x, v.y * 2.0);
+        }
+    }
+    pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.00001);
+    ct.translation.x = p.pos.x;
+    ct.translation.y = -p.pos.y / 2.0;
+}
+
+/// Tell the server where we are and ask which NPCs are around.
+fn report(time: Res<Time>, f: Res<Form>, net: Res<Net>, mut sync: ResMut<Sync>, player: Query<&Player>) {
+    if !f.in_game {
+        return;
+    }
+    sync.since_report += time.delta_secs();
+    if sync.since_report < 0.5 {
+        return;
+    }
+    sync.since_report = 0.0;
+    if let Ok(p) = player.single() {
+        let _ = net.tx.send(format!("move {} {}", p.pos.x as i32, p.pos.y as i32));
+        let _ = net.tx.send(format!("npcs {} {} 600", p.pos.x as i32, p.pos.y as i32));
+    }
+}
+
+fn show_npcs(
+    mut commands: Commands,
+    mut sync: ResMut<Sync>,
+    old: Query<Entity, With<NpcMark>>,
+    font: Res<CjkFont>,
+) {
+    let Some(list) = sync.fresh.take() else { return };
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    for (x, y, name) in list {
+        commands
+            .spawn((
+                Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
+                bevy::sprite::Anchor::BOTTOM_CENTER,
+                Transform::from_xyz(x, -y / 2.0, world::depth(y / 2.0)),
+                NpcMark,
+            ))
+            .with_child((
+                Text2d::new(name),
+                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                TextColor(Color::srgb(1.0, 1.0, 0.6)),
+                Transform::from_xyz(0.0, 32.0, 0.001),
+            ));
     }
 }
 
@@ -379,7 +478,7 @@ fn hud(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     t.0 = format!(
-        "{} - {} ({})  x={} y={}  regions={}\nWASD: look around",
+        "{} - {} ({})  x={} y={}  regions={}\nClick / WASD: walk",
         f.role,
         name,
         wid,

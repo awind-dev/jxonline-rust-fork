@@ -123,6 +123,51 @@ pub fn render_region(files: &Files, d: &[u8], rx: i32, ry: i32) -> Option<Vec<u8
     Some(canvas)
 }
 
+/// Foot position -> depth. Larger screen y (further south) draws on top.
+pub fn depth(screen_y: f32) -> f32 {
+    screen_y / 100_000.0
+}
+
+pub struct Bio {
+    pub name: String,
+    pub frame: usize,
+    pub w: i32,
+    pub h: i32,
+    /// top-left in global screen space
+    pub x: i32,
+    pub y: i32,
+    pub foot: f32,
+}
+
+/// BuildinObj.Dat: trees, houses, walls. 16-byte head + 228-byte records.
+pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
+    let Some(b) = section(d, 5) else { return Vec::new() };
+    let count = u32_at(b, 0).unwrap_or(0);
+    let mut out = Vec::new();
+    let i32_at = |r: &[u8], p: usize| i32::from_le_bytes(r[p..p + 4].try_into().unwrap());
+    for i in 0..count {
+        let Some(r) = b.get(16 + i * 228..16 + (i + 1) * 228) else { break };
+        // four corners (x, y, z) at +4; screen = (x, y/2 - z)
+        let pts: Vec<(i32, i32)> = (0..4)
+            .map(|k| (i32_at(r, 4 + k * 12), i32_at(r, 8 + k * 12) / 2 - i32_at(r, 12 + k * 12)))
+            .collect();
+        let x = pts.iter().map(|p| p.0).min().unwrap();
+        let y = pts.iter().map(|p| p.1).min().unwrap();
+        // oPos1 at +196 (x,y,z): marks where the object stands
+        let (oy, oz) = (i32_at(r, 200), i32_at(r, 204));
+        out.push(Bio {
+            name: name_of(&r[56..184]),
+            frame: u16::from_le_bytes([r[188], r[189]]) as usize,
+            w: i16::from_le_bytes([r[52], r[53]]) as i32,
+            h: i16::from_le_bytes([r[54], r[55]]) as i32,
+            x,
+            y,
+            foot: (oy / 2 - oz) as f32,
+        });
+    }
+    out
+}
+
 pub fn stream(
     mut commands: Commands,
     files: Res<Files>,
@@ -171,6 +216,22 @@ pub fn stream(
                     Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), -5.0),
                 ))
                 .id();
+            for bio in buildin_objects(&bytes) {
+                let Some(spr) = files.spr(&bio.name) else { continue };
+                let Some(img) = crate::files::frame_image(&spr, bio.frame) else { continue };
+                let child = commands
+                    .spawn((
+                        Sprite::from_image(images.add(img)),
+                        Anchor::TOP_LEFT,
+                        Transform::from_xyz(
+                            (bio.x - k.0 * REGION_W) as f32,
+                            -((bio.y - k.1 * REGION_H) as f32),
+                            5.0 + depth(bio.foot),
+                        ),
+                    ))
+                    .id();
+                commands.entity(e).add_child(child);
+            }
             view.loaded.insert(k, e);
         }
     }

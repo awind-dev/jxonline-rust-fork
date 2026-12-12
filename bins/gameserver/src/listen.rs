@@ -27,6 +27,8 @@ struct World {
     spawn_x: i32,
     spawn_y: i32,
     frames: Mutex<u64>,
+    /// (world, npc) for every NPC read from the Region_S files
+    npcs: Vec<(i32, crate::region::NpcSpawn)>,
 }
 
 pub fn serve(port: u16, maps: &[LoadedMap]) -> std::io::Result<()> {
@@ -37,6 +39,7 @@ pub fn serve(port: u16, maps: &[LoadedMap]) -> std::io::Result<()> {
         spawn_x,
         spawn_y,
         frames: Mutex::new(0),
+        npcs: maps.iter().flat_map(|m| m.npcs.iter().map(move |n| (m.id, n.clone()))).collect(),
     });
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
@@ -91,6 +94,9 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
             break;
         }
         let reply = command(line.trim(), &mut account, &world);
+        if reply.is_empty() {
+            continue;
+        }
         writer.write_all(reply.as_bytes())?;
         writer.flush()?;
         if reply == "bye\n" {
@@ -154,6 +160,49 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
             }
             let role = record.role.as_ref().unwrap();
             format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y)
+        }
+        // move <x> <y>: the client reports where it walked. No obstacle check yet.
+        "move" => {
+            let (Some(name), Some(x), Some(y)) = (
+                account.clone(),
+                parts.next().and_then(|v| v.parse::<i32>().ok()),
+                parts.next().and_then(|v| v.parse::<i32>().ok()),
+            ) else {
+                return "fail move <x> <y>\n".to_string();
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            match accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                Some(role) => {
+                    role.x = x;
+                    role.y = y;
+                    format!("ok move {x} {y}\n")
+                }
+                None => "fail enter first\n".to_string(),
+            }
+        }
+        // npcs <x> <y> <radius>: NPCs near a point in the player's world.
+        "npcs" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let v: Vec<i32> = parts.filter_map(|p| p.parse().ok()).collect();
+            let [cx, cy, r] = v[..] else {
+                return "fail npcs <x> <y> <radius>\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut out = String::new();
+            let mut n = 0;
+            for (w, npc) in &world.npcs {
+                if *w == role.world && (npc.x - cx).abs() <= r && (npc.y - cy).abs() <= r * 2 {
+                    out.push_str(&format!("npc {} {} {} {}\n", npc.x, npc.y, npc.kind, npc.name.replace(' ', "_")));
+                    n += 1;
+                }
+            }
+            out.push_str(&format!("ok npcs {n}\n"));
+            out
         }
         "quit" => "bye\n".to_string(),
         _ => "fail unknown\n".to_string(),

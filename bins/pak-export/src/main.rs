@@ -1084,6 +1084,20 @@ fn ground_names(d: &[u8], out: &mut HashSet<String>) {
         return;
     }
     let base = 4 + 8 * n;
+    // BuildinObj.Dat: 16-byte head, then 228-byte records with the name at +56
+    if let (Some(o), Some(l)) = (u32_at(4 + 8 * 5), u32_at(8 + 8 * 5)) {
+        if let Some(b) = d.get(base + o..base + o + l) {
+            let count = b.get(0..4).map(|x| u32::from_le_bytes(x.try_into().unwrap()) as usize).unwrap_or(0);
+            for i in 0..count {
+                let q = 16 + i * 228;
+                let Some(name) = b.get(q + 56..q + 184) else { break };
+                let name = name.split(|&c| c == 0).next().unwrap_or(&[]);
+                if !name.is_empty() {
+                    out.insert(decode(name));
+                }
+            }
+        }
+    }
     let (Some(off), Some(len)) = (u32_at(4 + 8 * 4), u32_at(8 + 8 * 4)) else { return };
     let Some(g) = d.get(base + off..base + off + len) else { return };
     let rd16 = |p: usize| g.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
