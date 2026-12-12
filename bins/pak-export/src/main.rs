@@ -64,6 +64,7 @@ fn main() -> ExitCode {
         "client" => fill_client(),
         "spr" => export_spr(),
         "ground" => export_ground(),
+        "npc" => export_npc(),
         _ => run(),
     };
     match result {
@@ -1121,4 +1122,46 @@ fn ground_names(d: &[u8], out: &mut HashSet<String>) {
             out.insert(decode(name));
         }
     }
+}
+
+/// Stand/walk sprites of every ordinary NPC type (`人物类型.txt` + `普通npc资源.txt`).
+fn export_npc() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let cs = root.join("client/settings");
+    let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
+    let res = decode(&fs::read(cs.join("npcres/普通npc资源.txt")).map_err(|e| e.to_string())?);
+    let rows: std::collections::HashMap<String, Vec<String>> = res
+        .lines()
+        .skip(1)
+        .map(|l| l.trim_end_matches('\r').split('\t').map(|c| c.to_string()).collect::<Vec<_>>())
+        .filter(|c| !c[0].is_empty())
+        .map(|c| (c[0].clone(), c))
+        .collect();
+    let mut catalog = Catalog::open()?;
+    let (mut ok, mut miss) = (0u32, Vec::new());
+    for line in types.lines().skip(1) {
+        let c: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+        if c.len() < 3 || c[1] != "普通npc" {
+            continue;
+        }
+        let Some(row) = rows.get(c[0]) else { continue };
+        // columns: 1 战斗站立, 2 普通站立1, 3 普通站立2, 5 普通行走
+        for i in [1usize, 2, 3, 5] {
+            let Some(file) = row.get(i).filter(|f| !f.is_empty()) else { continue };
+            let path = format!("\\{}\\{}", c[2].trim_matches('\\'), file);
+            match catalog.read(&path) {
+                Ok(Some(b)) => {
+                    let canon = match path.get(..5) {
+                        Some(h) if h.eq_ignore_ascii_case("\\spr\\") => format!("\\Spr\\{}", &path[5..]),
+                        _ => path.clone(),
+                    };
+                    write_side(&root, "client", &canon, &b)?;
+                    ok += 1;
+                }
+                _ => miss.push(path),
+            }
+        }
+    }
+    eprintln!("npc sprites exported {ok}, missing {}", miss.len());
+    write_report(&root.join("missing-npc.txt"), &miss)
 }

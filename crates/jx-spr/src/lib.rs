@@ -15,6 +15,28 @@ fn u32_at(d: &[u8], p: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(p..p + 4)?.try_into().ok()?))
 }
 
+impl Spr {
+    /// Bottom-centre of the visible pixels of a frame: where the feet are.
+    pub fn foot(&self, frame: usize) -> (f32, f32) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let Some(f) = self.frames.get(frame) else { return (w as f32 / 2.0, h as f32) };
+        let (mut x0, mut x1, mut y1) = (w, 0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if f[(y * w + x) * 4 + 3] != 0 {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y1 = y;
+                }
+            }
+        }
+        if x1 < x0 {
+            return (w as f32 / 2.0, h as f32);
+        }
+        ((x0 + x1 + 1) as f32 / 2.0, (y1 + 1) as f32)
+    }
+}
+
 pub fn decode(d: &[u8]) -> Result<Spr, String> {
     if d.get(0..3) != Some(b"SPR") {
         return Err("not an SPR file".into());

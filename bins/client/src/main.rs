@@ -3,6 +3,7 @@
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
 mod files;
+mod npcres;
 mod ui;
 mod world;
 
@@ -72,8 +73,8 @@ struct NpcMark;
 #[derive(Resource, Default)]
 struct Sync {
     since_report: f32,
-    incoming: Vec<(f32, f32, String)>,
-    fresh: Option<Vec<(f32, f32, String)>>,
+    incoming: Vec<(f32, f32, usize, String)>,
+    fresh: Option<Vec<(f32, f32, usize, String)>>,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
@@ -112,6 +113,7 @@ fn main() {
         .insert_resource(form)
         .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
+        .insert_resource(npcres::NpcTables::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -143,6 +145,7 @@ fn setup(
     files: Res<Files>,
 ) {
     commands.spawn(Camera2d);
+    commands.insert_resource(npcres::NpcTables::load(&files));
     match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
         None => {
@@ -300,7 +303,7 @@ fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
         let parts: Vec<&str> = msg.split_whitespace().collect();
         if parts.first() == Some(&"npc") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<f32>().unwrap_or(0.0);
-            sync.incoming.push((n(1), n(2), parts[4..].join(" ").replace('_', " ")));
+            sync.incoming.push((n(1), n(2), n(3) as usize, parts[4..].join(" ").replace('_', " ")));
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
@@ -345,6 +348,8 @@ fn enter_game(
     files: Res<Files>,
     mut view: ResMut<world::MapView>,
     font: Res<CjkFont>,
+    tables: Res<npcres::NpcTables>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     if !f.in_game || f.started {
         return;
@@ -362,12 +367,10 @@ fn enter_game(
         warn!("no map directory for world {wid}");
     }
     // player marker at the spawn point
-    commands.spawn((
-        Sprite::from_color(Color::srgb(0.9, 0.1, 0.1), Vec2::new(10.0, 20.0)),
-        bevy::sprite::Anchor::BOTTOM_CENTER,
-        Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.00001),
-        Player { pos: Vec2::new(x as f32, y as f32), target: None },
-    ));
+    // The player body is built from parts we do not decode yet; borrow an NPC look.
+    let look = tables.stand("passerby004_1");
+    let pe = figure(&mut commands, &mut images, &files, look, x as f32, y as f32);
+    commands.entity(pe).insert(Player { pos: Vec2::new(x as f32, y as f32), target: None });
     commands.spawn((
         Text2d::new(""),
         TextFont { font: font.0.clone().into(), font_size: FontSize::Px(16.0), ..default() },
@@ -460,30 +463,58 @@ fn report(time: Res<Time>, f: Res<Form>, net: Res<Net>, mut sync: ResMut<Sync>, 
     }
 }
 
+/// A figure standing at scene point (x, y), feet on the point.
+fn figure(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    files: &Files,
+    path: Option<String>,
+    x: f32,
+    y: f32,
+) -> Entity {
+    let pos = Transform::from_xyz(x, -y / 2.0, world::depth(y / 2.0));
+    if let Some(spr) = path.and_then(|p| files.spr(&p)) {
+        // frames are grouped by direction; take the first frame of direction 0
+        let frame = 0;
+        let (fx, fy) = spr.foot(frame);
+        if let Some(img) = files::frame_image(&spr, frame) {
+            let anchor = Vec2::new(fx / spr.width as f32 - 0.5, 0.5 - fy / spr.height as f32);
+            return commands
+                .spawn((Sprite::from_image(images.add(img)), bevy::sprite::Anchor(anchor), pos))
+                .id();
+        }
+    }
+    commands
+        .spawn((
+            Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
+            bevy::sprite::Anchor::BOTTOM_CENTER,
+            pos,
+        ))
+        .id()
+}
+
 fn show_npcs(
     mut commands: Commands,
     mut sync: ResMut<Sync>,
     old: Query<Entity, With<NpcMark>>,
     font: Res<CjkFont>,
+    files: Res<Files>,
+    tables: Res<npcres::NpcTables>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let Some(list) = sync.fresh.take() else { return };
     for e in &old {
         commands.entity(e).despawn();
     }
-    for (x, y, name) in list {
-        commands
-            .spawn((
-                Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
-                bevy::sprite::Anchor::BOTTOM_CENTER,
-                Transform::from_xyz(x, -y / 2.0, world::depth(y / 2.0)),
-                NpcMark,
-            ))
-            .with_child((
-                Text2d::new(name),
-                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                TextColor(Color::srgb(1.0, 1.0, 0.6)),
-                Transform::from_xyz(0.0, 32.0, 0.001),
-            ));
+    for (x, y, template, name) in list {
+        let path = tables.res_type(template).and_then(|r| tables.stand(r));
+        let e = figure(&mut commands, &mut images, &files, path, x, y);
+        commands.entity(e).insert(NpcMark).with_child((
+            Text2d::new(name),
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+            TextColor(Color::srgb(1.0, 1.0, 0.6)),
+            Transform::from_xyz(0.0, 90.0, 0.001),
+        ));
     }
 }
 
