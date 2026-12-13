@@ -339,21 +339,23 @@ pub fn spawn_inventory_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
+    let equip_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_male.spr", 0);
+
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(12.0),
-            top: Val::Px(56.0),
-            width: Val::Px(396.0),
+            right: Val::Px(6.0),
+            top: Val::Px(54.0),
+            width: Val::Px(478.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(5.0),
-            padding: UiRect::all(Val::Px(8.0)),
+            padding: UiRect::all(Val::Px(6.0)),
             border: UiRect::all(Val::Px(2.0)),
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.24, 0.23, 0.21, 0.96)),
-        BorderColor::all(Color::srgb(0.08, 0.08, 0.07)),
+        BackgroundColor(Color::srgba(0.11, 0.11, 0.10, 0.96)),
+        BorderColor::all(Color::srgb(0.42, 0.36, 0.24)),
         GlobalZIndex(22),
         UiBlocker,
         InventoryPanel,
@@ -364,7 +366,7 @@ pub fn spawn_inventory_panel(
                     ImageNode::new(h),
                     Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(20.0),
+                        height: Val::Px(18.0),
                         ..default()
                     },
                 ));
@@ -377,26 +379,26 @@ pub fn spawn_inventory_panel(
                         padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(Val::Px(7.0)),
+                        border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
                     BackgroundColor(BG_HEADER),
+                    BorderColor::all(BORDER_DIM),
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
                         Text::new("Trang bị & Hành trang [F4]"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
                         TextColor(TEXT_GOLD),
                     ));
                     hdr.spawn((
                         Node {
-                            width: Val::Px(30.0),
-                            height: Val::Px(26.0),
+                            width: Val::Px(26.0),
+                            height: Val::Px(22.0),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
                         BackgroundColor(BG_CLOSE),
@@ -407,255 +409,281 @@ pub fn spawn_inventory_panel(
                         b.spawn((
                             Text::new("×"),
                             txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(16.0), ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
                             TextColor(Color::WHITE),
                         ));
                     });
                 });
 
-            // Equipped section label
-            panel.spawn((
-                Text::new("Trang bị đang mặc (Click để tháo)"),
-                txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                TextColor(TEXT_GOLD),
-            ));
-
-            // 10 equipped slots: 2 rows x 5 cols
+            // Main dual-column body: Left = Authentic VLTK 1 Silhouette (294x394), Right = Bag + Potions
             panel
                 .spawn(Node {
                     width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    align_items: AlignItems::FlexStart,
                     ..default()
                 })
-                .with_children(|eq_grid| {
-                    for r in 0..2 {
-                        eq_grid
-                            .spawn(Node {
-                                width: Val::Percent(100.0),
-                                justify_content: JustifyContent::SpaceBetween,
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                for c in 0..5 {
-                                    let slot = r * 5 + c;
-                                    row.spawn((
-                                        Node {
-                                            width: Val::Px(72.0),
-                                            height: Val::Px(40.0),
-                                            justify_content: JustifyContent::Center,
-                                            align_items: AlignItems::Center,
-                                            border: UiRect::all(Val::Px(1.5)),
-                                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                                            overflow: Overflow::clip(),
-                                            ..default()
-                                        },
-                                        BackgroundColor(BG_CARD),
-                                        BorderColor::all(BORDER_DIM),
-                                        InvEquipSlotBtn(slot),
-                                    ))
-                                    .with_children(|cell| {
-                                        cell.spawn((
-                                            ImageNode::default(),
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                width: Val::Px(32.0),
-                                                height: Val::Px(32.0),
-                                                ..default()
-                                            },
-                                            Visibility::Hidden,
-                                            InvEquipIcon(slot),
-                                        ));
-                                        cell.spawn((
-                                            Text::new(EQUIP_SLOT_LABELS[slot]),
-                                            txt_nowrap(),
-                                            TextFont {
-                                                font: font.clone().into(),
-                                                font_size: FontSize::Px(11.0),
-                                                ..default()
-                                            },
-                                            TextColor(TEXT_MUTED),
-                                            InvEquipLabel(slot),
-                                        ));
-                                    });
-                                }
-                            });
-                    }
-                    // Row 3: Slot 10 (Ngựa) + 3 Dược phẩm (Kim Sáng Dược, Ngưng Thần Đan, Ngũ Hoa Ngọc Lộ Hoàn)
-                    eq_grid
-                        .spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
+                .with_children(|body| {
+                    // LEFT: Authentic VLTK 1 Character Equipment Silhouette (scaled 0.85x -> 250x335 so F3+F4 never overlap)
+                    let s = 250.0_f32 / 294.0_f32;
+                    let mut eq_panel = body.spawn((
+                        Node {
+                            width: Val::Px(250.0),
+                            height: Val::Px(335.0),
+                            border: UiRect::all(Val::Px(1.0)),
                             ..default()
-                        })
-                        .with_children(|row| {
-                            // Slot 10: Ngựa
-                            row.spawn((
+                        },
+                        BackgroundColor(if equip_bg.is_some() { Color::NONE } else { BG_CARD }),
+                        BorderColor::all(BORDER_DIM),
+                    ));
+                    if let Some(h) = equip_bg {
+                        eq_panel.insert(ImageNode::new(h));
+                    }
+                    eq_panel.with_children(|eq| {
+                        // Exact pixel rects matching `equip_male.spr` (294x394) scaled by `s`:
+                        let slot_rects: [(usize, f32, f32, f32, f32, f32, f32); 11] = [
+                            (0, 108.0, 55.0, 58.0, 56.0, 44.0, 44.0),   // Mũ
+                            (1, 45.0, 55.0, 30.0, 30.0, 24.0, 24.0),    // Dây chuyền
+                            (2, 193.0, 124.0, 58.0, 108.0, 50.0, 88.0), // Vũ khí
+                            (3, 108.0, 118.0, 58.0, 84.0, 48.0, 70.0),  // Áo
+                            (4, 108.0, 208.0, 58.0, 30.0, 48.0, 24.0),  // Đai lưng
+                            (5, 45.0, 92.0, 30.0, 58.0, 24.0, 48.0),    // Bao tay
+                            (6, 45.0, 156.0, 30.0, 30.0, 24.0, 24.0),   // Nhẫn 1
+                            (7, 45.0, 194.0, 30.0, 30.0, 24.0, 24.0),   // Nhẫn 2
+                            (8, 45.0, 232.0, 30.0, 56.0, 24.0, 46.0),   // Ngọc bội
+                            (9, 108.0, 245.0, 58.0, 84.0, 46.0, 66.0),  // Giày
+                            (10, 193.0, 239.0, 58.0, 58.0, 50.0, 50.0), // Ngựa
+                        ];
+                        for (slot, x, y, w, h, iw, ih) in slot_rects {
+                            eq.spawn((
                                 Node {
-                                    width: Val::Px(82.0),
-                                    height: Val::Px(40.0),
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(x * s),
+                                    top: Val::Px(y * s),
+                                    width: Val::Px(w * s),
+                                    height: Val::Px(h * s),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
                                     overflow: Overflow::clip(),
                                     ..default()
                                 },
-                                BackgroundColor(BG_CARD),
-                                BorderColor::all(BORDER_GOLD),
-                                InvEquipSlotBtn(10),
+                                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.14)),
+                                BorderColor::all(Color::srgba(0.45, 0.42, 0.35, 0.45)),
+                                InvEquipSlotBtn(slot),
                             ))
                             .with_children(|cell| {
                                 cell.spawn((
                                     ImageNode::default(),
                                     Node {
                                         position_type: PositionType::Absolute,
-                                        width: Val::Px(34.0),
-                                        height: Val::Px(34.0),
+                                        width: Val::Px(iw * s),
+                                        height: Val::Px(ih * s),
                                         ..default()
                                     },
                                     Visibility::Hidden,
-                                    InvEquipIcon(10),
+                                    InvEquipIcon(slot),
                                 ));
                                 cell.spawn((
-                                    Text::new(EQUIP_SLOT_LABELS[10]),
+                                    Text::new(EQUIP_SLOT_LABELS[slot]),
                                     txt_nowrap(),
                                     TextFont {
                                         font: font.clone().into(),
-                                        font_size: FontSize::Px(11.0),
+                                        font_size: FontSize::Px(8.0),
                                         ..default()
                                     },
-                                    TextColor(TEXT_GOLD),
-                                    InvEquipLabel(10),
+                                    TextColor(Color::srgba(0.72, 0.70, 0.62, 0.65)),
+                                    InvEquipLabel(slot),
                                 ));
                             });
+                        }
+                    });
 
-                            // 3 Potion displays with real .spr icons & live counts
-                            for (slot_num, spr_path, short_name) in [
-                                (1u8, r"\spr\item\medecine\obj-potion01.spr", "Kim Sáng"),
-                                (2u8, r"\spr\item\medecine\obj-potion06.spr", "Ngưng Thần"),
-                                (3u8, r"\spr\item\medecine\obj-potion11.spr", "Ngũ Hoa"),
-                            ] {
-                                let pot_icon = crate::ui::load_spr_frame(files, images, spr_path, 0);
-                                row.spawn((
-                                    Node {
-                                        width: Val::Px(94.0),
-                                        height: Val::Px(40.0),
-                                        padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
-                                        flex_direction: FlexDirection::Row,
-                                        column_gap: Val::Px(4.0),
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(5.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(BG_CARD),
-                                    BorderColor::all(BORDER_DIM),
-                                ))
-                                .with_children(|pcell| {
-                                    if let Some(h) = pot_icon {
-                                        pcell.spawn((
-                                            ImageNode::new(h),
-                                            Node {
-                                                width: Val::Px(22.0),
-                                                height: Val::Px(22.0),
-                                                ..default()
-                                            },
-                                        ));
-                                    }
-                                    pcell
+                    // RIGHT: Classic VLTK 1 Bag Grid (6x5) + 3 Quick Potions + Silver
+                    body.spawn(Node {
+                        width: Val::Px(204.0),
+                        height: Val::Px(335.0),
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::SpaceBetween,
+                        row_gap: Val::Px(5.0),
+                        ..default()
+                    })
+                    .with_children(|right| {
+                        right.spawn((
+                            Text::new("Hành trang (0/30) · 0 lượng"),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                            TextColor(TEXT_GOLD),
+                            InvTextTag(InvTextKind::BagHeader),
+                        ));
+
+                        // 30 bag slots: 5 rows x 6 cols (30x30 classic square cells)
+                        right
+                            .spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(2.0),
+                                    padding: UiRect::all(Val::Px(3.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.92)),
+                                BorderColor::all(BORDER_DIM),
+                            ))
+                            .with_children(|bag_grid| {
+                                for r in 0..5 {
+                                    bag_grid
                                         .spawn(Node {
-                                            flex_direction: FlexDirection::Column,
+                                            width: Val::Percent(100.0),
+                                            justify_content: JustifyContent::SpaceBetween,
                                             ..default()
                                         })
-                                        .with_children(|col| {
-                                            col.spawn((
-                                                Text::new(short_name),
-                                                txt_nowrap(),
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(10.0),
-                                                    ..default()
-                                                },
-                                                TextColor(TEXT_MAIN),
-                                            ));
-                                            col.spawn((
-                                                Text::new("x5"),
-                                                txt_nowrap(),
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(10.5),
-                                                    ..default()
-                                                },
-                                                TextColor(TEXT_JADE),
-                                                crate::hud_ui::HudTextTag(
-                                                    crate::hud_ui::HudTextKind::PotionCount(slot_num),
-                                                ),
-                                            ));
+                                        .with_children(|row| {
+                                            for c in 0..6 {
+                                                let idx = r * 6 + c;
+                                                row.spawn((
+                                                    Node {
+                                                        width: Val::Px(30.0),
+                                                        height: Val::Px(30.0),
+                                                        justify_content: JustifyContent::Center,
+                                                        align_items: AlignItems::Center,
+                                                        border: UiRect::all(Val::Px(1.0)),
+                                                        overflow: Overflow::clip(),
+                                                        ..default()
+                                                    },
+                                                    BackgroundColor(Color::srgba(0.16, 0.16, 0.15, 0.92)),
+                                                    BorderColor::all(BORDER_DIM),
+                                                    InvBagSlotBtn(idx),
+                                                ))
+                                                .with_children(|cell| {
+                                                    cell.spawn((
+                                                        ImageNode::default(),
+                                                        Node {
+                                                            width: Val::Px(26.0),
+                                                            height: Val::Px(26.0),
+                                                            ..default()
+                                                        },
+                                                        Visibility::Hidden,
+                                                        InvBagIcon(idx),
+                                                    ));
+                                                });
+                                            }
                                         });
-                                });
-                            }
-                        });
-                });
-            panel.spawn((
-                Text::new("Hành trang (0/30) · 0 lượng"),
-                txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                TextColor(TEXT_GOLD),
-                InvTextTag(InvTextKind::BagHeader),
-            ));
-
-            // 30 bag slots: 5 rows x 6 cols
-            panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    ..default()
-                })
-                .with_children(|bag_grid| {
-                    for r in 0..5 {
-                        bag_grid
-                            .spawn(Node {
-                                width: Val::Percent(100.0),
-                                justify_content: JustifyContent::SpaceBetween,
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                for c in 0..6 {
-                                    let idx = r * 6 + c;
-                                    row.spawn((
-                                        Node {
-                                            width: Val::Px(59.0),
-                                            height: Val::Px(34.0),
-                                            justify_content: JustifyContent::Center,
-                                            align_items: AlignItems::Center,
-                                            border: UiRect::all(Val::Px(1.5)),
-                                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                                            overflow: Overflow::clip(),
-                                            ..default()
-                                        },
-                                        BackgroundColor(BG_CARD),
-                                        BorderColor::all(BORDER_DIM),
-                                        InvBagSlotBtn(idx),
-                                    ))
-                                    .with_children(|cell| {
-                                        cell.spawn((
-                                            ImageNode::default(),
-                                            Node {
-                                                width: Val::Px(28.0),
-                                                height: Val::Px(28.0),
-                                                ..default()
-                                            },
-                                            Visibility::Hidden,
-                                            InvBagIcon(idx),
-                                        ));
-                                    });
                                 }
                             });
-                    }
+
+                        // 3 Dược phẩm row (Kim Sáng, Ngưng Thần, Ngũ Hoa) with real .spr icons
+                        right
+                            .spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(3.0),
+                                ..default()
+                            })
+                            .with_children(|pwrap| {
+                                pwrap.spawn((
+                                    Text::new("Dược phẩm (Q / E / C)"),
+                                    txt_nowrap(),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                                    TextColor(TEXT_GOLD),
+                                ));
+                                pwrap
+                                    .spawn(Node {
+                                        width: Val::Percent(100.0),
+                                        justify_content: JustifyContent::SpaceBetween,
+                                        ..default()
+                                    })
+                                    .with_children(|prow| {
+                                        for (slot_num, spr_path, short_name) in [
+                                            (1u8, r"\spr\item\medecine\obj-potion01.spr", "Kim Sáng"),
+                                            (2u8, r"\spr\item\medecine\obj-potion06.spr", "Ngưng Thần"),
+                                            (3u8, r"\spr\item\medecine\obj-potion11.spr", "Ngũ Hoa"),
+                                        ] {
+                                            let pot_icon = crate::ui::load_spr_frame(files, images, spr_path, 0);
+                                            prow.spawn((
+                                                Node {
+                                                    width: Val::Px(65.0),
+                                                    height: Val::Px(36.0),
+                                                    padding: UiRect::axes(Val::Px(2.0), Val::Px(2.0)),
+                                                    flex_direction: FlexDirection::Row,
+                                                    column_gap: Val::Px(2.0),
+                                                    align_items: AlignItems::Center,
+                                                    border: UiRect::all(Val::Px(1.0)),
+                                                    ..default()
+                                                },
+                                                BackgroundColor(BG_CARD),
+                                                BorderColor::all(BORDER_DIM),
+                                            ))
+                                            .with_children(|pcell| {
+                                                if let Some(h) = pot_icon {
+                                                    pcell.spawn((
+                                                        ImageNode::new(h),
+                                                        Node {
+                                                            width: Val::Px(18.0),
+                                                            height: Val::Px(18.0),
+                                                            ..default()
+                                                        },
+                                                    ));
+                                                }
+                                                pcell
+                                                    .spawn(Node {
+                                                        flex_direction: FlexDirection::Column,
+                                                        overflow: Overflow::clip(),
+                                                        ..default()
+                                                    })
+                                                    .with_children(|col| {
+                                                        col.spawn((
+                                                            Text::new(short_name),
+                                                            txt_nowrap(),
+                                                            TextFont {
+                                                                font: font.clone().into(),
+                                                                font_size: FontSize::Px(8.0),
+                                                                ..default()
+                                                            },
+                                                            TextColor(TEXT_MAIN),
+                                                        ));
+                                                        col.spawn((
+                                                            Text::new("99"),
+                                                            txt_nowrap(),
+                                                            TextFont {
+                                                                font: font.clone().into(),
+                                                                font_size: FontSize::Px(9.5),
+                                                                ..default()
+                                                            },
+                                                            TextColor(TEXT_JADE),
+                                                            crate::hud_ui::HudTextTag(
+                                                                crate::hud_ui::HudTextKind::PotionCount(slot_num),
+                                                            ),
+                                                        ));
+                                                    });
+                                            });
+                                        }
+                                    });
+                            });
+
+                        // Compact hint block
+                        right
+                            .spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.88)),
+                                BorderColor::all(BORDER_DIM),
+                            ))
+                            .with_children(|h| {
+                                h.spawn((
+                                    Text::new("Trái: Mặc/Tháo · Phải: Vứt"),
+                                    txt_nowrap(),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
+                                    TextColor(TEXT_MUTED),
+                                ));
+                            });
+                    });
                 });
 
             // Footer item inspection & drop button
@@ -922,23 +950,23 @@ pub fn sync_inventory_ui(
         let item = inv.equipped.get(btn.0).and_then(Option::as_ref);
         bg.0 = if let Some(it) = item {
             if hot {
-                BG_BTN_HOVER
+                Color::srgba(0.32, 0.28, 0.14, 0.55)
             } else if it.quality > 0 {
-                BG_MAGIC
+                Color::srgba(0.10, 0.22, 0.45, 0.52)
             } else {
-                BG_BTN
+                Color::srgba(0.10, 0.10, 0.09, 0.48)
             }
         } else if hot {
-            BG_BTN_HOVER
+            Color::srgba(0.28, 0.24, 0.12, 0.42)
         } else {
-            BG_CARD
+            Color::srgba(0.0, 0.0, 0.0, 0.14)
         };
         *border = BorderColor::all(if hot {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
             if it.quality > 0 { BORDER_BLUE } else { BORDER_GOLD }
         } else {
-            BORDER_DIM
+            Color::srgba(0.45, 0.42, 0.35, 0.45)
         });
     }
 
