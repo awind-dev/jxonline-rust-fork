@@ -11,3 +11,6 @@ jx-data = { path = "../../crates/jx-data" }
 bevy = { version = "0.20", default-features = false, features = ["bevy_winit","bevy_window","bevy_render","bevy_core_pipeline","bevy_sprite","bevy_sprite_render","bevy_text","bevy_ui","bevy_ui_render","default_font","wayland","bevy_log","bevy_asset","bevy_image","png","multi_threaded"] }
 # load libwayland at runtime (no pkg-config / dev headers on this machine)
 wayland-sys = { version = "0.31", features = ["dlopen"] }
+# Route icu_provider's harmless CJK segmentation warning through `log` (instead of eprintln!)
+# so Bevy's LogPlugin filter (`icu_provider=off`) silences it cleanly.
+icu_provider = { version = "2.4", features = ["logging"] }

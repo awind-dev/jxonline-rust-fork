@@ -7,6 +7,7 @@ mod npcres;
 mod ui;
 mod world;
 
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
+use npcres::{dir8_from_screen, PlayerAction, PlayerRes, PLAYER_PARTS};
 use ui::{Clicked, LoginUi, Rect4, H, W};
 
 #[derive(Resource)]
@@ -40,6 +42,7 @@ struct Form {
     status: String,
     in_game: bool,
     started: bool,
+    mouse_armed: bool,
     spawn: Option<(i32, i32, i32)>,
     role: String,
     auto: Option<(String, String)>,
@@ -65,21 +68,71 @@ struct Hud;
 struct Player {
     pos: Vec2,
     target: Option<Vec2>,
+    dir: usize,
+    moving: bool,
+    running: bool,
+    anim_t: f32,
 }
+
+#[derive(Component)]
+struct PlayerShadow;
+
+#[derive(Component)]
+struct PlayerPart(u8);
 
 #[derive(Component)]
 struct NpcMark;
 
+#[derive(Component)]
+struct NpcAnim {
+    path: String,
+    cur_frame: i16,
+    dirs: usize,
+    frame_secs: f32,
+    phase: f32,
+}
+
+#[derive(Resource, Default)]
+struct NpcRegistry {
+    active: HashMap<(i32, i32, usize), Entity>,
+}
+
+#[derive(Resource, Default)]
+struct AnimCache {
+    /// Cached GPU image handles keyed by `(lowercase vpath, frame_idx)` to avoid per-frame allocations.
+    images: HashMap<(String, usize), Handle<Image>>,
+}
+
+impl AnimCache {
+    fn get_or_insert(
+        &mut self,
+        images: &mut Assets<Image>,
+        path: &str,
+        spr: &jx_spr::Spr,
+        frame: usize,
+    ) -> Option<Handle<Image>> {
+        let key = (files::key(path), frame);
+        if let Some(h) = self.images.get(&key) {
+            return Some(h.clone());
+        }
+        let img = files::frame_image(spr, frame)?;
+        let h = images.add(img);
+        self.images.insert(key, h.clone());
+        Some(h)
+    }
+}
+
 #[derive(Resource, Default)]
 struct Sync {
     since_report: f32,
-    incoming: Vec<(f32, f32, usize, String)>,
-    fresh: Option<Vec<(f32, f32, usize, String)>>,
+    incoming: Vec<(i32, i32, usize, i16, String)>,
+    fresh: Option<Vec<(i32, i32, usize, i16, String)>>,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
 
-const WALK_SPEED: f32 = 260.0; // screen px per second
+const WALK_SPEED: f32 = 120.0; // screen px per second
+const RUN_SPEED: f32 = 240.0;  // screen px per second
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -101,13 +154,13 @@ fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
-            filter: "info,wgpu=error,naga=warn,icu_segmenter=off,icu_provider=off".into(),
+            filter: "info,wgpu=error,naga=warn,icu_provider=off".into(),
             ..default()
         }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "JX Online".into(),
                 resolution: (W as u32, H as u32).into(),
-                resizable: false,
+                resizable: true,
                 ..default()
             }),
             ..default()
@@ -117,7 +170,10 @@ fn main() {
         .insert_resource(form)
         .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
+        .insert_resource(AnimCache::default())
+        .insert_resource(NpcRegistry::default())
         .insert_resource(npcres::NpcTables::default())
+        .insert_resource(PlayerRes::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -131,8 +187,10 @@ fn main() {
                 refresh,
                 enter_game,
                 walk,
+                animate_player,
                 report,
                 show_npcs,
+                animate_npcs,
                 world::stream,
                 hud,
                 autologin,
@@ -150,6 +208,7 @@ fn setup(
 ) {
     commands.spawn(Camera2d);
     commands.insert_resource(npcres::NpcTables::load(&files));
+    commands.insert_resource(PlayerRes::load(&files));
     match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
         None => {
@@ -238,7 +297,7 @@ fn handle_clicks(
         return;
     }
     if let (Some(l), true) = (l, mouse.just_pressed(MouseButton::Left)) {
-        if let Some(p) = win.iter().next().and_then(|w| w.cursor_position()) {
+        if let Some(p) = win.iter().next().and_then(ui::ui_cursor) {
             if l.account.contains(p) { f.focus_pass = false }
             if l.password.contains(p) { f.focus_pass = true }
         }
@@ -305,9 +364,18 @@ fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
     while let Ok(msg) = rx.try_recv() {
         info!("server: {msg}");
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first() == Some(&"npc") && parts.len() >= 5 {
-            let n = |i: usize| parts[i].parse::<f32>().unwrap_or(0.0);
-            sync.incoming.push((n(1), n(2), n(3) as usize, parts[4..].join(" ").replace('_', " ")));
+        if parts.first() == Some(&"npc") && parts.len() >= 6 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.incoming.push((
+                n(1),
+                n(2),
+                n(3) as usize,
+                n(4) as i16,
+                parts[5..].join(" ").replace('_', " "),
+            ));
+        } else if parts.first() == Some(&"npc") && parts.len() == 5 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.incoming.push((n(1), n(2), n(3) as usize, 0, parts[4].replace('_', " ")));
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
@@ -347,52 +415,91 @@ fn refresh(f: Res<Form>, mut q: Query<(&Label, &mut Text2d)>) {
 fn enter_game(
     mut commands: Commands,
     mut f: ResMut<Form>,
+    mut sync: ResMut<Sync>,
     login: Query<Entity, With<LoginUi>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
+    win: Query<&Window>,
     files: Res<Files>,
     mut view: ResMut<world::MapView>,
     font: Res<CjkFont>,
-    tables: Res<npcres::NpcTables>,
     mut images: ResMut<Assets<Image>>,
 ) {
     if !f.in_game || f.started {
         return;
     }
     f.started = true;
+    sync.since_report = 0.5;
     let Some((wid, x, y)) = f.spawn else { return };
     for e in &login {
         commands.entity(e).despawn();
     }
+    let cam_x = x as f32;
+    let cam_y = -(y as f32) / 2.0;
     if let Ok(mut t) = cam.single_mut() {
-        t.translation = Vec3::new(x as f32, -(y as f32) / 2.0, 0.0);
+        t.translation = Vec3::new(cam_x, cam_y, 0.0);
     }
     view.dir = world::map_dir(&files, wid);
     if view.dir.is_none() {
         warn!("no map directory for world {wid}");
     }
-    // player marker at the spawn point
-    // The player body is built from parts we do not decode yet; borrow an NPC look.
-    let look = tables.stand("passerby004_1");
-    let pe = figure(&mut commands, &mut images, &files, look, x as f32, y as f32);
-    commands.entity(pe).insert(Player { pos: Vec2::new(x as f32, y as f32), target: None });
+    let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
+    world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
+    commands
+        .spawn((
+            Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.0001),
+            Visibility::Visible,
+            Player {
+                pos: Vec2::new(x as f32, y as f32),
+                target: None,
+                dir: 0,
+                moving: false,
+                running: true,
+                anim_t: 0.0,
+            },
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Sprite::default(),
+                bevy::sprite::Anchor::TOP_LEFT,
+                Transform::default(),
+                Visibility::Hidden,
+                PlayerShadow,
+            ));
+            for part_id in PLAYER_PARTS {
+                parent.spawn((
+                    Sprite::default(),
+                    bevy::sprite::Anchor::TOP_LEFT,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    PlayerPart(part_id),
+                ));
+            }
+            parent.spawn((
+                Text2d::new(f.role.clone()),
+                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                TextColor(Color::srgb(0.85, 1.0, 0.85)),
+                Transform::from_xyz(0.0, 82.0, 150.0),
+            ));
+        });
     commands.spawn((
         Text2d::new(""),
         TextLayout { linebreak: LineBreak::NoWrap, ..default() },
         TextFont { font: font.0.clone().into(), font_size: FontSize::Px(16.0), ..default() },
         TextColor(Color::WHITE),
         bevy::sprite::Anchor::TOP_LEFT,
-        Transform::from_xyz(-W / 2.0 + 8.0, H / 2.0 - 8.0, 50.0),
+        Transform::from_xyz(cam_x - win_w / 2.0 + 8.0, cam_y + win_h / 2.0 - 8.0, 200.0),
         Hud,
     ));
 }
 
-/// Left click sets a walking target, WASD/arrows walk directly. The camera follows.
+/// Hold or click left mouse to steer toward cursor, or use WASD/arrows; `R` toggles run/walk.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
     time: Res<Time>,
-    f: Res<Form>,
+    mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
     mut player: Query<(&mut Player, &mut Transform), Without<Camera2d>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
@@ -401,16 +508,27 @@ fn walk(
     if !f.in_game {
         return;
     }
+    if !f.mouse_armed && !mouse.pressed(MouseButton::Left) {
+        f.mouse_armed = true;
+    }
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
+    if keys.just_pressed(KeyCode::KeyR) {
+        p.running = !p.running;
+    }
     if let Some(s) = sync.snap.take() {
         p.pos = s;
         p.target = None;
     }
-    if mouse.just_pressed(MouseButton::Left) {
-        if let Some(c) = win.iter().next().and_then(|w| w.cursor_position()) {
-            let sx = ct.translation.x + c.x - W / 2.0;
-            let sy = -(ct.translation.y) + c.y - H / 2.0; // screen-space y, down positive
-            p.target = Some(Vec2::new(sx, sy * 2.0));
+    if f.mouse_armed && mouse.pressed(MouseButton::Left) {
+        if let Some((w, c)) = win.iter().next().and_then(|w| w.cursor_position().map(|c| (w, c))) {
+            let sx = ct.translation.x + c.x - w.width() / 2.0;
+            let sy = -(ct.translation.y) + c.y - w.height() / 2.0; // screen-space y, down positive
+            let screen_delta = Vec2::new(sx - p.pos.x, sy - p.pos.y * 0.5);
+            if screen_delta.length() >= 6.0 {
+                p.target = Some(Vec2::new(sx, sy * 2.0));
+            } else {
+                p.target = None;
+            }
         }
     }
     let mut d = Vec2::ZERO;
@@ -418,7 +536,8 @@ fn walk(
     if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
     if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
-    let step = WALK_SPEED * time.delta_secs();
+    let speed = if p.running { RUN_SPEED } else { WALK_SPEED };
+    let step = speed * time.delta_secs();
     let mut delta = Vec2::ZERO; // scene units
     if d != Vec2::ZERO {
         p.target = None;
@@ -434,6 +553,7 @@ fn walk(
             delta = Vec2::new(v.x, v.y * 2.0);
         }
     }
+    let prev_pos = p.pos;
     if delta != Vec2::ZERO {
         let pos = p.pos;
         // try the full step, then slide along one axis, otherwise stop
@@ -446,10 +566,115 @@ fn walk(
         } else {
             p.target = None;
         }
+        p.dir = dir8_from_screen(delta.x, delta.y * 0.5);
     }
-    pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.00001);
+    let now_moving = (p.pos - prev_pos).length_squared() > 0.01;
+    if now_moving != p.moving {
+        p.moving = now_moving;
+        p.anim_t = 0.0;
+    }
+    p.anim_t += time.delta_secs();
+    pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.0001);
     ct.translation.x = p.pos.x;
     ct.translation.y = -p.pos.y / 2.0;
+}
+
+fn apply_spr_frame(
+    spr: &jx_spr::Spr,
+    path: &str,
+    frame_idx: usize,
+    local_z: f32,
+    cache: &mut AnimCache,
+    images: &mut Assets<Image>,
+    sprite: &mut Sprite,
+    tf: &mut Transform,
+    vis: &mut Visibility,
+) {
+    let (Some(f), Some(img)) = (spr.frame(frame_idx), cache.get_or_insert(images, path, spr, frame_idx)) else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    if sprite.image != img {
+        sprite.image = img;
+    }
+    let (cx, cy) = spr.ref_spot();
+    tf.translation = Vec3::new(
+        (f.offset_x as i32 - cx) as f32,
+        -((f.offset_y as i32 - cy) as f32),
+        local_z,
+    );
+    *vis = Visibility::Inherited;
+}
+
+fn animate_player(
+    f: Res<Form>,
+    files: Res<Files>,
+    player_res: Res<PlayerRes>,
+    mut cache: ResMut<AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    player: Query<&Player>,
+    mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
+    mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let Ok(p) = player.single() else { return };
+    let action = if !p.moving {
+        PlayerAction::Stand
+    } else if p.running {
+        PlayerAction::Run
+    } else {
+        PlayerAction::Walk
+    };
+    let cycle = player_res.cycle_secs(action).max(0.1);
+    let frac = (p.anim_t / cycle).rem_euclid(1.0);
+
+    let set_part = |path: Option<&str>,
+                    local_z: f32,
+                    cache: &mut AnimCache,
+                    images: &mut Assets<Image>,
+                    sprite: &mut Sprite,
+                    tf: &mut Transform,
+                    vis: &mut Visibility| {
+        let Some(path) = path else {
+            *vis = Visibility::Hidden;
+            return;
+        };
+        let Some(spr) = files.spr(path) else {
+            *vis = Visibility::Hidden;
+            return;
+        };
+        let dirs = (spr.directions as usize).max(1);
+        let fpd = (spr.frames.len() / dirs).max(1);
+        let frame_idx = (p.dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
+        apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
+    };
+
+    for (mut sp, mut tf, mut vis) in &mut shadow_q {
+        set_part(
+            player_res.shadow_path(action),
+            -0.00004,
+            &mut cache,
+            &mut images,
+            &mut sp,
+            &mut tf,
+            &mut vis,
+        );
+    }
+    for (part, mut sp, mut tf, mut vis) in &mut part_q {
+        let rank = player_res.layer_rank(p.dir, part.0);
+        let z = -0.00003 + rank as f32 * 0.000005;
+        set_part(
+            player_res.part_path(action, part.0),
+            z,
+            &mut cache,
+            &mut images,
+            &mut sp,
+            &mut tf,
+            &mut vis,
+        );
+    }
 }
 
 /// Tell the server where we are and ask which NPCs are around.
@@ -468,78 +693,125 @@ fn report(time: Res<Time>, f: Res<Form>, net: Res<Net>, mut sync: ResMut<Sync>, 
     }
 }
 
-/// A figure standing at scene point (x, y), feet on the point.
-fn figure(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    files: &Files,
-    path: Option<String>,
-    x: f32,
-    y: f32,
-) -> Entity {
-    let pos = Transform::from_xyz(x, -y / 2.0, world::depth(y / 2.0));
-    if let Some(spr) = path.and_then(|p| files.spr(&p)) {
-        // frames are grouped by direction; take the first frame of direction 0
-        let frame = 0;
-        let (fx, fy) = spr.foot(frame);
-        if let Some(img) = files::frame_image(&spr, frame) {
-            let anchor = Vec2::new(fx / spr.width as f32 - 0.5, 0.5 - fy / spr.height as f32);
-            return commands
-                .spawn((Sprite::from_image(images.add(img)), bevy::sprite::Anchor(anchor), pos))
-                .id();
-        }
-    }
-    commands
-        .spawn((
-            Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
-            bevy::sprite::Anchor::BOTTOM_CENTER,
-            pos,
-        ))
-        .id()
-}
-
 fn show_npcs(
     mut commands: Commands,
     mut sync: ResMut<Sync>,
-    old: Query<Entity, With<NpcMark>>,
+    mut registry: ResMut<NpcRegistry>,
     font: Res<CjkFont>,
     files: Res<Files>,
     tables: Res<npcres::NpcTables>,
-    mut images: ResMut<Assets<Image>>,
 ) {
     let Some(list) = sync.fresh.take() else { return };
-    for e in &old {
-        commands.entity(e).despawn();
+    let wanted: HashSet<(i32, i32, usize)> = list.iter().map(|(x, y, t, _, _)| (*x, *y, *t)).collect();
+    registry.active.retain(|k, e| {
+        if wanted.contains(k) {
+            true
+        } else {
+            commands.entity(*e).despawn();
+            false
+        }
+    });
+
+    for (x, y, template, cur_frame, name) in list {
+        let key = (x, y, template);
+        if registry.active.contains_key(&key) {
+            continue;
+        }
+        let anim = tables.stand_anim(template).filter(|a| files.spr(&a.path).is_some());
+        let label_y = anim
+            .as_ref()
+            .and_then(|a| {
+                let spr = files.spr(&a.path)?;
+                let (_, cy) = spr.ref_spot();
+                let f0 = spr.frame((cur_frame.max(0) as usize) % spr.frames.len().max(1))?;
+                Some(((cy - f0.offset_y as i32) as f32 + 10.0).clamp(55.0, 95.0))
+            })
+            .unwrap_or(75.0);
+        let phase = ((x.wrapping_mul(31) ^ y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
+
+        let e = commands
+            .spawn((
+                Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0)),
+                Visibility::Visible,
+                NpcMark,
+            ))
+            .with_children(|parent| {
+                if let Some(a) = anim {
+                    parent.spawn((
+                        Sprite::default(),
+                        bevy::sprite::Anchor::TOP_LEFT,
+                        Transform::default(),
+                        Visibility::Hidden,
+                        NpcAnim {
+                            path: a.path,
+                            cur_frame,
+                            dirs: a.dirs,
+                            frame_secs: a.frame_secs,
+                            phase,
+                        },
+                    ));
+                } else {
+                    parent.spawn((
+                        Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
+                        bevy::sprite::Anchor::BOTTOM_CENTER,
+                    ));
+                }
+                parent.spawn((
+                    Text2d::new(name),
+                    TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                    TextColor(Color::srgb(1.0, 1.0, 0.6)),
+                    Transform::from_xyz(0.0, label_y, 150.0),
+                ));
+            })
+            .id();
+        registry.active.insert(key, e);
     }
-    for (x, y, template, name) in list {
-        let path = tables.res_type(template).and_then(|r| tables.stand(r));
-        let e = figure(&mut commands, &mut images, &files, path, x, y);
-        commands.entity(e).insert(NpcMark).with_child((
-            Text2d::new(name),
-            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-            TextColor(Color::srgb(1.0, 1.0, 0.6)),
-            Transform::from_xyz(0.0, 90.0, 0.001),
-        ));
+}
+
+fn animate_npcs(
+    time: Res<Time>,
+    files: Res<Files>,
+    mut cache: ResMut<AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut q: Query<(&NpcAnim, &mut Sprite, &mut Transform, &mut Visibility)>,
+) {
+    let t = time.elapsed_secs();
+    for (anim, mut sp, mut tf, mut vis) in &mut q {
+        let Some(spr) = files.spr(&anim.path) else { continue };
+        let dirs = anim.dirs.max(spr.directions as usize).max(1);
+        let fpd = (spr.frames.len() / dirs).max(1);
+        let dir = if anim.cur_frame >= 0 {
+            (anim.cur_frame as usize / fpd) % dirs
+        } else {
+            0
+        };
+        let local_frame = (((t + anim.phase) / anim.frame_secs) as usize) % fpd;
+        let frame_idx = dir * fpd + local_frame;
+        apply_spr_frame(&spr, &anim.path, frame_idx, 0.0, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
     }
 }
 
 fn hud(
     f: Res<Form>,
     cam: Query<&Transform, With<Camera2d>>,
+    win: Query<&Window>,
     view: Res<world::MapView>,
+    player: Query<&Player>,
     mut q: Query<(&mut Text2d, &mut Transform), (With<Hud>, Without<Camera2d>)>,
 ) {
     let (Ok((mut t, mut ht)), Ok(c), Some((wid, _, _))) = (q.single_mut(), cam.single(), f.spawn) else { return };
-    ht.translation = Vec3::new(c.translation.x - W / 2.0 + 8.0, c.translation.y + H / 2.0 - 8.0, 50.0);
+    let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
+    ht.translation = Vec3::new(c.translation.x - win_w / 2.0 + 8.0, c.translation.y + win_h / 2.0 - 8.0, 200.0);
     let name = view
         .dir
         .as_ref()
         .and_then(|d| d.file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    let mode = player.single().map(|p| if p.running { "run" } else { "walk" }).unwrap_or("run");
     t.0 = format!(
-        "{} - {} ({})  x={} y={}  regions={}\nClick / WASD: walk",
+        "{} - {} ({})  x={} y={}  regions={}\nClick/Hold or WASD: move | R: run/walk ({mode})",
         f.role,
         name,
         wid,
@@ -560,10 +832,16 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
     }
 }
 
-fn shot(mut commands: Commands, mut f: ResMut<Form>, view: Res<world::MapView>, mut exit: MessageWriter<AppExit>) {
+fn shot(
+    mut commands: Commands,
+    mut f: ResMut<Form>,
+    view: Res<world::MapView>,
+    registry: Res<NpcRegistry>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_AUTOLOGIN").is_ok() {
-        f.in_game && view.loaded.len() >= 9
+        f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty()
     } else {
         f.frame > 60
     };

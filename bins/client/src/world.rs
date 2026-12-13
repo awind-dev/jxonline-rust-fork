@@ -1,21 +1,24 @@
-//! Map streaming: Region_C.dat -> pre-rendered 512x512 ground images.
+//! Map streaming: Region_C.dat -> ground canvas + unclipped cover-ground & BuildinObj sprites.
 //!
-//! Scene space: a region is 512 x 1024 scene points; screen y = scene y / 2,
-//! so a region is 512 x 512 on screen. Ground nodes are 32x32 cells (16x16).
+//! Scene space: a region is 512 x 1024 scene points; screen x = scene x,
+//! screen y = scene y / 2 - ((z * 887) >> 10), so a region is 512 x 512 on screen.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
-use std::sync::Arc;
+use jx_spr::Spr;
 
-use crate::files::{rgba_image, Files};
+use crate::files::{frame_image, rgba_image, Files};
 
 pub const REGION_W: i32 = 512;
 pub const REGION_H: i32 = 512; // on screen
+pub const GROUND_Z: f32 = -100.0;
 const CELL: i32 = 32;
+const MAX_PENDING: usize = 16;
 
 #[derive(Resource, Default)]
 pub struct MapView {
@@ -25,7 +28,7 @@ pub struct MapView {
     /// one GPU image per (sprite, frame), shared by every object using it
     images: HashMap<(String, usize), Handle<Image>>,
     pub loaded: HashMap<(i32, i32), Entity>,
-    pub missing: std::collections::HashSet<(i32, i32)>,
+    pub missing: HashSet<(i32, i32)>,
     pub obstacles: HashMap<(i32, i32), jx_data::Obstacles>,
 }
 
@@ -47,7 +50,7 @@ pub fn map_dir(files: &Files, world: i32) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn region_file(dir: &PathBuf, rx: i32, ry: i32) -> PathBuf {
+fn region_file(dir: &Path, rx: i32, ry: i32) -> PathBuf {
     dir.join(format!("v_{ry:03}")).join(format!("{rx:03}_Region_C.dat"))
 }
 
@@ -62,28 +65,48 @@ fn name_of(b: &[u8]) -> String {
     jx_data::decode_gbk(b.split(|&c| c == 0).next().unwrap_or(&[]))
 }
 
-/// Alpha-blend frame `src` (sw x sh RGBA) into the 512x512 canvas at (x, y).
+/// `KRepresentShell2::CoordinateTransform`: screen_y = y / 2 - z * sqrt(3)/2.
+pub fn scene_to_screen(x: i32, y: i32, z: i32) -> (i32, i32) {
+    (x, (y >> 1) - ((z * 887) >> 10))
+}
+
+/// Foot position -> global depth in `[0, 100)`. Larger screen y draws on top.
+pub fn depth(screen_y: f32) -> f32 {
+    screen_y / 10_000.0
+}
+
+/// Global Z in `[-90, -10]` ordered by `(bOrder, nLayer, nPositionY)`.
+fn cover_z(order: u8, layer: i16, pos_y: i32) -> f32 {
+    -90.0
+        + (order as f32).min(7.0) * 10.0
+        + ((layer as i32).clamp(-64, 64) + 64) as f32 * 0.07
+        + (pos_y as f32).clamp(0.0, 500_000.0) * 1e-7
+}
+
+/// Alpha-blend tight frame `src` (sw x sh RGBA) into the 512x512 canvas at (x, y).
 fn blit(canvas: &mut [u8], src: &[u8], sw: i32, sh: i32, x: i32, y: i32) {
-    for sy in 0..sh {
-        let dy = y + sy;
-        if !(0..REGION_H).contains(&dy) {
-            continue;
-        }
-        for sx in 0..sw {
-            let dx = x + sx;
-            if !(0..REGION_W).contains(&dx) {
-                continue;
-            }
+    let sy0 = 0.max(-y);
+    let sy1 = sh.min(REGION_H - y);
+    let sx0 = 0.max(-x);
+    let sx1 = sw.min(REGION_W - x);
+    for sy in sy0..sy1 {
+        let dy = (y + sy) as usize;
+        for sx in sx0..sx1 {
             let s = ((sy * sw + sx) * 4) as usize;
             let a = src[s + 3] as u32;
             if a == 0 {
                 continue;
             }
-            let d = ((dy * REGION_W + dx) * 4) as usize;
-            for c in 0..3 {
-                canvas[d + c] = ((src[s + c] as u32 * a + canvas[d + c] as u32 * (255 - a)) / 255) as u8;
+            let d = (dy * REGION_W as usize + (x + sx) as usize) * 4;
+            if a == 255 {
+                canvas[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            } else {
+                let ia = 255 - a;
+                for c in 0..3 {
+                    canvas[d + c] = ((src[s + c] as u32 * a + canvas[d + c] as u32 * ia) / 255) as u8;
+                }
+                canvas[d + 3] = 255;
             }
-            canvas[d + 3] = 255;
         }
     }
 }
@@ -100,84 +123,119 @@ fn section(d: &[u8], index: usize) -> Option<&[u8]> {
     d.get(base + off..base + off + len)
 }
 
-pub fn render_region(files: &Files, d: &[u8], rx: i32, ry: i32) -> Option<Vec<u8>> {
+/// Render only the `KSPRCrunode` base terrain tiles into a 512x512 RGBA buffer.
+/// `KSPRCoverGroundObj` sprites routinely cross region boundaries and are spawned unclipped.
+pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
     let g = section(d, 4)?; // Ground.dat
     let mut canvas = vec![0u8; (REGION_W * REGION_H * 4) as usize];
     for px in canvas.chunks_exact_mut(4) {
         px[3] = 255;
     }
     let nodes = u32_at(g, 0)?;
-    let objs = u32_at(g, 4)?;
-    let obj_off = u32_at(g, 8)?;
     let mut p = 12;
     for _ in 0..nodes {
         let (h, v, frame, len) = (u16_at(g, p)?, u16_at(g, p + 2)?, u16_at(g, p + 4)?, u16_at(g, p + 6)?);
         let name = name_of(g.get(p + 8..p + 8 + len)?);
         p += 8 + len;
         if let Some(s) = files.spr(&name) {
-            let f = s.frames.get(frame).or(s.frames.first());
-            if let Some(f) = f {
-                blit(&mut canvas, f, s.width as i32, s.height as i32, h as i32 * CELL, v as i32 * CELL);
-            }
-        }
-    }
-    // KSPRCoverGroundObj, pack(2): 4+4+128 name, w,h,frame u16, 1+1 bytes, i16 layer = 146
-    for i in 0..objs {
-        let q = obj_off + i * 146;
-        let o = g.get(q..q + 146)?;
-        let x = i32::from_le_bytes(o[0..4].try_into().unwrap());
-        let y = i32::from_le_bytes(o[4..8].try_into().unwrap());
-        let name = name_of(&o[8..136]);
-        let frame = u16::from_le_bytes([o[140], o[141]]) as usize;
-        if let Some(s) = files.spr(&name) {
-            if let Some(f) = s.frames.get(frame).or(s.frames.first()) {
-                blit(&mut canvas, f, s.width as i32, s.height as i32, x - rx * REGION_W, (y - ry * 1024) / 2);
+            if let Some(f) = s.frame(frame) {
+                blit(
+                    &mut canvas,
+                    &f.rgba,
+                    f.width as i32,
+                    f.height as i32,
+                    h as i32 * CELL + f.offset_x as i32,
+                    v as i32 * CELL + f.offset_y as i32,
+                );
             }
         }
     }
     Some(canvas)
 }
 
-/// Foot position -> depth. Larger screen y (further south) draws on top.
-pub fn depth(screen_y: f32) -> f32 {
-    screen_y / 100_000.0
+pub struct CoverObj {
+    pub x: i32,
+    pub y: i32,
+    pub name: String,
+    pub frame: usize,
+    pub order: u8,
+    pub layer: i16,
+}
+
+/// `KSPRCoverGroundObj` from `Ground.dat` (section 4), 146 bytes with `pack(2)`.
+pub fn cover_objects(d: &[u8]) -> Vec<CoverObj> {
+    let Some(g) = section(d, 4) else { return Vec::new() };
+    let Some(objs) = u32_at(g, 4) else { return Vec::new() };
+    let Some(obj_off) = u32_at(g, 8) else { return Vec::new() };
+    let mut out = Vec::with_capacity(objs.min(512));
+    for i in 0..objs {
+        let q = obj_off + i * 146;
+        let Some(o) = g.get(q..q + 146) else { break };
+        out.push(CoverObj {
+            x: i32::from_le_bytes(o[0..4].try_into().unwrap()),
+            y: i32::from_le_bytes(o[4..8].try_into().unwrap()),
+            name: name_of(&o[8..136]),
+            frame: u16::from_le_bytes([o[140], o[141]]) as usize,
+            order: o[143],
+            layer: i16::from_le_bytes([o[144], o[145]]),
+        });
+    }
+    out
 }
 
 pub struct Bio {
     pub name: String,
     pub frame: usize,
-    pub w: i32,
-    pub h: i32,
-    /// top-left in global screen space
+    /// top-left (when `frame_draw`) or ref-spot (otherwise) in global screen space
     pub x: i32,
     pub y: i32,
     pub foot: f32,
+    pub order: u16,
+    pub is_above: bool,
+    pub frame_draw: bool,
 }
 
-/// BuildinObj.Dat: trees, houses, walls. 16-byte head + 228-byte records.
+/// BuildinObj.Dat: trees, houses, walls, roofs. 16-byte head + 228-byte records.
 pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
     let Some(b) = section(d, 5) else { return Vec::new() };
-    let count = u32_at(b, 0).unwrap_or(0);
-    let mut out = Vec::new();
+    if b.len() < 16 {
+        return Vec::new();
+    }
+    let nb = u32_at(b, 0).unwrap_or(0);
+    let na = u16_at(b, 10).unwrap_or(0); // nNumBiosAbove
+    let mut out = Vec::with_capacity(nb.min(1024));
     let i32_at = |r: &[u8], p: usize| i32::from_le_bytes(r[p..p + 4].try_into().unwrap());
-    for i in 0..count {
+    for i in 0..nb {
         let Some(r) = b.get(16 + i * 228..16 + (i + 1) * 228) else { break };
-        // four corners (x, y, z) at +4; screen = (x, y/2 - z)
-        let pts: Vec<(i32, i32)> = (0..4)
-            .map(|k| (i32_at(r, 4 + k * 12), i32_at(r, 8 + k * 12) / 2 - i32_at(r, 12 + k * 12)))
-            .collect();
-        let x = pts.iter().map(|p| p.0).min().unwrap();
-        let y = pts.iter().map(|p| p.1).min().unwrap();
-        // oPos1 at +196 (x,y,z): marks where the object stands
-        let (oy, oz) = (i32_at(r, 200), i32_at(r, 204));
+        let props = u32::from_le_bytes(r[0..4].try_into().unwrap());
+        let img1 = (i32_at(r, 4), i32_at(r, 8), i32_at(r, 12));
+        let frame = u16::from_le_bytes([r[188], r[189]]) as usize;
+        let ani_speed = u16::from_le_bytes([r[192], r[193]]);
+        let order = u16::from_le_bytes([r[194], r[195]]);
+        let op1 = (i32_at(r, 196), i32_at(r, 200), i32_at(r, 204));
+        let op2 = (i32_at(r, 208), i32_at(r, 212), i32_at(r, 216));
+        let is_above = i >= nb.saturating_sub(na);
+        let frame_draw = ani_speed == 0;
+        let (x, y) = if frame_draw {
+            scene_to_screen(img1.0, img1.1, img1.2)
+        } else {
+            scene_to_screen(op1.0, op1.1, op1.2)
+        };
+        // Point-sorted objects store their base at oPos1.y; line/tree objects span oPos1..oPos2.
+        let foot = if (props & 0x300) == 0 {
+            (op1.1 as f32) * 0.5
+        } else {
+            ((op1.1 + op2.1) as f32) * 0.25
+        };
         out.push(Bio {
             name: name_of(&r[56..184]),
-            frame: u16::from_le_bytes([r[188], r[189]]) as usize,
-            w: i16::from_le_bytes([r[52], r[53]]) as i32,
-            h: i16::from_le_bytes([r[54], r[55]]) as i32,
+            frame,
             x,
             y,
-            foot: (oy / 2 - oz) as f32,
+            foot,
+            order,
+            is_above,
+            frame_draw,
         });
     }
     out
@@ -186,23 +244,147 @@ pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
 /// Everything about a region that can be computed off the main thread.
 struct Prepared {
     pixels: Vec<u8>,
-    bios: Vec<(Bio, Arc<jx_spr::Spr>)>,
+    covers: Vec<(CoverObj, Arc<Spr>)>,
+    bios: Vec<(Bio, Arc<Spr>)>,
     obstacles: Option<jx_data::Obstacles>,
 }
 
-fn prepare(files: &Files, path: &PathBuf, rx: i32, ry: i32) -> Option<Prepared> {
+fn prepare(files: &Files, path: &Path) -> Option<Prepared> {
     let bytes = std::fs::read(path).ok()?; // holes in the bounding rect are normal
-    let pixels = render_region(files, &bytes, rx, ry)?;
+    let pixels = render_region(files, &bytes)?;
+    let covers = cover_objects(&bytes)
+        .into_iter()
+        .filter_map(|c| files.spr(&c.name).map(|s| (c, s)))
+        .collect();
     let bios = buildin_objects(&bytes)
         .into_iter()
         .filter_map(|b| files.spr(&b.name).map(|s| (b, s)))
         .collect();
-    Some(Prepared { pixels, bios, obstacles: jx_data::obstacles_of(&bytes) })
+    Some(Prepared {
+        pixels,
+        covers,
+        bios,
+        obstacles: jx_data::obstacles_of(&bytes),
+    })
 }
 
-const LOAD_RADIUS: i32 = 2;
-const KEEP_RADIUS: i32 = 3;
-const MAX_PENDING: usize = 6;
+fn cached_frame_image(
+    cache: &mut HashMap<(String, usize), Handle<Image>>,
+    images: &mut Assets<Image>,
+    name: &str,
+    frame: usize,
+    spr: &Spr,
+) -> Option<Handle<Image>> {
+    let key = (name.to_lowercase(), frame);
+    if let Some(h) = cache.get(&key) {
+        return Some(h.clone());
+    }
+    let img = frame_image(spr, frame)?;
+    let h = images.add(img);
+    cache.insert(key, h.clone());
+    Some(h)
+}
+
+fn spawn_prepared(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    view: &mut MapView,
+    k: (i32, i32),
+    p: Prepared,
+) {
+    if let Some(g) = p.obstacles {
+        view.obstacles.insert(k, g);
+    }
+    let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, p.pixels));
+    let e = commands
+        .spawn((
+            Sprite::from_image(img),
+            Anchor::TOP_LEFT,
+            Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), GROUND_Z),
+        ))
+        .id();
+
+    for (cov, spr) in p.covers {
+        let Some(handle) = cached_frame_image(&mut view.images, images, &cov.name, cov.frame, &spr) else {
+            continue;
+        };
+        let child = commands
+            .spawn((
+                Sprite::from_image(handle),
+                Anchor::TOP_LEFT,
+                Transform::from_xyz(
+                    (cov.x - k.0 * REGION_W) as f32,
+                    -(((cov.y >> 1) - k.1 * REGION_H) as f32),
+                    cover_z(cov.order, cov.layer, cov.y) - GROUND_Z,
+                ),
+            ))
+            .id();
+        commands.entity(e).add_child(child);
+    }
+
+    for (bio, spr) in p.bios {
+        let Some(f) = spr.frame(bio.frame) else { continue };
+        let Some(handle) = cached_frame_image(&mut view.images, images, &bio.name, bio.frame, &spr) else {
+            continue;
+        };
+        let (draw_x, draw_y) = if bio.frame_draw {
+            (bio.x, bio.y)
+        } else {
+            let (cx, cy) = spr.ref_spot();
+            (bio.x - cx + f.offset_x as i32, bio.y - cy + f.offset_y as i32)
+        };
+        let global_z = if bio.is_above {
+            110.0 + (bio.order as f32) * 0.1 + depth(bio.foot) * 0.001
+        } else {
+            depth(bio.foot)
+        };
+        let child = commands
+            .spawn((
+                Sprite::from_image(handle),
+                Anchor::TOP_LEFT,
+                Transform::from_xyz(
+                    (draw_x - k.0 * REGION_W) as f32,
+                    -((draw_y - k.1 * REGION_H) as f32),
+                    global_z - GROUND_Z,
+                ),
+            ))
+            .id();
+        commands.entity(e).add_child(child);
+    }
+
+    view.loaded.insert(k, e);
+}
+
+/// Immediately load the regions overlapping the viewport on spawn so there are no black gaps on frame 1.
+pub fn prime_viewport(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    view: &mut MapView,
+    cam_x: f32,
+    cam_y: f32,
+    win_w: f32,
+    win_h: f32,
+) {
+    let Some(dir) = view.dir.clone() else { return };
+    let cx = (cam_x / REGION_W as f32).floor() as i32;
+    let cy = (-cam_y / REGION_H as f32).floor() as i32;
+    let rx = (win_w / 2.0 / REGION_W as f32).ceil() as i32;
+    let ry = (win_h / 2.0 / REGION_H as f32).ceil() as i32;
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            let k = (cx + dx, cy + dy);
+            if k.0 < 0 || k.1 < 0 || view.loaded.contains_key(&k) || view.missing.contains(&k) {
+                continue;
+            }
+            if let Some(p) = prepare(files, &region_file(&dir, k.0, k.1)) {
+                spawn_prepared(commands, images, view, k, p);
+            } else {
+                view.missing.insert(k);
+            }
+        }
+    }
+}
 
 pub fn stream(
     mut commands: Commands,
@@ -210,12 +392,19 @@ pub fn stream(
     mut images: ResMut<Assets<Image>>,
     mut view: ResMut<MapView>,
     cam: Query<&Transform, With<Camera2d>>,
+    win: Query<&Window>,
 ) {
     let Some(dir) = view.dir.clone() else { return };
     let Ok(t) = cam.single() else { return };
+    let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((800.0, 600.0));
     let cx = (t.translation.x / REGION_W as f32).floor() as i32;
     let cy = (-t.translation.y / REGION_H as f32).floor() as i32;
-    let far = |k: &(i32, i32)| (k.0 - cx).abs() > KEEP_RADIUS || (k.1 - cy).abs() > KEEP_RADIUS;
+
+    let rx_load = ((win_w / 2.0 / REGION_W as f32).ceil() as i32 + 2).max(3);
+    let ry_load = ((win_h / 2.0 / REGION_H as f32).ceil() as i32 + 2).max(3);
+    let rx_keep = rx_load + 2;
+    let ry_keep = ry_load + 2;
+    let far = |k: &(i32, i32)| (k.0 - cx).abs() > rx_keep || (k.1 - cy).abs() > ry_keep;
 
     // drop far regions (and cancel their unfinished work)
     let gone: Vec<_> = view.loaded.keys().filter(|k| far(k)).cloned().collect();
@@ -230,56 +419,28 @@ pub fn stream(
     // collect finished regions
     let done: Vec<_> = view.pending.keys().cloned().collect();
     for k in done {
-        let Some(result) = view.pending.get_mut(&k).and_then(|t| block_on(future::poll_once(t))) else { continue };
-        view.pending.remove(&k);
-        let Some(p) = result else {
-            view.missing.insert(k);
+        let Some(result) = view.pending.get_mut(&k).and_then(|t| block_on(future::poll_once(t))) else {
             continue;
         };
-        if let Some(g) = p.obstacles {
-            view.obstacles.insert(k, g);
+        view.pending.remove(&k);
+        if let Some(p) = result {
+            spawn_prepared(&mut commands, &mut images, &mut view, k, p);
+        } else {
+            view.missing.insert(k);
         }
-        let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, p.pixels));
-        let e = commands
-            .spawn((
-                Sprite::from_image(img),
-                Anchor::TOP_LEFT,
-                Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), -5.0),
-            ))
-            .id();
-        for (bio, spr) in p.bios {
-            let key = (bio.name.to_lowercase(), bio.frame);
-            let handle = match view.images.get(&key) {
-                Some(h) => h.clone(),
-                None => {
-                    let Some(img) = crate::files::frame_image(&spr, bio.frame) else { continue };
-                    let h = images.add(img);
-                    view.images.insert(key, h.clone());
-                    h
-                }
-            };
-            let child = commands
-                .spawn((
-                    Sprite::from_image(handle),
-                    Anchor::TOP_LEFT,
-                    Transform::from_xyz(
-                        (bio.x - k.0 * REGION_W) as f32,
-                        -((bio.y - k.1 * REGION_H) as f32),
-                        5.0 + depth(bio.foot),
-                    ),
-                ))
-                .id();
-            commands.entity(e).add_child(child);
-        }
-        view.loaded.insert(k, e);
     }
 
     // start new regions, nearest first
     let mut want: Vec<(i32, i32)> = Vec::new();
-    for dy in -LOAD_RADIUS..=LOAD_RADIUS {
-        for dx in -LOAD_RADIUS..=LOAD_RADIUS {
+    for dy in -ry_load..=ry_load {
+        for dx in -rx_load..=rx_load {
             let k = (cx + dx, cy + dy);
-            if k.0 >= 0 && k.1 >= 0 && !view.loaded.contains_key(&k) && !view.pending.contains_key(&k) && !view.missing.contains(&k) {
+            if k.0 >= 0
+                && k.1 >= 0
+                && !view.loaded.contains_key(&k)
+                && !view.pending.contains_key(&k)
+                && !view.missing.contains(&k)
+            {
                 want.push(k);
             }
         }
@@ -291,7 +452,7 @@ pub fn stream(
         }
         let files = files.clone();
         let path = region_file(&dir, k.0, k.1);
-        let task = AsyncComputeTaskPool::get().spawn(async move { prepare(&files, &path, k.0, k.1) });
+        let task = AsyncComputeTaskPool::get().spawn(async move { prepare(&files, &path) });
         view.pending.insert(k, task);
     }
 }

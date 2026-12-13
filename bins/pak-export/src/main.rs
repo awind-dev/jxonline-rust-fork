@@ -65,6 +65,7 @@ fn main() -> ExitCode {
         "spr" => export_spr(),
         "ground" => export_ground(),
         "npc" => export_npc(),
+        "player" => export_player(),
         _ => run(),
     };
     match result {
@@ -1164,4 +1165,138 @@ fn export_npc() -> Result<(), String> {
     }
     eprintln!("npc sprites exported {ok}, missing {}", miss.len());
     write_report(&root.join("missing-npc.txt"), &miss)
+}
+
+fn write_client_canon(root: &Path, virtual_path: &str, bytes: &[u8]) -> Result<(), String> {
+    let canon = match virtual_path.get(..5) {
+        Some(h) if h.eq_ignore_ascii_case("\\spr\\") => format!("\\Spr\\{}", &virtual_path[5..]),
+        _ => virtual_path.to_string(),
+    };
+    write_side(root, "client", &canon, bytes)
+}
+
+fn default_equip_idx(path: &Path) -> usize {
+    let Ok(bytes) = fs::read(path) else { return 18 };
+    let text = decode(&bytes);
+    let Some(row2) = text.lines().nth(1) else { return 18 };
+    let val = row2
+        .trim_end_matches('\r')
+        .split('\t')
+        .nth(1)
+        .and_then(|s| s.trim().parse::<isize>().ok())
+        .unwrap_or(20);
+    (val - 2).max(0) as usize
+}
+
+/// Export special-NPC (player) resource tables and starter-village sprites + shadows.
+fn export_player() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let cs = root.join("client/settings");
+    let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
+    let shadows = decode(&fs::read(cs.join("npcres/主角动作阴影对应表.txt")).map_err(|e| e.to_string())?);
+    let helm_equip = default_equip_idx(&cs.join("item/HelmRes.txt"));
+    let armor_equip = default_equip_idx(&cs.join("item/ArmorRes.txt"));
+
+    let mut catalog = Catalog::open()?;
+    let (mut ok, mut miss) = (0u32, Vec::new());
+
+    // Action index table
+    let action_tbl = "\\settings\\npcres\\动作编号表.txt";
+    match catalog.read(action_tbl) {
+        Ok(Some(b)) => {
+            write_client_canon(&root, action_tbl, &b)?;
+            ok += 1;
+        }
+        _ => miss.push(action_tbl.to_string()),
+    }
+
+    let wanted_actions = ["空手站立1", "空手站立2", "空手走路", "空手跑步"];
+    let mut special_paths: HashMap<String, String> = HashMap::new();
+
+    for line in types.lines().skip(1) {
+        let c: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+        if c.len() < 3 || c[1] != "特殊npc" {
+            continue;
+        }
+        let name = c[0].trim();
+        let res_path = c[2].trim().trim_matches('\\');
+        special_paths.insert(name.to_string(), res_path.to_string());
+
+        let mut part_tables: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (col_idx, cell) in c.iter().enumerate().skip(3).take(15) {
+            let file = cell.trim();
+            if file.is_empty() {
+                continue;
+            }
+            let vpath = format!("\\settings\\npcres\\{file}");
+            match catalog.read(&vpath) {
+                Ok(Some(b)) => {
+                    write_client_canon(&root, &vpath, &b)?;
+                    ok += 1;
+                    part_tables.push((col_idx, b));
+                }
+                _ => miss.push(vpath),
+            }
+            // Also export `<stem>信息.txt` counterpart if present
+            if let Some(stem) = file.strip_suffix(".txt") {
+                let info_vpath = format!("\\settings\\npcres\\{stem}信息.txt");
+                if let Ok(Some(b)) = catalog.read(&info_vpath) {
+                    write_client_canon(&root, &info_vpath, &b)?;
+                    ok += 1;
+                }
+            }
+        }
+
+        // Columns 7..=12 are 头部, 发型, 肩膀, 躯体, 左手, 右手
+        for (col_idx, bytes) in part_tables {
+            if !(7..=12).contains(&col_idx) {
+                continue;
+            }
+            let equip_idx = if col_idx <= 8 { helm_equip } else { armor_equip };
+            let text = decode(&bytes);
+            let mut lines = text.lines();
+            let Some(hdr_line) = lines.next() else { continue };
+            let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
+            let Some(row_line) = lines.nth(equip_idx) else { continue };
+            let row: Vec<&str> = row_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
+            for act in wanted_actions {
+                let Some(act_col) = hdr.iter().position(|h| *h == act) else { continue };
+                let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
+                let spr_path = format!("\\{res_path}\\{spr_name}");
+                match catalog.read(&spr_path) {
+                    Ok(Some(b)) => {
+                        write_client_canon(&root, &spr_path, &b)?;
+                        ok += 1;
+                    }
+                    _ => miss.push(spr_path),
+                }
+            }
+        }
+    }
+
+    // Export player shadow sprites for starter actions
+    let mut sh_lines = shadows.lines();
+    if let Some(hdr_line) = sh_lines.next() {
+        let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
+        for line in sh_lines {
+            let row: Vec<&str> = line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
+            let Some(who) = row.first().filter(|s| !s.is_empty()) else { continue };
+            let Some(res_path) = special_paths.get(*who) else { continue };
+            for act in wanted_actions {
+                let Some(col) = hdr.iter().position(|h| *h == act) else { continue };
+                let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
+                let spr_path = format!("\\{res_path}\\{spr_name}");
+                match catalog.read(&spr_path) {
+                    Ok(Some(b)) => {
+                        write_client_canon(&root, &spr_path, &b)?;
+                        ok += 1;
+                    }
+                    _ => miss.push(spr_path),
+                }
+            }
+        }
+    }
+
+    eprintln!("player assets exported {ok}, missing {}", miss.len());
+    write_report(&root.join("missing-player.txt"), &miss)
 }

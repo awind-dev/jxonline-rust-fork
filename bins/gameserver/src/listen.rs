@@ -213,7 +213,14 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
             let mut n = 0;
             for (w, npc) in &world.npcs {
                 if *w == role.world && (npc.x - cx).abs() <= r && (npc.y - cy).abs() <= r * 2 {
-                    out.push_str(&format!("npc {} {} {} {}\n", npc.x, npc.y, npc.template, npc.name.replace(' ', "_")));
+                    out.push_str(&format!(
+                        "npc {} {} {} {} {}\n",
+                        npc.x,
+                        npc.y,
+                        npc.template,
+                        npc.cur_frame,
+                        npc.name.replace(' ', "_")
+                    ));
                     n += 1;
                 }
             }

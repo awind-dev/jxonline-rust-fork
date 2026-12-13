@@ -17,6 +17,7 @@ pub struct NpcSpawn {
     pub y: i32,
     pub name: String,
     pub level: i16,
+    pub cur_frame: i16,
     pub kind: i16,
     pub script: String,
 }
@@ -116,6 +117,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         let y = i32::from_le_bytes(blob[pos + 8..pos + 12].try_into().unwrap());
         let name = text_field(&blob[pos + 16..pos + 48]);
         let level = i16::from_le_bytes(blob[pos + 48..pos + 50].try_into().unwrap());
+        let cur_frame = i16::from_le_bytes(blob[pos + 50..pos + 52].try_into().unwrap());
         let kind = i16::from_le_bytes(blob[pos + 54..pos + 56].try_into().unwrap());
         let script_len = u16::from_le_bytes(blob[pos + 58..pos + 60].try_into().unwrap()) as usize;
         pos += NPC_FIXED;
@@ -130,6 +132,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
             y,
             name,
             level,
+            cur_frame,
             kind,
             script,
         });
@@ -203,6 +206,7 @@ mod tests {
         body[8..12].copy_from_slice(&200i32.to_le_bytes());
         body[16..22].copy_from_slice(&[0xc3, 0xb7, 0xbb, 0xa8, 0xc2, 0xb9]); // 梅花鹿
         body[48..50].copy_from_slice(&3i16.to_le_bytes());
+        body[50..52].copy_from_slice(&19i16.to_le_bytes());
         body[54..56].copy_from_slice(&0i16.to_le_bytes());
         body[58..60].copy_from_slice(&1u16.to_le_bytes());
         npc.extend_from_slice(&body);
@@ -225,6 +229,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].template, 42);
         assert_eq!(found[0].name, "梅花鹿");
+        assert_eq!(found[0].cur_frame, 19);
         assert_eq!(found[0].x, 100);
         assert!(found[0].script.is_empty());
     }

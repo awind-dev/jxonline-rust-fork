@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
-use crate::files::{frame_image, Files};
+use crate::files::{full_frame_image, Files};
 
 pub const W: f32 = 800.0;
 pub const H: f32 = 600.0;
@@ -106,16 +106,12 @@ pub fn spawn_ui(
         // Elements whose Width/Height is absent use the sprite size.
         let rect = Rect4 { w: if rect.w > 0.0 { rect.w } else { w }, h: if rect.h > 0.0 { rect.h } else { h }, ..rect };
         let frames: Vec<Handle<Image>> =
-            (0..spr.frames.len()).filter_map(|f| frame_image(&spr, f)).map(|im| images.add(im)).collect();
+            (0..spr.frames.len()).filter_map(|f| full_frame_image(&spr, f)).map(|im| images.add(im)).collect();
         let Some(first) = frames.first().cloned() else { continue };
         let is_main = s.name.eq_ignore_ascii_case("main");
         let mut pos = rect.top_left();
         pos.z = i as f32 * 0.01;
-        let mut sprite = Sprite::from_image(first);
-        if frames.len() > 1 {
-            // multi-frame art is a stack of button states, cropped to the rect
-            sprite.custom_size = Some(Vec2::new(w, h));
-        }
+        let sprite = Sprite::from_image(first);
         let mut e = commands.spawn((sprite, Anchor::TOP_LEFT, Transform::from_translation(pos), LoginUi));
         if !is_main && frames.len() > 1 {
             e.insert(Widget {
@@ -133,6 +129,12 @@ pub fn spawn_ui(
     sections
 }
 
+/// Map cursor position into the centred 800x600 UI coordinate space.
+pub fn ui_cursor(win: &Window) -> Option<Vec2> {
+    let p = win.cursor_position()?;
+    Some(p - Vec2::new((win.width() - W) / 2.0, (win.height() - H) / 2.0))
+}
+
 #[derive(Resource, Default)]
 pub struct Clicked(pub Option<String>);
 
@@ -142,7 +144,7 @@ pub fn buttons(
     mut q: Query<(&mut Widget, &mut Sprite)>,
     mut clicked: ResMut<Clicked>,
 ) {
-    let cursor = win.iter().next().and_then(|w| w.cursor_position());
+    let cursor = win.iter().next().and_then(ui_cursor);
     let pressed = mouse.pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
     for (mut w, mut sprite) in &mut q {
