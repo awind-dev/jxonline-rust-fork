@@ -322,7 +322,8 @@ pub struct ShopBuyBtn(pub &'static str);
 pub struct ShopCloseBtn;
 
 pub fn spawn_shop_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, font: Handle<Font>) {
-    let shop_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\买卖\买卖面板.spr", 0);
+    let shop_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\shop_panel.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\买卖\买卖面板.spr", 0));
     commands
         .spawn((
             Node {
