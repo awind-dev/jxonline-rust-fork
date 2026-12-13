@@ -377,6 +377,7 @@ fn main() {
     let addr = args.get(2).cloned().unwrap_or("127.0.0.1:6666".into());
 
     let files = Files::scan(&root);
+    vi::load_dict(&files);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
     std::thread::spawn(move || net_thread(addr, cmd_rx, rep_tx));
