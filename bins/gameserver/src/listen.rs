@@ -1110,6 +1110,11 @@ mod tests {
         let slots = crate::world::load_worlds(&root);
         let Some(slot) = slots.iter().find(|s| s.id == 53) else { return };
         let Some(map) = crate::region::load_map(&root, slot) else { return };
+        let (reg, cell) = jx_data::locate(52100, 97700);
+        assert_eq!(reg, (101, 95));
+        let g = map.obstacles.get(&reg).expect("region (101, 95) obstacles");
+        assert!(!jx_data::is_blocked(g, cell), "(52100, 97700) must be walkable");
+
         let scripts = index_trap_scripts(&root);
         let (safe_zones, _) = build_safe_zones(&root, &[map], &scripts);
         let safe = safe_zones.get(&53).expect("world 53 safe zone");
@@ -1121,7 +1126,7 @@ mod tests {
             assert!(safe.contains(&pt), "missing gate IN {pt:?}");
         }
 
-        // Gate OUT points + East Gate edge gap + wild deer are outside safe zone
+        // Gate OUT points + East Gate edge gap + wild deer + north wilds (521, 977) are outside safe zone
         for pt in [
             (1654, 3242),
             (1539, 3112),
@@ -1130,6 +1135,7 @@ mod tests {
             (1657, 3236),
             (54000 / 32, 100651 / 32),
             (48414 / 32, 99947 / 32),
+            (52100 / 32, 97700 / 32),
         ] {
             assert!(!safe.contains(&pt), "leak at {pt:?}");
         }

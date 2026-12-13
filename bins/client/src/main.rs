@@ -74,6 +74,8 @@ struct Player {
     path: VecDeque<Vec2>,
     path_goal: Option<Vec2>,
     path_retries: u8,
+    hold_replan_cd: f32,
+    last_click_cell: Option<(i32, i32)>,
     dir: usize,
     moving: bool,
     running: bool,
@@ -89,6 +91,9 @@ struct Player {
     pending_oneshot_sfx: Option<PlayerAction>,
     hovered_npc: Option<u32>,
 }
+
+#[derive(Component)]
+struct GroundTargetMarker;
 
 #[derive(Component)]
 struct PlayerShadow;
@@ -298,6 +303,7 @@ fn main() {
                     hud_ui::update_ui_input,
                     minimap::update_minimap_input,
                     walk,
+                    sync_ground_target_marker,
                     send_actions,
                     audio_hotkeys,
                     hud_ui::sync_top_and_bars,
@@ -647,7 +653,7 @@ fn network(
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
             sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
         } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
-            // position acknowledged
+            sync.snap = None;
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
             // login ok -> enter with role name = capitalised account
             let mut role = f.account.clone();
@@ -756,6 +762,8 @@ fn enter_game(
                 path: VecDeque::new(),
                 path_goal: None,
                 path_retries: 0,
+                hold_replan_cd: 0.0,
+                last_click_cell: None,
                 dir: 0,
                 moving: false,
                 running: true,
@@ -810,6 +818,12 @@ fn enter_game(
                 PlayerNameTag,
             ));
         });
+    commands.spawn((
+        Sprite::from_color(Color::srgba(0.35, 0.96, 0.68, 0.82), Vec2::new(10.0, 10.0)),
+        Transform::from_xyz(0.0, 0.0, -8.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+        Visibility::Hidden,
+        GroundTargetMarker,
+    ));
 }
 
 fn handle_warp(
@@ -843,6 +857,7 @@ fn handle_warp(
         p.target = None;
         p.path.clear();
         p.path_goal = None;
+        p.last_click_cell = None;
         p.attack_target = None;
         p.talk_target = None;
         p.moving = false;
@@ -927,26 +942,48 @@ struct NavParams<'w> {
     dialog: ResMut<'w, dialog_ui::DialogState>,
 }
 
-fn plan_minimap_path(
+fn plan_path_to(
     p: &mut Player,
     goal: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
     dialog: &mut dialog_ui::DialogState,
-) {
+    notify_on_fail: bool,
+) -> bool {
     if let Some(pts) = path_grid.map.find_path(p.pos, goal, Some(&view.obstacles)) {
         p.path = VecDeque::from(pts);
         p.path_goal = p.path.back().copied();
         p.target = p.path.pop_front();
+        true
     } else {
         p.path.clear();
         p.path_goal = None;
         p.target = None;
-        dialog.push_msg("Không tìm thấy đường đi tới vị trí này.");
+        if notify_on_fail {
+            dialog.push_msg("Không tìm thấy đường đi tới vị trí này.");
+        }
+        false
     }
 }
 
-/// Hold or click left mouse to walk or interact with NPCs/monsters; WASD/arrows move; `R` toggles run/walk; `1/2` selects skills.
+fn step_along_target(p: &mut Player, cur_speed: i32, dt: f32) -> Vec2 {
+    let Some(t) = p.target else {
+        return Vec2::ZERO;
+    };
+    let to_scene = t - p.pos;
+    let max_step = cur_speed as f32 * hud_ui::GAME_FPS * dt;
+    if to_scene.length() <= max_step {
+        p.target = p.path.pop_front();
+        if p.target.is_none() {
+            p.path_goal = None;
+        }
+        to_scene
+    } else {
+        hud_ui::scene_step(to_scene, cur_speed, dt)
+    }
+}
+
+/// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; WASD/arrows move; `R` toggles run/walk; `1/2` selects skills.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -954,14 +991,20 @@ fn walk(
     time: Res<Time>,
     mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
-    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>)>,
-    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>)>,
+    mut player: Query<
+        (&mut Player, &mut Transform),
+        (Without<Camera2d>, Without<NpcMark>, Without<GroundTargetMarker>),
+    >,
+    mut cam: Query<
+        &mut Transform,
+        (With<Camera2d>, Without<Player>, Without<NpcMark>, Without<GroundTargetMarker>),
+    >,
     view: Res<world::MapView>,
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut nav: NavParams,
-    npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>)>,
+    npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>, Without<GroundTargetMarker>)>,
     net: Res<Net>,
 ) {
     if !f.in_game {
@@ -974,6 +1017,9 @@ fn walk(
     }
 
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
+    let dt = time.delta_secs().min(0.05);
+    p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
+
     if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
@@ -995,6 +1041,7 @@ fn walk(
             p.target = None;
             p.path.clear();
             p.path_goal = None;
+            p.last_click_cell = None;
             p.attack_target = None;
             p.talk_target = None;
             p.anim_t = 0.0;
@@ -1021,11 +1068,15 @@ fn walk(
         p.pos = s;
         p.attack_target = None;
         p.talk_target = None;
+        p.last_click_cell = None;
         if let Some(goal) = p.path_goal {
+            let rc = pathfind::scene_to_cell(rejected);
             if p.path_retries < 2 {
                 p.path_retries += 1;
-                nav.path_grid.map.blocked_overrides.insert(pathfind::scene_to_cell(rejected));
-                plan_minimap_path(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog);
+                if rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
+                    nav.path_grid.map.blocked_overrides.insert(rc);
+                }
+                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
             } else {
                 p.target = None;
                 p.path.clear();
@@ -1042,8 +1093,9 @@ fn walk(
         p.sitting = false;
         p.attack_target = None;
         p.talk_target = None;
+        p.last_click_cell = None;
         p.path_retries = 0;
-        plan_minimap_path(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog);
+        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog, true);
     }
 
     let cursor_screen = win
@@ -1085,6 +1137,7 @@ fn walk(
 
     if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open {
         if mouse.just_pressed(MouseButton::Left) {
+            let mut picked_npc = false;
             if let Some(nid) = p.hovered_npc {
                 if let Some(npc) = npcs_q.iter().find(|n| n.id == nid) {
                     if npc.kind == 3 {
@@ -1094,7 +1147,10 @@ fn walk(
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
+                        p.last_click_cell = None;
+                        p.hold_replan_cd = 0.0;
                         f.mouse_armed = false;
+                        picked_npc = true;
                     } else if npc.kind == 0 {
                         p.sitting = false;
                         p.attack_target = Some(nid);
@@ -1102,23 +1158,70 @@ fn walk(
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
+                        p.last_click_cell = None;
+                        p.hold_replan_cd = 0.0;
                         f.mouse_armed = false;
+                        picked_npc = true;
                     }
                 }
             }
-        }
-        if f.mouse_armed && mouse.pressed(MouseButton::Left) {
+            if !picked_npc {
+                if let Some(sc) = cursor_screen {
+                    p.attack_target = None;
+                    p.talk_target = None;
+                    p.path_retries = 0;
+                    let goal = Vec2::new(sc.x, sc.y * 2.0);
+                    let goal_cell = pathfind::scene_to_cell(goal);
+                    let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
+                    if screen_delta.length() < 6.0 {
+                        p.target = None;
+                        p.path.clear();
+                        p.path_goal = None;
+                        p.last_click_cell = None;
+                    } else {
+                        p.sitting = false;
+                        p.last_click_cell = Some(goal_cell);
+                        p.hold_replan_cd = 0.15;
+                        if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                            p.path.clear();
+                            p.path_goal = Some(goal);
+                            p.target = Some(goal);
+                        } else {
+                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, true);
+                        }
+                    }
+                }
+            }
+        } else if mouse.pressed(MouseButton::Left) {
             if let Some(sc) = cursor_screen {
-                p.attack_target = None;
-                p.talk_target = None;
-                p.path.clear();
-                p.path_goal = None;
+                let goal = Vec2::new(sc.x, sc.y * 2.0);
+                let goal_cell = pathfind::scene_to_cell(goal);
                 let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
-                if screen_delta.length() >= 6.0 {
-                    p.sitting = false;
-                    p.target = Some(Vec2::new(sc.x, sc.y * 2.0));
-                } else {
+                if screen_delta.length() < 6.0 {
+                    p.attack_target = None;
+                    p.talk_target = None;
                     p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.attack_target = None;
+                    p.talk_target = None;
+                    p.sitting = false;
+                    p.path.clear();
+                    p.path_goal = Some(goal);
+                    p.target = Some(goal);
+                    p.last_click_cell = Some(goal_cell);
+                } else if (p.last_click_cell != Some(goal_cell) || (p.target.is_none() && p.path.is_empty()))
+                    && p.hold_replan_cd <= 0.0
+                {
+                    p.attack_target = None;
+                    p.talk_target = None;
+                    p.sitting = false;
+                    p.hold_replan_cd = 0.15;
+                    p.last_click_cell = Some(goal_cell);
+                    p.path_retries = 0;
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
                 }
             }
         }
@@ -1132,7 +1235,6 @@ fn walk(
         if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
     }
 
-    let dt = time.delta_secs();
     p.attack_cd = (p.attack_cd - dt).max(0.0);
     p.attack_anim_t = (p.attack_anim_t - dt).max(0.0);
     if p.attack_anim_t <= 0.0 {
@@ -1146,6 +1248,7 @@ fn walk(
         p.target = None;
         p.path.clear();
         p.path_goal = None;
+        p.last_click_cell = None;
         p.attack_target = None;
         p.talk_target = None;
         let scene_dir = Vec2::new(d.x, d.y * 2.0);
@@ -1157,13 +1260,42 @@ fn walk(
             if to.length() <= 160.0 {
                 p.talk_target = None;
                 p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
                 p.dir = dir8_from_screen(to.x, to.y * 0.5);
                 let _ = net.tx.send(format!("talk {tid}"));
-            } else {
+            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                p.path.clear();
+                p.path_goal = None;
+                p.target = None;
                 delta = hud_ui::scene_step(to, cur_speed, dt);
+            } else {
+                let goal_cell = pathfind::scene_to_cell(goal);
+                let mut ok = true;
+                if (p.target.is_none() && p.path.is_empty())
+                    || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                {
+                    p.hold_replan_cd = 0.25;
+                    p.last_click_cell = Some(goal_cell);
+                    p.path_retries = 0;
+                    ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    if !ok {
+                        p.talk_target = None;
+                        p.last_click_cell = None;
+                        nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                    }
+                }
+                if ok {
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
             }
         } else {
             p.talk_target = None;
+            p.path.clear();
+            p.path_goal = None;
+            p.target = None;
+            p.last_click_cell = None;
         }
     } else if let Some(aid) = p.attack_target {
         if let Some(npc) = npcs_q.iter().find(|n| n.id == aid && n.action != NpcAction::Dead) {
@@ -1177,6 +1309,9 @@ fn walk(
             let range = if use_skill == 45 { 360.0 } else { 88.0 };
             if to.length() <= range {
                 p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
                 if stats.fight_state == 0 {
                     if p.attack_cd <= 0.0 {
                         p.attack_cd = 1.0;
@@ -1201,24 +1336,40 @@ fn walk(
                         let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                     }
                 }
-            } else {
+            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                p.path.clear();
+                p.path_goal = None;
+                p.target = None;
                 delta = hud_ui::scene_step(to, cur_speed, dt);
+            } else {
+                let goal_cell = pathfind::scene_to_cell(goal);
+                let mut ok = true;
+                if (p.target.is_none() && p.path.is_empty())
+                    || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                {
+                    p.hold_replan_cd = 0.25;
+                    p.last_click_cell = Some(goal_cell);
+                    p.path_retries = 0;
+                    ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    if !ok {
+                        p.attack_target = None;
+                        p.last_click_cell = None;
+                        nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                    }
+                }
+                if ok {
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
             }
         } else {
             p.attack_target = None;
+            p.path.clear();
+            p.path_goal = None;
+            p.target = None;
+            p.last_click_cell = None;
         }
-    } else if let Some(t) = p.target {
-        let to_scene = t - p.pos;
-        let max_step = cur_speed as f32 * hud_ui::GAME_FPS * dt;
-        if to_scene.length() <= max_step {
-            delta = to_scene;
-            p.target = p.path.pop_front();
-            if p.target.is_none() {
-                p.path_goal = None;
-            }
-        } else {
-            delta = hud_ui::scene_step(to_scene, cur_speed, dt);
-        }
+    } else if p.target.is_some() {
+        delta = step_along_target(&mut p, cur_speed, dt);
     }
 
     let prev_pos = p.pos;
@@ -1232,14 +1383,20 @@ fn walk(
         } else if view.walkable(pos.x, pos.y + delta.y) {
             p.pos.y += delta.y;
         } else if let Some(goal) = p.path_goal {
+            let rc = pathfind::scene_to_cell(pos + delta);
             if p.path_retries < 2 {
                 p.path_retries += 1;
-                nav.path_grid.map.blocked_overrides.insert(pathfind::scene_to_cell(pos + delta));
-                plan_minimap_path(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog);
+                if rc != pathfind::scene_to_cell(pos) {
+                    nav.path_grid.map.blocked_overrides.insert(rc);
+                }
+                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
             } else {
                 p.target = None;
                 p.path.clear();
                 p.path_goal = None;
+                p.last_click_cell = None;
+                p.talk_target = None;
+                p.attack_target = None;
             }
         } else {
             p.target = None;
@@ -1277,6 +1434,33 @@ fn walk(
         .and_then(|d| d.file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+}
+
+fn sync_ground_target_marker(
+    time: Res<Time>,
+    f: Res<Form>,
+    player_q: Query<&Player>,
+    mut marker_q: Query<(&mut Transform, &mut Visibility), (With<GroundTargetMarker>, Without<Player>)>,
+) {
+    let Ok((mut tf, mut vis)) = marker_q.single_mut() else { return };
+    if !f.in_game {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    let Ok(p) = player_q.single() else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    if let Some(goal) = p.path_goal {
+        if p.talk_target.is_none() && p.attack_target.is_none() && (goal - p.pos).length() > 14.0 {
+            let pulse = 1.0 + 0.15 * (time.elapsed_secs() * 7.0).sin();
+            tf.translation = Vec3::new(goal.x, -goal.y / 2.0, -8.0);
+            tf.scale = Vec3::splat(pulse);
+            *vis = Visibility::Visible;
+            return;
+        }
+    }
+    *vis = Visibility::Hidden;
 }
 
 fn apply_spr_frame(

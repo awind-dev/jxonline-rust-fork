@@ -1,4 +1,4 @@
-//! Client-side full-map obstacle grid & 8-directional A* pathfinding for minimap click-to-move.
+//! Client-side full-map obstacle grid & 8-directional A* pathfinding for main-map and minimap click-to-move.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -208,6 +208,46 @@ impl ObstacleMap {
         true
     }
 
+    /// Exact scene-space straight-line walkability check (samples every <= 6 scene units and rejects diagonal corner cutting).
+    pub fn scene_line_clear(
+        &self,
+        a: Vec2,
+        b: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        let dist = (b - a).length();
+        if dist > MAX_SEGMENT_CELLS as f32 * SCENE_CELL {
+            return false;
+        }
+        let mut prev = scene_to_cell(a);
+        let end = scene_to_cell(b);
+        if !self.is_walkable_cell(prev.0, prev.1, fallback)
+            || !self.is_walkable_cell(end.0, end.1, fallback)
+        {
+            return false;
+        }
+        let steps = (dist / 6.0).ceil().max(1.0) as i32;
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let cur = scene_to_cell(a.lerp(b, t));
+            if cur == prev {
+                continue;
+            }
+            if !self.is_walkable_cell(cur.0, cur.1, fallback) {
+                return false;
+            }
+            if cur.0 != prev.0
+                && cur.1 != prev.1
+                && (!self.is_walkable_cell(cur.0, prev.1, fallback)
+                    || !self.is_walkable_cell(prev.0, cur.1, fallback))
+            {
+                return false;
+            }
+            prev = cur;
+        }
+        true
+    }
+
     /// Find a walkable waypoint sequence in scene coordinates from `start_scene` toward `goal_scene`.
     pub fn find_path(
         &self,
@@ -222,11 +262,13 @@ impl ObstacleMap {
         let goal = self.nearest_walkable(raw_goal, MAX_GOAL_SNAP, fallback)?;
 
         if start == goal {
-            return Some(vec![if exact_goal_walkable {
-                goal_scene
-            } else {
-                cell_center(goal)
-            }]);
+            return Some(vec![
+                if exact_goal_walkable && self.scene_line_clear(start_scene, goal_scene, fallback) {
+                    goal_scene
+                } else {
+                    cell_center(goal)
+                },
+            ]);
         }
 
         const DIRS: [(i32, i32, u32); 8] = [
@@ -337,9 +379,23 @@ impl ObstacleMap {
         if pts.is_empty() {
             return None;
         }
+        if !self.scene_line_clear(start_scene, pts[0], fallback)
+            && start_scene.distance(cell_center(start)) > 1.0
+        {
+            pts.insert(0, cell_center(start));
+        }
         if reached && exact_goal_walkable {
-            if let Some(last) = pts.last_mut() {
-                *last = goal_scene;
+            let prev_pt = if pts.len() >= 2 {
+                pts[pts.len() - 2]
+            } else {
+                start_scene
+            };
+            if self.scene_line_clear(prev_pt, goal_scene, fallback) {
+                if let Some(last) = pts.last_mut() {
+                    *last = goal_scene;
+                }
+            } else if self.scene_line_clear(cell_center(goal), goal_scene, fallback) {
+                pts.push(goal_scene);
             }
         }
         Some(pts)
@@ -454,6 +510,79 @@ mod tests {
                 assert!(map.line_clear(prev, c, None), "{label} non-clear segment {prev:?}->{c:?}");
                 prev = c;
             }
+        }
+    }
+
+    fn simulate_walk_strict(map: &ObstacleMap, start: Vec2, path: &[Vec2]) -> Vec2 {
+        let mut pos = start;
+        let max_step = 3.0_f32;
+        for &wp in path {
+            for _ in 0..4000 {
+                let d = wp - pos;
+                let dist = d.length();
+                if dist <= max_step {
+                    let c = scene_to_cell(wp);
+                    assert!(map.is_walkable_cell(c.0, c.1, None), "blocked waypoint {wp:?} cell {c:?}");
+                    pos = wp;
+                    break;
+                }
+                let next = pos + (d / dist) * max_step;
+                let c = scene_to_cell(next);
+                assert!(
+                    map.is_walkable_cell(c.0, c.1, None),
+                    "walked into blocked cell {c:?} at {next:?} moving from {pos:?} toward {wp:?}"
+                );
+                pos = next;
+            }
+            assert!((pos - wp).length() < 0.01, "failed to reach waypoint {wp:?}");
+        }
+        pos
+    }
+
+    #[test]
+    fn main_map_click_behind_wall_simulates_cleanly_from_wall_corner() {
+        let mut map = ObstacleMap::default();
+        map.regions.insert((0, 0), empty_region());
+        // Vertical wall at gx=5 from gy=2..=8; player hugs the top-right corner of cell (4,5).
+        for gy in 2..=8 {
+            set_blocked(&mut map.regions, 5, gy);
+        }
+        let start = Vec2::new(4.0 * 32.0 + 30.0, 5.0 * 32.0 + 2.0);
+        let goal = Vec2::new(6.0 * 32.0 + 2.0, 5.0 * 32.0 + 2.0);
+        assert!(!map.scene_line_clear(start, goal, None));
+
+        let path = map.find_path(start, goal, None).expect("path around wall");
+        let end = simulate_walk_strict(&map, start, &path);
+        assert!(end.distance(goal) <= 8.0, "ended at {end:?}, goal {goal:?}");
+    }
+
+    #[test]
+    fn baling_main_map_obstacles_and_521_977_simulate_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
+        if !dir.is_dir() {
+            return;
+        }
+        let map = ObstacleMap::load_dir(&dir);
+
+        // (52100, 97700) is HUD (521, 977) inside region (101, 95) (zero-length sec0 = open grass).
+        let pos_521_977 = Vec2::new(52100.0, 97700.0);
+        let c521 = scene_to_cell(pos_521_977);
+        assert!(map.is_walkable_cell(c521.0, c521.1, None), "(521, 977) must be walkable");
+        let north_gate = Vec2::new(52192.0, 99072.0);
+        let p1 = map.find_path(north_gate, pos_521_977, None).expect("path to 521,977");
+        let e1 = simulate_walk_strict(&map, north_gate, &p1);
+        assert!(e1.distance(pos_521_977) <= 24.0, "ended at {e1:?}");
+
+        // Main-map clicks near Baling spawn behind real buildings/fences must route cleanly.
+        let spawn = Vec2::new(50432.0, 100864.0);
+        for goal in [Vec2::new(49936.0, 100624.0), Vec2::new(50960.0, 100496.0)] {
+            let gc = scene_to_cell(goal);
+            assert!(map.is_walkable_cell(gc.0, gc.1, None), "goal {goal:?} walkable");
+            assert!(!map.scene_line_clear(spawn, goal, None), "expected obstacle between spawn and {goal:?}");
+            let path = map.find_path(spawn, goal, None).expect("route around town building");
+            assert!(path.len() >= 2, "expected multi-waypoint detour, got {path:?}");
+            let end = simulate_walk_strict(&map, spawn, &path);
+            assert!(end.distance(goal) <= 24.0, "ended at {end:?} vs {goal:?}");
         }
     }
 }

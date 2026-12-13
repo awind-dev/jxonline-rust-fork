@@ -17,12 +17,19 @@ pub fn obstacles_of(region: &[u8]) -> Option<Obstacles> {
     if n == 0 || n > 32 {
         return None;
     }
+    let table_end = 4 + n * 8;
+    if region.len() < table_end {
+        return None;
+    }
     let off = u32::from_le_bytes(region.get(4..8)?.try_into().ok()?) as usize;
     let len = u32::from_le_bytes(region.get(8..12)?.try_into().ok()?) as usize;
+    if len == 0 {
+        return Some(Box::new([0u8; GRID_W * GRID_H]));
+    }
     if len != GRID_W * GRID_H * 4 {
         return None;
     }
-    let base = 4 + n * 8 + off;
+    let base = table_end + off;
     let raw = region.get(base..base + len)?;
     let mut out = Box::new([0u8; GRID_W * GRID_H]);
     for (i, c) in raw.chunks_exact(4).enumerate() {
@@ -41,4 +48,38 @@ pub fn locate(x: i32, y: i32) -> ((i32, i32), usize) {
 
 pub fn is_blocked(grid: &Obstacles, cell: usize) -> bool {
     grid.get(cell).is_some_and(|k| *k != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn empty_obstacle_section_is_all_walkable() {
+        let mut raw = Vec::with_capacity(4 + 6 * 8);
+        raw.extend_from_slice(&6u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 6 * 8]);
+        let grid = obstacles_of(&raw).expect("len=0 section 0 should be all walkable");
+        for i in 0..(GRID_W * GRID_H) {
+            assert!(!is_blocked(&grid, i), "cell {i} unexpectedly blocked");
+        }
+    }
+
+    #[test]
+    fn baling_region_101_95_at_521_977_is_walkable() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let srv = manifest.join("../../data/server/maps/两湖区/巴陵县/v_095/101_Region_S.dat");
+        let cli = manifest.join("../../data/client/maps/两湖区/巴陵县/v_095/101_Region_C.dat");
+        if !srv.is_file() || !cli.is_file() {
+            return;
+        }
+        let (reg, cell) = locate(52100, 97700);
+        assert_eq!(reg, (101, 95));
+        for path in [&srv, &cli] {
+            let bytes = std::fs::read(path).expect("read region file");
+            let grid = obstacles_of(&bytes).expect("obstacles_of");
+            assert!(!is_blocked(&grid, cell), "{} blocked at (52100, 97700)", path.display());
+        }
+    }
 }
