@@ -658,6 +658,15 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                             s.faction = "唐门".to_string();
                             s.learn_magic(45, 20);
                             s.learn_magic(210, 10);
+                            let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                            let horse_item = crate::item::ItemCatalog::make_horse(
+                                horse_uid,
+                                "照夜玉狮子",
+                                80,
+                                r"\spr\item\equip\horse\horse012.spr",
+                            );
+                            s.bag.push(horse_item);
+                            let _ = s.equip_from_bag(horse_uid, &world.player_tables);
                             for i in 0..12u64 {
                                 let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                                 if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
@@ -1727,6 +1736,28 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     role.stats.cash -= 120;
                     role.stats.potions[2] += 3;
                     format!("msg Đã mua 3 bình Ngũ Hoa Ngọc Lộ Hoàn (-120 lượng).\n{}ok buy full_pot\n", role.stats.stat_line(&world.player_tables))
+                }
+                "horse" => {
+                    if role.stats.cash < 500 {
+                        return "msg Không đủ 500 lượng bạc để mua Chiến Mã!\nok buy fail\n".to_string();
+                    }
+                    if role.stats.bag.len() >= 30 {
+                        return "fail bag_full\n".to_string();
+                    }
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    let horse_item = crate::item::ItemCatalog::make_horse(
+                        uid,
+                        "赤兔",
+                        60,
+                        r"\spr\item\equip\horse\horse009.spr",
+                    );
+                    role.stats.cash -= 500;
+                    role.stats.bag.push(horse_item);
+                    format!(
+                        "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [F4] để trang bị.\n{}{}ok buy horse\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
                 }
                 "weapon" | "armor" | "boot" | "belt" | "ring" => {
                     let (cost, want_detail) = match item_key {
