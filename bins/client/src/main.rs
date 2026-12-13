@@ -2,7 +2,11 @@
 //! Usage: client [data/client] [host:port]
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
+mod audio;
+mod dialog_ui;
 mod files;
+mod hud_ui;
+mod minimap;
 mod npcres;
 mod ui;
 mod world;
@@ -19,7 +23,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
-use npcres::{dir8_from_screen, PlayerAction, PlayerRes, PLAYER_PARTS};
+use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use ui::{Clicked, LoginUi, Rect4, H, W};
 
 #[derive(Resource)]
@@ -47,6 +51,7 @@ struct Form {
     role: String,
     auto: Option<(String, String)>,
     shot_at: Option<u32>,
+    shot_taken: bool,
     frame: u32,
 }
 
@@ -60,9 +65,6 @@ enum Label {
     Status,
 }
 
-#[derive(Component)]
-struct Hud;
-
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
 struct Player {
@@ -71,7 +73,17 @@ struct Player {
     dir: usize,
     moving: bool,
     running: bool,
+    sitting: bool,
     anim_t: f32,
+    prev_action: Option<PlayerAction>,
+    attack_target: Option<u32>,
+    talk_target: Option<u32>,
+    attack_cd: f32,
+    attack_anim_t: f32,
+    attack_anim_action: Option<PlayerAction>,
+    hurt_flash_t: f32,
+    pending_oneshot_sfx: Option<PlayerAction>,
+    hovered_npc: Option<u32>,
 }
 
 #[derive(Component)]
@@ -81,20 +93,91 @@ struct PlayerShadow;
 struct PlayerPart(u8);
 
 #[derive(Component)]
-struct NpcMark;
+struct PlayerHpBg;
+
+#[derive(Component)]
+struct PlayerHpFill {
+    max_w: f32,
+}
+
+#[derive(Component)]
+struct PlayerNameTag;
+
+#[derive(Component)]
+struct NpcMark {
+    id: u32,
+    template: usize,
+    kind: i16,
+    level: i16,
+    hp: i32,
+    hp_max: i32,
+    action: NpcAction,
+    x: i32,
+    y: i32,
+    name: String,
+}
 
 #[derive(Component)]
 struct NpcAnim {
+    id: u32,
+    template: usize,
+    action: NpcAction,
     path: String,
     cur_frame: i16,
+    facing_dir: Option<usize>,
     dirs: usize,
     frame_secs: f32,
     phase: f32,
+    anim_t: f32,
+}
+
+#[derive(Component)]
+struct NpcLabel {
+    id: u32,
+}
+
+#[derive(Component)]
+struct NpcHpBg(u32);
+
+#[derive(Component)]
+struct NpcHpFill {
+    id: u32,
+    max_w: f32,
+}
+
+#[derive(Component)]
+struct FloatingText {
+    ttl: f32,
+    max_ttl: f32,
 }
 
 #[derive(Resource, Default)]
 struct NpcRegistry {
-    active: HashMap<(i32, i32, usize), Entity>,
+    active: HashMap<u32, Entity>,
+}
+
+#[derive(Clone, Debug)]
+struct NetNpc {
+    id: u32,
+    x: i32,
+    y: i32,
+    template: usize,
+    cur_frame: i16,
+    kind: i16,
+    level: i16,
+    hp: i32,
+    hp_max: i32,
+    action: NpcAction,
+    name: String,
+}
+
+#[derive(Clone, Debug)]
+enum CombatEvent {
+    Hit { id: u32, dmg: i32 },
+    Miss { id: u32 },
+    Kill { id: u32, exp: i32, levels: i32 },
+    PlayerHit { npc_id: u32, dmg: i32 },
+    PlayerMiss { npc_id: u32 },
 }
 
 #[derive(Resource, Default)]
@@ -125,14 +208,23 @@ impl AnimCache {
 #[derive(Resource, Default)]
 struct Sync {
     since_report: f32,
-    incoming: Vec<(i32, i32, usize, i16, String)>,
-    fresh: Option<Vec<(i32, i32, usize, i16, String)>>,
+    since_move: f32,
+    last_sent_moving: bool,
+    last_sent_running: bool,
+    last_sent_sitting: bool,
+    last_npcs_pos: Vec2,
+    last_npcs_rx: i32,
+    last_npcs_ry: i32,
+    incoming: Vec<NetNpc>,
+    fresh: Option<Vec<NetNpc>>,
+    incoming_skills: Vec<hud_ui::SkillEntry>,
+    incoming_dlg_text: Option<String>,
+    incoming_dlg_opts: Vec<String>,
+    combat_events: Vec<CombatEvent>,
+    pending_warp: Option<(i32, i32, i32)>,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
-
-const WALK_SPEED: f32 = 120.0; // screen px per second
-const RUN_SPEED: f32 = 240.0;  // screen px per second
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -154,7 +246,7 @@ fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
-            filter: "info,wgpu=error,naga=warn,icu_provider=off".into(),
+            filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
             ..default()
         }).set(WindowPlugin {
             primary_window: Some(Window {
@@ -174,6 +266,12 @@ fn main() {
         .insert_resource(NpcRegistry::default())
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
+        .insert_resource(hud_ui::SkillCatalog::default())
+        .insert_resource(hud_ui::PlayerStats::default())
+        .insert_resource(hud_ui::InGameUiState::default())
+        .insert_resource(hud_ui::HudActions::default())
+        .insert_resource(minimap::MinimapState::default())
+        .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -186,15 +284,31 @@ fn main() {
                 network,
                 refresh,
                 enter_game,
-                walk,
+                (
+                    handle_warp,
+                    minimap::sync_minimap_asset,
+                    dialog_ui::update_dialog_ui,
+                    hud_ui::sync_button_states,
+                    hud_ui::update_ui_input,
+                    minimap::update_minimap_input,
+                    walk,
+                    send_actions,
+                    audio_hotkeys,
+                    hud_ui::sync_top_and_bars,
+                    hud_ui::sync_status_panel,
+                    hud_ui::sync_skills_panel,
+                    minimap::sync_minimap_ui,
+                    dialog_ui::sync_dialog_ui,
+                )
+                    .chain(),
                 animate_player,
+                sync_player_hp_bar,
                 report,
                 show_npcs,
                 animate_npcs,
+                animate_floating_text,
                 world::stream,
-                hud,
-                autologin,
-                shot,
+                (autologin, shot).chain(),
             ),
         )
         .run();
@@ -209,6 +323,11 @@ fn setup(
     commands.spawn(Camera2d);
     commands.insert_resource(npcres::NpcTables::load(&files));
     commands.insert_resource(PlayerRes::load(&files));
+    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
+    let mut audio = audio::Audio::start(files.clone());
+    audio.play_title_music();
+    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+    commands.insert_resource(audio);
     match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
         None => {
@@ -346,7 +465,22 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                 }
                 Ok(_) => {
                     let l = line.trim();
-                    if l.starts_with("npc ") {
+                    let forward = l.starts_with("npc ")
+                        || l.starts_with("stat ")
+                        || l.starts_with("skill ")
+                        || l == "skills_end"
+                        || l.starts_with("hit ")
+                        || l.starts_with("miss ")
+                        || l.starts_with("kill ")
+                        || l.starts_with("phit ")
+                        || l.starts_with("pmiss ")
+                        || l.starts_with("msg ")
+                        || l.starts_with("dlg_text ")
+                        || l.starts_with("dlg_opt ")
+                        || l == "dlg_end"
+                        || l == "dlg_close"
+                        || l.starts_with("warp ");
+                    if forward {
                         let _ = replies.send(l.to_string());
                     } else if l.starts_with("ok") || l.starts_with("fail") {
                         let _ = replies.send(l.to_string());
@@ -359,25 +493,150 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 }
 
 
-fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
+fn network(
+    net: Res<Net>,
+    mut f: ResMut<Form>,
+    mut sync: ResMut<Sync>,
+    mut stats: ResMut<hud_ui::PlayerStats>,
+    mut dialog: ResMut<dialog_ui::DialogState>,
+    audio: Res<audio::Audio>,
+) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
-        info!("server: {msg}");
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first() == Some(&"npc") && parts.len() >= 6 {
+        if parts.first() == Some(&"stat") {
+            let first_sync = !stats.synced;
+            let leveled = stats.apply_stat_line(&msg);
+            if first_sync || leveled {
+                info!("server: {msg}");
+            }
+            if leveled {
+                audio.play_game(audio::GameSound::LevelUp);
+            }
+            continue;
+        }
+        if parts.first() == Some(&"skill") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            sync.incoming.push((
-                n(1),
-                n(2),
-                n(3) as usize,
-                n(4) as i16,
-                parts[5..].join(" ").replace('_', " "),
-            ));
-        } else if parts.first() == Some(&"npc") && parts.len() == 5 {
+            sync.incoming_skills.push(hud_ui::SkillEntry {
+                id: n(1) as u16,
+                level: n(2),
+                max_level: n(3),
+                req_level: n(4),
+            });
+            continue;
+        }
+        if msg == "skills_end" {
+            stats.skills = std::mem::take(&mut sync.incoming_skills);
+            audio.play_game(audio::GameSound::LearnSkill);
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("msg ") {
+            dialog.push_msg(rest);
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("dlg_text ") {
+            sync.incoming_dlg_text = Some(rest.to_string());
+            sync.incoming_dlg_opts.clear();
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("dlg_opt ") {
+            if let Some((_, label)) = rest.split_once(' ') {
+                sync.incoming_dlg_opts.push(label.to_string());
+            }
+            continue;
+        }
+        if msg == "dlg_end" {
+            dialog.open = true;
+            dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
+            dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
+            dialog.hovered = None;
+            continue;
+        }
+        if msg == "dlg_close" {
+            dialog.open = false;
+            dialog.options.clear();
+            dialog.hovered = None;
+            continue;
+        }
+        if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            sync.incoming.push((n(1), n(2), n(3) as usize, 0, parts[4].replace('_', " ")));
+            sync.pending_warp = Some((n(1), n(2), n(3)));
+            continue;
+        }
+        if parts.first() == Some(&"hit") && parts.len() >= 3 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.combat_events.push(CombatEvent::Hit {
+                id: n(1) as u32,
+                dmg: n(2),
+            });
+            continue;
+        }
+        if parts.first() == Some(&"miss") && parts.len() >= 2 {
+            if let Ok(id) = parts[1].parse::<u32>() {
+                sync.combat_events.push(CombatEvent::Miss { id });
+            }
+            continue;
+        }
+        if parts.first() == Some(&"kill") && parts.len() >= 4 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.combat_events.push(CombatEvent::Kill {
+                id: n(1) as u32,
+                exp: n(2),
+                levels: n(3),
+            });
+            continue;
+        }
+        if parts.first() == Some(&"phit") && parts.len() >= 3 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.combat_events.push(CombatEvent::PlayerHit {
+                npc_id: n(1) as u32,
+                dmg: n(2),
+            });
+            continue;
+        }
+        if parts.first() == Some(&"pmiss") && parts.len() >= 2 {
+            if let Ok(npc_id) = parts[1].parse::<u32>() {
+                sync.combat_events.push(CombatEvent::PlayerMiss { npc_id });
+            }
+            continue;
+        }
+        if !msg.starts_with("ok move ") && !msg.starts_with("npc ") && !msg.starts_with("ok npcs ") && !msg.starts_with("ok attack ") {
+            info!("server: {msg}");
+        }
+        if parts.first() == Some(&"npc") && parts.len() >= 11 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            sync.incoming.push(NetNpc {
+                id: n(1) as u32,
+                x: n(2),
+                y: n(3),
+                template: n(4) as usize,
+                cur_frame: n(5) as i16,
+                kind: n(6) as i16,
+                level: n(7) as i16,
+                hp: n(8),
+                hp_max: n(9).max(1),
+                action: NpcAction::parse(parts[10]),
+                name: parts[11..].join(" ").replace('_', " "),
+            });
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
+        } else if parts.len() == 2 && parts[..2] == ["ok", "skills"] {
+            stats.skills = std::mem::take(&mut sync.incoming_skills);
+        } else if parts.len() == 3 && parts[..2] == ["ok", "addskill"] {
+            stats.skills = std::mem::take(&mut sync.incoming_skills);
+            audio.play_game(audio::GameSound::LearnSkill);
+        } else if parts.len() >= 2
+            && matches!(
+                parts[..2],
+                ["ok", "addexp"]
+                    | ["ok", "addstat"]
+                    | ["ok", "stats"]
+                    | ["ok", "talk"]
+                    | ["ok", "choose"]
+                    | ["ok", "attack"]
+            )
+        {
+            // already reflected in preceding lines
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
             sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
         } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
@@ -395,6 +654,20 @@ fn network(net: Res<Net>, mut f: ResMut<Form>, mut sync: ResMut<Sync>) {
             f.role = parts[1].to_string();
             f.spawn = Some((n(2), n(3), n(4)));
             f.in_game = true;
+            let _ = net.tx.send("stats".into());
+            let _ = net.tx.send("skills".into());
+        } else if f.in_game {
+            let hint = match msg.as_str() {
+                "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
+                "fail not_learned" => "Chưa học võ công này, đạt cấp 10 hãy tìm đệ tử môn phái để nhập phái học!",
+                "fail req_level" => "Cấp độ nhân vật chưa đủ để nâng kỹ năng này!",
+                "fail no_skill_point" => "Không đủ điểm kỹ năng!",
+                "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",
+                "fail no_mana" => "Không đủ nội lực!",
+                "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
+                _ => msg.as_str(),
+            };
+            dialog.push_msg(hint);
         } else {
             f.status = msg;
         }
@@ -423,13 +696,18 @@ fn enter_game(
     mut view: ResMut<world::MapView>,
     font: Res<CjkFont>,
     mut images: ResMut<Assets<Image>>,
+    mut audio: ResMut<audio::Audio>,
+    mut ui_state: ResMut<hud_ui::InGameUiState>,
 ) {
     if !f.in_game || f.started {
         return;
     }
     f.started = true;
-    sync.since_report = 0.5;
+    sync.since_report = 10.0;
+    sync.since_move = 0.25;
     let Some((wid, x, y)) = f.spawn else { return };
+    audio.play_ui(audio::UiSound::WndOpenClose);
+    audio.play_map_music(wid);
     for e in &login {
         commands.entity(e).despawn();
     }
@@ -444,6 +722,22 @@ fn enter_game(
     }
     let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
     world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
+    ui_state.map_name = view
+        .dir
+        .as_ref()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    ui_state.player_coords = (x, y);
+    hud_ui::spawn_in_game_ui(
+        &mut commands,
+        font.0.clone(),
+        &f.role,
+        std::env::var_os("JX_OPEN_PANELS").is_some(),
+        &mut ui_state,
+    );
+    minimap::spawn_minimap_ui(&mut commands, font.0.clone());
+    dialog_ui::spawn_dialog_ui(&mut commands, font.0.clone());
     commands
         .spawn((
             Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.0001),
@@ -454,7 +748,17 @@ fn enter_game(
                 dir: 0,
                 moving: false,
                 running: true,
+                sitting: false,
                 anim_t: 0.0,
+                prev_action: None,
+                attack_target: None,
+                talk_target: None,
+                attack_cd: 0.0,
+                attack_anim_t: 0.0,
+                attack_anim_action: None,
+                hurt_flash_t: 0.0,
+                pending_oneshot_sfx: None,
+                hovered_npc: None,
             },
         ))
         .with_children(|parent| {
@@ -475,25 +779,126 @@ fn enter_game(
                 ));
             }
             parent.spawn((
+                Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                bevy::sprite::Anchor::CENTER,
+                Transform::from_xyz(0.0, 71.0, 148.0),
+                PlayerHpBg,
+            ));
+            parent.spawn((
+                Sprite::from_color(Color::srgb(0.22, 0.84, 0.34), Vec2::new(42.0, 3.0)),
+                bevy::sprite::Anchor::CENTER_LEFT,
+                Transform::from_xyz(-21.0, 71.0, 149.0),
+                PlayerHpFill { max_w: 42.0 },
+            ));
+            parent.spawn((
                 Text2d::new(f.role.clone()),
                 TextLayout { linebreak: LineBreak::NoWrap, ..default() },
                 TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
                 TextColor(Color::srgb(0.85, 1.0, 0.85)),
                 Transform::from_xyz(0.0, 82.0, 150.0),
+                PlayerNameTag,
             ));
         });
-    commands.spawn((
-        Text2d::new(""),
-        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(16.0), ..default() },
-        TextColor(Color::WHITE),
-        bevy::sprite::Anchor::TOP_LEFT,
-        Transform::from_xyz(cam_x - win_w / 2.0 + 8.0, cam_y + win_h / 2.0 - 8.0, 200.0),
-        Hud,
-    ));
 }
 
-/// Hold or click left mouse to steer toward cursor, or use WASD/arrows; `R` toggles run/walk.
+fn handle_warp(
+    mut commands: Commands,
+    mut sync: ResMut<Sync>,
+    mut f: ResMut<Form>,
+    files: Res<Files>,
+    mut view: ResMut<world::MapView>,
+    mut images: ResMut<Assets<Image>>,
+    mut audio: ResMut<audio::Audio>,
+    mut registry: ResMut<NpcRegistry>,
+    win: Query<&Window>,
+    npcs_q: Query<Entity, With<NpcMark>>,
+    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>)>,
+    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>)>,
+) {
+    let Some((wid, x, y)) = sync.pending_warp.take() else { return };
+    if !f.in_game {
+        return;
+    }
+    let world_changed = f.spawn.map(|s| s.0) != Some(wid);
+    f.spawn = Some((wid, x, y));
+    let cam_x = x as f32;
+    let cam_y = -(y as f32) / 2.0;
+    if let Ok((mut p, mut pt)) = player.single_mut() {
+        p.pos = Vec2::new(x as f32, y as f32);
+        p.target = None;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.moving = false;
+        p.sitting = false;
+        pt.translation = Vec3::new(cam_x, cam_y, world::depth(-cam_y) + 0.0001);
+    }
+    if let Ok(mut ct) = cam.single_mut() {
+        ct.translation.x = cam_x;
+        ct.translation.y = cam_y;
+    }
+    if world_changed {
+        for e in &npcs_q {
+            commands.entity(e).despawn();
+        }
+        registry.active.clear();
+        view.reset_for_warp(&mut commands);
+        view.dir = world::map_dir(&files, wid);
+        let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
+        world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
+        audio.play_map_music(wid);
+    }
+    sync.last_npcs_rx = 0;
+    sync.since_report = 10.0;
+}
+
+fn send_actions(
+    f: Res<Form>,
+    mut actions: ResMut<hud_ui::HudActions>,
+    mut dialog: ResMut<dialog_ui::DialogState>,
+    net: Res<Net>,
+) {
+    if !f.in_game {
+        return;
+    }
+    if let Some(stat) = actions.add_stat.take() {
+        let _ = net.tx.send(format!("addstat {stat} 1"));
+    }
+    if let Some(sid) = actions.add_skill.take() {
+        let _ = net.tx.send(format!("addskill {sid}"));
+    }
+    if let Some(amt) = actions.add_exp.take() {
+        let _ = net.tx.send(format!("addexp {amt}"));
+    }
+    if let Some(idx) = dialog.pending_choose.take() {
+        let _ = net.tx.send(format!("choose {idx}"));
+    }
+}
+
+fn audio_hotkeys(
+    f: Res<Form>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut actions: ResMut<hud_ui::HudActions>,
+    mut audio: ResMut<audio::Audio>,
+) {
+    if !f.in_game {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyM) || std::mem::take(&mut actions.toggle_mute) {
+        audio.toggle_mute();
+    }
+    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+        audio.adjust_volume(-0.1);
+    }
+    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+        audio.adjust_volume(0.1);
+    }
+    if actions.vol_delta.abs() > f32::EPSILON {
+        audio.adjust_volume(actions.vol_delta);
+        actions.vol_delta = 0.0;
+    }
+}
+
+/// Hold or click left mouse to walk or interact with NPCs/monsters; WASD/arrows move; `R` toggles run/walk; `1/2` selects skills.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -501,58 +906,237 @@ fn walk(
     time: Res<Time>,
     mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
-    mut player: Query<(&mut Player, &mut Transform), Without<Camera2d>>,
-    mut cam: Query<&mut Transform, With<Camera2d>>,
+    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>)>,
+    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>)>,
     view: Res<world::MapView>,
+    mut stats: ResMut<hud_ui::PlayerStats>,
+    mut ui_state: ResMut<hud_ui::InGameUiState>,
+    mut actions: ResMut<hud_ui::HudActions>,
+    mut minimap_state: ResMut<minimap::MinimapState>,
+    dialog: Res<dialog_ui::DialogState>,
+    npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>)>,
+    net: Res<Net>,
 ) {
     if !f.in_game {
         return;
     }
-    if !f.mouse_armed && !mouse.pressed(MouseButton::Left) {
+    if ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
+        f.mouse_armed = false;
+    } else if !f.mouse_armed && !mouse.pressed(MouseButton::Left) {
         f.mouse_armed = true;
     }
+
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
-    if keys.just_pressed(KeyCode::KeyR) {
-        p.running = !p.running;
+    if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
+        if p.running {
+            p.running = false;
+        } else if stats.sp > 0 && stats.sp_smooth >= 1.0 {
+            p.running = true;
+        }
     }
-    if let Some(s) = sync.snap.take() {
-        p.pos = s;
-        p.target = None;
+    if stats.sp <= 0 || stats.sp_smooth <= 0.0 {
+        p.running = false;
     }
-    if f.mouse_armed && mouse.pressed(MouseButton::Left) {
-        if let Some((w, c)) = win.iter().next().and_then(|w| w.cursor_position().map(|c| (w, c))) {
-            let sx = ct.translation.x + c.x - w.width() / 2.0;
-            let sy = -(ct.translation.y) + c.y - w.height() / 2.0; // screen-space y, down positive
-            let screen_delta = Vec2::new(sx - p.pos.x, sy - p.pos.y * 0.5);
-            if screen_delta.length() >= 6.0 {
-                p.target = Some(Vec2::new(sx, sy * 2.0));
-            } else {
-                p.target = None;
+
+    if !dialog.open && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit)) {
+        if p.sitting {
+            p.sitting = false;
+            p.anim_t = 0.0;
+        } else if p.attack_anim_t <= 0.0 {
+            p.sitting = true;
+            p.moving = false;
+            p.target = None;
+            p.attack_target = None;
+            p.talk_target = None;
+            p.anim_t = 0.0;
+        }
+    }
+
+    if !dialog.open {
+        if keys.just_pressed(KeyCode::Digit1) {
+            stats.active_skill = 53;
+        }
+        if keys.just_pressed(KeyCode::Digit2) {
+            if let Some(sk) = stats
+                .skills
+                .iter()
+                .find(|s| !matches!(s.id, 1 | 2 | 53) && s.level >= 1)
+            {
+                stats.active_skill = sk.id;
             }
         }
     }
-    let mut d = Vec2::ZERO;
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
-    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
-    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
-    let speed = if p.running { RUN_SPEED } else { WALK_SPEED };
-    let step = speed * time.delta_secs();
-    let mut delta = Vec2::ZERO; // scene units
-    if d != Vec2::ZERO {
+
+    if let Some(s) = sync.snap.take() {
+        p.pos = s;
         p.target = None;
-        let v = d.normalize() * step;
-        delta = Vec2::new(v.x, v.y * 2.0);
-    } else if let Some(t) = p.target {
-        let to = Vec2::new(t.x - p.pos.x, (t.y - p.pos.y) / 2.0); // screen px
-        if to.length() <= step {
-            delta = t - p.pos;
-            p.target = None;
-        } else {
-            let v = to.normalize() * step;
-            delta = Vec2::new(v.x, v.y * 2.0);
+        p.attack_target = None;
+        p.talk_target = None;
+    }
+
+    if let Some(mt) = minimap_state.pending_move_target.take() {
+        p.sitting = false;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.target = Some(mt);
+    }
+
+    let cursor_screen = win
+        .iter()
+        .next()
+        .and_then(|w| w.cursor_position().map(|c| {
+            let sx = ct.translation.x + c.x - w.width() / 2.0;
+            let sy = -(ct.translation.y) + c.y - w.height() / 2.0;
+            Vec2::new(sx, sy)
+        }));
+
+    p.hovered_npc = if ui_state.pointer_over_ui {
+        None
+    } else {
+        cursor_screen.and_then(|sc| {
+            let mut best: Option<(u32, i32, f32)> = None;
+            for n in &npcs_q {
+                if n.action == NpcAction::Dead {
+                    continue;
+                }
+                let nx = n.x as f32;
+                let nsy = n.y as f32 * 0.5;
+                let dx = (sc.x - nx).abs();
+                let dy = sc.y - nsy;
+                if dx <= 34.0 && (-78.0..=16.0).contains(&dy) {
+                    let dist2 = dx * dx + (dy + 28.0) * (dy + 28.0);
+                    let replace = match best {
+                        None => true,
+                        Some((_, by, bdist)) => n.y > by || (n.y == by && dist2 < bdist),
+                    };
+                    if replace {
+                        best = Some((n.id, n.y, dist2));
+                    }
+                }
+            }
+            best.map(|(id, _, _)| id)
+        })
+    };
+
+    if !ui_state.pointer_over_ui && f.mouse_armed && !dialog.open {
+        if mouse.just_pressed(MouseButton::Left) {
+            if let Some(nid) = p.hovered_npc {
+                if let Some(npc) = npcs_q.iter().find(|n| n.id == nid) {
+                    if npc.kind == 3 {
+                        p.sitting = false;
+                        p.talk_target = Some(nid);
+                        p.attack_target = None;
+                        p.target = None;
+                        f.mouse_armed = false;
+                    } else if npc.kind == 0 {
+                        p.sitting = false;
+                        p.attack_target = Some(nid);
+                        p.talk_target = None;
+                        p.target = None;
+                        f.mouse_armed = false;
+                    }
+                }
+            }
+        }
+        if f.mouse_armed && mouse.pressed(MouseButton::Left) {
+            if let Some(sc) = cursor_screen {
+                p.attack_target = None;
+                p.talk_target = None;
+                let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
+                if screen_delta.length() >= 6.0 {
+                    p.sitting = false;
+                    p.target = Some(Vec2::new(sc.x, sc.y * 2.0));
+                } else {
+                    p.target = None;
+                }
+            }
         }
     }
+
+    let mut d = Vec2::ZERO;
+    if !dialog.open {
+        if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
+        if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
+        if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
+        if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
+    }
+
+    let dt = time.delta_secs();
+    p.attack_cd = (p.attack_cd - dt).max(0.0);
+    p.attack_anim_t = (p.attack_anim_t - dt).max(0.0);
+    if p.attack_anim_t <= 0.0 {
+        p.attack_anim_action = None;
+    }
+
+    let cur_speed = if p.running { stats.run_speed } else { stats.walk_speed };
+    let mut delta = Vec2::ZERO; // scene units
+    if d != Vec2::ZERO {
+        p.sitting = false;
+        p.target = None;
+        p.attack_target = None;
+        p.talk_target = None;
+        let scene_dir = Vec2::new(d.x, d.y * 2.0);
+        delta = hud_ui::scene_step(scene_dir, cur_speed, dt);
+    } else if let Some(tid) = p.talk_target {
+        if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
+            let goal = Vec2::new(npc.x as f32, npc.y as f32);
+            let to = goal - p.pos;
+            if to.length() <= 160.0 {
+                p.talk_target = None;
+                p.target = None;
+                p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                let _ = net.tx.send(format!("talk {tid}"));
+            } else {
+                delta = hud_ui::scene_step(to, cur_speed, dt);
+            }
+        } else {
+            p.talk_target = None;
+        }
+    } else if let Some(aid) = p.attack_target {
+        if let Some(npc) = npcs_q.iter().find(|n| n.id == aid && n.action != NpcAction::Dead) {
+            let goal = Vec2::new(npc.x as f32, npc.y as f32);
+            let to = goal - p.pos;
+            let use_skill = if stats.active_skill != 53 && stats.mp >= 4 {
+                stats.active_skill
+            } else {
+                53
+            };
+            let range = if use_skill == 45 { 360.0 } else { 88.0 };
+            if to.length() <= range {
+                p.target = None;
+                if to.length_squared() > 1.0 {
+                    p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                }
+                if p.attack_cd <= 0.0 {
+                    p.attack_cd = 0.65;
+                    let act = if use_skill == 53 {
+                        PlayerAction::Attack
+                    } else {
+                        PlayerAction::Magic
+                    };
+                    p.attack_anim_action = Some(act);
+                    p.attack_anim_t = 12.0 / 18.0;
+                    p.anim_t = 0.0;
+                    p.pending_oneshot_sfx = Some(act);
+                    let _ = net.tx.send(format!("attack {aid} {use_skill}"));
+                }
+            } else {
+                delta = hud_ui::scene_step(to, cur_speed, dt);
+            }
+        } else {
+            p.attack_target = None;
+        }
+    } else if let Some(t) = p.target {
+        let to_scene = t - p.pos;
+        let max_step = cur_speed as f32 * hud_ui::GAME_FPS * dt;
+        if to_scene.length() <= max_step {
+            delta = to_scene;
+            p.target = None;
+        } else {
+            delta = hud_ui::scene_step(to_scene, cur_speed, dt);
+        }
+    }
+
     let prev_pos = p.pos;
     if delta != Vec2::ZERO {
         let pos = p.pos;
@@ -573,10 +1157,32 @@ fn walk(
         p.moving = now_moving;
         p.anim_t = 0.0;
     }
-    p.anim_t += time.delta_secs();
+    p.anim_t += dt;
+
+    // Mirror server stamina rate (per 10/18s = 0.556s: run -3, walk +1, stand +2)
+    let sp_rate = if p.moving && p.running {
+        -5.4
+    } else if p.moving {
+        1.8
+    } else {
+        3.6
+    };
+    stats.sp_smooth = (stats.sp_smooth + sp_rate * dt).clamp(0.0, stats.sp_max as f32);
+    if stats.sp_smooth <= 0.0 && p.running {
+        p.running = false;
+    }
+
     pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.0001);
     ct.translation.x = p.pos.x;
     ct.translation.y = -p.pos.y / 2.0;
+
+    ui_state.player_coords = (p.pos.x as i32, p.pos.y as i32);
+    ui_state.map_name = view
+        .dir
+        .as_ref()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
 }
 
 fn apply_spr_frame(
@@ -607,28 +1213,71 @@ fn apply_spr_frame(
 }
 
 fn animate_player(
+    time: Res<Time>,
     f: Res<Form>,
     files: Res<Files>,
     player_res: Res<PlayerRes>,
+    stats: Res<hud_ui::PlayerStats>,
+    audio: Res<audio::Audio>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
-    player: Query<&Player>,
+    mut player: Query<&mut Player>,
     mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
     mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
 ) {
     if !f.in_game {
         return;
     }
-    let Ok(p) = player.single() else { return };
-    let action = if !p.moving {
-        PlayerAction::Stand
-    } else if p.running {
-        PlayerAction::Run
+    let Ok(mut p) = player.single_mut() else { return };
+    p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
+    if let Some(sfx) = p.pending_oneshot_sfx.take() {
+        audio.play_player_oneshot(sfx);
+    }
+    let hurt_tint = if p.hurt_flash_t > 0.0 {
+        Color::srgb(1.0, 0.42, 0.42)
     } else {
-        PlayerAction::Walk
+        Color::WHITE
     };
-    let cycle = player_res.cycle_secs(action).max(0.1);
-    let frac = (p.anim_t / cycle).rem_euclid(1.0);
+    let action = if p.attack_anim_t > 0.0 {
+        p.attack_anim_action.unwrap_or(PlayerAction::Attack)
+    } else if p.moving {
+        if p.running {
+            PlayerAction::Run
+        } else {
+            PlayerAction::Walk
+        }
+    } else if p.sitting {
+        PlayerAction::Sit
+    } else {
+        PlayerAction::Stand
+    };
+    if p.prev_action != Some(action) {
+        audio.stop_player_action();
+        p.prev_action = Some(action);
+    }
+    let (base_speed, cur_speed) = match action {
+        PlayerAction::Walk => (5.0, stats.walk_speed.max(1) as f32),
+        PlayerAction::Run => (10.0, stats.run_speed.max(1) as f32),
+        PlayerAction::Stand
+        | PlayerAction::Sit
+        | PlayerAction::Attack
+        | PlayerAction::Magic
+        | PlayerAction::Hurt
+        | PlayerAction::Dead => (1.0, 1.0),
+    };
+    let cycle = (player_res.cycle_secs(action) * base_speed / cur_speed).max(0.1);
+    let frac = if p.attack_anim_t > 0.0 {
+        (1.0 - p.attack_anim_t / cycle).clamp(0.0, 0.999)
+    } else if action == PlayerAction::Sit {
+        // KNpc::OnSit holds the final frame once seated
+        (p.anim_t / cycle).clamp(0.0, 0.999)
+    } else {
+        (p.anim_t / cycle).rem_euclid(1.0)
+    };
+    if p.moving && matches!(action, PlayerAction::Walk | PlayerAction::Run) && frac < 0.25 {
+        audio.play_player_action(action);
+    }
+    let dir = p.dir;
 
     let set_part = |path: Option<&str>,
                     local_z: f32,
@@ -647,7 +1296,7 @@ fn animate_player(
         };
         let dirs = (spr.directions as usize).max(1);
         let fpd = (spr.frames.len() / dirs).max(1);
-        let frame_idx = (p.dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
+        let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
     };
 
@@ -663,7 +1312,8 @@ fn animate_player(
         );
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
-        let rank = player_res.layer_rank(p.dir, part.0);
+        sp.color = hurt_tint;
+        let rank = player_res.layer_rank(dir, part.0);
         let z = -0.00003 + rank as f32 * 0.000005;
         set_part(
             player_res.part_path(action, part.0),
@@ -677,20 +1327,63 @@ fn animate_player(
     }
 }
 
-/// Tell the server where we are and ask which NPCs are around.
-fn report(time: Res<Time>, f: Res<Form>, net: Res<Net>, mut sync: ResMut<Sync>, player: Query<&Player>) {
+/// Tell the server where we are, our movement state (for stamina), and ask nearby NPCs across the full viewport.
+fn report(
+    time: Res<Time>,
+    win: Query<&Window>,
+    f: Res<Form>,
+    net: Res<Net>,
+    mut sync: ResMut<Sync>,
+    player: Query<&Player>,
+) {
     if !f.in_game {
         return;
     }
-    sync.since_report += time.delta_secs();
-    if sync.since_report < 0.5 {
-        return;
+    let Ok(p) = player.single() else { return };
+    let dt = time.delta_secs();
+    sync.since_move += dt;
+    sync.since_report += dt;
+
+    let state_changed = p.moving != sync.last_sent_moving
+        || p.running != sync.last_sent_running
+        || p.sitting != sync.last_sent_sitting;
+    if state_changed || sync.since_move >= 0.25 {
+        sync.since_move = 0.0;
+        sync.last_sent_moving = p.moving;
+        sync.last_sent_running = p.running;
+        sync.last_sent_sitting = p.sitting;
+        let state_str = if p.moving {
+            if p.running { "run" } else { "walk" }
+        } else if p.sitting {
+            "sit"
+        } else {
+            "stand"
+        };
+        let _ = net.tx.send(format!("move {} {} {state_str}", p.pos.x as i32, p.pos.y as i32));
     }
-    sync.since_report = 0.0;
-    if let Ok(p) = player.single() {
-        let _ = net.tx.send(format!("move {} {}", p.pos.x as i32, p.pos.y as i32));
-        let _ = net.tx.send(format!("npcs {} {} 600", p.pos.x as i32, p.pos.y as i32));
+
+    let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
+    let rx = ((win_w * 0.5) as i32 + 320).clamp(800, 4000);
+    let ry = (((win_h * 0.5) as i32 + 320) * 2).clamp(1600, 8000);
+    let need_npcs = sync.last_npcs_rx != rx
+        || sync.last_npcs_ry != ry
+        || (p.pos - sync.last_npcs_pos).length() >= 96.0
+        || sync.since_report >= 0.25;
+
+    if need_npcs {
+        sync.since_report = 0.0;
+        sync.last_npcs_rx = rx;
+        sync.last_npcs_ry = ry;
+        sync.last_npcs_pos = p.pos;
+        let _ = net.tx.send(format!("npcs {} {} {rx} {ry}", p.pos.x as i32, p.pos.y as i32));
     }
+}
+
+fn npc_anim_for(files: &Files, tables: &npcres::NpcTables, template: usize, action: NpcAction) -> Option<npcres::NpcStandAnim> {
+    tables
+        .action_anim(template, action)
+        .filter(|a| files.spr(&a.path).is_some())
+        .or_else(|| tables.stand_anim(template).filter(|a| files.spr(&a.path).is_some()))
 }
 
 fn show_npcs(
@@ -700,72 +1393,363 @@ fn show_npcs(
     font: Res<CjkFont>,
     files: Res<Files>,
     tables: Res<npcres::NpcTables>,
+    audio: Res<audio::Audio>,
+    mut ui_state: ResMut<hud_ui::InGameUiState>,
+    mut player_q: Query<&mut Player>,
+    mut root_q: Query<
+        (&mut NpcMark, &mut Transform),
+        (Without<NpcAnim>, Without<NpcLabel>, Without<NpcHpBg>, Without<NpcHpFill>, Without<Player>),
+    >,
+    mut anim_q: Query<
+        &mut NpcAnim,
+        (Without<NpcMark>, Without<NpcLabel>, Without<NpcHpBg>, Without<NpcHpFill>, Without<Player>),
+    >,
+    mut label_q: Query<
+        (&NpcLabel, &mut Text2d, &mut TextColor),
+        (Without<NpcMark>, Without<NpcAnim>, Without<NpcHpBg>, Without<NpcHpFill>, Without<Player>),
+    >,
+    mut hp_bg_q: Query<
+        (&NpcHpBg, &mut Visibility),
+        (Without<NpcMark>, Without<NpcAnim>, Without<NpcLabel>, Without<NpcHpFill>, Without<Player>),
+    >,
+    mut hp_fill_q: Query<
+        (&NpcHpFill, &mut Sprite, &mut Visibility),
+        (Without<NpcMark>, Without<NpcAnim>, Without<NpcLabel>, Without<NpcHpBg>, Without<Player>),
+    >,
 ) {
-    let Some(list) = sync.fresh.take() else { return };
-    let wanted: HashSet<(i32, i32, usize)> = list.iter().map(|(x, y, t, _, _)| (*x, *y, *t)).collect();
-    registry.active.retain(|k, e| {
-        if wanted.contains(k) {
-            true
-        } else {
-            commands.entity(*e).despawn();
-            false
+    let (hovered_id, targeted_id, player_pos) = match player_q.single() {
+        Ok(p) => (p.hovered_npc, p.attack_target.or(p.talk_target), p.pos),
+        Err(_) => (None, None, Vec2::ZERO),
+    };
+
+    if let Some(list) = sync.fresh.take() {
+        let wanted: HashSet<u32> = list.iter().map(|n| n.id).collect();
+        registry.active.retain(|id, e| {
+            if wanted.contains(id) {
+                true
+            } else {
+                commands.entity(*e).despawn();
+                false
+            }
+        });
+
+        let by_id: HashMap<u32, &NetNpc> = list.iter().map(|n| (n.id, n)).collect();
+        let mut moved_dir: HashMap<u32, usize> = HashMap::new();
+
+        for (mut mark, mut tf) in &mut root_q {
+            if let Some(n) = by_id.get(&mark.id) {
+                let dx = n.x - mark.x;
+                let dy = n.y - mark.y;
+                if dx != 0 || dy != 0 {
+                    moved_dir.insert(n.id, dir8_from_screen(dx as f32, dy as f32 * 0.5));
+                }
+                mark.x = n.x;
+                mark.y = n.y;
+                mark.level = n.level;
+                mark.hp = n.hp;
+                mark.hp_max = n.hp_max;
+                mark.action = n.action;
+                tf.translation = Vec3::new(n.x as f32, -(n.y as f32) / 2.0, world::depth(n.y as f32 / 2.0));
+            }
         }
+        for mut anim in &mut anim_q {
+            if let Some(n) = by_id.get(&anim.id) {
+                anim.cur_frame = n.cur_frame;
+                if n.action == NpcAction::Attack {
+                    let dx = player_pos.x - n.x as f32;
+                    let dy = (player_pos.y - n.y as f32) * 0.5;
+                    if dx * dx + dy * dy > 1.0 {
+                        anim.facing_dir = Some(dir8_from_screen(dx, dy));
+                    }
+                } else if let Some(&d) = moved_dir.get(&n.id) {
+                    anim.facing_dir = Some(d);
+                }
+                if anim.action != n.action {
+                    anim.action = n.action;
+                    anim.anim_t = 0.0;
+                    if n.action == NpcAction::Attack {
+                        if let Some(res) = tables.res_type(anim.template) {
+                            audio.play_npc_action(res, NpcAction::Attack);
+                        }
+                    }
+                    if let Some(a) = npc_anim_for(&files, &tables, anim.template, n.action) {
+                        anim.path = a.path;
+                        anim.dirs = a.dirs;
+                        anim.frame_secs = a.frame_secs;
+                    }
+                }
+            }
+        }
+
+        for n in &list {
+            if registry.active.contains_key(&n.id) {
+                continue;
+            }
+            let anim = npc_anim_for(&files, &tables, n.template, n.action);
+            let label_y = anim
+                .as_ref()
+                .and_then(|a| {
+                    let spr = files.spr(&a.path)?;
+                    let (_, cy) = spr.ref_spot();
+                    let f0 = spr.frame((n.cur_frame.max(0) as usize) % spr.frames.len().max(1))?;
+                    Some(((cy - f0.offset_y as i32) as f32 + 12.0).clamp(55.0, 95.0))
+                })
+                .unwrap_or(75.0);
+            let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
+            let label_str = if n.kind == 0 {
+                format!("{} Lv.{}", n.name, n.level)
+            } else {
+                n.name.clone()
+            };
+            let base_color = if n.kind == 0 {
+                Color::srgb(1.0, 0.72, 0.72)
+            } else {
+                Color::srgb(1.0, 1.0, 0.6)
+            };
+
+            let e = commands
+                .spawn((
+                    Transform::from_xyz(n.x as f32, -(n.y as f32) / 2.0, world::depth(n.y as f32 / 2.0)),
+                    Visibility::Visible,
+                    NpcMark {
+                        id: n.id,
+                        template: n.template,
+                        kind: n.kind,
+                        level: n.level,
+                        hp: n.hp,
+                        hp_max: n.hp_max,
+                        action: n.action,
+                        x: n.x,
+                        y: n.y,
+                        name: n.name.clone(),
+                    },
+                ))
+                .with_children(|parent| {
+                    if let Some(a) = anim {
+                        parent.spawn((
+                            Sprite::default(),
+                            bevy::sprite::Anchor::TOP_LEFT,
+                            Transform::default(),
+                            Visibility::Hidden,
+                            NpcAnim {
+                                id: n.id,
+                                template: n.template,
+                                action: n.action,
+                                path: a.path,
+                                cur_frame: n.cur_frame,
+                                facing_dir: None,
+                                dirs: a.dirs,
+                                frame_secs: a.frame_secs,
+                                phase,
+                                anim_t: 0.0,
+                            },
+                        ));
+                    } else {
+                        parent.spawn((
+                            Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
+                            bevy::sprite::Anchor::BOTTOM_CENTER,
+                        ));
+                    }
+                    if n.kind == 0 {
+                        let hp_vis = if n.action != NpcAction::Dead {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        };
+                        let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
+                        parent.spawn((
+                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, label_y - 11.0, 148.0),
+                            hp_vis,
+                            NpcHpBg(n.id),
+                        ));
+                        parent.spawn((
+                            Sprite::from_color(
+                                Color::srgb(0.88, 0.16, 0.16),
+                                Vec2::new((42.0 * init_ratio).max(1.0), 3.0),
+                            ),
+                            bevy::sprite::Anchor::CENTER_LEFT,
+                            Transform::from_xyz(-21.0, label_y - 11.0, 149.0),
+                            if n.action != NpcAction::Dead && n.hp > 0 {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            NpcHpFill { id: n.id, max_w: 42.0 },
+                        ));
+                    }
+                    parent.spawn((
+                        Text2d::new(label_str),
+                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                        TextColor(base_color),
+                        Transform::from_xyz(0.0, label_y, 150.0),
+                        NpcLabel { id: n.id },
+                    ));
+                })
+                .id();
+            registry.active.insert(n.id, e);
+        }
+    }
+
+    let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize)> = root_q
+        .iter()
+        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.x, m.y, m.template)))
+        .collect();
+
+    ui_state.target = targeted_id.or(hovered_id).and_then(|tid| {
+        root_q
+            .iter()
+            .find(|(m, _)| m.id == tid && m.kind == 0 && m.action != NpcAction::Dead)
+            .map(|(m, _)| hud_ui::TargetInfo {
+                name: m.name.clone(),
+                level: m.level,
+                hp: m.hp,
+                hp_max: m.hp_max,
+            })
     });
 
-    for (x, y, template, cur_frame, name) in list {
-        let key = (x, y, template);
-        if registry.active.contains_key(&key) {
-            continue;
-        }
-        let anim = tables.stand_anim(template).filter(|a| files.spr(&a.path).is_some());
-        let label_y = anim
-            .as_ref()
-            .and_then(|a| {
-                let spr = files.spr(&a.path)?;
-                let (_, cy) = spr.ref_spot();
-                let f0 = spr.frame((cur_frame.max(0) as usize) % spr.frames.len().max(1))?;
-                Some(((cy - f0.offset_y as i32) as f32 + 10.0).clamp(55.0, 95.0))
-            })
-            .unwrap_or(75.0);
-        let phase = ((x.wrapping_mul(31) ^ y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
+    for (lbl, _t, mut color) in &mut label_q {
+        let Some(&(_, _, action, kind, _, _, _)) = state_by_id.get(&lbl.id) else { continue };
+        color.0 = if action == NpcAction::Dead {
+            Color::srgba(0.65, 0.65, 0.65, 0.7)
+        } else if targeted_id == Some(lbl.id) || hovered_id == Some(lbl.id) {
+            if kind == 0 {
+                Color::srgb(1.0, 0.35, 0.25)
+            } else {
+                Color::srgb(0.55, 1.0, 0.55)
+            }
+        } else if kind == 0 {
+            Color::srgb(1.0, 0.72, 0.72)
+        } else {
+            Color::srgb(1.0, 1.0, 0.6)
+        };
+    }
 
-        let e = commands
-            .spawn((
-                Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0)),
-                Visibility::Visible,
-                NpcMark,
-            ))
-            .with_children(|parent| {
-                if let Some(a) = anim {
-                    parent.spawn((
-                        Sprite::default(),
-                        bevy::sprite::Anchor::TOP_LEFT,
-                        Transform::default(),
-                        Visibility::Hidden,
-                        NpcAnim {
-                            path: a.path,
-                            cur_frame,
-                            dirs: a.dirs,
-                            frame_secs: a.frame_secs,
-                            phase,
-                        },
-                    ));
-                } else {
-                    parent.spawn((
-                        Sprite::from_color(Color::srgb(0.95, 0.8, 0.2), Vec2::new(10.0, 20.0)),
-                        bevy::sprite::Anchor::BOTTOM_CENTER,
-                    ));
+    for (bg, mut vis) in &mut hp_bg_q {
+        if let Some(&(_, _, action, _, _, _, _)) = state_by_id.get(&bg.0) {
+            let show = action != NpcAction::Dead;
+            *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
+        }
+    }
+    for (fill, mut sp, mut vis) in &mut hp_fill_q {
+        if let Some(&(hp, hp_max, action, _, _, _, _)) = state_by_id.get(&fill.id) {
+            let show = action != NpcAction::Dead;
+            *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+            let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
+            sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+        }
+    }
+
+    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color| {
+        commands.spawn((
+            Text2d::new(msg),
+            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(15.0), ..default() },
+            TextColor(color),
+            Transform::from_xyz(wx, wy, 210.0),
+            FloatingText { ttl: 1.1, max_ttl: 1.1 },
+        ));
+    };
+
+    for ev in sync.combat_events.drain(..) {
+        match ev {
+            CombatEvent::Hit { id, dmg } => {
+                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                    if let Some(res) = tables.res_type(tpl) {
+                        audio.play_npc_action(res, NpcAction::Hurt);
+                    }
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, format!("-{dmg}"), Color::srgb(1.0, 0.92, 0.25));
                 }
-                parent.spawn((
-                    Text2d::new(name),
-                    TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                    TextColor(Color::srgb(1.0, 1.0, 0.6)),
-                    Transform::from_xyz(0.0, label_y, 150.0),
-                ));
-            })
-            .id();
-        registry.active.insert(key, e);
+            }
+            CombatEvent::Miss { id } => {
+                if let Some(&(_, _, _, _, nx, ny, _)) = state_by_id.get(&id) {
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, "MISS".into(), Color::srgb(0.85, 0.85, 0.85));
+                }
+            }
+            CombatEvent::Kill { id, exp, levels } => {
+                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                    if let Some(res) = tables.res_type(tpl) {
+                        audio.play_npc_action(res, NpcAction::Dead);
+                    }
+                    if exp > 0 {
+                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 84.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45));
+                    }
+                }
+                if levels > 0 {
+                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 100.0, "LEVEL UP!".into(), Color::srgb(1.0, 0.88, 0.2));
+                }
+            }
+            CombatEvent::PlayerHit { npc_id, dmg } => {
+                if let Ok(mut p) = player_q.single_mut() {
+                    p.hurt_flash_t = 0.22;
+                    p.sitting = false;
+                }
+                audio.play_player_oneshot(PlayerAction::Hurt);
+                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                    if let Some(res) = tables.res_type(tpl) {
+                        audio.play_npc_action(res, NpcAction::Attack);
+                    }
+                }
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, format!("-{dmg}"), Color::srgb(1.0, 0.25, 0.25));
+            }
+            CombatEvent::PlayerMiss { npc_id } => {
+                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                    if let Some(res) = tables.res_type(tpl) {
+                        audio.play_npc_action(res, NpcAction::Attack);
+                    }
+                }
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, "MISS".into(), Color::srgb(0.75, 0.85, 0.95));
+            }
+        }
+    }
+}
+
+fn sync_player_hp_bar(
+    f: Res<Form>,
+    stats: Res<hud_ui::PlayerStats>,
+    player_res: Res<PlayerRes>,
+    player_q: Query<&Player>,
+    mut bg_q: Query<&mut Transform, (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
+    mut fill_q: Query<(&PlayerHpFill, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerHpBg>, Without<PlayerNameTag>)>,
+    mut name_q: Query<&mut Transform, (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let sit_drop = player_q
+        .single()
+        .map(|p| {
+            if p.sitting && !p.moving && p.attack_anim_t <= 0.0 {
+                let frac = (p.anim_t / player_res.cycle_secs(PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
+                if frac >= 0.8 { 26.0 } else { 0.0 }
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    let hp_y = 71.0 - sit_drop;
+    let name_y = 82.0 - sit_drop;
+    for mut tf in &mut bg_q {
+        tf.translation.y = hp_y;
+    }
+    for mut tf in &mut name_q {
+        tf.translation.y = name_y;
+    }
+    let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
+    let color = if ratio > 0.5 {
+        Color::srgb(0.22, 0.84, 0.34)
+    } else if ratio > 0.25 {
+        Color::srgb(0.92, 0.68, 0.18)
+    } else {
+        Color::srgb(0.90, 0.20, 0.20)
+    };
+    for (fill, mut sp, mut tf, mut vis) in &mut fill_q {
+        tf.translation.y = hp_y;
+        *vis = if stats.hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+        sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+        sp.color = color;
     }
 }
 
@@ -774,51 +1758,47 @@ fn animate_npcs(
     files: Res<Files>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
-    mut q: Query<(&NpcAnim, &mut Sprite, &mut Transform, &mut Visibility)>,
+    mut q: Query<(&mut NpcAnim, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
-    let t = time.elapsed_secs();
-    for (anim, mut sp, mut tf, mut vis) in &mut q {
+    let dt = time.delta_secs();
+    for (mut anim, mut sp, mut tf, mut vis) in &mut q {
+        anim.anim_t += dt;
         let Some(spr) = files.spr(&anim.path) else { continue };
         let dirs = anim.dirs.max(spr.directions as usize).max(1);
         let fpd = (spr.frames.len() / dirs).max(1);
-        let dir = if anim.cur_frame >= 0 {
+        let dir = if let Some(d) = anim.facing_dir {
+            d % dirs
+        } else if anim.cur_frame >= 0 {
             (anim.cur_frame as usize / fpd) % dirs
         } else {
             0
         };
-        let local_frame = (((t + anim.phase) / anim.frame_secs) as usize) % fpd;
+        let local_frame = if anim.action == NpcAction::Dead {
+            ((anim.anim_t / anim.frame_secs) as usize).min(fpd - 1)
+        } else {
+            (((anim.anim_t + anim.phase) / anim.frame_secs) as usize) % fpd
+        };
         let frame_idx = dir * fpd + local_frame;
         apply_spr_frame(&spr, &anim.path, frame_idx, 0.0, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
     }
 }
 
-fn hud(
-    f: Res<Form>,
-    cam: Query<&Transform, With<Camera2d>>,
-    win: Query<&Window>,
-    view: Res<world::MapView>,
-    player: Query<&Player>,
-    mut q: Query<(&mut Text2d, &mut Transform), (With<Hud>, Without<Camera2d>)>,
+fn animate_floating_text(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut q: Query<(Entity, &mut FloatingText, &mut Transform, &mut TextColor)>,
 ) {
-    let (Ok((mut t, mut ht)), Ok(c), Some((wid, _, _))) = (q.single_mut(), cam.single(), f.spawn) else { return };
-    let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
-    ht.translation = Vec3::new(c.translation.x - win_w / 2.0 + 8.0, c.translation.y + win_h / 2.0 - 8.0, 200.0);
-    let name = view
-        .dir
-        .as_ref()
-        .and_then(|d| d.file_name())
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mode = player.single().map(|p| if p.running { "run" } else { "walk" }).unwrap_or("run");
-    t.0 = format!(
-        "{} - {} ({})  x={} y={}  regions={}\nClick/Hold or WASD: move | R: run/walk ({mode})",
-        f.role,
-        name,
-        wid,
-        c.translation.x as i32,
-        (-c.translation.y * 2.0) as i32,
-        view.loaded.len()
-    );
+    let dt = time.delta_secs();
+    for (e, mut ft, mut tf, mut color) in &mut q {
+        ft.ttl -= dt;
+        if ft.ttl <= 0.0 {
+            commands.entity(e).despawn();
+        } else {
+            tf.translation.y += 28.0 * dt;
+            let a = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
+            color.0 = color.0.with_alpha(a);
+        }
+    }
 }
 
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
@@ -837,18 +1817,20 @@ fn shot(
     mut f: ResMut<Form>,
     view: Res<world::MapView>,
     registry: Res<NpcRegistry>,
+    stats: Res<hud_ui::PlayerStats>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_AUTOLOGIN").is_ok() {
-        f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty()
+        f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
     };
     if f.shot_at.is_none() && ready {
         f.shot_at = Some(f.frame + 20);
     }
-    if f.shot_at == Some(f.frame) {
+    if !f.shot_taken && f.shot_at.is_some_and(|s| f.frame >= s) {
+        f.shot_taken = true;
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
     if f.shot_at.is_some_and(|s| f.frame > s + 30) {

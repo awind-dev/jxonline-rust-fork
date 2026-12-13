@@ -66,6 +66,8 @@ fn main() -> ExitCode {
         "ground" => export_ground(),
         "npc" => export_npc(),
         "player" => export_player(),
+        "audio" => export_audio(),
+        "minimap" => export_minimap(),
         _ => run(),
     };
     match result {
@@ -1015,24 +1017,41 @@ fn export_spr() -> Result<(), String> {
 }
 
 fn spr_paths(text: &str) -> Vec<String> {
+    ext_paths(text, ".spr", false)
+}
+
+fn ext_paths(text: &str, ext: &str, allow_short: bool) -> Vec<String> {
     let mut out = Vec::new();
     let lower = text.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(i) = lower[from..].find(".spr") {
-        let end = from + i + 4;
-        let head = &text[..from + i];
-        let start = head
-            .rfind(|c: char| !(is_path_char(c) || c == ' '))
-            .map(|p| p + head[p..].chars().next().unwrap().len_utf8())
-            .unwrap_or(0);
-        let raw = text[start..end].trim().replace('/', "\\");
-        let raw = if raw.starts_with('\\') { raw } else { format!("\\{raw}") };
-        let mut raw = raw;
-        while raw.contains("\\\\") {
-            raw = raw.replace("\\\\", "\\");
-        }
-        if raw.len() > 8 && raw.len() < 200 {
-            out.push(raw);
+    while let Some(i) = lower[from..].find(ext) {
+        let end = from + i + ext.len();
+        // Ensure match ends cleanly (next char isn't alphanumeric/path char like `.wavx`)
+        let next_ok = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if next_ok {
+            let head = &text[..from + i];
+            let start = head
+                .rfind(|c: char| !(is_path_char(c) || (!allow_short && c == ' ')))
+                .map(|p| p + head[p..].chars().next().unwrap().len_utf8())
+                .unwrap_or(0);
+            let mut raw = text[start..end].trim().replace('/', "\\");
+            while raw.contains("\\\\") {
+                raw = raw.replace("\\\\", "\\");
+            }
+            let min_len = if allow_short { ext.len() + 1 } else { 9 };
+            if raw.len() >= min_len && raw.len() < 200 {
+                if allow_short {
+                    out.push(raw);
+                } else {
+                    if !raw.starts_with('\\') {
+                        raw.insert(0, '\\');
+                    }
+                    out.push(raw);
+                }
+            }
         }
         from = end;
     }
@@ -1146,8 +1165,8 @@ fn export_npc() -> Result<(), String> {
             continue;
         }
         let Some(row) = rows.get(c[0]) else { continue };
-        // columns: 1 战斗站立, 2 普通站立1, 3 普通站立2, 5 普通行走
-        for i in [1usize, 2, 3, 5] {
+        // columns: 1 战斗站立, 2 普通站立1, 3 普通站立2, 5 普通行走, 8 受伤, 9 死亡, 10 攻击1
+        for i in [1usize, 2, 3, 5, 8, 9, 10] {
             let Some(file) = row.get(i).filter(|f| !f.is_empty()) else { continue };
             let path = format!("\\{}\\{}", c[2].trim_matches('\\'), file);
             match catalog.read(&path) {
@@ -1170,7 +1189,13 @@ fn export_npc() -> Result<(), String> {
 fn write_client_canon(root: &Path, virtual_path: &str, bytes: &[u8]) -> Result<(), String> {
     let canon = match virtual_path.get(..5) {
         Some(h) if h.eq_ignore_ascii_case("\\spr\\") => format!("\\Spr\\{}", &virtual_path[5..]),
-        _ => virtual_path.to_string(),
+        _ => match virtual_path.get(..7) {
+            Some(h) if h.eq_ignore_ascii_case("\\sound\\") => format!("\\Sound\\{}", &virtual_path[7..]),
+            _ => match virtual_path.get(..7) {
+                Some(h) if h.eq_ignore_ascii_case("\\music\\") => format!("\\Music\\{}", &virtual_path[7..]),
+                _ => virtual_path.to_string(),
+            },
+        },
     };
     write_side(root, "client", &canon, bytes)
 }
@@ -1210,7 +1235,18 @@ fn export_player() -> Result<(), String> {
         _ => miss.push(action_tbl.to_string()),
     }
 
-    let wanted_actions = ["空手站立1", "空手站立2", "空手走路", "空手跑步"];
+    let wanted_actions = [
+        "空手站立1",
+        "空手站立2",
+        "空手走路",
+        "空手跑步",
+        "空手攻击",
+        "空手受伤",
+        "空手死亡",
+        "空手魔法",
+        "暗器投掷",
+        "打坐",
+    ];
     let mut special_paths: HashMap<String, String> = HashMap::new();
 
     for line in types.lines().skip(1) {
@@ -1299,4 +1335,156 @@ fn export_player() -> Result<(), String> {
 
     eprintln!("player assets exported {ok}, missing {}", miss.len());
     write_report(&root.join("missing-player.txt"), &miss)
+}
+
+fn normalize_wav_vpath(raw: &str) -> String {
+    let mut s = raw.replace('/', "\\");
+    while s.contains("\\\\") {
+        s = s.replace("\\\\", "\\");
+    }
+    let trimmed = s.trim_start_matches('\\');
+    if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("sound\\") {
+        format!("\\{trimmed}")
+    } else {
+        format!("\\sound\\{trimmed}")
+    }
+}
+
+/// Export background MP3s (`GAME_ROOT/Music`) and every `.wav`/`.mp3` referenced by
+/// `data/client/settings` and `data/client/Ui` (from `Sound.pak` / paks).
+fn export_audio() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let client_root = root.join("client");
+    let music_src = Path::new(GAME_ROOT).join("Music");
+    let music_dst = client_root.join("Music");
+    fs::create_dir_all(&music_dst).map_err(|e| e.to_string())?;
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut mp3_copied = 0u32;
+    if let Ok(rd) = fs::read_dir(&music_src) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
+            {
+                let name = e.file_name();
+                let dst = music_dst.join(&name);
+                fs::copy(&p, &dst).map_err(|err| format!("copy {}: {err}", dst.display()))?;
+                let vpath = format!("\\Music\\{}", name.to_string_lossy());
+                seen.insert(vpath.to_ascii_lowercase());
+                mp3_copied += 1;
+            }
+        }
+    }
+
+    let mut wav_refs: Vec<String> = Vec::new();
+    let mut mp3_refs: Vec<String> = Vec::new();
+    let mut stack = vec![client_root.join("settings"), client_root.join("Ui")];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "txt" | "ini" | "lua") {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else { continue };
+            let text = decode(&bytes);
+            for raw in ext_paths(&text, ".wav", true) {
+                let vpath = normalize_wav_vpath(&raw);
+                if seen.insert(vpath.to_ascii_lowercase()) {
+                    wav_refs.push(vpath);
+                }
+            }
+            for raw in ext_paths(&text, ".mp3", true) {
+                let mut vpath = raw.replace('/', "\\");
+                while vpath.contains("\\\\") {
+                    vpath = vpath.replace("\\\\", "\\");
+                }
+                if !vpath.starts_with('\\') {
+                    vpath.insert(0, '\\');
+                }
+                if seen.insert(vpath.to_ascii_lowercase()) {
+                    mp3_refs.push(vpath);
+                }
+            }
+        }
+    }
+
+    wav_refs.sort();
+    mp3_refs.sort();
+
+    let mut catalog = Catalog::open()?;
+    let (mut wav_ok, mut mp3_ok) = (0u32, 0u32);
+    let mut miss = Vec::new();
+
+    for vpath in wav_refs {
+        match catalog.read(&vpath) {
+            Ok(Some(b)) => {
+                write_client_canon(&root, &vpath, &b)?;
+                wav_ok += 1;
+            }
+            Ok(None) => miss.push(vpath),
+            Err(e) => {
+                eprintln!("skip {vpath}: {e}");
+                miss.push(vpath);
+            }
+        }
+    }
+    for vpath in mp3_refs {
+        match catalog.read(&vpath) {
+            Ok(Some(b)) => {
+                write_client_canon(&root, &vpath, &b)?;
+                mp3_ok += 1;
+            }
+            Ok(None) => miss.push(vpath),
+            Err(e) => {
+                eprintln!("skip {vpath}: {e}");
+                miss.push(vpath);
+            }
+        }
+    }
+
+    miss.sort();
+    eprintln!(
+        "audio exported: {mp3_copied} Music/*.mp3 copied, {mp3_ok} mp3 from pak, {wav_ok} wav from pak, {} missing",
+        miss.len()
+    );
+    write_report(&root.join("missing-audio.txt"), &miss)
+}
+
+/// Export `*24.jpg` minimap images for every map listed in `settings/MapList.ini`.
+fn export_minimap() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let maplist_path = root.join("client/settings/MapList.ini");
+    let maplist = decode(&fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?);
+    let mut catalog = Catalog::open()?;
+    let (mut ok, mut miss) = (0u32, Vec::new());
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (key, folder) in ini_pairs(&maplist, "List") {
+        if key.parse::<i32>().is_err() || folder.is_empty() {
+            continue;
+        }
+        let folder = folder.replace('/', "\\");
+        let vpath = format!(r"\maps\{folder}24.jpg");
+        if !seen.insert(vpath.to_ascii_lowercase()) {
+            continue;
+        }
+        match catalog.read(&vpath)? {
+            Some(bytes) => {
+                write_side(&root, "client", &vpath, &bytes)?;
+                ok += 1;
+            }
+            None => miss.push(vpath),
+        }
+    }
+    eprintln!("minimaps exported {ok}, missing {}", miss.len());
+    write_report(&root.join("missing-minimap.txt"), &miss)
 }

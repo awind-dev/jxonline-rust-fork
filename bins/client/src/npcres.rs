@@ -12,6 +12,27 @@ use bevy::prelude::*;
 
 use crate::files::Files;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NpcAction {
+    Stand,
+    Walk,
+    Attack,
+    Hurt,
+    Dead,
+}
+
+impl NpcAction {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "walk" => Self::Walk,
+            "attack" => Self::Attack,
+            "hurt" => Self::Hurt,
+            "dead" => Self::Dead,
+            _ => Self::Stand,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NpcStandAnim {
     pub path: String,
@@ -91,12 +112,24 @@ impl NpcTables {
 
     /// Standing sprite path and animation timing for an ordinary NPC template.
     pub fn stand_anim(&self, template: usize) -> Option<NpcStandAnim> {
+        self.action_anim(template, NpcAction::Stand)
+    }
+
+    pub fn action_anim(&self, template: usize, action: NpcAction) -> Option<NpcStandAnim> {
         let res_type = self.res_type(template)?;
         let folder = self.folders.get(res_type)?;
         let row = self.actions.get(res_type)?;
-        // 普通站立1 (col 2), 战斗站立 (col 1), 普通站立2 (col 3)
-        let (col, file) = [2usize, 1, 3]
-            .into_iter()
+        // 普通npc资源.txt columns: 1=战斗站立, 2=普通站立1, 3=普通站立2, 4=战斗行走, 5=普通行走, 8=受伤, 9=死亡, 10=攻击1, 11=攻击2
+        let cols: &[usize] = match action {
+            NpcAction::Stand => &[2, 1, 3],
+            NpcAction::Walk => &[5, 4, 2, 1, 3],
+            NpcAction::Attack => &[10, 11, 2, 1],
+            NpcAction::Hurt => &[8, 2, 1],
+            NpcAction::Dead => &[9, 8, 2],
+        };
+        let (col, file) = cols
+            .iter()
+            .copied()
             .filter_map(|i| row.get(i).filter(|f| !f.is_empty()).map(|f| (i, f)))
             .next()?;
         let path = format!("{}\\{}", folder.trim_matches('\\'), file);
@@ -109,11 +142,11 @@ impl NpcTables {
         let stand_ticks = self.template_stand_ticks.get(template).copied().unwrap_or(0);
         let frame_secs = if interval_ms >= 20 {
             interval_ms as f32 / 1000.0
-        } else if stand_ticks > 0 && total_frames > 0 {
+        } else if stand_ticks > 0 && total_frames > 0 && action == NpcAction::Stand {
             let fpd = (total_frames / dirs.max(1)).max(1);
             (stand_ticks as f32 / 18.0) / fpd as f32
         } else {
-            0.10
+            0.09
         };
         Some(NpcStandAnim {
             path,
@@ -128,6 +161,11 @@ pub enum PlayerAction {
     Stand,
     Walk,
     Run,
+    Sit,
+    Attack,
+    Magic,
+    Hurt,
+    Dead,
 }
 
 /// Body part slot indices matching `男主角部件列表.txt` (`MAX_BODY_PART_SECT = 4`):
@@ -245,6 +283,11 @@ impl PlayerRes {
             (PlayerAction::Stand, "空手站立1"),
             (PlayerAction::Walk, "空手走路"),
             (PlayerAction::Run, "空手跑步"),
+            (PlayerAction::Sit, "打坐"),
+            (PlayerAction::Attack, "空手攻击"),
+            (PlayerAction::Magic, "暗器投掷"),
+            (PlayerAction::Hurt, "空手受伤"),
+            (PlayerAction::Dead, "空手死亡"),
         ];
         let part_names = [
             (0u8, "头部", helm_equip),
@@ -294,11 +337,31 @@ impl PlayerRes {
     }
 
     pub fn part_path(&self, action: PlayerAction, part_id: u8) -> Option<&str> {
-        self.parts.get(&(action, part_id)).map(String::as_str)
+        self.parts
+            .get(&(action, part_id))
+            .or_else(|| match action {
+                PlayerAction::Sit
+                | PlayerAction::Attack
+                | PlayerAction::Magic
+                | PlayerAction::Hurt
+                | PlayerAction::Dead => self.parts.get(&(PlayerAction::Stand, part_id)),
+                _ => None,
+            })
+            .map(String::as_str)
     }
 
     pub fn shadow_path(&self, action: PlayerAction) -> Option<&str> {
-        self.shadows.get(&action).map(String::as_str)
+        self.shadows
+            .get(&action)
+            .or_else(|| match action {
+                PlayerAction::Sit
+                | PlayerAction::Attack
+                | PlayerAction::Magic
+                | PlayerAction::Hurt
+                | PlayerAction::Dead => self.shadows.get(&PlayerAction::Stand),
+                _ => None,
+            })
+            .map(String::as_str)
     }
 
     pub fn cycle_secs(&self, action: PlayerAction) -> f32 {
@@ -306,6 +369,10 @@ impl PlayerRes {
             PlayerAction::Stand => self.stand_secs,
             PlayerAction::Walk => self.walk_secs,
             PlayerAction::Run => self.run_secs,
+            PlayerAction::Sit => 15.0 / 18.0,
+            PlayerAction::Attack | PlayerAction::Magic => 12.0 / 18.0,
+            PlayerAction::Hurt => 10.0 / 18.0,
+            PlayerAction::Dead => 14.0 / 18.0,
         }
     }
 
@@ -347,7 +414,7 @@ mod tests {
         }
         let files = Files::scan(&root);
         let player = PlayerRes::load(&files);
-        for action in [PlayerAction::Stand, PlayerAction::Walk, PlayerAction::Run] {
+        for action in [PlayerAction::Stand, PlayerAction::Walk, PlayerAction::Run, PlayerAction::Sit] {
             assert!(player.shadow_path(action).is_some(), "missing shadow for {action:?}");
             for part_id in [0u8, 1, 5, 6, 7] {
                 assert!(player.part_path(action, part_id).is_some(), "missing part {part_id} for {action:?}");

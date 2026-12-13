@@ -1,5 +1,8 @@
 mod boot;
+mod combat;
 mod listen;
+mod lua_vm;
+mod player;
 mod region;
 mod world;
 
@@ -28,6 +31,7 @@ fn main() -> ExitCode {
     };
     let report = boot(&root);
     print_report(&root, &report);
+    let player_tables = player::PlayerTables::load(&root);
     println!("regions");
     let _ = std::io::stdout().flush();
     let maps = load_all(&root, &report.worlds);
@@ -35,7 +39,7 @@ fn main() -> ExitCode {
     let npcs: usize = maps.iter().map(|map| map.npcs.len()).sum();
     println!("loaded {} maps, {cells} cells, {npcs} npcs", maps.len());
     let _ = std::io::stdout().flush();
-    if let Err(err) = listen::serve(port, &maps) {
+    if let Err(err) = listen::serve(port, root, &maps, player_tables) {
         eprintln!("gameserver: {err}");
         return ExitCode::from(1);
     }

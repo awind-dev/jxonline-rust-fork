@@ -7,3 +7,4 @@ license = "MIT"
 
 [dependencies]
 jx-data = { path = "../../crates/jx-data" }
+libloading = "0.8"

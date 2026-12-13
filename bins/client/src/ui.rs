@@ -83,6 +83,7 @@ pub struct Widget {
     pub over: usize,
     pub checkbox: bool,
     pub checked: bool,
+    pub was_hot: bool,
 }
 
 /// Spawn every `Image=` element of a UI ini. Returns the parsed sections so the
@@ -123,6 +124,7 @@ pub fn spawn_ui(
                 over: s.num("over").unwrap_or(2.0) as usize,
                 checkbox: s.num("checkbox").unwrap_or(0.0) > 0.0,
                 checked: false,
+                was_hot: false,
             });
         }
     }
@@ -143,16 +145,22 @@ pub fn buttons(
     win: Query<&Window>,
     mut q: Query<(&mut Widget, &mut Sprite)>,
     mut clicked: ResMut<Clicked>,
+    audio: Res<crate::audio::Audio>,
 ) {
     let cursor = win.iter().next().and_then(ui_cursor);
     let pressed = mouse.pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
     for (mut w, mut sprite) in &mut q {
         let hot = cursor.is_some_and(|p| w.rect.contains(p));
+        if hot && !w.was_hot {
+            audio.play_ui(crate::audio::UiSound::OverOutgameBtn);
+        }
+        w.was_hot = hot;
         if hot && released {
             if w.checkbox {
                 w.checked = !w.checked;
             }
+            audio.play_ui(crate::audio::UiSound::WndOpenClose);
             clicked.0 = Some(w.name.clone());
         }
         let f = if w.checkbox {

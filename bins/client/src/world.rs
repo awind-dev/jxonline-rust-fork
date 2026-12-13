@@ -38,6 +38,15 @@ impl MapView {
         let ((rx, ry), cell) = jx_data::locate(x as i32, y as i32);
         self.obstacles.get(&(rx, ry)).is_some_and(|g| !jx_data::is_blocked(g, cell))
     }
+
+    pub fn reset_for_warp(&mut self, commands: &mut Commands) {
+        self.pending.clear();
+        for (_, e) in self.loaded.drain() {
+            commands.entity(e).despawn();
+        }
+        self.missing.clear();
+        self.obstacles.clear();
+    }
 }
 
 /// `MapList.ini`: `53=两湖区\巴陵县` -> `maps/两湖区/巴陵县`
