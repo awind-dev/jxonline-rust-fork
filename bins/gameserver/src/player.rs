@@ -497,6 +497,11 @@ impl CharacterStats {
         if self.level < item.req_level {
             return Err("req_level");
         }
+        if let Some(req_sex) = item.req_sex {
+            if self.sex != req_sex as i32 {
+                return Err("req_sex");
+            }
+        }
         let slots = equip_slots_for_detail(item.detail);
         let &slot = slots
             .iter()
@@ -706,7 +711,7 @@ impl CharacterStats {
             self.faction.replace(' ', "_")
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} faction={} cash={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={}\n",
             self.series,
             self.level,
             self.exp,
@@ -737,6 +742,7 @@ impl CharacterStats {
             run,
             sit,
             self.fight_state,
+            self.sex,
             faction,
             self.cash
         )
@@ -905,9 +911,11 @@ mod tests {
             uid: 101,
             name: "铁匕首".into(),
             detail: 0,
+            particular: 0,
             series: 3, // Hỏa (được Mộc của nhân vật kích 1 dòng ẩn!)
             level: 1,
             req_level: 1,
+            req_sex: None,
             quality: 1,
             price: 100,
             icon: "\\spr\\item\\equip\\closeweapon\\obj-sword01.spr".into(),
@@ -921,9 +929,11 @@ mod tests {
             uid: 102,
             name: "草鞋".into(),
             detail: 5,
+            particular: 0,
             series: 0,
             level: 2,
             req_level: 1,
+            req_sex: Some(0),
             quality: 1,
             price: 200,
             icon: "\\spr\\item\\equip\\boots\\obj-shoes01.spr".into(),
@@ -971,9 +981,11 @@ mod tests {
             uid: 201,
             name: "测试铁甲".into(),
             detail: 2, // armor -> slot 3
+            particular: 0,
             series: 0, // Metal
             level: 1,
             req_level: 1,
+            req_sex: Some(0),
             quality: 1,
             price: 100,
             icon: String::new(),
@@ -993,9 +1005,11 @@ mod tests {
             uid: 202,
             name: "测试腰带".into(),
             detail: 6, // belt -> slot 4
+            particular: 0,
             series: 4, // Earth
             level: 1,
             req_level: 1,
+            req_sex: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -1010,9 +1024,11 @@ mod tests {
             uid: 203,
             name: "测试绿戒1".into(),
             detail: 3,
+            particular: 0,
             series: 2,
             level: 1,
             req_level: 1,
+            req_sex: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -1026,9 +1042,11 @@ mod tests {
             uid: 204,
             name: "测试土戒2".into(),
             detail: 3,
+            particular: 0,
             series: 4, // Earth in slot 7 activates Armor's 2nd hidden line!
             level: 1,
             req_level: 1,
+            req_sex: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -1061,5 +1079,56 @@ mod tests {
         assert_eq!(stats.equip_active_count(3), 1);
         assert_eq!(stats.resistances(&tables).4, base_poison + 15);
         assert_eq!(stats.resistances(&tables).3, base_fire);
+    }
+
+    #[test]
+    fn male_character_cannot_equip_female_only_item() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        assert_eq!(stats.sex, 0); // Male
+
+        stats.bag.push(ItemInstance {
+            uid: 301,
+            name: "铜项链".into(),
+            detail: 4, // amulet -> slot 1
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: Some(1), // Female only
+            quality: 0,
+            price: 50,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 5,
+            magic: vec![],
+        });
+        stats.bag.push(ItemInstance {
+            uid: 302,
+            name: "沙弥服".into(),
+            detail: 2, // armor -> slot 3
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: Some(0), // Male only
+            quality: 0,
+            price: 50,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 10,
+            magic: vec![],
+        });
+
+        assert_eq!(stats.equip_from_bag(301, &tables), Err("req_sex"));
+        assert!(stats.equipped[1].is_none());
+        assert!(stats.bag.iter().any(|i| i.uid == 301));
+
+        assert_eq!(stats.equip_from_bag(302, &tables), Ok("沙弥服".to_string()));
+        assert!(stats.equipped[3].is_some());
     }
 }

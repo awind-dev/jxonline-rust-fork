@@ -625,7 +625,7 @@ fn network(
             }
             continue;
         }
-        if parts.first() == Some(&"eq") && parts.len() >= 16 {
+        if parts.first() == Some(&"eq") && parts.len() >= 18 {
             if let Ok(slot) = parts[1].parse::<usize>() {
                 if slot < inv_ui::EQUIP_SLOT_COUNT {
                     inv.incoming_eq[slot] = inv_ui::ClientItem::parse_fields(&parts[2..]);
@@ -633,7 +633,7 @@ fn network(
             }
             continue;
         }
-        if parts.first() == Some(&"bag") && parts.len() >= 16 {
+        if parts.first() == Some(&"bag") && parts.len() >= 18 {
             if let Some(it) = inv_ui::ClientItem::parse_fields(&parts[2..]) {
                 inv.incoming_bag.push(it);
             }
@@ -830,6 +830,7 @@ fn network(
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
                 "fail not_learned" => "Chưa học võ công này, đạt cấp 10 hãy tìm đệ tử môn phái để nhập phái học!",
                 "fail req_level" => "Cấp độ nhân vật chưa đủ để sử dụng hoặc nâng cấp!",
+                "fail req_sex" => "Giới tính nhân vật không phù hợp để mặc trang bị này!",
                 "fail no_skill_point" => "Không đủ điểm kỹ năng!",
                 "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",
                 "fail no_mana" => "Không đủ nội lực!",
@@ -1880,6 +1881,7 @@ fn animate_player(
     files: Res<Files>,
     player_res: Res<PlayerRes>,
     stats: Res<hud_ui::PlayerStats>,
+    inv: Res<inv_ui::InventoryState>,
     audio: Res<audio::Audio>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
@@ -1970,9 +1972,15 @@ fn animate_player(
         tf.translation.y += lift_y;
     };
 
+    let appearance = player_res.appearance_from_equipped(
+        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
+    );
+
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
-            player_res.shadow_path(action),
+            player_res.shadow_path(action, appearance.weapon),
             -0.00004,
             0.0,
             &mut cache,
@@ -1987,7 +1995,7 @@ fn animate_player(
         let rank = player_res.layer_rank(dir, part.0);
         let z = -0.00003 + rank as f32 * 0.000005;
         set_part(
-            player_res.part_path(action, part.0),
+            player_res.part_path(action, part.0, appearance),
             z,
             jump_h,
             &mut cache,

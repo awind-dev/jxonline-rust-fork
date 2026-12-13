@@ -76,8 +76,11 @@ pub fn equip_slots_for_detail(detail: u8) -> &'static [usize] {
 pub struct ItemTemplate {
     pub name: String,
     pub detail: u8,
+    pub particular: u8,
     pub level: i32,
     pub req_level: i32,
+    /// `magic_requiresex` (38): `None` = unisex, `Some(0)` = Male, `Some(1)` = Female.
+    pub req_sex: Option<u8>,
     pub price: i32,
     pub icon: String,
     pub obj_idx: i32,
@@ -91,9 +94,12 @@ pub struct ItemInstance {
     pub uid: u32,
     pub name: String,
     pub detail: u8,
+    pub particular: u8,
     pub series: u8, // 0 Kim, 1 Mộc, 2 Thủy, 3 Hỏa, 4 Thổ
     pub level: i32,
     pub req_level: i32,
+    /// `magic_requiresex` (38): `None` = unisex, `Some(0)` = Male, `Some(1)` = Female.
+    pub req_sex: Option<u8>,
     pub quality: u8, // 0 = normal (white), 1 = magic (blue)
     pub price: i32,
     pub icon: String,
@@ -122,13 +128,16 @@ impl ItemInstance {
             self.icon.replace(' ', "_")
         };
         let name = self.name.replace(' ', "_");
+        let req_sex = self.req_sex.map(|s| s as i32).unwrap_or(-1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             self.uid,
             self.detail,
+            self.particular,
             self.series,
             self.level,
             self.req_level,
+            req_sex,
             self.quality,
             active_count,
             self.min_dmg,
@@ -252,6 +261,7 @@ impl ItemCatalog {
                     continue;
                 }
                 let detail = tab.get_int(row, "具体类别", default_detail as i32).clamp(0, 9) as u8;
+                let particular = tab.get_int(row, "详细类别", 0).clamp(0, 255) as u8;
                 let level = tab.get_int(row, "等级", 1).clamp(1, 10);
                 let price = tab.get_int(row, "价格", 100).max(1);
                 let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
@@ -277,11 +287,20 @@ impl ItemCatalog {
                 }
 
                 let mut req_level = None;
+                let mut req_sex = None;
                 for i in 1..=6 {
                     let ty = tab.get_int(row, &format!("需求属性{i}类型"), 0);
-                    if ty == 36 {
-                        req_level = Some(tab.get_int(row, &format!("需求属性{i}数值"), 1).max(1));
-                        break;
+                    match ty {
+                        36 => {
+                            req_level = Some(tab.get_int(row, &format!("需求属性{i}数值"), 1).max(1));
+                        }
+                        38 => {
+                            let v = tab.get_int(row, &format!("需求属性{i}数值"), -1);
+                            if v == 0 || v == 1 {
+                                req_sex = Some(v as u8);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 let req_level = req_level.unwrap_or_else(|| if level <= 1 { 1 } else { (level - 1) * 7 });
@@ -289,8 +308,10 @@ impl ItemCatalog {
                 templates.push(ItemTemplate {
                     name,
                     detail,
+                    particular,
                     level,
                     req_level,
+                    req_sex,
                     price,
                     icon,
                     obj_idx,
@@ -453,9 +474,11 @@ impl ItemCatalog {
             uid,
             name: tpl.name.clone(),
             detail: tpl.detail,
+            particular: tpl.particular,
             series,
             level: tpl.level,
             req_level,
+            req_sex: tpl.req_sex,
             quality,
             price,
             icon: tpl.icon.clone(),
@@ -491,6 +514,8 @@ mod tests {
             );
             assert!(!equip_slots_for_detail(d).is_empty());
         }
+        assert!(cat.templates.iter().any(|t| t.req_sex == Some(0)), "expected male-only items");
+        assert!(cat.templates.iter().any(|t| t.req_sex == Some(1)), "expected female-only items");
         // Verify closed five-element generation cycle: Kim(0)->Thủy(2)->Mộc(1)->Hỏa(3)->Thổ(4)->Kim(0)
         for s in 0..5u8 {
             let src = accrued_by(s);

@@ -151,9 +151,11 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
 pub struct ClientItem {
     pub uid: u32,
     pub detail: u8,
+    pub particular: u8,
     pub series: u8,
     pub level: i32,
     pub req_level: i32,
+    pub req_sex: Option<u8>,
     pub quality: u8,
     pub active_count: u8,
     pub min_dmg: i32,
@@ -166,18 +168,24 @@ pub struct ClientItem {
 
 impl ClientItem {
     pub fn parse_fields(p: &[&str]) -> Option<Self> {
-        if p.len() < 14 {
+        if p.len() < 16 {
             return None;
         }
         let n = |i: usize| p[i].parse::<i32>().ok();
         let uid = p[0].parse::<u32>().ok()?;
         let detail = n(1)?.clamp(0, 9) as u8;
-        let series = n(2)?.clamp(0, 4) as u8;
-        let _price = n(10)?;
-        let magic = if p[11] == "none" {
+        let particular = n(2)?.clamp(0, 255) as u8;
+        let series = n(3)?.clamp(0, 4) as u8;
+        let req_sex = match n(6)? {
+            0 => Some(0),
+            1 => Some(1),
+            _ => None,
+        };
+        let _price = n(12)?;
+        let magic = if p[13] == "none" {
             Vec::new()
         } else {
-            p[11]
+            p[13]
                 .split(',')
                 .filter_map(|tok| {
                     let (a, v) = tok.split_once(':')?;
@@ -185,28 +193,38 @@ impl ClientItem {
                 })
                 .collect()
         };
-        let icon_raw = p[12];
+        let icon_raw = p[14];
         let icon = if icon_raw == "none" {
             String::new()
         } else {
             icon_raw.to_string()
         };
-        let name = p[13..].join(" ").replace('_', " ");
+        let name = p[15..].join(" ").replace('_', " ");
         Some(Self {
             uid,
             detail,
+            particular,
             series,
-            level: n(3)?,
-            req_level: n(4)?,
-            quality: n(5)?.clamp(0, 3) as u8,
-            active_count: n(6)?.clamp(0, 3) as u8,
-            min_dmg: n(7)?,
-            max_dmg: n(8)?,
-            defense: n(9)?,
+            level: n(4)?,
+            req_level: n(5)?,
+            req_sex,
+            quality: n(7)?.clamp(0, 3) as u8,
+            active_count: n(8)?.clamp(0, 3) as u8,
+            min_dmg: n(9)?,
+            max_dmg: n(10)?,
+            defense: n(11)?,
             magic,
             icon,
             name,
         })
+    }
+
+    pub fn req_sex_label(&self) -> Option<&'static str> {
+        match self.req_sex {
+            Some(0) => Some("Nam"),
+            Some(1) => Some("Nữ"),
+            _ => None,
+        }
     }
 
     pub fn base_stats_line(&self) -> String {
@@ -235,6 +253,9 @@ impl ClientItem {
         }
         s.push(format!("Hệ {}", series_name(self.series)));
         s.push(format!("Cần Lv.{}", self.req_level));
+        if let Some(sex_lbl) = self.req_sex_label() {
+            s.push(sex_lbl.to_string());
+        }
         s.join(" · ")
     }
 }
@@ -980,8 +1001,12 @@ pub fn sync_inventory_tooltip(
             }
             InvTipLineKind::Req => {
                 node.display = Display::Flex;
-                text.0 = format!("Yêu cầu cấp {}", item.req_level);
-                color.0 = if stats.level < item.req_level {
+                let sex_mismatch = item.req_sex.is_some_and(|rs| stats.sex != rs as i32);
+                text.0 = match item.req_sex_label() {
+                    Some(sex_lbl) => format!("Yêu cầu cấp {} · Giới tính: {sex_lbl}", item.req_level),
+                    None => format!("Yêu cầu cấp {}", item.req_level),
+                };
+                color.0 = if stats.level < item.req_level || sex_mismatch {
                     TEXT_RED
                 } else {
                     TEXT_MAIN
@@ -1037,12 +1062,15 @@ mod tests {
 
     #[test]
     fn parses_protocol_item_and_formats_evasion_and_hidden_lines() {
-        let line = "42 2 0 1 1 1 1 0 0 36 100 85:20,101:15,150:25 \\spr\\item\\equip\\armor\\obj-ma-cloth01-1.spr 锁子甲";
+        let line = "42 2 3 0 1 1 0 1 1 0 0 36 100 85:20,101:15,150:25 \\spr\\item\\equip\\armor\\obj-ma-cloth01-1.spr 锁子甲";
         let fields: Vec<&str> = line.split_whitespace().collect();
         let item = ClientItem::parse_fields(&fields).expect("parse item");
         assert_eq!(item.uid, 42);
         assert_eq!(item.detail, 2);
+        assert_eq!(item.particular, 3);
         assert_eq!(item.series, 0);
+        assert_eq!(item.req_sex, Some(0));
+        assert_eq!(item.req_sex_label(), Some("Nam"));
         assert_eq!(item.active_count, 1);
         assert_eq!(item.defense, 36);
         assert_eq!(item.magic, vec![(85, 20), (101, 15), (150, 25)]);

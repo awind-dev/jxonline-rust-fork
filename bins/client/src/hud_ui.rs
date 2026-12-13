@@ -137,6 +137,7 @@ pub struct PlayerStats {
     pub server_run: bool,
     pub server_sit: bool,
     pub fight_state: i32,
+    pub sex: i32,
     pub synced: bool,
     pub faction: String,
     pub cash: i32,
@@ -178,6 +179,7 @@ impl Default for PlayerStats {
             server_run: true,
             server_sit: false,
             fight_state: 0,
+            sex: 0,
             synced: false,
             faction: String::new(),
             cash: 0,
@@ -246,6 +248,7 @@ impl PlayerStats {
                 "run" => self.server_run = val != 0,
                 "sit" => self.server_sit = val != 0,
                 "fight" => self.fight_state = val,
+                "sex" => self.sex = val,
                 "cash" => self.cash = val.max(0),
                 _ => {}
             }

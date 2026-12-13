@@ -1235,7 +1235,7 @@ fn export_player() -> Result<(), String> {
         _ => miss.push(action_tbl.to_string()),
     }
 
-    let wanted_actions = [
+    let mut wanted_actions: Vec<String> = [
         "空手站立1",
         "空手站立2",
         "空手走路",
@@ -1246,8 +1246,13 @@ fn export_player() -> Result<(), String> {
         "空手魔法",
         "暗器投掷",
         "打坐",
-    ];
+        "跳跃",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     let mut special_paths: HashMap<String, String> = HashMap::new();
+    let mut exported_sprs: HashSet<String> = HashSet::new();
 
     for line in types.lines().skip(1) {
         let c: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
@@ -1259,6 +1264,7 @@ fn export_player() -> Result<(), String> {
         special_paths.insert(name.to_string(), res_path.to_string());
 
         let mut part_tables: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut rel_actions: HashSet<String> = wanted_actions.iter().cloned().collect();
         for (col_idx, cell) in c.iter().enumerate().skip(3).take(15) {
             let file = cell.trim();
             if file.is_empty() {
@@ -1269,6 +1275,21 @@ fn export_player() -> Result<(), String> {
                 Ok(Some(b)) => {
                     write_client_canon(&root, &vpath, &b)?;
                     ok += 1;
+                    // Column 4 is 武器行为关联表1 (unmounted weapon -> action table)
+                    if col_idx == 4 && name == "男主角" {
+                        let rel_txt = decode(&b);
+                        for rline in rel_txt.lines().skip(1) {
+                            for act in rline.trim_end_matches('\r').split('\t').skip(1) {
+                                let act = act.trim();
+                                if !act.is_empty() {
+                                    rel_actions.insert(act.to_string());
+                                    if !wanted_actions.iter().any(|w| w == act) {
+                                        wanted_actions.push(act.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
                     part_tables.push((col_idx, b));
                 }
                 _ => miss.push(vpath),
@@ -1283,34 +1304,55 @@ fn export_player() -> Result<(), String> {
             }
         }
 
-        // Columns 7..=12 are 头部, 发型, 肩膀, 躯体, 左手, 右手
+        // Columns 7..=14 are 头部, 发型, 肩膀, 躯体, 左手, 右手, 左手武器, 右手武器.
+        // For 男主角 export all equipment appearances across all unmounted weapon actions;
+        // for other special NPCs keep the starter appearance.
         for (col_idx, bytes) in part_tables {
-            if !(7..=12).contains(&col_idx) {
+            let max_col = if name == "男主角" { 14 } else { 12 };
+            if !(7..=max_col).contains(&col_idx) {
                 continue;
             }
-            let equip_idx = if col_idx <= 8 { helm_equip } else { armor_equip };
             let text = decode(&bytes);
             let mut lines = text.lines();
             let Some(hdr_line) = lines.next() else { continue };
             let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
-            let Some(row_line) = lines.nth(equip_idx) else { continue };
-            let row: Vec<&str> = row_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
-            for act in wanted_actions {
-                let Some(act_col) = hdr.iter().position(|h| *h == act) else { continue };
-                let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
-                let spr_path = format!("\\{res_path}\\{spr_name}");
-                match catalog.read(&spr_path) {
-                    Ok(Some(b)) => {
-                        write_client_canon(&root, &spr_path, &b)?;
-                        ok += 1;
+            let act_cols: Vec<usize> = hdr
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| rel_actions.contains(**h))
+                .map(|(i, _)| i)
+                .collect();
+
+            let all_rows: Vec<&str> = lines.collect();
+            let row_indices: Vec<usize> = if name == "男主角" {
+                (0..all_rows.len()).collect()
+            } else {
+                let equip_idx = if col_idx <= 8 { helm_equip } else { armor_equip };
+                vec![equip_idx]
+            };
+
+            for ridx in row_indices {
+                let Some(row_line) = all_rows.get(ridx) else { continue };
+                let row: Vec<&str> = row_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
+                for &act_col in &act_cols {
+                    let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
+                    let spr_path = format!("\\{res_path}\\{spr_name}");
+                    if !exported_sprs.insert(spr_path.to_ascii_lowercase()) {
+                        continue;
                     }
-                    _ => miss.push(spr_path),
+                    match catalog.read(&spr_path) {
+                        Ok(Some(b)) => {
+                            write_client_canon(&root, &spr_path, &b)?;
+                            ok += 1;
+                        }
+                        _ => miss.push(spr_path),
+                    }
                 }
             }
         }
     }
 
-    // Export player shadow sprites for starter actions
+    // Export player shadow sprites for all collected actions
     let mut sh_lines = shadows.lines();
     if let Some(hdr_line) = sh_lines.next() {
         let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
@@ -1318,10 +1360,13 @@ fn export_player() -> Result<(), String> {
             let row: Vec<&str> = line.trim_end_matches('\r').split('\t').map(|s| s.trim()).collect();
             let Some(who) = row.first().filter(|s| !s.is_empty()) else { continue };
             let Some(res_path) = special_paths.get(*who) else { continue };
-            for act in wanted_actions {
-                let Some(col) = hdr.iter().position(|h| *h == act) else { continue };
+            for act in &wanted_actions {
+                let Some(col) = hdr.iter().position(|h| *h == act.as_str()) else { continue };
                 let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
                 let spr_path = format!("\\{res_path}\\{spr_name}");
+                if !exported_sprs.insert(spr_path.to_ascii_lowercase()) {
+                    continue;
+                }
                 match catalog.read(&spr_path) {
                     Ok(Some(b)) => {
                         write_client_canon(&root, &spr_path, &b)?;
