@@ -891,6 +891,9 @@ pub struct SkillMissile {
     pub target: Vec2,
     pub t: f32,
     pub duration: f32,
+    pub dir: usize,
+    pub spr_path: &'static str,
+    pub impact_spr: &'static str,
     pub impact_color: Color,
 }
 
@@ -898,6 +901,42 @@ pub struct SkillMissile {
 pub struct ImpactBurst {
     pub t: f32,
     pub duration: f32,
+    pub spr_path: &'static str,
+}
+
+fn skill_spr_pair(skill_id: u16) -> (&'static str, &'static str, Color) {
+    match skill_id {
+        // Phích Lịch Đạn (Đường Môn)
+        45 => (
+            r"\Spr\skill\唐门\tm_03_霹雳弹.spr",
+            r"\Spr\skill\天忍\mag_bz_huo1_爆炸效果.spr",
+            Color::srgb(1.0, 0.55, 0.2),
+        ),
+        // Phiêu Tuyết Xuyên Vân (Nga Mi / Băng)
+        80 => (
+            r"\Spr\skill\翠烟\mag_cy_03_雨打梨花.spr",
+            r"\Spr\skill\峨嵋\mag_bz_bin1_爆炸效果.spr",
+            Color::srgb(0.45, 0.85, 1.0),
+        ),
+        // Nộ Lôi Chỉ (Côn Lôn / Lôi)
+        153 => (
+            r"\Spr\skill\昆仑\kl_02_疾电法a.spr",
+            r"\Spr\skill\武当\Bz_dian1_爆炸.spr",
+            Color::srgb(0.95, 0.90, 0.35),
+        ),
+        // Tàn Dương Như Huyết (Thiên Nhẫn / Hỏa)
+        135 => (
+            r"\Spr\skill\天忍\mag_bz_huo3_爆炸效果.spr",
+            r"\Spr\skill\天忍\mag_bz_huo4_爆炸效果.spr",
+            Color::srgb(1.0, 0.30, 0.18),
+        ),
+        // Mặc định: Tiểu Lý Phi Đao / Độc bạo
+        _ => (
+            r"\Spr\skill\唐门\tm_07_小李飞刀.spr",
+            r"\Spr\skill\补充\刀剑爆炸.spr",
+            Color::srgb(0.65, 1.0, 0.72),
+        ),
+    }
 }
 
 pub fn spawn_skill_missile(
@@ -909,22 +948,21 @@ pub fn spawn_skill_missile(
     let from = Vec2::new(from_scene.x, -from_scene.y / 2.0 + 28.0);
     let to = Vec2::new(to_scene.x, -to_scene.y / 2.0 + 24.0);
     let dist = from.distance(to).max(1.0);
-    let duration = (dist / 520.0).clamp(0.14, 0.45);
-    let (core_color, size) = match skill_id {
-        45 => (Color::srgb(1.0, 0.48, 0.12), Vec2::new(18.0, 18.0)), // Phích Lịch Đạn (Hỏa)
-        80 => (Color::srgb(0.45, 0.85, 1.0), Vec2::new(16.0, 16.0)), // Phiêu Tuyết Xuyên Vân (Băng)
-        153 => (Color::srgb(0.95, 0.90, 0.35), Vec2::new(16.0, 16.0)), // Nộ Lôi Chỉ (Lôi)
-        135 => (Color::srgb(1.0, 0.25, 0.15), Vec2::new(18.0, 18.0)), // Tàn Dương Như Huyết
-        _ => (Color::srgb(0.48, 0.95, 0.55), Vec2::new(12.0, 12.0)), // Cơ bản / Mộc
-    };
+    let duration = (dist / 540.0).clamp(0.16, 0.48);
+    let delta = to_scene - from_scene;
+    let dir = crate::npcres::dir8_from_screen(delta.x, delta.y * 0.5);
+    let (spr_path, impact_spr, core_color) = skill_spr_pair(skill_id);
     commands.spawn((
-        Sprite::from_color(core_color, size),
+        Sprite::default(),
         Transform::from_xyz(from.x, from.y, 0.92),
         SkillMissile {
             start: from,
             target: to,
             t: 0.0,
             duration,
+            dir,
+            spr_path,
+            impact_spr,
             impact_color: core_color,
         },
     ));
@@ -933,29 +971,51 @@ pub fn spawn_skill_missile(
 pub fn tick_skill_missiles(
     mut commands: Commands,
     time: Res<Time>,
+    files: Res<Files>,
+    mut cache: ResMut<crate::AnimCache>,
+    mut images: ResMut<Assets<Image>>,
     mut actions: ResMut<HudActions>,
-    mut missiles: Query<(Entity, &mut Transform, &mut SkillMissile)>,
+    mut missiles: Query<(Entity, &mut Transform, &mut Sprite, &mut SkillMissile)>,
     mut bursts: Query<(Entity, &mut Transform, &mut Sprite, &mut ImpactBurst), Without<SkillMissile>>,
 ) {
     for (skill_id, from_scene, to_scene) in actions.pending_missiles.drain(..) {
         spawn_skill_missile(&mut commands, skill_id, from_scene, to_scene);
     }
     let dt = time.delta_secs();
-    for (e, mut tf, mut m) in &mut missiles {
+    for (e, mut tf, mut sp, mut m) in &mut missiles {
         m.t += dt;
         let u = (m.t / m.duration).clamp(0.0, 1.0);
         let pos = m.start.lerp(m.target, u);
-        let arc = (u * std::f32::consts::PI).sin() * 14.0;
+        let arc = (u * std::f32::consts::PI).sin() * 12.0;
         tf.translation = Vec3::new(pos.x, pos.y + arc, 0.92);
-        tf.rotation = Quat::from_rotation_z(m.t * 12.0);
+
+        if let Some(spr) = files.spr(m.spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
+            let frame_idx = (m.dir % dirs) * fpd + (((u * fpd as f32 * 1.5) as usize) % fpd);
+            if let Some(img) = cache.get_or_insert(&mut images, m.spr_path, &spr, frame_idx) {
+                if sp.image != img {
+                    sp.image = img;
+                }
+                sp.color = Color::WHITE;
+            }
+        } else {
+            sp.color = m.impact_color;
+            sp.custom_size = Some(Vec2::new(16.0, 16.0));
+        }
+
         if u >= 1.0 {
-            let ic = m.impact_color;
+            let imp_spr = m.impact_spr;
             let tp = m.target;
             commands.entity(e).despawn();
             commands.spawn((
-                Sprite::from_color(ic, Vec2::new(28.0, 28.0)),
+                Sprite::default(),
                 Transform::from_xyz(tp.x, tp.y, 0.93),
-                ImpactBurst { t: 0.0, duration: 0.24 },
+                ImpactBurst {
+                    t: 0.0,
+                    duration: 0.36,
+                    spr_path: imp_spr,
+                },
             ));
         }
     }
@@ -963,9 +1023,19 @@ pub fn tick_skill_missiles(
     for (e, mut tf, mut sp, mut b) in &mut bursts {
         b.t += dt;
         let u = (b.t / b.duration).clamp(0.0, 1.0);
-        tf.scale = Vec3::splat(1.0 + u * 1.4);
-        tf.rotation = Quat::from_rotation_z(u * 2.5);
-        sp.color = sp.color.with_alpha(1.0 - u);
+        if let Some(spr) = files.spr(b.spr_path) {
+            let fpd = spr.frames.len().max(1);
+            let frame_idx = ((u * fpd as f32) as usize).min(fpd - 1);
+            if let Some(img) = cache.get_or_insert(&mut images, b.spr_path, &spr, frame_idx) {
+                if sp.image != img {
+                    sp.image = img;
+                }
+                sp.color = Color::srgba(1.0, 1.0, 1.0, (1.0 - u * 0.25).clamp(0.0, 1.0));
+            }
+        } else {
+            tf.scale = Vec3::splat(1.0 + u * 1.4);
+            sp.color = Color::srgba(1.0, 0.65, 0.25, 1.0 - u);
+        }
         if u >= 1.0 {
             commands.entity(e).despawn();
         }

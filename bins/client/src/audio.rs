@@ -1171,6 +1171,19 @@ impl Audio {
         }
     }
 
+    pub fn play_horse_action(&self, running: bool) {
+        let vpath = if running {
+            r"\Sound\sound_m14.wav"
+        } else {
+            r"\Sound\sound_m13.wav"
+        };
+        let _ = self.tx.send(AudioCmd::PlaySfx {
+            vpath: vpath.to_string(),
+            volume: 0.78,
+            tag: Some("player_step"),
+        });
+    }
+
     pub fn stop_player_action(&self) {
         let _ = self.tx.send(AudioCmd::StopTag("player_step"));
     }

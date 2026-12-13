@@ -170,14 +170,17 @@ pub enum PlayerAction {
 }
 
 /// Body part slot indices matching `男主角部件列表.txt` (`MAX_BODY_PART_SECT = 4`):
-/// 0=头部, 1=发型, 4=肩膀, 5=躯体, 6=左手, 7=右手, 8=左手武器, 9=右手武器.
-pub const PLAYER_PARTS: [u8; 8] = [0, 1, 4, 5, 6, 7, 8, 9];
+/// 0=头部, 1=发型, 4=肩膀, 5=躯体, 6=左手, 7=右手, 8=左手武器, 9=右手武器,
+/// 12=马前(MA_HH), 13=马中(MA_HB), 14=马后(MA_HT).
+pub const PLAYER_PARTS: [u8; 11] = [0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerAppearance {
     pub helm: usize,
     pub armor: usize,
     pub weapon: usize,
+    /// `Some(horse_idx)` (0-based row in `男主角马前/马中/马后.txt`) when mounted, `None` when unmounted.
+    pub horse: Option<usize>,
 }
 
 #[derive(Resource)]
@@ -188,11 +191,14 @@ pub struct PlayerRes {
     shadows: HashMap<String, String>,
     /// `weapon_res_idx -> PlayerAction -> action_name` from `男主角未骑马关联表.txt`
     weapon_actions: Vec<HashMap<PlayerAction, String>>,
+    /// `weapon_res_idx -> PlayerAction -> action_name` from `男主角骑马关联表.txt`
+    horse_weapon_actions: Vec<HashMap<PlayerAction, String>>,
     /// 1-based row -> 0-based part table row index (value - 2), matching `KItemChangeRes.cpp`
     helm_res_tbl: Vec<Option<usize>>,
     armor_res_tbl: Vec<Option<usize>>,
     melee_res_tbl: Vec<Option<usize>>,
     range_res_tbl: Vec<Option<usize>>,
+    horse_res_tbl: Vec<Option<usize>>,
     pub default_helm: usize,
     pub default_armor: usize,
     pub default_weapon: usize,
@@ -210,10 +216,12 @@ impl Default for PlayerRes {
             part_tables: HashMap::new(),
             shadows: HashMap::new(),
             weapon_actions: Vec::new(),
+            horse_weapon_actions: Vec::new(),
             helm_res_tbl: Vec::new(),
             armor_res_tbl: Vec::new(),
             melee_res_tbl: Vec::new(),
             range_res_tbl: Vec::new(),
+            horse_res_tbl: Vec::new(),
             default_helm: 18,
             default_armor: 18,
             default_weapon: 0,
@@ -296,6 +304,7 @@ impl PlayerRes {
         out.armor_res_tbl = load_change_res_table(files, "settings/item/ArmorRes.txt");
         out.melee_res_tbl = load_change_res_table(files, "settings/item/MeleeRes.txt");
         out.range_res_tbl = load_change_res_table(files, "settings/item/RangeRes.txt");
+        out.horse_res_tbl = load_change_res_table(files, "settings/item/HorseRes.txt");
         out.default_helm = lookup_change_res(&out.helm_res_tbl, 2, 18);
         out.default_armor = lookup_change_res(&out.armor_res_tbl, 2, 18);
         out.default_weapon = lookup_change_res(&out.melee_res_tbl, 2, 0);
@@ -365,6 +374,42 @@ impl PlayerRes {
             }
         }
 
+        // Load mounted weapon -> action table (`男主角骑马关联表.txt`)
+        if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表2") {
+            if let Some(rel_file) = man_row.get(rel_col).filter(|s| !s.is_empty()) {
+                if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
+                    let rel_rows = rows(&rel_txt);
+                    if let Some(hdr) = rel_rows.first() {
+                        let col_of = |name: &str| hdr.iter().position(|h| h == name);
+                        let c_stand = col_of("战斗站立").or_else(|| col_of("普通站立1"));
+                        let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
+                        let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
+                        let c_attack = col_of("攻击1");
+                        let c_magic = col_of("魔法");
+                        let c_hurt = col_of("受伤");
+                        let c_dead = col_of("死亡");
+                        for row in rel_rows.iter().skip(1) {
+                            let mut map = HashMap::new();
+                            let get_cell = |c: Option<usize>| {
+                                c.and_then(|i| row.get(i))
+                                    .map(|s| s.trim())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| if s == "骑马走路" { "骑马走动".to_string() } else { s.to_string() })
+                            };
+                            if let Some(v) = get_cell(c_stand) { map.insert(PlayerAction::Stand, v); }
+                            if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
+                            if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
+                            if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                            if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
+                            if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
+                            if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
+                            out.horse_weapon_actions.push(map);
+                        }
+                    }
+                }
+            }
+        }
+
         let part_names = [
             (0u8, "头部"),
             (1u8, "发型"),
@@ -374,6 +419,9 @@ impl PlayerRes {
             (7u8, "右手"),
             (8u8, "左手武器"),
             (9u8, "右手武器"),
+            (12u8, "马前"),
+            (13u8, "马中"),
+            (14u8, "马后"),
         ];
 
         let mut total_sprites = 0usize;
@@ -398,6 +446,35 @@ impl PlayerRes {
                     }
                 }
                 equip_rows.push(act_map);
+            }
+            // Append extended horse rows 011..014 (Tuyệt Ảnh, Bôn Tiêu, etc.) if extracted in Spr/npcres/man/
+            if matches!(part_id, 12 | 13 | 14) && equip_rows.len() == 10 {
+                let prefix = match part_id {
+                    12 => "MA_HH",
+                    13 => "MA_HB",
+                    _ => "MA_HT",
+                };
+                let act_pairs = [
+                    ("骑马站立", "RD01"),
+                    ("骑马走动", "HW01"),
+                    ("骑马跑步", "HR01"),
+                    ("骑马攻击劈", "HA01"),
+                    ("骑马攻击刺", "HA02"),
+                    ("骑马魔法", "HM01"),
+                    ("骑马受伤", "HI01"),
+                    ("骑马死亡", "HD01"),
+                ];
+                for num in 11..=14 {
+                    let mut act_map = HashMap::new();
+                    for (act_name, code) in act_pairs {
+                        let vpath = format!("{res_path}\\{prefix}_{num:03}_{code}.spr");
+                        if files.find(&vpath).is_some() {
+                            act_map.insert(act_name.to_string(), vpath);
+                            total_sprites += 1;
+                        }
+                    }
+                    equip_rows.push(act_map);
+                }
             }
             out.part_tables.insert(part_id, equip_rows);
         }
@@ -435,6 +512,7 @@ impl PlayerRes {
             helm: self.default_helm,
             armor: self.default_armor,
             weapon: self.default_weapon,
+            horse: None,
         }
     }
 
@@ -469,11 +547,36 @@ impl PlayerRes {
         }
     }
 
+    /// Resolve 0-based horse row index matching `KItemChangeRes::GetHorseRes` (`HorseRes.txt` value - 2):
+    /// 0=Xích Thố (MA_HH_001), 1=Chiếu Dạ Ngọc Sư Tử (MA_HH_002), 2=Đích Lô (MA_HH_003),
+    /// 5=Ô Vân Đạp Tuyết (MA_HH_006), 9=Tuyệt Ảnh (MA_HH_010), 10=Bôn Tiêu (MA_HH_011).
+    pub fn horse_res_from_item(&self, icon: &str, name: &str) -> usize {
+        let ic = icon.to_ascii_lowercase();
+        if ic.contains("horse012") || name.contains("照夜") {
+            return 1; // Chiếu Dạ Ngọc Sư Tử (HorseRes=3 -> 3-2=1 -> MA_HH_002)
+        }
+        if ic.contains("horse011") || ic.contains("horse009") || name.contains("赤兔") {
+            return 0; // Xích Thố (HorseRes=2 -> 2-2=0 -> MA_HH_001)
+        }
+        if ic.contains("horse008") || name.contains("的卢") {
+            return 2; // Đích Lô (HorseRes=4 -> 4-2=2 -> MA_HH_003)
+        }
+        if ic.contains("horse010") || name.contains("乌云") {
+            return 5; // Ô Vân Đạp Tuyết (HorseRes=7 -> 7-2=5 -> MA_HH_006)
+        }
+        if ic.contains("horse005") || name.contains("绝影") {
+            return 9; // Tuyệt Ảnh (HorseRes=11 -> 11-2=9 -> MA_HH_010)
+        }
+        // Default to Chiếu Dạ Ngọc Sư Tử (row 1)
+        1
+    }
+
     pub fn appearance_from_equipped(
         &self,
         helm: Option<(u8, i32)>,
         armor: Option<(u8, i32)>,
         weapon: Option<(u8, u8, i32)>,
+        horse: Option<usize>,
     ) -> PlayerAppearance {
         PlayerAppearance {
             helm: helm.map(|(p, lv)| self.helm_res(p, lv)).unwrap_or(self.default_helm),
@@ -481,10 +584,29 @@ impl PlayerRes {
             weapon: weapon
                 .map(|(d, p, lv)| self.weapon_res(d, p, lv))
                 .unwrap_or(self.default_weapon),
+            horse,
         }
     }
 
-    fn action_name(&self, weapon: usize, action: PlayerAction) -> &str {
+    fn action_name(&self, weapon: usize, action: PlayerAction, mounted: bool) -> &str {
+        if mounted {
+            if let Some(name) = self
+                .horse_weapon_actions
+                .get(weapon)
+                .and_then(|m| m.get(&action))
+            {
+                return name.as_str();
+            }
+            return match action {
+                PlayerAction::Stand | PlayerAction::Sit | PlayerAction::Jump => "骑马站立",
+                PlayerAction::Walk => "骑马走动",
+                PlayerAction::Run => "骑马跑步",
+                PlayerAction::Attack => "骑马攻击劈",
+                PlayerAction::Magic => "骑马魔法",
+                PlayerAction::Hurt => "骑马受伤",
+                PlayerAction::Dead => "骑马死亡",
+            };
+        }
         if let Some(name) = self
             .weapon_actions
             .get(weapon)
@@ -526,31 +648,33 @@ impl PlayerRes {
     }
 
     pub fn part_path(&self, action: PlayerAction, part_id: u8, app: PlayerAppearance) -> Option<&str> {
+        let mounted = app.horse.is_some();
         let (equip_idx, default_idx, allow_default_fallback) = match part_id {
             0 | 1 => (app.helm, self.default_helm, true),
             4 => (app.armor, self.default_armor, false),
             5 | 6 | 7 => (app.armor, self.default_armor, true),
             8 | 9 => (app.weapon, self.default_weapon, false),
+            12 | 13 | 14 => (app.horse?, 1, true),
             _ => return None,
         };
 
-        let primary = self.action_name(app.weapon, action);
+        let primary = self.action_name(app.weapon, action, mounted);
         if let Some(p) = self.lookup_part(part_id, equip_idx, primary) {
             return Some(p);
         }
         if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(app.weapon, fb_act);
+            let fb_name = self.action_name(app.weapon, fb_act, mounted);
             if let Some(p) = self.lookup_part(part_id, equip_idx, fb_name) {
                 return Some(p);
             }
         }
         if app.weapon != 0 && part_id < 8 {
-            let unarmed = self.action_name(0, action);
+            let unarmed = self.action_name(0, action, mounted);
             if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed) {
                 return Some(p);
             }
             if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act);
+                let unarmed_fb = self.action_name(0, fb_act, mounted);
                 if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed_fb) {
                     return Some(p);
                 }
@@ -560,32 +684,38 @@ impl PlayerRes {
             if let Some(p) = self.lookup_part(part_id, default_idx, primary) {
                 return Some(p);
             }
-            let unarmed = self.action_name(0, action);
+            let unarmed = self.action_name(0, action, mounted);
             if let Some(p) = self.lookup_part(part_id, default_idx, unarmed) {
                 return Some(p);
             }
             if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act);
+                let unarmed_fb = self.action_name(0, fb_act, mounted);
                 if let Some(p) = self.lookup_part(part_id, default_idx, unarmed_fb) {
                     return Some(p);
                 }
             }
         }
+        // Final mounted fallback: if a specific armor/helm lacks a riding action sprite, use default row 0 (novice) riding sprite
+        if mounted && part_id < 8 && equip_idx != 0 {
+            if let Some(p) = self.lookup_part(part_id, 0, primary) {
+                return Some(p);
+            }
+        }
         None
     }
 
-    pub fn shadow_path(&self, action: PlayerAction, weapon: usize) -> Option<&str> {
-        let primary = self.action_name(weapon, action);
+    pub fn shadow_path(&self, action: PlayerAction, weapon: usize, mounted: bool) -> Option<&str> {
+        let primary = self.action_name(weapon, action, mounted);
         if let Some(p) = self.shadows.get(primary) {
             return Some(p.as_str());
         }
         if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(weapon, fb_act);
+            let fb_name = self.action_name(weapon, fb_act, mounted);
             if let Some(p) = self.shadows.get(fb_name) {
                 return Some(p.as_str());
             }
         }
-        let unarmed = self.action_name(0, action);
+        let unarmed = self.action_name(0, action, false);
         self.shadows
             .get(unarmed)
             .or_else(|| self.shadows.get("空手站立1"))
@@ -645,7 +775,7 @@ mod tests {
         let player = PlayerRes::load(&files);
         let novice = player.default_appearance();
         for action in [PlayerAction::Stand, PlayerAction::Walk, PlayerAction::Run, PlayerAction::Sit] {
-            assert!(player.shadow_path(action, novice.weapon).is_some(), "missing shadow for {action:?}");
+            assert!(player.shadow_path(action, novice.weapon, false).is_some(), "missing shadow for {action:?}");
             for part_id in [0u8, 1, 5, 6, 7] {
                 assert!(
                     player.part_path(action, part_id, novice).is_some(),
@@ -656,7 +786,7 @@ mod tests {
         }
         // Equipping helm (particular=0, lv=1), armor (particular=0, lv=1), and melee sword (detail=0, particular=0, lv=1)
         // changes body/head sprites away from novice and adds right-hand weapon sprite.
-        let armed = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)));
+        let armed = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), None);
         assert_ne!(armed.helm, novice.helm);
         assert_ne!(armed.armor, novice.armor);
         assert_ne!(armed.weapon, novice.weapon);
@@ -672,6 +802,14 @@ mod tests {
             player.part_path(PlayerAction::Stand, 9, armed).is_some(),
             "equipped sword should resolve right-hand weapon sprite"
         );
+        // Mounted Chiếu Dạ Ngọc Sư Tử (row 1 = MA_HH_002/MA_HB_002/MA_HT_002)
+        let mounted = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), Some(1));
+        for part_id in [12u8, 13, 14] {
+            assert!(
+                player.part_path(PlayerAction::Run, part_id, mounted).is_some(),
+                "missing mounted horse layer {part_id} for Run"
+            );
+        }
         // Facing south (Dir1): hair (1) draws before head (0)
         assert!(player.layer_rank(0, 1) < player.layer_rank(0, 0));
         // Dir5 (index 4): left hand (6) draws before right hand (7)
