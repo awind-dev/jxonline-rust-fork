@@ -132,15 +132,21 @@ fn split_speaker_and_body(raw: &str) -> (String, String) {
     for sep in ['：', ':'] {
         if let Some((head, rest)) = trimmed.split_once(sep) {
             let head = head.trim();
-            if !head.is_empty() && head.chars().count() <= 10 && !head.contains('\n') {
-                return (head.to_string(), rest.trim_start().to_string());
+            if !head.is_empty() && head.chars().count() <= 28 && !head.contains('\n') {
+                return (crate::vi::npc_name(head), rest.trim_start().to_string());
             }
         }
     }
     ("Đối thoại NPC".to_string(), trimmed.to_string())
 }
 
-pub fn spawn_dialog_ui(commands: &mut Commands, font: Handle<Font>) {
+pub fn spawn_dialog_ui(
+    commands: &mut Commands,
+    files: &crate::files::Files,
+    images: &mut Assets<Image>,
+    font: Handle<Font>,
+) {
+    let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
     // Centered modal dialog container
     commands
         .spawn((
@@ -161,19 +167,28 @@ pub fn spawn_dialog_ui(commands: &mut Commands, font: Handle<Font>) {
         .with_children(|root| {
             root.spawn((
                 Node {
-                    width: Val::Px(480.0),
+                    width: Val::Px(460.0),
                     max_width: Val::Percent(92.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(12.0),
-                    padding: UiRect::all(Val::Px(14.0)),
+                    row_gap: Val::Px(10.0),
+                    padding: UiRect::all(Val::Px(10.0)),
                     border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
                     ..default()
                 },
-                BackgroundColor(BG_PANEL),
-                BorderColor::all(BORDER_GOLD),
+                BackgroundColor(Color::srgba(0.22, 0.21, 0.19, 0.97)),
+                BorderColor::all(Color::srgb(0.08, 0.08, 0.07)),
             ))
             .with_children(|panel| {
+                if let Some(h) = top_scroll {
+                    panel.spawn((
+                        ImageNode::new(h),
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(20.0),
+                            ..default()
+                        },
+                    ));
+                }
                 // Header bar
                 panel
                     .spawn((

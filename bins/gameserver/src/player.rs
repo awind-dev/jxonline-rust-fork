@@ -247,6 +247,8 @@ pub struct CharacterStats {
     pub equip_sp_bonus: i32,
     pub equip_ws_bonus: i32,
     pub equip_speed_bonus: i32,
+    pub horse: bool,
+    pub potions: [i32; 3],
 }
 
 #[derive(Default, Clone, Debug)]
@@ -323,6 +325,8 @@ impl CharacterStats {
             equip_sp_bonus: 0,
             equip_ws_bonus: 0,
             equip_speed_bonus: 0,
+            horse: false,
+            potions: [5, 5, 2],
         }
     }
 
@@ -711,7 +715,7 @@ impl CharacterStats {
             self.faction.replace(' ', "_")
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} horse={} pot1={} pot2={} pot3={}\n",
             self.series,
             self.level,
             self.exp,
@@ -729,7 +733,7 @@ impl CharacterStats {
             self.attr_points,
             self.skill_points,
             self.walk_speed,
-            self.run_speed,
+            self.run_speed + if self.horse { 6 } else { 0 },
             self.damage_min(),
             self.damage_max(),
             self.attack_rating(),
@@ -744,7 +748,11 @@ impl CharacterStats {
             self.fight_state,
             self.sex,
             faction,
-            self.cash
+            self.cash,
+            if self.horse { 1 } else { 0 },
+            self.potions[0],
+            self.potions[1],
+            self.potions[2],
         )
     }
 

@@ -199,7 +199,7 @@ impl ClientItem {
         } else {
             icon_raw.to_string()
         };
-        let name = p[15..].join(" ").replace('_', " ");
+        let name = crate::vi::item_name(&p[15..].join(" ").replace('_', " "));
         Some(Self {
             uid,
             detail,
@@ -329,29 +329,44 @@ pub enum InvTipLineKind {
 #[derive(Component)]
 pub struct InvTipLine(pub InvTipLineKind);
 
-pub fn spawn_inventory_panel(commands: &mut Commands, font: Handle<Font>, open: bool) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(12.0),
-                top: Val::Px(72.0),
-                width: Val::Px(396.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0),
-                padding: UiRect::all(Val::Px(8.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(12.0)),
-                display: if open { Display::Flex } else { Display::None },
-                ..default()
-            },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(22),
-            UiBlocker,
-            InventoryPanel,
-        ))
-        .with_children(|panel| {
+pub fn spawn_inventory_panel(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: Handle<Font>,
+    open: bool,
+) {
+    let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(12.0),
+            top: Val::Px(56.0),
+            width: Val::Px(396.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(5.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(2.0)),
+            display: if open { Display::Flex } else { Display::None },
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.24, 0.23, 0.21, 0.96)),
+        BorderColor::all(Color::srgb(0.08, 0.08, 0.07)),
+        GlobalZIndex(22),
+        UiBlocker,
+        InventoryPanel,
+    ))
+    .with_children(|panel| {
+            if let Some(h) = top_scroll {
+                panel.spawn((
+                    ImageNode::new(h),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(20.0),
+                        ..default()
+                    },
+                ));
+            }
             // Header
             panel
                 .spawn((

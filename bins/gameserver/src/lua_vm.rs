@@ -93,10 +93,34 @@ static LUA_LIB: OnceLock<Result<LuaLib, String>> = OnceLock::new();
 fn lua_lib() -> Result<&'static LuaLib, String> {
     LUA_LIB
         .get_or_init(|| unsafe {
-            let candidates = ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"];
+            let mut candidates: Vec<String> = Vec::new();
+            if let Ok(custom) = std::env::var("JX_LUA_LIB") {
+                if !custom.is_empty() {
+                    candidates.push(custom);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            candidates.extend(
+                [
+                    "liblua.5.4.dylib",
+                    "liblua5.4.dylib",
+                    "/opt/homebrew/opt/lua@5.4/lib/liblua.5.4.dylib",
+                    "/opt/homebrew/lib/liblua.5.4.dylib",
+                    "/usr/local/opt/lua@5.4/lib/liblua.5.4.dylib",
+                    "/usr/local/lib/liblua.5.4.dylib",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            #[cfg(not(target_os = "macos"))]
+            candidates.extend(
+                ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"]
+                    .into_iter()
+                    .map(String::from),
+            );
             let mut opened = None;
             let mut last_err = String::new();
-            for name in candidates {
+            for name in &candidates {
                 match Library::new(name) {
                     Ok(lib) => {
                         opened = Some(lib);
@@ -389,6 +413,7 @@ pub struct ScriptOutcome {
     pub messages: Vec<String>,
     pub skills_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
+    pub open_shop: Option<i32>,
 }
 
 struct ScriptCtx<'a> {
@@ -750,8 +775,9 @@ lua_cb!(cb_have_item, |ctx, lib, l| {
     1
 });
 
-lua_cb!(cb_sale, |ctx, _lib, _l| {
-    ctx.outcome.messages.push("Tính năng cửa hàng chưa mở.".into());
+lua_cb!(cb_sale, |ctx, lib, l| {
+    let shop_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.outcome.open_shop = Some(shop_id);
     0
 });
 
