@@ -705,6 +705,11 @@ lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
     0
 });
 
+lua_cb!(cb_get_fight_state, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.fight_state as i64);
+    1
+});
+
 lua_cb!(cb_set_fight_state, |ctx, lib, l| {
     ctx.player.stats.fight_state = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     0
@@ -815,8 +820,10 @@ fn register_jx_api(st: &LuaState) {
         ("GetWorldPos", cb_get_world_pos),
         ("SetPos", cb_set_pos),
         ("SetRevPos", cb_set_rev_pos),
+        ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
         ("AddStation", cb_add_station),
+        ("AddTermini", cb_noop_zero),
         ("AddEventItem", cb_add_event_item),
         ("AddItem", cb_add_event_item),
         ("DelItem", cb_del_item),
@@ -984,5 +991,28 @@ mod tests {
         assert_eq!(stats.hp_max, 53);
         assert_eq!(stats.exp, 45);
         assert!(stats.min_dmg >= 3, "expected min_dmg >= 3, got {}", stats.min_dmg);
+    }
+
+    #[test]
+    fn baling_east_gate_trap_toggles_fight_state_and_pos() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::new();
+        let script = r"\script\两湖区\巴陵县\trap\巴陵县东门.lua";
+        let mut pv = ScriptPlayerView {
+            world: 53,
+            x: 52864,
+            y: 103680,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        assert_eq!(pv.stats.fight_state, 0);
+
+        let out_leave = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv).unwrap();
+        assert_eq!(pv.stats.fight_state, 1);
+        assert_eq!(out_leave.warped, Some((53, 1654 * 32, 3242 * 32)));
+
+        let out_enter = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv).unwrap();
+        assert_eq!(pv.stats.fight_state, 0);
+        assert_eq!(out_enter.warped, Some((53, 1652 * 32, 3237 * 32)));
     }
 }

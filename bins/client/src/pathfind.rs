@@ -1,0 +1,459 @@
+//! Client-side full-map obstacle grid & 8-directional A* pathfinding for minimap click-to-move.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::*;
+use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+
+use crate::world::MapView;
+use crate::Form;
+
+const SCENE_CELL: f32 = 32.0;
+const REGION_CELLS_W: i32 = 16;
+const REGION_CELLS_H: i32 = 32;
+const MAX_EXPANDED: usize = 65_000;
+const MAX_START_SNAP: i32 = 6;
+const MAX_GOAL_SNAP: i32 = 24;
+const MAX_SEGMENT_CELLS: i32 = 24;
+
+#[inline]
+pub fn scene_to_cell(p: Vec2) -> (i32, i32) {
+    (
+        (p.x.floor() as i32).div_euclid(32),
+        (p.y.floor() as i32).div_euclid(32),
+    )
+}
+
+#[inline]
+pub fn cell_center(cell: (i32, i32)) -> Vec2 {
+    Vec2::new(
+        cell.0 as f32 * SCENE_CELL + SCENE_CELL * 0.5,
+        cell.1 as f32 * SCENE_CELL + SCENE_CELL * 0.5,
+    )
+}
+
+#[derive(Default, Clone)]
+pub struct ObstacleMap {
+    pub regions: HashMap<(i32, i32), jx_data::Obstacles>,
+    pub blocked_overrides: HashSet<(i32, i32)>,
+}
+
+impl ObstacleMap {
+    /// Load only the section header + section 0 obstacle grid (`<= 2560` bytes) of every `Region_C.dat` under `dir`.
+    pub fn load_dir(dir: &Path) -> Self {
+        let mut regions = HashMap::new();
+        let Ok(rows) = std::fs::read_dir(dir) else {
+            return Self::default();
+        };
+        let mut buf = [0u8; 2560];
+        for row in rows.flatten() {
+            let rpath = row.path();
+            if !rpath.is_dir() {
+                continue;
+            }
+            let Some(ry) = rpath
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("v_").or_else(|| n.strip_prefix("V_")))
+                .and_then(|n| n.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let Ok(files) = std::fs::read_dir(&rpath) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let fpath = file.path();
+                let Some(fname) = fpath.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !fname.to_ascii_lowercase().ends_with("_region_c.dat") {
+                    continue;
+                }
+                let Some(rx) = fname.split('_').next().and_then(|n| n.parse::<i32>().ok()) else {
+                    continue;
+                };
+                let Ok(mut f) = File::open(&fpath) else {
+                    continue;
+                };
+                let mut total = 0usize;
+                while total < buf.len() {
+                    match f.read(&mut buf[total..]) {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(_) => {
+                            total = 0;
+                            break;
+                        }
+                    }
+                }
+                if total >= 12 {
+                    if let Some(obs) = jx_data::obstacles_of(&buf[..total]) {
+                        regions.insert((rx, ry), obs);
+                    }
+                }
+            }
+        }
+        info!("pathfind loaded {} region obstacle grids from {}", regions.len(), dir.display());
+        Self {
+            regions,
+            blocked_overrides: HashSet::new(),
+        }
+    }
+
+    pub fn is_walkable_cell(
+        &self,
+        gx: i32,
+        gy: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        if self.blocked_overrides.contains(&(gx, gy)) {
+            return false;
+        }
+        let rx = gx.div_euclid(REGION_CELLS_W);
+        let ry = gy.div_euclid(REGION_CELLS_H);
+        let cx = gx.rem_euclid(REGION_CELLS_W) as usize;
+        let cy = gy.rem_euclid(REGION_CELLS_H) as usize;
+        let idx = cx * (REGION_CELLS_H as usize) + cy;
+
+        if let Some(grid) = self.regions.get(&(rx, ry)) {
+            return !jx_data::is_blocked(grid, idx);
+        }
+        fallback
+            .and_then(|fb| fb.get(&(rx, ry)))
+            .is_some_and(|grid| !jx_data::is_blocked(grid, idx))
+    }
+
+    fn nearest_walkable(
+        &self,
+        origin: (i32, i32),
+        max_radius: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> Option<(i32, i32)> {
+        if self.is_walkable_cell(origin.0, origin.1, fallback) {
+            return Some(origin);
+        }
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for r in 1..=max_radius {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    let nx = origin.0 + dx;
+                    let ny = origin.1 + dy;
+                    if self.is_walkable_cell(nx, ny, fallback) {
+                        let d2 = dx * dx + dy * dy;
+                        if best.is_none_or(|(bd2, _)| d2 < bd2) {
+                            best = Some((d2, (nx, ny)));
+                        }
+                    }
+                }
+            }
+            if let Some((_, c)) = best {
+                // Early exit once ring radius exceeds sqrt(d2)
+                if r * r >= best.unwrap().0 {
+                    return Some(c);
+                }
+            }
+        }
+        best.map(|(_, c)| c)
+    }
+
+    /// Conservative grid line-of-sight check that rejects diagonal corner-cutting and caps hop length.
+    pub fn line_clear(
+        &self,
+        a: (i32, i32),
+        b: (i32, i32),
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        if dx.abs().max(dy.abs()) > MAX_SEGMENT_CELLS {
+            return false;
+        }
+        if dx == 0 && dy == 0 {
+            return self.is_walkable_cell(a.0, a.1, fallback);
+        }
+        let steps = (dx.abs() + dy.abs()).max(1) * 4;
+        let mut prev = a;
+        if !self.is_walkable_cell(a.0, a.1, fallback) {
+            return false;
+        }
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let fx = a.0 as f32 + 0.5 + dx as f32 * t;
+            let fy = a.1 as f32 + 0.5 + dy as f32 * t;
+            let cur = (fx.floor() as i32, fy.floor() as i32);
+            if cur == prev {
+                continue;
+            }
+            if !self.is_walkable_cell(cur.0, cur.1, fallback) {
+                return false;
+            }
+            // Also check orthogonal corners whenever moving diagonally across a grid vertex.
+            if cur.0 != prev.0 && cur.1 != prev.1 {
+                if !self.is_walkable_cell(cur.0, prev.1, fallback)
+                    || !self.is_walkable_cell(prev.0, cur.1, fallback)
+                {
+                    return false;
+                }
+            }
+            prev = cur;
+        }
+        true
+    }
+
+    /// Find a walkable waypoint sequence in scene coordinates from `start_scene` toward `goal_scene`.
+    pub fn find_path(
+        &self,
+        start_scene: Vec2,
+        goal_scene: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> Option<Vec<Vec2>> {
+        let raw_start = scene_to_cell(start_scene);
+        let raw_goal = scene_to_cell(goal_scene);
+        let start = self.nearest_walkable(raw_start, MAX_START_SNAP, fallback)?;
+        let exact_goal_walkable = self.is_walkable_cell(raw_goal.0, raw_goal.1, fallback);
+        let goal = self.nearest_walkable(raw_goal, MAX_GOAL_SNAP, fallback)?;
+
+        if start == goal {
+            return Some(vec![if exact_goal_walkable {
+                goal_scene
+            } else {
+                cell_center(goal)
+            }]);
+        }
+
+        const DIRS: [(i32, i32, u32); 8] = [
+            (-1, 0, 10),
+            (1, 0, 10),
+            (0, -1, 10),
+            (0, 1, 10),
+            (-1, -1, 14),
+            (1, -1, 14),
+            (-1, 1, 14),
+            (1, 1, 14),
+        ];
+        #[inline]
+        fn octile(a: (i32, i32), b: (i32, i32)) -> u32 {
+            let dx = (a.0 - b.0).unsigned_abs();
+            let dy = (a.1 - b.1).unsigned_abs();
+            10 * dx.max(dy) + 4 * dx.min(dy)
+        }
+
+        let mut pq: BinaryHeap<Reverse<(u32, u32, i32, i32)>> = BinaryHeap::new();
+        let mut g_score: HashMap<(i32, i32), u32> = HashMap::new();
+        let mut parent: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
+        let mut closed: HashSet<(i32, i32)> = HashSet::new();
+
+        g_score.insert(start, 0);
+        pq.push(Reverse((octile(start, goal), 0, start.0, start.1)));
+
+        let mut best_node = start;
+        let mut best_h = octile(start, goal);
+        let mut reached = false;
+        let mut expanded = 0usize;
+
+        while let Some(Reverse((_, g, ux, uy))) = pq.pop() {
+            let u = (ux, uy);
+            if !closed.insert(u) {
+                continue;
+            }
+            if u == goal {
+                reached = true;
+                best_node = u;
+                break;
+            }
+            let h_u = octile(u, goal);
+            if h_u < best_h {
+                best_h = h_u;
+                best_node = u;
+            }
+            expanded += 1;
+            if expanded >= MAX_EXPANDED {
+                break;
+            }
+
+            for (dx, dy, cost) in DIRS {
+                let v = (ux + dx, uy + dy);
+                if closed.contains(&v) || !self.is_walkable_cell(v.0, v.1, fallback) {
+                    continue;
+                }
+                if dx != 0
+                    && dy != 0
+                    && (!self.is_walkable_cell(ux + dx, uy, fallback)
+                        || !self.is_walkable_cell(ux, uy + dy, fallback))
+                {
+                    continue;
+                }
+                let ng = g + cost;
+                if ng < g_score.get(&v).copied().unwrap_or(u32::MAX) {
+                    g_score.insert(v, ng);
+                    parent.insert(v, u);
+                    pq.push(Reverse((ng + octile(v, goal), ng, v.0, v.1)));
+                }
+            }
+        }
+
+        let end_cell = if reached { goal } else { best_node };
+        if end_cell == start {
+            return None;
+        }
+
+        let mut cells = Vec::new();
+        let mut cur = end_cell;
+        cells.push(cur);
+        while let Some(&prev) = parent.get(&cur) {
+            cells.push(prev);
+            if prev == start {
+                break;
+            }
+            cur = prev;
+        }
+        cells.reverse();
+
+        // Greedy string-pull smoothing along walkable line-of-sight segments.
+        let mut smoothed = Vec::new();
+        let mut idx = 0usize;
+        smoothed.push(cells[0]);
+        while idx + 1 < cells.len() {
+            let mut next = idx + 1;
+            for cand in (idx + 2..cells.len()).rev() {
+                if self.line_clear(cells[idx], cells[cand], fallback) {
+                    next = cand;
+                    break;
+                }
+            }
+            smoothed.push(cells[next]);
+            idx = next;
+        }
+
+        let mut pts: Vec<Vec2> = smoothed.into_iter().skip(1).map(cell_center).collect();
+        if pts.is_empty() {
+            return None;
+        }
+        if reached && exact_goal_walkable {
+            if let Some(last) = pts.last_mut() {
+                *last = goal_scene;
+            }
+        }
+        Some(pts)
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct PathGrid {
+    pub loaded_dir: Option<PathBuf>,
+    pending: Option<(PathBuf, Task<ObstacleMap>)>,
+    pub map: ObstacleMap,
+}
+
+/// Async-load all `Region_C.dat` obstacle headers for the current map directory without blocking frames.
+pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGrid>) {
+    if !f.in_game {
+        return;
+    }
+    if grid.loaded_dir != view.dir {
+        grid.loaded_dir = view.dir.clone();
+        grid.map = ObstacleMap::default();
+        grid.pending = None;
+        if let Some(ref dir) = view.dir {
+            let dir_bg = dir.clone();
+            let dir_key = dir.clone();
+            let task = AsyncComputeTaskPool::get().spawn(async move { ObstacleMap::load_dir(&dir_bg) });
+            grid.pending = Some((dir_key, task));
+        }
+    }
+    if let Some((dir, mut task)) = grid.pending.take() {
+        if let Some(loaded) = block_on(future::poll_once(&mut task)) {
+            if grid.loaded_dir.as_ref() == Some(&dir) {
+                grid.map = loaded;
+            }
+        } else {
+            grid.pending = Some((dir, task));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_region() -> jx_data::Obstacles {
+        Box::new([0u8; 16 * 32])
+    }
+
+    fn set_blocked(regions: &mut HashMap<(i32, i32), jx_data::Obstacles>, gx: i32, gy: i32) {
+        let rx = gx.div_euclid(16);
+        let ry = gy.div_euclid(32);
+        let cx = gx.rem_euclid(16) as usize;
+        let cy = gy.rem_euclid(32) as usize;
+        let grid = regions.entry((rx, ry)).or_insert_with(empty_region);
+        grid[cx * 32 + cy] = 1;
+    }
+
+    #[test]
+    fn astar_routes_around_wall_without_corner_cutting_and_snaps_blocked_goal() {
+        let mut map = ObstacleMap::default();
+        map.regions.insert((0, 0), empty_region());
+        // Vertical wall at gx=5 for gy=0..=10, leaving a doorway at gy=11.
+        for gy in 0..=10 {
+            set_blocked(&mut map.regions, 5, gy);
+        }
+
+        let path = map
+            .find_path(cell_center((2, 2)), cell_center((8, 2)), None)
+            .expect("path around wall");
+        assert!(!path.is_empty());
+        assert!((path.last().unwrap().x - cell_center((8, 2)).x).abs() < 1.0);
+        // Every waypoint cell must be walkable and avoid cutting across the wall.
+        for pt in &path {
+            let (cx, cy) = scene_to_cell(*pt);
+            assert!(map.is_walkable_cell(cx, cy, None));
+        }
+        assert!(path.iter().any(|p| scene_to_cell(*p).1 >= 11));
+
+        // Clicking directly inside the wall snaps to nearest walkable cell and succeeds.
+        let snapped = map
+            .find_path(cell_center((2, 2)), cell_center((5, 3)), None)
+            .expect("snapped path");
+        let (sx, sy) = scene_to_cell(*snapped.last().unwrap());
+        assert!(map.is_walkable_cell(sx, sy, None));
+    }
+
+    #[test]
+    fn loads_baling_obstacle_grid_and_finds_real_town_and_wilds_paths() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
+        if !dir.is_dir() {
+            return;
+        }
+        let map = ObstacleMap::load_dir(&dir);
+        assert!(map.regions.len() >= 500, "regions {}", map.regions.len());
+
+        let spawn = Vec2::new(50432.0, 100864.0);
+        for (label, goal) in [
+            ("Tangmen Guard", Vec2::new(51623.0, 101582.0)),
+            ("Deer East", Vec2::new(54000.0, 100651.0)),
+            ("Deer West", Vec2::new(48414.0, 99947.0)),
+            ("South Wilds", Vec2::new(49984.0, 106000.0)),
+            ("North Click (snaps)", Vec2::new(52192.0, 97000.0)),
+        ] {
+            let path = map
+                .find_path(spawn, goal, None)
+                .unwrap_or_else(|| panic!("expected path for {label}"));
+            assert!(!path.is_empty(), "{label} empty path");
+            let mut prev = scene_to_cell(spawn);
+            for pt in &path {
+                let c = scene_to_cell(*pt);
+                assert!(map.is_walkable_cell(c.0, c.1, None), "{label} blocked waypoint {c:?}");
+                assert!(map.line_clear(prev, c, None), "{label} non-clear segment {prev:?}->{c:?}");
+                prev = c;
+            }
+        }
+    }
+}

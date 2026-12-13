@@ -2307,6 +2307,7 @@ name = "gameserver"
 version = "0.1.0"
 dependencies = [
  "jx-data",
+ "jx-pak",
  "libloading",
 ]
 

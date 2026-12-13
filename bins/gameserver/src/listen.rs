@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +38,7 @@ pub(crate) struct Role {
     pub stats: CharacterStats,
     pub stat_dirty: bool,
     pub last_combat_tick: u64,
+    pub last_trap_id: u32,
     pub dialog: Option<ActiveDialog>,
     pub pending_events: Vec<String>,
     pub pending_msgs: Vec<String>,
@@ -62,6 +63,193 @@ struct World {
     npcs: Mutex<Vec<NpcInstance>>,
     /// (world, region x, region y) -> obstacle kinds
     obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    /// (world, cell gx, cell gy) -> trap script ID
+    traps: HashMap<(i32, i32, i32), u32>,
+    /// Pak-style filename hash -> virtual Lua script path
+    trap_scripts: HashMap<u32, String>,
+    /// Towns/sects with gate-bounded non-combat safe zones: world_id -> walkable safe cells (gx, gy)
+    safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
+    /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
+    toggle_gate_tids: HashSet<u32>,
+}
+
+fn index_trap_scripts(root: &DataRoot) -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    for rel in root.list_under("/script") {
+        if !rel.to_ascii_lowercase().ends_with(".lua") {
+            continue;
+        }
+        let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
+        let gbk = jx_data::encode_gbk(&vpath);
+        let id = jx_pak::file_name_to_id(&gbk);
+        map.entry(id).or_insert(vpath);
+    }
+    map
+}
+
+fn parse_set_pos_args(code_line: &str) -> Option<(i32, i32)> {
+    let idx = code_line.find("SetPos")?;
+    let rest = &code_line[idx + "SetPos".len()..];
+    let open = rest.find('(')?;
+    let close = rest[open + 1..].find(')')?;
+    let inner = &rest[open + 1..open + 1 + close];
+    let (a, b) = inner.split_once(',')?;
+    let x = a.trim().parse::<i32>().ok()?;
+    let y = b.trim().parse::<i32>().ok()?;
+    Some((x, y))
+}
+
+fn build_safe_zones(
+    root: &DataRoot,
+    maps: &[LoadedMap],
+    trap_scripts: &HashMap<u32, String>,
+) -> (HashMap<i32, HashSet<(i32, i32)>>, HashSet<u32>) {
+    let mut toggle_in_seeds: HashMap<u32, Option<(i32, i32)>> = HashMap::new();
+    for (&tid, vpath) in trap_scripts {
+        let Ok(txt) = root.read_text(vpath) else { continue };
+        let mut has_fight_0 = false;
+        let mut has_fight_1 = false;
+        let mut last_pos: Option<(i32, i32)> = None;
+        let mut in_seed: Option<(i32, i32)> = None;
+        for raw in txt.lines() {
+            let code = raw.split("--").next().unwrap_or("");
+            if let Some(pt) = parse_set_pos_args(code) {
+                last_pos = Some(pt);
+            }
+            let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+            if compact.contains("SetFightState(0)") {
+                has_fight_0 = true;
+                if in_seed.is_none() {
+                    in_seed = last_pos;
+                }
+            }
+            if compact.contains("SetFightState(1)") {
+                has_fight_1 = true;
+            }
+        }
+        if has_fight_0 && has_fight_1 {
+            toggle_in_seeds.insert(tid, in_seed);
+        }
+    }
+
+    let toggle_gate_tids: HashSet<u32> = toggle_in_seeds.keys().copied().collect();
+    let mut safe_zones = HashMap::new();
+
+    for map in maps {
+        let gate_cells: HashSet<(i32, i32)> = map
+            .traps
+            .iter()
+            .filter(|(_, tid)| toggle_gate_tids.contains(tid))
+            .map(|(&cell, _)| cell)
+            .collect();
+        if gate_cells.is_empty() {
+            continue;
+        }
+
+        let walk_s = |gx: i32, gy: i32| -> bool {
+            let rx = gx.div_euclid(16);
+            let ry = gy.div_euclid(32);
+            let cx = gx.rem_euclid(16) as usize;
+            let cy = gy.rem_euclid(32) as usize;
+            map.obstacles
+                .get(&(rx, ry))
+                .is_some_and(|g| !jx_data::is_blocked(g, cx * 32 + cy))
+        };
+
+        let mut barrier = HashSet::with_capacity(gate_cells.len() * 9);
+        for &(gx, gy) in &gate_cells {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    barrier.insert((gx + dx, gy + dy));
+                }
+            }
+        }
+
+        let mut seeds = Vec::new();
+        let present_tids: HashSet<u32> = map
+            .traps
+            .values()
+            .copied()
+            .filter(|tid| toggle_gate_tids.contains(tid))
+            .collect();
+        for tid in present_tids {
+            if let Some(Some(pt)) = toggle_in_seeds.get(&tid) {
+                if walk_s(pt.0, pt.1) {
+                    if !barrier.contains(pt) {
+                        seeds.push(*pt);
+                    } else {
+                        'ring: for r in 1..=3 {
+                            for dx in -r..=r {
+                                for dy in -r..=r {
+                                    let c = (pt.0 + dx, pt.1 + dy);
+                                    if walk_s(c.0, c.1) && !barrier.contains(&c) {
+                                        seeds.push(c);
+                                        break 'ring;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if seeds.is_empty() {
+            let sp = (map.spawn_x.div_euclid(32), map.spawn_y.div_euclid(32));
+            if walk_s(sp.0, sp.1) && !barrier.contains(&sp) {
+                seeds.push(sp);
+            }
+        }
+
+        let mut safe: HashSet<(i32, i32)> = seeds.iter().copied().collect();
+        let mut q: VecDeque<(i32, i32)> = seeds.into_iter().collect();
+        while let Some((ux, uy)) = q.pop_front() {
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let v = (ux + dx, uy + dy);
+                if safe.contains(&v) || barrier.contains(&v) || !walk_s(v.0, v.1) {
+                    continue;
+                }
+                safe.insert(v);
+                q.push_back(v);
+            }
+        }
+
+        let halo_in: Vec<(i32, i32)> = barrier
+            .difference(&gate_cells)
+            .copied()
+            .filter(|&(x, y)| {
+                walk_s(x, y)
+                    && [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .iter()
+                        .any(|&(dx, dy)| safe.contains(&(x + dx, y + dy)))
+            })
+            .collect();
+        safe.extend(halo_in);
+
+        if !safe.is_empty() {
+            safe_zones.insert(map.id, safe);
+        }
+    }
+
+    (safe_zones, toggle_gate_tids)
+}
+
+fn sync_zone_fight_state(
+    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    role: &mut Role,
+) -> Option<&'static str> {
+    let safe = safe_zones.get(&role.world)?;
+    let cell = (role.x.div_euclid(32), role.y.div_euclid(32));
+    let want = if safe.contains(&cell) { 0 } else { 1 };
+    if role.stats.fight_state == want {
+        return None;
+    }
+    role.stats.fight_state = want;
+    role.stat_dirty = true;
+    Some(if want != 0 {
+        "Bạn đã rời khu an toàn trong thành (Chiến đấu — chạy sẽ tiêu hao thể lực)."
+    } else {
+        "Bạn đã vào khu an toàn trong thành (Phi chiến đấu — không thể chiến đấu, chạy không tốn thể lực)."
+    })
 }
 
 pub fn serve(port: u16, root: DataRoot, maps: &[LoadedMap], player_tables: PlayerTables) -> std::io::Result<()> {
@@ -69,7 +257,19 @@ pub fn serve(port: u16, root: DataRoot, maps: &[LoadedMap], player_tables: Playe
     let templates = NpcTemplateTable::load(&root);
     let npc_instances = build_npcs(&root, maps, &templates);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
-    println!("initialized {} npcs with Lua level stats", npc_instances.len());
+    let trap_scripts = index_trap_scripts(&root);
+    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts);
+    let traps: HashMap<(i32, i32, i32), u32> = maps
+        .iter()
+        .flat_map(|m| m.traps.iter().map(move |(&(gx, gy), &tid)| ((m.id, gx, gy), tid)))
+        .collect();
+    println!(
+        "initialized {} npcs with Lua level stats, {} traps ({} scripts indexed), computed safe zones for {} town maps",
+        npc_instances.len(),
+        traps.len(),
+        trap_scripts.len(),
+        safe_zones.len()
+    );
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -83,6 +283,10 @@ pub fn serve(port: u16, root: DataRoot, maps: &[LoadedMap], player_tables: Playe
             .iter()
             .flat_map(|m| m.obstacles.iter().map(move |(k, g)| ((m.id, k.0, k.1), g.clone())))
             .collect(),
+        traps,
+        trap_scripts,
+        safe_zones,
+        toggle_gate_tids,
         npcs: Mutex::new(npc_instances),
     });
     let listener = TcpListener::bind(("0.0.0.0", port))?;
@@ -129,7 +333,14 @@ pub fn serve(port: u16, root: DataRoot, maps: &[LoadedMap], player_tables: Playe
             }
             {
                 let mut npcs = world.npcs.lock().expect("npcs");
-                tick_npcs(now, &mut accounts, &mut npcs, &world.obstacles, &world.loaded_worlds);
+                tick_npcs(
+                    now,
+                    &mut accounts,
+                    &mut npcs,
+                    &world.obstacles,
+                    &world.loaded_worlds,
+                    &world.safe_zones,
+                );
             }
             drop(accounts);
             if now % (18 * 30) == 0 {
@@ -334,7 +545,7 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                 return "fail login first\n".to_string();
             };
             if record.role.is_none() {
-                record.role = Some(Role {
+                let mut r = Role {
                     name: role_name.to_string(),
                     world: world.spawn_world,
                     x: world.spawn_x,
@@ -342,11 +553,15 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     stats: CharacterStats::new_wood(&world.player_tables),
                     stat_dirty: false,
                     last_combat_tick: 0,
+                    last_trap_id: 0,
                     dialog: None,
                     pending_events: Vec::new(),
                     pending_msgs: Vec::new(),
                     pending_warp: None,
-                });
+                };
+                let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
+                r.stat_dirty = false;
+                record.role = Some(r);
             }
             let role = record.role.as_ref().unwrap();
             format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y)
@@ -361,34 +576,102 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                 return "fail move <x> <y> [stand|walk|run]\n".to_string();
             };
             let req_state = parts.next().map(MoveState::parse).unwrap_or(MoveState::Stand);
-            let mut accounts = world.accounts.lock().expect("accounts");
-            match accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
-                Some(role) => {
-                    role.stats.move_state = if req_state == MoveState::Run && role.stats.stamina <= 0 {
+            let (prev_fight, trap_vpath): (i32, Option<String>) = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let prev_fight = role.stats.fight_state;
+                role.stats.move_state =
+                    if req_state == MoveState::Run && role.stats.fight_state != 0 && role.stats.stamina <= 0 {
                         MoveState::Walk
                     } else {
                         req_state
                     };
-                    // A region with no file is empty: treat it as blocked. Inside
-                    // a loaded region only the cell's obstacle kind matters.
-                    let ((rx, ry), cell) = jx_data::locate(x, y);
-                    let free = world
-                        .obstacles
-                        .get(&(role.world, rx, ry))
-                        .is_some_and(|g| !jx_data::is_blocked(g, cell));
-                    if !free || (x - role.x).abs() > 1200 || (y - role.y).abs() > 2400 {
-                        return format!("fail blocked {} {}\n", role.x, role.y);
-                    }
-                    role.x = x;
-                    role.y = y;
-                    let mut out = role.stats.stat_line(&world.player_tables);
-                    role.stat_dirty = false;
-                    flush_pending(role, &world.player_tables, &mut out);
-                    out.push_str(&format!("ok move {x} {y}\n"));
-                    out
+                // A region with no file is empty: treat it as blocked. Inside
+                // a loaded region only the cell's obstacle kind matters.
+                let ((rx, ry), cell) = jx_data::locate(x, y);
+                let free = world
+                    .obstacles
+                    .get(&(role.world, rx, ry))
+                    .is_some_and(|g| !jx_data::is_blocked(g, cell));
+                if !free || (x - role.x).abs() > 1200 || (y - role.y).abs() > 2400 {
+                    return format!("fail blocked {} {}\n", role.x, role.y);
                 }
-                None => "fail enter first\n".to_string(),
+                let old_x = role.x;
+                let old_y = role.y;
+                role.x = x;
+                role.y = y;
+
+                let has_safe_zone = world.safe_zones.contains_key(&role.world);
+                let steps = ((x - old_x).abs().max((y - old_y).abs()) / 16).max(1);
+                let mut hit_trap: Option<u32> = None;
+                for i in 0..=steps {
+                    let sx = old_x + (x - old_x) * i / steps;
+                    let sy = old_y + (y - old_y) * i / steps;
+                    if let Some(&tid) = world.traps.get(&(role.world, sx.div_euclid(32), sy.div_euclid(32))) {
+                        if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
+                            continue;
+                        }
+                        hit_trap = Some(tid);
+                        break;
+                    }
+                }
+                let vpath = if let Some(tid) = hit_trap {
+                    if tid != role.last_trap_id {
+                        role.last_trap_id = tid;
+                        world.trap_scripts.get(&tid).cloned()
+                    } else {
+                        None
+                    }
+                } else {
+                    role.last_trap_id = 0;
+                    None
+                };
+                (prev_fight, vpath)
+            };
+
+            let trap_result = trap_vpath
+                .as_ref()
+                .and_then(|vp| run_role_script(world, &name, vp, "main").ok());
+
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut out = String::new();
+            if let Some((outcome, snap)) = trap_result {
+                let keep_move = role.stats.move_state;
+                role.world = snap.world;
+                role.x = snap.x;
+                role.y = snap.y;
+                role.stats = snap.stats;
+                role.stats.move_state = keep_move;
+                if outcome.warped.is_some() {
+                    role.last_trap_id = 0;
+                }
+                for m in outcome.messages {
+                    out.push_str(&format!("msg {}\n", clean_line(&m)));
+                }
+                if let Some((w, wx, wy)) = outcome.warped {
+                    out.push_str(&format!("warp {w} {wx} {wy}\n"));
+                }
             }
+            let _ = sync_zone_fight_state(&world.safe_zones, role);
+            if role.stats.fight_state != prev_fight {
+                if role.stats.fight_state != 0 {
+                    out.push_str("msg Bạn đã rời khu an toàn trong thành (Chiến đấu — chạy sẽ tiêu hao thể lực).\n");
+                } else {
+                    out.push_str("msg Bạn đã vào khu an toàn trong thành (Phi chiến đấu — không thể chiến đấu, chạy không tốn thể lực).\n");
+                }
+            }
+            let fx = role.x;
+            let fy = role.y;
+            out.push_str(&role.stats.stat_line(&world.player_tables));
+            role.stat_dirty = false;
+            flush_pending(role, &world.player_tables, &mut out);
+            out.push_str(&format!("ok move {fx} {fy}\n"));
+            out
         }
         "stats" => {
             let Some(name) = account.clone() else {
@@ -500,6 +783,7 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
             role.x = snap.x;
             role.y = snap.y;
             role.stats = snap.stats;
+            let _ = sync_zone_fight_state(&world.safe_zones, role);
             let mut out = String::new();
             emit_script_outcome(script, outcome, role, &world.player_tables, &mut out);
             out.push_str("ok talk\n");
@@ -578,6 +862,7 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
             role.x = snap.x;
             role.y = snap.y;
             role.stats = snap.stats;
+            let _ = sync_zone_fight_state(&world.safe_zones, role);
             let mut out = String::new();
             emit_script_outcome(script, outcome, role, &world.player_tables, &mut out);
             out.push_str("ok choose\n");
@@ -612,6 +897,9 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role.stats.fight_state == 0 {
+                    return "fail safe_zone\n".to_string();
+                }
                 let skill_lv = if CharacterStats::is_basic_attack(skill_id) {
                     1
                 } else {
@@ -807,5 +1095,43 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
         }
         "quit" => "bye\n".to_string(),
         _ => "fail unknown\n".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn baling_safe_zone_is_watertight_at_all_gates() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let Some(slot) = slots.iter().find(|s| s.id == 53) else { return };
+        let Some(map) = crate::region::load_map(&root, slot) else { return };
+        let scripts = index_trap_scripts(&root);
+        let (safe_zones, _) = build_safe_zones(&root, &[map], &scripts);
+        let safe = safe_zones.get(&53).expect("world 53 safe zone");
+
+        // Spawn + Tangmen guard + all 4 gate IN points are inside safe zone
+        assert!(safe.contains(&(50432 / 32, 100864 / 32)));
+        assert!(safe.contains(&(51623 / 32, 101582 / 32)));
+        for pt in [(1652, 3237), (1542, 3116), (1564, 3251), (1628, 3100)] {
+            assert!(safe.contains(&pt), "missing gate IN {pt:?}");
+        }
+
+        // Gate OUT points + East Gate edge gap + wild deer are outside safe zone
+        for pt in [
+            (1654, 3242),
+            (1539, 3112),
+            (1562, 3256),
+            (1631, 3096),
+            (1657, 3236),
+            (54000 / 32, 100651 / 32),
+            (48414 / 32, 99947 / 32),
+        ] {
+            assert!(!safe.contains(&pt), "leak at {pt:?}");
+        }
     }
 }

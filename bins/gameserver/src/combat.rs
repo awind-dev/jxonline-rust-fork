@@ -1,6 +1,6 @@
 //! Monster template loading (`NpcS.txt`), Lua-driven level stat scaling, combat math, and 18 FPS AI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jx_data::{is_blocked, locate, DataRoot, Obstacles, TabFile};
 
@@ -299,6 +299,7 @@ pub fn tick_npcs(
     npcs: &mut [NpcInstance],
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
+    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
 ) {
     for npc in npcs.iter_mut() {
         match npc.state {
@@ -334,7 +335,11 @@ pub fn tick_npcs(
             let target = accounts
                 .get_mut(acct)
                 .and_then(|a| a.role.as_mut())
-                .filter(|r| r.world == npc.world && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= 550.0);
+                .filter(|r| {
+                    r.world == npc.world
+                        && r.stats.fight_state != 0
+                        && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= 550.0
+                });
             let Some(role) = target else {
                 npc.aggro = None;
                 continue;
@@ -361,6 +366,7 @@ pub fn tick_npcs(
                                 .unwrap_or((role.x, role.y));
                             role.x = sx;
                             role.y = sy;
+                            role.stats.fight_state = 0;
                             role.stats.life = role.stats.life_max;
                             role.stats.mana = role.stats.mana_max;
                             role.stats.stamina = role.stats.stamina_max;
@@ -382,9 +388,17 @@ pub fn tick_npcs(
                 obstacles,
                 true,
             ) {
-                npc.x = nx;
-                npc.y = ny;
-                npc.state = NpcState::Walk;
+                let enters_safe = safe_zones
+                    .get(&npc.world)
+                    .is_some_and(|s| s.contains(&(nx.div_euclid(32), ny.div_euclid(32))));
+                if enters_safe {
+                    npc.aggro = None;
+                    npc.state = NpcState::Stand;
+                } else {
+                    npc.x = nx;
+                    npc.y = ny;
+                    npc.state = NpcState::Walk;
+                }
             } else {
                 npc.state = NpcState::Stand;
             }

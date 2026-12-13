@@ -7,6 +7,7 @@ use crate::world::{WorldSlot, WorldState};
 
 /// Bytes of `KSPNpc` before the variable-length script name.
 const NPC_FIXED: usize = 60;
+const TRAP_SECTION: usize = 1;
 const NPC_SECTION: usize = 2;
 
 #[derive(Debug, Clone)]
@@ -32,6 +33,8 @@ pub struct LoadedMap {
     pub spawn_y: i32,
     /// obstacle kinds per region, keyed by (region x, region y)
     pub obstacles: std::collections::HashMap<(i32, i32), jx_data::Obstacles>,
+    /// server traps keyed by global cell `(gx, gy) = (x.div_euclid(32), y.div_euclid(32))` -> `uTrapId`
+    pub traps: std::collections::HashMap<(i32, i32), u32>,
 }
 
 /// Read every `Region_S.dat` that exists under the map folder.
@@ -52,6 +55,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let mut npcs = Vec::new();
     let mut cells = 0usize;
     let mut obstacles = std::collections::HashMap::new();
+    let mut traps = std::collections::HashMap::new();
     if map_dir.is_dir() {
         if let Ok(rows) = fs::read_dir(&map_dir) {
             for row in rows.flatten() {
@@ -77,8 +81,11 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                         let ry = path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str())
                             .and_then(|n| n.strip_prefix("v_")).and_then(|n| n.parse::<i32>().ok());
                         let rx = name.split('_').next().and_then(|n| n.parse::<i32>().ok());
-                        if let (Some(rx), Some(ry), Some(grid)) = (rx, ry, jx_data::obstacles_of(&bytes)) {
-                            obstacles.insert((rx, ry), grid);
+                        if let (Some(rx), Some(ry)) = (rx, ry) {
+                            if let Some(grid) = jx_data::obstacles_of(&bytes) {
+                                obstacles.insert((rx, ry), grid);
+                            }
+                            collect_traps_in_region(&bytes, rx, ry, &mut traps);
                         }
                     }
                 }
@@ -95,6 +102,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         spawn_x,
         spawn_y,
         obstacles,
+        traps,
     })
 }
 
@@ -138,6 +146,37 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         });
     }
     npcs
+}
+
+pub fn collect_traps_in_region(
+    bytes: &[u8],
+    rx: i32,
+    ry: i32,
+    out: &mut std::collections::HashMap<(i32, i32), u32>,
+) {
+    let Some(blob) = section(bytes, TRAP_SECTION) else {
+        return;
+    };
+    if blob.len() < 12 {
+        return;
+    }
+    let count = u32::from_le_bytes(blob[0..4].try_into().unwrap()) as usize;
+    if 12 + count * 8 != blob.len() {
+        return;
+    }
+    for i in 0..count {
+        let off = 12 + i * 8;
+        let cx = blob[off] as usize;
+        let cy = blob[off + 1] as usize;
+        let num_cell = blob[off + 2] as usize;
+        let tid = u32::from_le_bytes(blob[off + 4..off + 8].try_into().unwrap());
+        if tid == 0 || cy >= 32 || num_cell == 0 || cx + num_cell > 16 {
+            continue;
+        }
+        for j in 0..num_cell {
+            out.insert((rx * 16 + (cx + j) as i32, ry * 32 + cy as i32), tid);
+        }
+    }
 }
 
 fn section(bytes: &[u8], index: usize) -> Option<&[u8]> {
@@ -247,5 +286,9 @@ mod tests {
         let map = load_map(&root, slot).expect("巴陵县");
         assert!(map.cells > 500, "cells {}", map.cells);
         assert!(map.npcs.len() > 1000, "npcs {}", map.npcs.len());
+        let tids: std::collections::HashSet<u32> = map.traps.values().copied().collect();
+        for gate_tid in [0x3ff69141, 0x4fd44e3d, 0x755ba406, 0x9399b5e0] {
+            assert!(tids.contains(&gate_tid), "missing Baling gate trap 0x{gate_tid:08x}");
+        }
     }
 }

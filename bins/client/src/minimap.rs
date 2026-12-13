@@ -27,6 +27,7 @@ const REGION_SCENE_H: f32 = 1024.0;
 const COMPACT_VP_W: f32 = 204.0;
 const COMPACT_VP_H: f32 = 154.0;
 const MAX_NPC_DOTS: usize = 64;
+const MAX_PATH_DOTS: usize = 48;
 
 const BG_PANEL: Color = Color::srgba(0.075, 0.068, 0.060, 0.94);
 const BG_HEADER: Color = Color::srgb_u8(34, 28, 22);
@@ -155,6 +156,9 @@ pub struct MinimapTargetDot;
 
 #[derive(Component)]
 pub struct MinimapNpcDot(pub usize);
+
+#[derive(Component)]
+pub struct MinimapPathDot(pub usize);
 
 #[derive(Component)]
 pub struct MinimapFooter;
@@ -359,6 +363,23 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                         ));
                     }
 
+                    for i in 0..MAX_PATH_DOTS {
+                        vp.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(4.0),
+                                height: Val::Px(4.0),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(DOT_TARGET),
+                            Visibility::Hidden,
+                            MinimapPathDot(i),
+                        ));
+                    }
+
                     vp.spawn((
                         Node {
                             position_type: PositionType::Absolute,
@@ -396,7 +417,7 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
 
                 // Expanded-mode footer tip
                 root.spawn((
-                    Text::new("Click lên bản đồ để di chuyển · Nhấn Tab hoặc Esc để thu nhỏ"),
+                    Text::new("Click lên bản đồ để tự động tìm đường · Nhấn Tab hoặc Esc để thu nhỏ"),
                     TextLayout { linebreak: LineBreak::NoWrap, ..default() },
                     TextFont { font: font.into(), font_size: FontSize::Px(11.5), ..default() },
                     TextColor(TEXT_MUTED),
@@ -525,6 +546,7 @@ pub fn sync_minimap_ui(
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -537,6 +559,7 @@ pub fn sync_minimap_ui(
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -549,6 +572,7 @@ pub fn sync_minimap_ui(
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -561,6 +585,7 @@ pub fn sync_minimap_ui(
             Without<MinimapImage>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -573,6 +598,7 @@ pub fn sync_minimap_ui(
             Without<MinimapImage>,
             Without<MinimapPlayerDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -584,6 +610,7 @@ pub fn sync_minimap_ui(
             Without<MinimapImage>,
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
+            Without<MinimapPathDot>,
             Without<MinimapFooter>,
         ),
     >,
@@ -599,6 +626,7 @@ pub fn sync_minimap_ui(
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
         ),
     >,
 ) {
@@ -676,7 +704,7 @@ pub fn sync_minimap_ui(
     }
 
     if let Ok((mut node, mut vis)) = target_dot_q.single_mut() {
-        if let (true, Some(t)) = (state.has_image, player.target) {
+        if let (true, Some(t)) = (state.has_image, player.path_goal.or(player.target)) {
             let p = to_vp(t.x, t.y);
             if p.x >= -4.0 && p.x <= vp_w + 4.0 && p.y >= -4.0 && p.y <= vp_h + 4.0 {
                 node.left = Val::Px(p.x - 3.5);
@@ -745,6 +773,70 @@ pub fn sync_minimap_ui(
         } else {
             Display::None
         };
+    }
+}
+
+/// Render breadcrumb trail dots for the active A* path across the minimap viewport.
+pub fn sync_minimap_path_dots(
+    f: Res<Form>,
+    state: Res<MinimapState>,
+    player_q: Query<&Player>,
+    mut dots_q: Query<(&MinimapPathDot, &mut Node, &mut Visibility)>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let Ok(player) = player_q.single() else { return };
+
+    let mut samples: Vec<Vec2> = Vec::new();
+    if state.has_image && player.path_goal.is_some() {
+        let mut poly = Vec::with_capacity(2 + player.path.len());
+        poly.push(player.pos);
+        if let Some(t) = player.target {
+            poly.push(t);
+        }
+        poly.extend(player.path.iter().copied());
+
+        let to_vp = |sx: f32, sy: f32| -> Vec2 {
+            let p = state.scene_to_map_px(sx, sy);
+            Vec2::new(state.offset_x + p.x * state.scale, state.offset_y + p.y * state.scale)
+        };
+        let vp_pts: Vec<Vec2> = poly.into_iter().map(|pt| to_vp(pt.x, pt.y)).collect();
+        let total_vp_len: f32 = vp_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        if total_vp_len > 6.0 {
+            let step = (total_vp_len / (MAX_PATH_DOTS as f32 + 1.0)).max(6.0);
+            let mut next_d = step;
+            let mut acc = 0.0f32;
+            for seg in vp_pts.windows(2) {
+                let len = seg[0].distance(seg[1]);
+                if len <= f32::EPSILON {
+                    continue;
+                }
+                while acc + len >= next_d && samples.len() < MAX_PATH_DOTS {
+                    let frac = (next_d - acc) / len;
+                    let pt = seg[0].lerp(seg[1], frac);
+                    if pt.x >= -2.0
+                        && pt.x <= state.vp_w + 2.0
+                        && pt.y >= -2.0
+                        && pt.y <= state.vp_h + 2.0
+                    {
+                        samples.push(pt);
+                    }
+                    next_d += step;
+                }
+                acc += len;
+            }
+        }
+    }
+
+    for (dot, mut node, mut vis) in &mut dots_q {
+        if let Some(&p) = samples.get(dot.0) {
+            node.left = Val::Px(p.x - 2.0);
+            node.top = Val::Px(p.y - 2.0);
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
     }
 }
 

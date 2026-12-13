@@ -320,14 +320,20 @@ impl CharacterStats {
     }
 
     /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s):
-    /// Running drains 3 stamina (forces Walk at 0); walking +1, standing/sitting +2.
+    /// Running outside safe zones (`fight_state != 0`) drains 3 stamina (forcing Walk at 0);
+    /// inside safe zones / towns (`fight_state == 0`), running does NOT drain stamina and recovers +1.
+    /// Walking recovers +1, standing/sitting recover +2.
     /// When sitting (`do_sit` in `KNpc::ProcessState`), recovers 0.3% max HP & MP (min 1) per tick.
     pub fn tick_update(&mut self) {
         match self.move_state {
             MoveState::Run => {
-                self.stamina = (self.stamina - 3).max(0);
-                if self.stamina == 0 {
-                    self.move_state = MoveState::Walk;
+                if self.fight_state == 0 {
+                    self.stamina = (self.stamina + 1).min(self.stamina_max);
+                } else {
+                    self.stamina = (self.stamina - 3).max(0);
+                    if self.stamina == 0 {
+                        self.move_state = MoveState::Walk;
+                    }
                 }
             }
             MoveState::Walk => {
@@ -452,7 +458,7 @@ impl CharacterStats {
 
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
         let g = &tables.series[(self.series as usize).min(4)];
-        let run = if self.move_state == MoveState::Run && self.stamina > 0 { 1 } else { 0 };
+        let run = if self.move_state == MoveState::Run && (self.fight_state == 0 || self.stamina > 0) { 1 } else { 0 };
         let sit = if self.move_state == MoveState::Sit { 1 } else { 0 };
         let faction = if self.faction.is_empty() {
             "none".to_string()
@@ -460,7 +466,7 @@ impl CharacterStats {
             self.faction.replace(' ', "_")
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} faction={} cash={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} faction={} cash={}\n",
             self.series,
             self.level,
             self.exp,
@@ -489,6 +495,7 @@ impl CharacterStats {
             g.poison_res,
             run,
             sit,
+            self.fight_state,
             faction,
             self.cash
         )
@@ -591,6 +598,21 @@ mod tests {
     fn stamina_drains_on_run_and_forces_walk_at_zero() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
+
+        // In town / safe zone (fight_state == 0): running never drains stamina, recovers +1.
+        stats.fight_state = 0;
+        stats.stamina = 98;
+        stats.move_state = MoveState::Run;
+        stats.tick_update();
+        assert_eq!(stats.stamina, 99);
+        assert_eq!(stats.move_state, MoveState::Run);
+        stats.stamina = 0;
+        stats.tick_update();
+        assert_eq!(stats.stamina, 1);
+        assert_eq!(stats.move_state, MoveState::Run);
+
+        // Outside town / combat zone (fight_state == 1): running drains -3 and forces Walk at 0.
+        stats.fight_state = 1;
         stats.stamina = 5;
         stats.move_state = MoveState::Run;
         stats.tick_update();

@@ -135,6 +135,7 @@ pub struct PlayerStats {
     pub rpois: i32,
     pub server_run: bool,
     pub server_sit: bool,
+    pub fight_state: i32,
     pub synced: bool,
     pub faction: String,
     pub cash: i32,
@@ -174,6 +175,7 @@ impl Default for PlayerStats {
             rpois: 0,
             server_run: true,
             server_sit: false,
+            fight_state: 0,
             synced: false,
             faction: String::new(),
             cash: 0,
@@ -237,6 +239,7 @@ impl PlayerStats {
                 "rpois" => self.rpois = val,
                 "run" => self.server_run = val != 0,
                 "sit" => self.server_sit = val != 0,
+                "fight" => self.fight_state = val,
                 "cash" => self.cash = val.max(0),
                 _ => {}
             }
@@ -1605,9 +1608,15 @@ pub fn sync_top_and_bars(
         "巴陵县" => "Ba Lăng Huyện",
         other => other,
     };
+    let zone_str = if stats.fight_state != 0 {
+        "Chiến đấu"
+    } else {
+        "Trong thành"
+    };
     let map_label = format!(
-        "{}  {}, {}",
+        "{} · {}  {}, {}",
         map_display,
+        zone_str,
         ui_state.player_coords.0 / 100,
         ui_state.player_coords.1 / 100
     );
@@ -1631,7 +1640,10 @@ pub fn sync_top_and_bars(
                     t.0 = format!("{}/{}", tg.hp.max(0), tg.hp_max);
                 }
             }
-            HudTextKind::MapLabel => t.0 = map_label.clone(),
+            HudTextKind::MapLabel => {
+                t.0 = map_label.clone();
+                color.0 = if stats.fight_state != 0 { TEXT_RED } else { TEXT_JADE };
+            }
             HudTextKind::VolLabel => t.0 = vol_text.clone(),
             HudTextKind::RunTitle => {
                 t.0 = if is_running { "Chạy ON" } else { "Đi bộ OFF" }.to_string();

@@ -8,10 +8,11 @@ mod files;
 mod hud_ui;
 mod minimap;
 mod npcres;
+mod pathfind;
 mod ui;
 mod world;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -70,6 +71,9 @@ enum Label {
 struct Player {
     pos: Vec2,
     target: Option<Vec2>,
+    path: VecDeque<Vec2>,
+    path_goal: Option<Vec2>,
+    path_retries: u8,
     dir: usize,
     moving: bool,
     running: bool,
@@ -271,6 +275,7 @@ fn main() {
         .insert_resource(hud_ui::InGameUiState::default())
         .insert_resource(hud_ui::HudActions::default())
         .insert_resource(minimap::MinimapState::default())
+        .insert_resource(pathfind::PathGrid::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
@@ -287,6 +292,7 @@ fn main() {
                 (
                     handle_warp,
                     minimap::sync_minimap_asset,
+                    pathfind::sync_path_grid,
                     dialog_ui::update_dialog_ui,
                     hud_ui::sync_button_states,
                     hud_ui::update_ui_input,
@@ -298,6 +304,7 @@ fn main() {
                     hud_ui::sync_status_panel,
                     hud_ui::sync_skills_panel,
                     minimap::sync_minimap_ui,
+                    minimap::sync_minimap_path_dots,
                     dialog_ui::sync_dialog_ui,
                 )
                     .chain(),
@@ -665,6 +672,7 @@ fn network(
                 "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",
                 "fail no_mana" => "Không đủ nội lực!",
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
+                "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 _ => msg.as_str(),
             };
             dialog.push_msg(hint);
@@ -745,6 +753,9 @@ fn enter_game(
             Player {
                 pos: Vec2::new(x as f32, y as f32),
                 target: None,
+                path: VecDeque::new(),
+                path_goal: None,
+                path_retries: 0,
                 dir: 0,
                 moving: false,
                 running: true,
@@ -810,6 +821,7 @@ fn handle_warp(
     mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<audio::Audio>,
     mut registry: ResMut<NpcRegistry>,
+    mut minimap_state: ResMut<minimap::MinimapState>,
     win: Query<&Window>,
     npcs_q: Query<Entity, With<NpcMark>>,
     mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>)>,
@@ -821,15 +833,25 @@ fn handle_warp(
     }
     let world_changed = f.spawn.map(|s| s.0) != Some(wid);
     f.spawn = Some((wid, x, y));
+    let new_pos = Vec2::new(x as f32, y as f32);
     let cam_x = x as f32;
     let cam_y = -(y as f32) / 2.0;
     if let Ok((mut p, mut pt)) = player.single_mut() {
-        p.pos = Vec2::new(x as f32, y as f32);
+        let prev_pos = p.pos;
+        let old_goal = p.path_goal;
+        p.pos = new_pos;
         p.target = None;
+        p.path.clear();
+        p.path_goal = None;
         p.attack_target = None;
         p.talk_target = None;
         p.moving = false;
         p.sitting = false;
+        if !world_changed && (new_pos - prev_pos).length() <= 512.0 {
+            if let Some(goal) = old_goal {
+                minimap_state.pending_move_target = Some(goal);
+            }
+        }
         pt.translation = Vec3::new(cam_x, cam_y, world::depth(-cam_y) + 0.0001);
     }
     if let Ok(mut ct) = cam.single_mut() {
@@ -898,6 +920,32 @@ fn audio_hotkeys(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct NavParams<'w> {
+    minimap_state: ResMut<'w, minimap::MinimapState>,
+    path_grid: ResMut<'w, pathfind::PathGrid>,
+    dialog: ResMut<'w, dialog_ui::DialogState>,
+}
+
+fn plan_minimap_path(
+    p: &mut Player,
+    goal: Vec2,
+    path_grid: &pathfind::PathGrid,
+    view: &world::MapView,
+    dialog: &mut dialog_ui::DialogState,
+) {
+    if let Some(pts) = path_grid.map.find_path(p.pos, goal, Some(&view.obstacles)) {
+        p.path = VecDeque::from(pts);
+        p.path_goal = p.path.back().copied();
+        p.target = p.path.pop_front();
+    } else {
+        p.path.clear();
+        p.path_goal = None;
+        p.target = None;
+        dialog.push_msg("Không tìm thấy đường đi tới vị trí này.");
+    }
+}
+
 /// Hold or click left mouse to walk or interact with NPCs/monsters; WASD/arrows move; `R` toggles run/walk; `1/2` selects skills.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
@@ -912,8 +960,7 @@ fn walk(
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut actions: ResMut<hud_ui::HudActions>,
-    mut minimap_state: ResMut<minimap::MinimapState>,
-    dialog: Res<dialog_ui::DialogState>,
+    mut nav: NavParams,
     npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>)>,
     net: Res<Net>,
 ) {
@@ -930,15 +977,15 @@ fn walk(
     if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
-        } else if stats.sp > 0 && stats.sp_smooth >= 1.0 {
+        } else if stats.fight_state == 0 || (stats.sp > 0 && stats.sp_smooth >= 1.0) {
             p.running = true;
         }
     }
-    if stats.sp <= 0 || stats.sp_smooth <= 0.0 {
+    if stats.fight_state != 0 && (stats.sp <= 0 || stats.sp_smooth <= 0.0) {
         p.running = false;
     }
 
-    if !dialog.open && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit)) {
+    if !nav.dialog.open && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit)) {
         if p.sitting {
             p.sitting = false;
             p.anim_t = 0.0;
@@ -946,13 +993,15 @@ fn walk(
             p.sitting = true;
             p.moving = false;
             p.target = None;
+            p.path.clear();
+            p.path_goal = None;
             p.attack_target = None;
             p.talk_target = None;
             p.anim_t = 0.0;
         }
     }
 
-    if !dialog.open {
+    if !nav.dialog.open {
         if keys.just_pressed(KeyCode::Digit1) {
             stats.active_skill = 53;
         }
@@ -968,17 +1017,33 @@ fn walk(
     }
 
     if let Some(s) = sync.snap.take() {
+        let rejected = p.pos;
         p.pos = s;
-        p.target = None;
         p.attack_target = None;
         p.talk_target = None;
+        if let Some(goal) = p.path_goal {
+            if p.path_retries < 2 {
+                p.path_retries += 1;
+                nav.path_grid.map.blocked_overrides.insert(pathfind::scene_to_cell(rejected));
+                plan_minimap_path(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog);
+            } else {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+            }
+        } else {
+            p.target = None;
+            p.path.clear();
+            p.path_goal = None;
+        }
     }
 
-    if let Some(mt) = minimap_state.pending_move_target.take() {
+    if let Some(mt) = nav.minimap_state.pending_move_target.take() {
         p.sitting = false;
         p.attack_target = None;
         p.talk_target = None;
-        p.target = Some(mt);
+        p.path_retries = 0;
+        plan_minimap_path(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog);
     }
 
     let cursor_screen = win
@@ -1018,7 +1083,7 @@ fn walk(
         })
     };
 
-    if !ui_state.pointer_over_ui && f.mouse_armed && !dialog.open {
+    if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open {
         if mouse.just_pressed(MouseButton::Left) {
             if let Some(nid) = p.hovered_npc {
                 if let Some(npc) = npcs_q.iter().find(|n| n.id == nid) {
@@ -1027,12 +1092,16 @@ fn walk(
                         p.talk_target = Some(nid);
                         p.attack_target = None;
                         p.target = None;
+                        p.path.clear();
+                        p.path_goal = None;
                         f.mouse_armed = false;
                     } else if npc.kind == 0 {
                         p.sitting = false;
                         p.attack_target = Some(nid);
                         p.talk_target = None;
                         p.target = None;
+                        p.path.clear();
+                        p.path_goal = None;
                         f.mouse_armed = false;
                     }
                 }
@@ -1042,6 +1111,8 @@ fn walk(
             if let Some(sc) = cursor_screen {
                 p.attack_target = None;
                 p.talk_target = None;
+                p.path.clear();
+                p.path_goal = None;
                 let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
                 if screen_delta.length() >= 6.0 {
                     p.sitting = false;
@@ -1054,7 +1125,7 @@ fn walk(
     }
 
     let mut d = Vec2::ZERO;
-    if !dialog.open {
+    if !nav.dialog.open {
         if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
         if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
         if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
@@ -1073,6 +1144,8 @@ fn walk(
     if d != Vec2::ZERO {
         p.sitting = false;
         p.target = None;
+        p.path.clear();
+        p.path_goal = None;
         p.attack_target = None;
         p.talk_target = None;
         let scene_dir = Vec2::new(d.x, d.y * 2.0);
@@ -1104,21 +1177,29 @@ fn walk(
             let range = if use_skill == 45 { 360.0 } else { 88.0 };
             if to.length() <= range {
                 p.target = None;
-                if to.length_squared() > 1.0 {
-                    p.dir = dir8_from_screen(to.x, to.y * 0.5);
-                }
-                if p.attack_cd <= 0.0 {
-                    p.attack_cd = 0.65;
-                    let act = if use_skill == 53 {
-                        PlayerAction::Attack
-                    } else {
-                        PlayerAction::Magic
-                    };
-                    p.attack_anim_action = Some(act);
-                    p.attack_anim_t = 12.0 / 18.0;
-                    p.anim_t = 0.0;
-                    p.pending_oneshot_sfx = Some(act);
-                    let _ = net.tx.send(format!("attack {aid} {use_skill}"));
+                if stats.fight_state == 0 {
+                    if p.attack_cd <= 0.0 {
+                        p.attack_cd = 1.0;
+                        nav.dialog.push_msg("Khu vực an toàn trong thành không thể chiến đấu!");
+                    }
+                    p.attack_target = None;
+                } else {
+                    if to.length_squared() > 1.0 {
+                        p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                    }
+                    if p.attack_cd <= 0.0 {
+                        p.attack_cd = 0.65;
+                        let act = if use_skill == 53 {
+                            PlayerAction::Attack
+                        } else {
+                            PlayerAction::Magic
+                        };
+                        p.attack_anim_action = Some(act);
+                        p.attack_anim_t = 12.0 / 18.0;
+                        p.anim_t = 0.0;
+                        p.pending_oneshot_sfx = Some(act);
+                        let _ = net.tx.send(format!("attack {aid} {use_skill}"));
+                    }
                 }
             } else {
                 delta = hud_ui::scene_step(to, cur_speed, dt);
@@ -1131,7 +1212,10 @@ fn walk(
         let max_step = cur_speed as f32 * hud_ui::GAME_FPS * dt;
         if to_scene.length() <= max_step {
             delta = to_scene;
-            p.target = None;
+            p.target = p.path.pop_front();
+            if p.target.is_none() {
+                p.path_goal = None;
+            }
         } else {
             delta = hud_ui::scene_step(to_scene, cur_speed, dt);
         }
@@ -1147,6 +1231,16 @@ fn walk(
             p.pos.x += delta.x;
         } else if view.walkable(pos.x, pos.y + delta.y) {
             p.pos.y += delta.y;
+        } else if let Some(goal) = p.path_goal {
+            if p.path_retries < 2 {
+                p.path_retries += 1;
+                nav.path_grid.map.blocked_overrides.insert(pathfind::scene_to_cell(pos + delta));
+                plan_minimap_path(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog);
+            } else {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+            }
         } else {
             p.target = None;
         }
@@ -1159,8 +1253,8 @@ fn walk(
     }
     p.anim_t += dt;
 
-    // Mirror server stamina rate (per 10/18s = 0.556s: run -3, walk +1, stand +2)
-    let sp_rate = if p.moving && p.running {
+    // Mirror server stamina rate (per 10/18s = 0.556s: run in-combat -3, run in-town/walk +1, stand/sit +2)
+    let sp_rate = if p.moving && p.running && stats.fight_state != 0 {
         -5.4
     } else if p.moving {
         1.8
@@ -1168,7 +1262,7 @@ fn walk(
         3.6
     };
     stats.sp_smooth = (stats.sp_smooth + sp_rate * dt).clamp(0.0, stats.sp_max as f32);
-    if stats.sp_smooth <= 0.0 && p.running {
+    if stats.fight_state != 0 && stats.sp_smooth <= 0.0 && p.running {
         p.running = false;
     }
 
@@ -1347,7 +1441,8 @@ fn report(
     let state_changed = p.moving != sync.last_sent_moving
         || p.running != sync.last_sent_running
         || p.sitting != sync.last_sent_sitting;
-    if state_changed || sync.since_move >= 0.25 {
+    let move_interval = if p.moving { 0.15 } else { 0.25 };
+    if state_changed || sync.since_move >= move_interval {
         sync.since_move = 0.0;
         sync.last_sent_moving = p.moving;
         sync.last_sent_running = p.running;

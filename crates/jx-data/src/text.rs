@@ -8,6 +8,10 @@ pub fn decode_gbk(bytes: &[u8]) -> String {
     text
 }
 
+pub fn encode_gbk(text: &str) -> Vec<u8> {
+    encoding_rs::GBK.encode(text).0.into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
