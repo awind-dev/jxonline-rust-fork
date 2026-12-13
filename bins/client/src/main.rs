@@ -7,10 +7,12 @@ mod dialog_ui;
 mod files;
 mod hud_ui;
 mod inv_ui;
+mod jx_features;
 mod minimap;
 mod npcres;
 mod pathfind;
 mod ui;
+mod vi;
 mod world;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -249,6 +251,53 @@ struct NpcRegistry {
 }
 
 #[derive(Clone, Debug)]
+struct NetRemotePlayer {
+    id: u32,
+    x: i32,
+    y: i32,
+    level: i32,
+    horse: bool,
+    mstate: String,
+    run_speed: i32,
+    helm: Option<(u8, i32)>,
+    armor: Option<(u8, i32)>,
+    weapon: Option<(u8, u8, i32)>,
+    name: String,
+}
+
+#[derive(Resource, Default)]
+struct RemotePlayers {
+    incoming: Vec<NetRemotePlayer>,
+    fresh: Option<Vec<NetRemotePlayer>>,
+    active: HashMap<u32, Entity>,
+}
+
+#[derive(Component)]
+struct RemotePlayerMark {
+    id: u32,
+    target_pos: Vec2,
+    render_pos: Vec2,
+    horse: bool,
+    mstate: String,
+    run_speed: i32,
+    helm: Option<(u8, i32)>,
+    armor: Option<(u8, i32)>,
+    weapon: Option<(u8, u8, i32)>,
+    dir: usize,
+    anim_t: f32,
+    move_grace: f32,
+}
+
+#[derive(Component)]
+struct RemotePlayerShadow(u32);
+
+#[derive(Component)]
+struct RemotePlayerPart(u32, u8);
+
+#[derive(Component)]
+struct RemotePlayerAura(u32);
+
+#[derive(Clone, Debug)]
 struct NetNpc {
     id: u32,
     x: i32,
@@ -357,6 +406,7 @@ fn main() {
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
         .insert_resource(NpcRegistry::default())
+        .insert_resource(RemotePlayers::default())
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
@@ -369,6 +419,9 @@ fn main() {
         .insert_resource(ObjCatalog::default())
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
+        .insert_resource(jx_features::WorldMapState::default())
+        .insert_resource(jx_features::ShopState::default())
+        .insert_resource(jx_features::ChatState::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -404,10 +457,19 @@ fn main() {
                     dialog_ui::sync_dialog_ui,
                 )
                     .chain(),
+                (
+                    minimap::sync_minimap_pois,
+                    jx_features::update_world_map,
+                    jx_features::update_shop_ui,
+                    jx_features::update_chat_ui,
+                    jx_features::handle_horse_and_potions,
+                    jx_features::tick_skill_missiles,
+                )
+                    .chain(),
                 animate_player,
                 sync_player_hp_bar,
                 report,
-                (show_npcs, interpolate_npcs, animate_npcs, sync_ground_drops).chain(),
+                (show_npcs, interpolate_npcs, animate_npcs, sync_ground_drops, sync_remote_players, animate_remote_players).chain(),
                 animate_floating_text,
                 world::stream,
                 (autologin, shot).chain(),
@@ -431,13 +493,14 @@ fn setup(
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
     commands.insert_resource(audio);
-    match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
-        Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
+    let cjk_font = match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+        Some(f) => fonts.add(f),
         None => {
-            warn!("no CJK font in data/client/fonts; Chinese text will not render");
-            commands.insert_resource(CjkFont(Handle::default()));
+            warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
+            Handle::default()
         }
-    }
+    };
+    commands.insert_resource(CjkFont(cjk_font.clone()));
 
     let sections = ui::spawn_ui(&mut commands, &files, &mut images, "Ui/ui3/登陆.ini");
     let rect_of = |n: &str| {
@@ -456,7 +519,7 @@ fn setup(
         pos.z = z;
         (
             Text2d::new(s),
-            TextFont { font_size: FontSize::Px(14.0), ..default() },
+            TextFont { font: cjk_font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
             TextColor(c),
             bevy::sprite::Anchor::CENTER_LEFT,
             Transform::from_translation(pos),
@@ -499,10 +562,10 @@ fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Ne
 
 fn submit(f: &mut Form, net: &Net) {
     if f.account.is_empty() || f.password.is_empty() {
-        f.status = "enter account and password".into();
+        f.status = "Vui lòng nhập tài khoản và mật khẩu".into();
         return;
     }
-    f.status = "connecting...".into();
+    f.status = "Đang kết nối máy chủ...".into();
     let _ = net.tx.send(format!("login {} {}", f.account, f.password));
 }
 
@@ -587,7 +650,11 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("dlg_opt ")
                         || l == "dlg_end"
                         || l == "dlg_close"
-                        || l.starts_with("warp ");
+                        || l.starts_with("warp ")
+                        || l.starts_with("shop_open ")
+                        || l.starts_with("chat ")
+                        || l.starts_with("player ")
+                        || l == "players_end";
                     if forward {
                         let _ = replies.send(l.to_string());
                     } else if l.starts_with("ok") || l.starts_with("fail") {
@@ -609,6 +676,9 @@ fn network(
     mut inv: ResMut<inv_ui::InventoryState>,
     mut loot: ResMut<GroundLoot>,
     mut dialog: ResMut<dialog_ui::DialogState>,
+    mut shop: ResMut<jx_features::ShopState>,
+    mut chat: ResMut<jx_features::ChatState>,
+    mut remote_players: ResMut<RemotePlayers>,
     audio: Res<audio::Audio>,
 ) {
     let rx = net.rx.lock().unwrap();
@@ -644,6 +714,30 @@ fn network(
             inv.bag = std::mem::take(&mut inv.incoming_bag);
             continue;
         }
+        if parts.first() == Some(&"player") && parts.len() >= 18 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            let helm = (n(10) >= 0).then(|| (n(10) as u8, n(11)));
+            let armor = (n(12) >= 0).then(|| (n(12) as u8, n(13)));
+            let weapon = (n(14) >= 0 && n(15) >= 0).then(|| (n(14) as u8, n(15) as u8, n(16)));
+            remote_players.incoming.push(NetRemotePlayer {
+                id: parts[1].parse::<u32>().unwrap_or(0),
+                x: n(2),
+                y: n(3),
+                level: n(6),
+                horse: n(7) != 0,
+                mstate: parts[8].to_string(),
+                run_speed: n(9).max(5),
+                helm,
+                armor,
+                weapon,
+                name: parts[17..].join(" ").replace('_', " "),
+            });
+            continue;
+        }
+        if msg == "players_end" {
+            remote_players.fresh = Some(std::mem::take(&mut remote_players.incoming));
+            continue;
+        }
         if parts.first() == Some(&"drop") && parts.len() >= 9 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             loot.incoming.push(NetDrop {
@@ -653,7 +747,7 @@ fn network(
                 is_money: parts[4] == "money",
                 obj_idx: n(5),
                 quality: n(6).clamp(0, 3) as u8,
-                name: parts[8..].join(" ").replace('_', " "),
+                name: vi::item_name(&parts[8..].join(" ").replace('_', " ")),
             });
             continue;
         }
@@ -677,17 +771,41 @@ fn network(
             continue;
         }
         if let Some(rest) = msg.strip_prefix("msg ") {
-            dialog.push_msg(rest);
+            let vi_msg = vi::sys_msg(rest);
+            dialog.push_msg(&vi_msg);
+            chat.push("other", format!("[Hệ thống] {vi_msg}"), Color::srgb(0.98, 0.85, 0.48));
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("shop_open ") {
+            shop.shop_id = rest.trim().parse().unwrap_or(0);
+            shop.open = true;
+            dialog.open = false;
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("chat ") {
+            let mut it = rest.splitn(3, ' ');
+            let ch = it.next().unwrap_or("all");
+            let sender = it.next().unwrap_or("Người chơi");
+            let body = it.next().unwrap_or("");
+            let col = match ch {
+                "whisper" => Color::srgb(0.95, 0.55, 0.95),
+                "team" => Color::srgb(0.45, 0.85, 1.0),
+                "tong" => Color::srgb(0.98, 0.72, 0.30),
+                "faction" => Color::srgb(0.45, 0.95, 0.55),
+                _ => Color::WHITE,
+            };
+            chat.push(ch, format!("[{sender}]: {body}"), col);
+            audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }
         if let Some(rest) = msg.strip_prefix("dlg_text ") {
-            sync.incoming_dlg_text = Some(rest.to_string());
+            sync.incoming_dlg_text = Some(vi::dialog_text(rest));
             sync.incoming_dlg_opts.clear();
             continue;
         }
         if let Some(rest) = msg.strip_prefix("dlg_opt ") {
             if let Some((_, label)) = rest.split_once(' ') {
-                sync.incoming_dlg_opts.push(label.to_string());
+                sync.incoming_dlg_opts.push(vi::dialog_option(label));
             }
             continue;
         }
@@ -772,7 +890,7 @@ fn network(
                 hp: n(8),
                 hp_max: n(9).max(1),
                 action: NpcAction::parse(parts[10]),
-                name: parts[11..].join(" ").replace('_', " "),
+                name: vi::npc_name(&parts[11..].join(" ").replace('_', " ")),
             });
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
@@ -815,7 +933,7 @@ fn network(
             if let Some(c) = role.get_mut(0..1) {
                 c.make_ascii_uppercase();
             }
-            f.status = format!("login {msg}, entering as {role}...");
+            f.status = format!("Đăng nhập thành công, đang vào nhân vật {role}...");
             let _ = net.tx.send(format!("enter {role}"));
         } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
@@ -844,7 +962,7 @@ fn network(
             };
             dialog.push_msg(hint);
         } else {
-            f.status = msg;
+            f.status = vi::login_status(&msg);
         }
     }
 }
@@ -873,6 +991,7 @@ fn enter_game(
     mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
+    mut wm: ResMut<jx_features::WorldMapState>,
 ) {
     if !f.in_game || f.started {
         return;
@@ -909,6 +1028,8 @@ fn enter_game(
     let show_tip = std::env::var_os("JX_SHOW_TIP").is_some();
     hud_ui::spawn_in_game_ui(
         &mut commands,
+        &files,
+        &mut images,
         font.0.clone(),
         &f.role,
         open_panels,
@@ -920,9 +1041,19 @@ fn enter_game(
     } else if show_tip {
         ui_state.inventory_open = true;
     }
-    inv_ui::spawn_inventory_panel(&mut commands, font.0.clone(), open_inv || show_tip);
-    minimap::spawn_minimap_ui(&mut commands, font.0.clone());
-    dialog_ui::spawn_dialog_ui(&mut commands, font.0.clone());
+    inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, font.0.clone(), open_inv || show_tip);
+    minimap::spawn_minimap_ui(&mut commands, &files, &mut images, font.0.clone());
+    dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
+    jx_features::spawn_world_map_ui(&mut commands, font.0.clone());
+    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
+    jx_features::spawn_chat_ui(&mut commands, font.0.clone());
+    wm.current_world = wid;
+    commands.spawn((
+        Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
+        Transform::from_xyz(x as f32, -(y as f32) / 2.0 - 6.0, world::depth(y as f32 / 2.0) - 0.0002),
+        Visibility::Hidden,
+        jx_features::HorseAura,
+    ));
     commands
         .spawn((
             Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.0001),
@@ -1110,19 +1241,20 @@ fn send_actions(
 fn audio_hotkeys(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
+    chat: Res<jx_features::ChatState>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut audio: ResMut<audio::Audio>,
 ) {
     if !f.in_game {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyM) || std::mem::take(&mut actions.toggle_mute) {
+    if (!chat.typing && keys.just_pressed(KeyCode::KeyM)) || std::mem::take(&mut actions.toggle_mute) {
         audio.toggle_mute();
     }
-    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+    if !chat.typing && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
-    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+    if !chat.typing && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
         audio.adjust_volume(0.1);
     }
     if actions.vol_delta.abs() > f32::EPSILON {
@@ -1137,6 +1269,7 @@ struct NavParams<'w> {
     path_grid: ResMut<'w, pathfind::PathGrid>,
     dialog: ResMut<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
+    chat: Res<'w, jx_features::ChatState>,
 }
 
 fn plan_path_to(
@@ -1209,7 +1342,7 @@ fn walk(
     npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>, Without<GroundTargetMarker>)>,
     net: Res<Net>,
 ) {
-    if !f.in_game {
+    if !f.in_game || nav.chat.typing {
         return;
     }
     if ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
@@ -1667,6 +1800,7 @@ fn walk(
                             p.attack_anim_t = 12.0 / 18.0;
                             p.anim_t = 0.0;
                             p.pending_oneshot_sfx = Some(act);
+                            actions.pending_missiles.push((use_skill, p.pos, goal));
                             let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                         }
                     }
@@ -2027,7 +2161,7 @@ fn report(
     let state_changed = p.moving != sync.last_sent_moving
         || p.running != sync.last_sent_running
         || p.sitting != sync.last_sent_sitting;
-    let move_interval = if p.moving { 0.15 } else { 0.25 };
+    let move_interval = if p.moving { 0.08 } else { 0.25 };
     if p.jump.is_none() && (state_changed || sync.since_move >= move_interval) {
         sync.since_move = 0.0;
         sync.last_sent_moving = p.moving;
@@ -2639,5 +2773,240 @@ fn shot(
     }
     if f.frame > 1500 {
         exit.write(AppExit::Success);
+    }
+}
+
+fn sync_remote_players(
+    mut commands: Commands,
+    f: Res<Form>,
+    font: Res<CjkFont>,
+    mut remote: ResMut<RemotePlayers>,
+    mut marks: Query<&mut RemotePlayerMark>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let Some(list) = remote.fresh.take() else {
+        return;
+    };
+    let mut seen: HashSet<u32> = HashSet::with_capacity(list.len());
+    for rp in list {
+        seen.insert(rp.id);
+        let pos = Vec2::new(rp.x as f32, rp.y as f32);
+        if let Some(&ent) = remote.active.get(&rp.id) {
+            if let Ok(mut m) = marks.get_mut(ent) {
+                let delta = pos - m.target_pos;
+                if delta.length() > 2.0 {
+                    m.dir = dir8_from_screen(delta.x, -delta.y / 2.0);
+                    m.move_grace = 0.22;
+                }
+                m.target_pos = pos;
+                m.horse = rp.horse;
+                m.mstate = rp.mstate;
+                m.run_speed = rp.run_speed;
+                m.helm = rp.helm;
+                m.armor = rp.armor;
+                m.weapon = rp.weapon;
+            }
+            continue;
+        }
+        let ent = commands
+            .spawn((
+                Transform::from_xyz(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001),
+                Visibility::Visible,
+                RemotePlayerMark {
+                    id: rp.id,
+                    target_pos: pos,
+                    render_pos: pos,
+                    horse: rp.horse,
+                    mstate: rp.mstate,
+                    run_speed: rp.run_speed,
+                    helm: rp.helm,
+                    armor: rp.armor,
+                    weapon: rp.weapon,
+                    dir: 0,
+                    anim_t: 0.0,
+                    move_grace: 0.0,
+                },
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
+                    Transform::from_xyz(0.0, -6.0, -0.00005),
+                    if rp.horse { Visibility::Visible } else { Visibility::Hidden },
+                    RemotePlayerAura(rp.id),
+                ));
+                parent.spawn((
+                    Sprite::default(),
+                    bevy::sprite::Anchor::TOP_LEFT,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    RemotePlayerShadow(rp.id),
+                ));
+                for part_id in PLAYER_PARTS {
+                    parent.spawn((
+                        Sprite::default(),
+                        bevy::sprite::Anchor::TOP_LEFT,
+                        Transform::default(),
+                        Visibility::Hidden,
+                        RemotePlayerPart(rp.id, part_id),
+                    ));
+                }
+                parent.spawn((
+                    Text2d::new(format!("{} (Lv.{})", rp.name, rp.level)),
+                    TextFont {
+                        font: font.0.clone().into(),
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 0.98, 0.55)),
+                    bevy::sprite::Anchor::BOTTOM_CENTER,
+                    Transform::from_xyz(0.0, 76.0, 150.0),
+                ));
+            })
+            .id();
+        remote.active.insert(rp.id, ent);
+    }
+
+    let gone: Vec<u32> = remote
+        .active
+        .keys()
+        .copied()
+        .filter(|id| !seen.contains(id))
+        .collect();
+    for id in gone {
+        if let Some(ent) = remote.active.remove(&id) {
+            commands.entity(ent).despawn();
+        }
+    }
+}
+
+fn animate_remote_players(
+    time: Res<Time>,
+    f: Res<Form>,
+    files: Res<Files>,
+    player_res: Res<PlayerRes>,
+    mut cache: ResMut<AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut marks: Query<
+        (&mut RemotePlayerMark, &mut Transform),
+        (Without<RemotePlayerPart>, Without<RemotePlayerAura>, Without<RemotePlayerShadow>),
+    >,
+    mut shadows: Query<
+        (&RemotePlayerShadow, &mut Sprite, &mut Transform, &mut Visibility),
+        (Without<RemotePlayerPart>, Without<RemotePlayerAura>),
+    >,
+    mut parts: Query<
+        (&RemotePlayerPart, &mut Sprite, &mut Transform, &mut Visibility),
+        (Without<RemotePlayerAura>, Without<RemotePlayerShadow>),
+    >,
+    mut auras: Query<
+        (&RemotePlayerAura, &mut Visibility),
+        (Without<RemotePlayerPart>, Without<RemotePlayerShadow>),
+    >,
+) {
+    if !f.in_game {
+        return;
+    }
+    let dt = time.delta_secs().min(0.05);
+    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, npcres::PlayerAppearance)> =
+        HashMap::new();
+
+    for (mut m, mut tf) in &mut marks {
+        m.anim_t += dt;
+        m.move_grace = (m.move_grace - dt).max(0.0);
+        let diff = m.target_pos - m.render_pos;
+        let dist = diff.length();
+        let is_walk = m.mstate == "walk";
+        let cur_speed = if is_walk { 5 } else { m.run_speed.max(10) };
+
+        if dist > 600.0 {
+            m.render_pos = m.target_pos;
+        } else if dist > 1.5 {
+            m.dir = dir8_from_screen(diff.x, -diff.y / 2.0);
+            // Match authentic game step speed, gently accelerating only if lagging behind
+            let catchup = if dist > 90.0 { (dist / 90.0).min(1.6) } else { 1.0 };
+            let step_vec = hud_ui::scene_step(diff, cur_speed, dt * catchup);
+            if step_vec.length() >= dist {
+                m.render_pos = m.target_pos;
+            } else {
+                m.render_pos += step_vec;
+            }
+        } else {
+            m.render_pos = m.target_pos;
+        }
+
+        tf.translation = Vec3::new(
+            m.render_pos.x,
+            -m.render_pos.y / 2.0,
+            world::depth(m.render_pos.y / 2.0) + 0.0001,
+        );
+
+        let moving_anim = dist > 1.5 || m.move_grace > 0.0 || m.mstate == "run" || m.mstate == "walk";
+        let action = if moving_anim {
+            if is_walk { PlayerAction::Walk } else { PlayerAction::Run }
+        } else if m.mstate == "sit" {
+            PlayerAction::Sit
+        } else {
+            PlayerAction::Stand
+        };
+
+        let (base_speed, anim_speed) = match action {
+            PlayerAction::Walk => (5.0, 5.0),
+            PlayerAction::Run => (10.0, cur_speed as f32),
+            _ => (1.0, 1.0),
+        };
+        let cycle = (player_res.cycle_secs(action) * base_speed / anim_speed).max(0.1);
+        let frac = if action == PlayerAction::Sit {
+            (m.anim_t / cycle).clamp(0.0, 0.999)
+        } else {
+            (m.anim_t / cycle).rem_euclid(1.0)
+        };
+        let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon);
+        state_map.insert(m.id, (action, m.dir, frac, m.horse, appearance));
+    }
+
+    for (aura, mut vis) in &mut auras {
+        if let Some(&(_, _, _, horse, _)) = state_map.get(&aura.0) {
+            *vis = if horse { Visibility::Visible } else { Visibility::Hidden };
+        }
+    }
+
+    for (sh, mut sp, mut tf, mut vis) in &mut shadows {
+        let Some(&(action, dir, frac, _, appearance)) = state_map.get(&sh.0) else {
+            continue;
+        };
+        let Some(path) = player_res.shadow_path(action, appearance.weapon) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let Some(spr) = files.spr(path) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let dirs = (spr.directions as usize).max(1);
+        let fpd = (spr.frames.len() / dirs).max(1);
+        let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
+        apply_spr_frame(&spr, path, frame_idx, -0.00004, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+    }
+
+    for (part, mut sp, mut tf, mut vis) in &mut parts {
+        let Some(&(action, dir, frac, _, appearance)) = state_map.get(&part.0) else {
+            continue;
+        };
+        let rank = player_res.layer_rank(dir, part.1);
+        let z = -0.00003 + rank as f32 * 0.000005;
+        let Some(path) = player_res.part_path(action, part.1, appearance) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let Some(spr) = files.spr(path) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let dirs = (spr.directions as usize).max(1);
+        let fpd = (spr.frames.len() / dirs).max(1);
+        let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
+        apply_spr_frame(&spr, path, frame_idx, z, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
     }
 }

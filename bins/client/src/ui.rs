@@ -86,6 +86,73 @@ pub struct Widget {
     pub was_hot: bool,
 }
 
+/// Load a single frame of a `.spr` file as a Bevy `Handle<Image>` for `ImageNode`.
+pub fn load_spr_frame(
+    files: &Files,
+    images: &mut Assets<Image>,
+    vpath: &str,
+    frame: usize,
+) -> Option<Handle<Image>> {
+    let spr = files.spr(vpath)?;
+    let img = full_frame_image(&spr, frame)?;
+    Some(images.add(img))
+}
+
+/// Load all frames of a `.spr` file as Bevy `Handle<Image>`s.
+#[allow(dead_code)]
+pub fn load_spr_frames(
+    files: &Files,
+    images: &mut Assets<Image>,
+    vpath: &str,
+) -> Vec<Handle<Image>> {
+    let Some(spr) = files.spr(vpath) else {
+        return Vec::new();
+    };
+    (0..spr.frames.len())
+        .filter_map(|f| full_frame_image(&spr, f))
+        .map(|im| images.add(im))
+        .collect()
+}
+
+/// Load a cropped sub-rectangle `(x, y, w, h)` of a `.spr` frame as a Bevy `Handle<Image>`.
+pub fn load_spr_crop(
+    files: &Files,
+    images: &mut Assets<Image>,
+    vpath: &str,
+    frame: usize,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Option<Handle<Image>> {
+    let spr = files.spr(vpath)?;
+    let full = full_frame_image(&spr, frame)?;
+    let full_w = full.width();
+    let full_h = full.height();
+    let src = full.data.as_ref()?;
+    if x + w > full_w || y + h > full_h || w == 0 || h == 0 {
+        return None;
+    }
+    let mut dst = Vec::with_capacity((w * h * 4) as usize);
+    for row in y..(y + h) {
+        let start = ((row * full_w + x) * 4) as usize;
+        let end = start + (w * 4) as usize;
+        dst.extend_from_slice(&src[start..end]);
+    }
+    let cropped = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        dst,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    Some(images.add(cropped))
+}
+
 /// Spawn every `Image=` element of a UI ini. Returns the parsed sections so the
 /// caller can pick up text fields (`Account`, `Password`) by name.
 pub fn spawn_ui(

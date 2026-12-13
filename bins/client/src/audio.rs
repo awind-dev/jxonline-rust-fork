@@ -1,7 +1,8 @@
 //! Audio playback (BGM + UI/action SFX) decoded with pure-Rust `symphonia`
-//! and output via runtime `dlopen` of `libpulse-simple.so.0` (fallback `libasound.so.2`).
+//! and output via runtime `dlopen` (CoreAudio AudioQueue on macOS, PulseAudio/ALSA on Linux).
 
 use std::collections::HashMap;
+#[cfg(not(target_os = "macos"))]
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::io::{Cursor, ErrorKind};
 use std::sync::mpsc::{channel, Sender, TryRecvError};
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+#[cfg(not(target_os = "macos"))]
 use libloading::Library;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
@@ -457,6 +459,220 @@ pub(crate) fn decode_sfx_44100(bytes: Vec<u8>, hint_ext: Option<&str>) -> Result
     Ok(resampled)
 }
 
+#[cfg(target_os = "macos")]
+mod coreaudio {
+    use std::ffi::c_void;
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    use libloading::Library;
+
+    use super::{CHUNK_FRAMES, OUT_RATE};
+
+    const AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+    const LINEAR_PCM_FLAG_IS_SIGNED_INTEGER: u32 = 1 << 2;
+    const LINEAR_PCM_FLAG_IS_PACKED: u32 = 1 << 3;
+    const NUM_BUFFERS: usize = 4;
+
+    #[repr(C)]
+    struct AudioStreamBasicDescription {
+        sample_rate: f64,
+        format_id: u32,
+        format_flags: u32,
+        bytes_per_packet: u32,
+        frames_per_packet: u32,
+        bytes_per_frame: u32,
+        channels_per_frame: u32,
+        bits_per_channel: u32,
+        reserved: u32,
+    }
+
+    #[repr(C)]
+    struct AudioQueueBuffer {
+        audio_data_bytes_capacity: u32,
+        audio_data: *mut c_void,
+        audio_data_byte_size: u32,
+        user_data: *mut c_void,
+        packet_description_capacity: u32,
+        packet_descriptions: *const c_void,
+        packet_description_count: u32,
+    }
+
+    type AudioQueueOutputCallback =
+        unsafe extern "C" fn(user_data: *mut c_void, aq: *mut c_void, buf: *mut AudioQueueBuffer);
+
+    type AqNewOutputFn = unsafe extern "C" fn(
+        format: *const AudioStreamBasicDescription,
+        callback: AudioQueueOutputCallback,
+        user_data: *mut c_void,
+        run_loop: *mut c_void,
+        run_loop_mode: *const c_void,
+        flags: u32,
+        out_aq: *mut *mut c_void,
+    ) -> i32;
+    type AqAllocateBufferFn = unsafe extern "C" fn(
+        aq: *mut c_void,
+        buffer_byte_size: u32,
+        out_buffer: *mut *mut AudioQueueBuffer,
+    ) -> i32;
+    type AqEnqueueBufferFn = unsafe extern "C" fn(
+        aq: *mut c_void,
+        buffer: *mut AudioQueueBuffer,
+        num_packet_descs: u32,
+        packet_descs: *const c_void,
+    ) -> i32;
+    type AqStartFn = unsafe extern "C" fn(aq: *mut c_void, start_time: *const c_void) -> i32;
+    type AqStopFn = unsafe extern "C" fn(aq: *mut c_void, immediate: u8) -> i32;
+    type AqDisposeFn = unsafe extern "C" fn(aq: *mut c_void, immediate: u8) -> i32;
+
+    unsafe extern "C" fn aq_callback(
+        user_data: *mut c_void,
+        _aq: *mut c_void,
+        buf: *mut AudioQueueBuffer,
+    ) {
+        if !user_data.is_null() {
+            let tx = &*(user_data as *const Sender<usize>);
+            let _ = tx.send(buf as usize);
+        }
+    }
+
+    pub struct CoreAudioQueue {
+        _lib: Library,
+        queue: *mut c_void,
+        user_data: *mut Sender<usize>,
+        free_rx: Receiver<usize>,
+        started: bool,
+        enqueue_fn: AqEnqueueBufferFn,
+        start_fn: AqStartFn,
+        stop_fn: AqStopFn,
+        dispose_fn: AqDisposeFn,
+    }
+
+    impl CoreAudioQueue {
+        pub fn open() -> Option<Self> {
+            unsafe {
+                let lib = Library::new(
+                    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+                )
+                .ok()?;
+                let new_output_fn: AqNewOutputFn = *lib.get(b"AudioQueueNewOutput\0").ok()?;
+                let alloc_buf_fn: AqAllocateBufferFn =
+                    *lib.get(b"AudioQueueAllocateBuffer\0").ok()?;
+                let enqueue_fn: AqEnqueueBufferFn = *lib.get(b"AudioQueueEnqueueBuffer\0").ok()?;
+                let start_fn: AqStartFn = *lib.get(b"AudioQueueStart\0").ok()?;
+                let stop_fn: AqStopFn = *lib.get(b"AudioQueueStop\0").ok()?;
+                let dispose_fn: AqDisposeFn = *lib.get(b"AudioQueueDispose\0").ok()?;
+
+                let asbd = AudioStreamBasicDescription {
+                    sample_rate: OUT_RATE as f64,
+                    format_id: AUDIO_FORMAT_LINEAR_PCM,
+                    format_flags: LINEAR_PCM_FLAG_IS_SIGNED_INTEGER | LINEAR_PCM_FLAG_IS_PACKED,
+                    bytes_per_packet: 4,
+                    frames_per_packet: 1,
+                    bytes_per_frame: 4,
+                    channels_per_frame: 2,
+                    bits_per_channel: 16,
+                    reserved: 0,
+                };
+
+                let (free_tx, free_rx) = channel::<usize>();
+                let user_data = Box::into_raw(Box::new(free_tx));
+                let mut queue: *mut c_void = std::ptr::null_mut();
+
+                let status = new_output_fn(
+                    &asbd,
+                    aq_callback,
+                    user_data.cast(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                    &mut queue,
+                );
+                if status != 0 || queue.is_null() {
+                    drop(Box::from_raw(user_data));
+                    return None;
+                }
+
+                let buf_bytes = (CHUNK_FRAMES * 2 * std::mem::size_of::<i16>()) as u32;
+                for _ in 0..NUM_BUFFERS {
+                    let mut buf: *mut AudioQueueBuffer = std::ptr::null_mut();
+                    if alloc_buf_fn(queue, buf_bytes, &mut buf) != 0 || buf.is_null() {
+                        dispose_fn(queue, 1);
+                        drop(Box::from_raw(user_data));
+                        return None;
+                    }
+                    let _ = (&*user_data).send(buf as usize);
+                }
+
+                Some(Self {
+                    _lib: lib,
+                    queue,
+                    user_data,
+                    free_rx,
+                    started: false,
+                    enqueue_fn,
+                    start_fn,
+                    stop_fn,
+                    dispose_fn,
+                })
+            }
+        }
+
+        pub fn write(&mut self, samples: &[i16]) -> bool {
+            let bytes: &[u8] = unsafe {
+                std::slice::from_raw_parts(
+                    samples.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(samples),
+                )
+            };
+            let mut offset = 0usize;
+            while offset < bytes.len() {
+                let Ok(buf_addr) = self.free_rx.recv() else {
+                    return false;
+                };
+                let buf = buf_addr as *mut AudioQueueBuffer;
+                unsafe {
+                    let cap = (*buf).audio_data_bytes_capacity as usize;
+                    let n = (bytes.len() - offset).min(cap);
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(offset),
+                        (*buf).audio_data.cast::<u8>(),
+                        n,
+                    );
+                    (*buf).audio_data_byte_size = n as u32;
+                    if (self.enqueue_fn)(self.queue, buf, 0, std::ptr::null()) != 0 {
+                        return false;
+                    }
+                    if !self.started {
+                        if (self.start_fn)(self.queue, std::ptr::null()) != 0 {
+                            return false;
+                        }
+                        self.started = true;
+                    }
+                    offset += n;
+                }
+            }
+            true
+        }
+    }
+
+    impl Drop for CoreAudioQueue {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.queue.is_null() {
+                    (self.stop_fn)(self.queue, 1);
+                    (self.dispose_fn)(self.queue, 1);
+                    self.queue = std::ptr::null_mut();
+                }
+                if !self.user_data.is_null() {
+                    drop(Box::from_raw(self.user_data));
+                    self.user_data = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 #[repr(C)]
 struct PaSampleSpec {
     format: c_int,
@@ -464,6 +680,7 @@ struct PaSampleSpec {
     channels: u8,
 }
 
+#[cfg(not(target_os = "macos"))]
 #[repr(C)]
 struct PaBufferAttr {
     maxlength: u32,
@@ -473,6 +690,7 @@ struct PaBufferAttr {
     fragsize: u32,
 }
 
+#[cfg(not(target_os = "macos"))]
 type PaSimpleNewFn = unsafe extern "C" fn(
     server: *const c_char,
     name: *const c_char,
@@ -484,10 +702,13 @@ type PaSimpleNewFn = unsafe extern "C" fn(
     attr: *const PaBufferAttr,
     error: *mut c_int,
 ) -> *mut c_void;
+#[cfg(not(target_os = "macos"))]
 type PaSimpleWriteFn =
     unsafe extern "C" fn(s: *mut c_void, data: *const c_void, bytes: usize, error: *mut c_int) -> c_int;
+#[cfg(not(target_os = "macos"))]
 type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
 
+#[cfg(not(target_os = "macos"))]
 struct PulseSimple {
     _lib: Library,
     handle: *mut c_void,
@@ -495,6 +716,7 @@ struct PulseSimple {
     free_fn: PaSimpleFreeFn,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl PulseSimple {
     fn open() -> Option<Self> {
         unsafe {
@@ -553,6 +775,7 @@ impl PulseSimple {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Drop for PulseSimple {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -562,12 +785,14 @@ impl Drop for PulseSimple {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 type SndPcmOpenFn = unsafe extern "C" fn(
     pcm: *mut *mut c_void,
     name: *const c_char,
     stream: c_int,
     mode: c_int,
 ) -> c_int;
+#[cfg(not(target_os = "macos"))]
 type SndPcmSetParamsFn = unsafe extern "C" fn(
     pcm: *mut c_void,
     format: c_int,
@@ -577,11 +802,15 @@ type SndPcmSetParamsFn = unsafe extern "C" fn(
     soft_resample: c_int,
     latency: c_uint,
 ) -> c_int;
+#[cfg(not(target_os = "macos"))]
 type SndPcmWriteiFn =
     unsafe extern "C" fn(pcm: *mut c_void, buffer: *const c_void, size: c_ulong) -> c_long;
+#[cfg(not(target_os = "macos"))]
 type SndPcmRecoverFn = unsafe extern "C" fn(pcm: *mut c_void, err: c_int, silent: c_int) -> c_int;
+#[cfg(not(target_os = "macos"))]
 type SndPcmCloseFn = unsafe extern "C" fn(pcm: *mut c_void) -> c_int;
 
+#[cfg(not(target_os = "macos"))]
 struct AlsaPcm {
     _lib: Library,
     pcm: *mut c_void,
@@ -590,6 +819,7 @@ struct AlsaPcm {
     close_fn: SndPcmCloseFn,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl AlsaPcm {
     fn open() -> Option<Self> {
         unsafe {
@@ -640,6 +870,7 @@ impl AlsaPcm {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Drop for AlsaPcm {
     fn drop(&mut self) {
         if !self.pcm.is_null() {
@@ -650,7 +881,11 @@ impl Drop for AlsaPcm {
 }
 
 enum AudioBackend {
+    #[cfg(target_os = "macos")]
+    CoreAudio(coreaudio::CoreAudioQueue),
+    #[cfg(not(target_os = "macos"))]
     Pulse(PulseSimple),
+    #[cfg(not(target_os = "macos"))]
     Alsa(AlsaPcm),
 }
 
@@ -660,13 +895,23 @@ impl AudioBackend {
             info!("audio disabled via JX_NO_AUDIO");
             return None;
         }
-        if let Some(p) = PulseSimple::open() {
-            info!("audio backend: pulse-simple ({OUT_RATE} Hz stereo)");
-            return Some(Self::Pulse(p));
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(ca) = coreaudio::CoreAudioQueue::open() {
+                info!("audio backend: CoreAudio AudioQueue ({OUT_RATE} Hz stereo)");
+                return Some(Self::CoreAudio(ca));
+            }
         }
-        if let Some(a) = AlsaPcm::open() {
-            info!("audio backend: alsa default ({OUT_RATE} Hz stereo)");
-            return Some(Self::Alsa(a));
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(p) = PulseSimple::open() {
+                info!("audio backend: pulse-simple ({OUT_RATE} Hz stereo)");
+                return Some(Self::Pulse(p));
+            }
+            if let Some(a) = AlsaPcm::open() {
+                info!("audio backend: alsa default ({OUT_RATE} Hz stereo)");
+                return Some(Self::Alsa(a));
+            }
         }
         warn!("audio output unavailable; running muted");
         None
@@ -674,7 +919,11 @@ impl AudioBackend {
 
     fn write(&mut self, samples: &[i16]) -> bool {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::CoreAudio(ca) => ca.write(samples),
+            #[cfg(not(target_os = "macos"))]
             Self::Pulse(p) => p.write(samples),
+            #[cfg(not(target_os = "macos"))]
             Self::Alsa(a) => a.write(samples),
         }
     }
