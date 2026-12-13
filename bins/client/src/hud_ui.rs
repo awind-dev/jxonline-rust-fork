@@ -945,12 +945,13 @@ pub fn spawn_in_game_ui(
                 bar_ent.insert(BackgroundColor(BG_PANEL));
             }
             bar_ent.with_children(|bar| {
-                // Quick-item potion slots 1/2/3 at exact INI positions (21, 55, 89, top 16)
-                for (slot_num, left, key_lbl, init_cnt, tint) in [
-                    (1u8, 21.0, "Q", "5", Color::srgba(0.85, 0.22, 0.20, 0.72)),
-                    (2u8, 55.0, "E", "5", Color::srgba(0.20, 0.45, 0.90, 0.72)),
-                    (3u8, 89.0, "C", "2", Color::srgba(0.82, 0.62, 0.18, 0.72)),
+                // Quick-item potion slots 1/2/3 at exact INI positions (21, 55, 89, top 16) with real .spr icons
+                for (slot_num, left, key_lbl, init_cnt, spr_path) in [
+                    (1u8, 21.0, "Q", "5", r"\spr\item\medecine\obj-potion01.spr"),
+                    (2u8, 55.0, "E", "5", r"\spr\item\medecine\obj-potion06.spr"),
+                    (3u8, 89.0, "C", "2", r"\spr\item\medecine\obj-potion11.spr"),
                 ] {
+                    let pot_img = crate::ui::load_spr_frame(files, images, spr_path, 0);
                     bar.spawn((
                         Node {
                             position_type: PositionType::Absolute,
@@ -964,16 +965,26 @@ pub fn spawn_in_game_ui(
                             border_radius: BorderRadius::all(Val::Px(3.0)),
                             ..default()
                         },
-                        BackgroundColor(tint),
+                        BackgroundColor(Color::srgba(0.08, 0.07, 0.06, 0.80)),
                         BorderColor::all(BORDER_DIM),
                         HudBtn::new(PanelKind::Always, HudBtnAction::UsePotion(slot_num)),
                     ))
                     .with_children(|q| {
+                        if let Some(h) = pot_img {
+                            q.spawn((
+                                ImageNode::new(h),
+                                Node {
+                                    width: Val::Px(24.0),
+                                    height: Val::Px(24.0),
+                                    ..default()
+                                },
+                            ));
+                        }
                         q.spawn((
                             Text::new(key_lbl),
                             txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
-                            TextColor(Color::srgba(1.0, 0.92, 0.65, 0.85)),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(8.5), ..default() },
+                            TextColor(Color::srgba(1.0, 0.92, 0.65, 0.95)),
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(2.0),
@@ -984,8 +995,14 @@ pub fn spawn_in_game_ui(
                         q.spawn((
                             Text::new(init_cnt),
                             txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
                             TextColor(Color::WHITE),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(2.0),
+                                bottom: Val::Px(0.0),
+                                ..default()
+                            },
                             HudTextTag(HudTextKind::PotionCount(slot_num)),
                         ));
                     });

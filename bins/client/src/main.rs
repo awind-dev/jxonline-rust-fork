@@ -121,6 +121,63 @@ struct GroundTargetMarker;
 struct PlayerShadow;
 
 #[derive(Component)]
+struct PlayerHorse;
+
+const MOUNT_WHITE_ST: &str = r"\Spr\npcres\critter\critter009\critter009_st.spr";
+const MOUNT_WHITE_MV: &str = r"\Spr\npcres\critter\critter009\critter009_pst.spr";
+const MOUNT_RED_ST: &str = r"\Spr\npcres\critter\critter008\critter008_st.spr";
+const MOUNT_RED_MV: &str = r"\Spr\npcres\critter\critter008\critter008_pst.spr";
+const MOUNT_BLACK_ST: &str = r"\Spr\npcres\critter\critter010\critter010_st.spr";
+const MOUNT_BLACK_MV: &str = r"\Spr\npcres\critter\critter010\critter010_pst.spr";
+
+fn mount_horse_visual(equipped: Option<&inv_ui::ClientItem>, moving: bool) -> (&'static str, Color) {
+    if let Some(item) = equipped {
+        let icon = item.icon.to_ascii_lowercase();
+        if icon.contains("horse012") || item.name.contains("照夜") {
+            // Chiếu Dạ Ngọc Sư Tử: luminous snow-white / icy-jade steed
+            let spr = if moving { MOUNT_WHITE_MV } else { MOUNT_WHITE_ST };
+            return (spr, Color::srgb(1.48, 1.58, 1.75));
+        }
+        if icon.contains("horse011") || icon.contains("horse009") || item.name.contains("赤兔") {
+            // Xích Thố: fiery crimson steed
+            let spr = if moving { MOUNT_RED_MV } else { MOUNT_RED_ST };
+            return (spr, Color::srgb(1.32, 0.96, 0.88));
+        }
+        if icon.contains("horse010") || item.name.contains("乌云") {
+            // Ô Vân Đạp Tuyết: dark obsidian steed
+            let spr = if moving { MOUNT_BLACK_MV } else { MOUNT_BLACK_ST };
+            return (spr, Color::srgb(0.96, 1.0, 1.12));
+        }
+    }
+    let spr = if moving { MOUNT_WHITE_MV } else { MOUNT_WHITE_ST };
+    (spr, Color::srgb(1.28, 1.34, 1.42))
+}
+
+/// Procedural gallop bounce & forward stride while mounted and moving.
+/// Returns `(horse_dx, horse_dy, rider_dy, horse_anim_frac)`.
+fn horse_gallop_motion(moving: bool, running: bool, anim_t: f32, dir: usize) -> (f32, f32, f32, f32) {
+    if !moving {
+        let idle_frac = (anim_t / 1.4).rem_euclid(1.0);
+        return (0.0, 0.0, 0.0, idle_frac);
+    }
+    let freq = if running { 11.5 } else { 7.5 };
+    let amp = if running { 7.5 } else { 4.2 };
+    let phase = anim_t * freq;
+    let horse_dy = phase.sin().abs() * amp;
+    // Slight phase lag on rider so they naturally ride the saddle
+    let rider_dy = (phase - 0.35).sin().abs() * (amp * 0.92);
+    // Subtle forward/back stride lunge along facing direction
+    let dir_x = match dir % 8 {
+        1 | 2 | 3 => -1.0,
+        5 | 6 | 7 => 1.0,
+        _ => 0.0,
+    };
+    let horse_dx = dir_x * phase.cos() * if running { 2.6 } else { 1.4 };
+    let mv_frac = (anim_t * if running { 2.4 } else { 1.5 }).rem_euclid(1.0);
+    (horse_dx, horse_dy, rider_dy, mv_frac)
+}
+
+#[derive(Component)]
 struct PlayerPart(u8);
 
 #[derive(Component)]
@@ -1060,7 +1117,7 @@ fn enter_game(
             Visibility::Visible,
             Player {
                 pos: Vec2::new(x as f32, y as f32),
-                target: None,
+                target: std::env::var_os("JX_MOVE_TEST").map(|_| Vec2::new(x as f32 + 320.0, y as f32 + 240.0)),
                 path: VecDeque::new(),
                 path_goal: None,
                 path_retries: 0,
@@ -1092,6 +1149,13 @@ fn enter_game(
                 Transform::default(),
                 Visibility::Hidden,
                 PlayerShadow,
+            ));
+            parent.spawn((
+                Sprite::default(),
+                bevy::sprite::Anchor::TOP_LEFT,
+                Transform::default(),
+                Visibility::Hidden,
+                PlayerHorse,
             ));
             for part_id in PLAYER_PARTS {
                 parent.spawn((
@@ -2020,8 +2084,9 @@ fn animate_player(
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut player: Query<&mut Player>,
-    mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
-    mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
+    mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>, Without<PlayerHorse>)>,
+    mut horse_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerHorse>, Without<PlayerPart>, Without<PlayerShadow>)>,
+    mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerShadow>, Without<PlayerHorse>)>,
 ) {
     if !f.in_game {
         return;
@@ -2112,9 +2177,21 @@ fn animate_player(
         inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
     );
 
+    // While mounted and moving, keep the rider in a seated/standing pose instead of foot-running in mid-air
+    let rider_action = if stats.horse && matches!(action, PlayerAction::Walk | PlayerAction::Run) {
+        PlayerAction::Stand
+    } else {
+        action
+    };
+    let (horse_dx, horse_dy, rider_dy, horse_frac) = if stats.horse {
+        horse_gallop_motion(p.moving, p.running, p.anim_t, dir)
+    } else {
+        (0.0, 0.0, 0.0, frac)
+    };
+
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
-            player_res.shadow_path(action, appearance.weapon),
+            player_res.shadow_path(rider_action, appearance.weapon),
             -0.00004,
             0.0,
             &mut cache,
@@ -2124,20 +2201,53 @@ fn animate_player(
             &mut vis,
         );
     }
+    let mount_lift = if stats.horse { 16.0 } else { 0.0 };
+    for (mut sp, mut tf, mut vis) in &mut horse_q {
+        if stats.horse {
+            let (horse_spr_path, horse_tint) =
+                mount_horse_visual(inv.equipped[10].as_ref(), p.moving);
+            sp.color = horse_tint;
+            if let Some(spr) = files.spr(horse_spr_path) {
+                let dirs = (spr.directions as usize).max(1);
+                let fpd = (spr.frames.len() / dirs).max(1);
+                let frame_idx = (dir % dirs) * fpd + (((horse_frac * fpd as f32) as usize) % fpd);
+                apply_spr_frame(
+                    &spr,
+                    horse_spr_path,
+                    frame_idx,
+                    -0.000035,
+                    &mut cache,
+                    &mut images,
+                    &mut sp,
+                    &mut tf,
+                    &mut vis,
+                );
+                tf.translation.x += horse_dx;
+                tf.translation.y += jump_h + horse_dy;
+            } else {
+                *vis = Visibility::Hidden;
+            }
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
         sp.color = hurt_tint;
         let rank = player_res.layer_rank(dir, part.0);
         let z = -0.00003 + rank as f32 * 0.000005;
         set_part(
-            player_res.part_path(action, part.0, appearance),
+            player_res.part_path(rider_action, part.0, appearance),
             z,
-            jump_h,
+            jump_h + mount_lift + rider_dy,
             &mut cache,
             &mut images,
             &mut sp,
             &mut tf,
             &mut vis,
         );
+        if stats.horse {
+            tf.translation.x += horse_dx * 0.85;
+        }
     }
 }
 
@@ -2831,9 +2941,10 @@ fn sync_remote_players(
             ))
             .with_children(|parent| {
                 parent.spawn((
-                    Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
-                    Transform::from_xyz(0.0, -6.0, -0.00005),
-                    if rp.horse { Visibility::Visible } else { Visibility::Hidden },
+                    Sprite::default(),
+                    bevy::sprite::Anchor::TOP_LEFT,
+                    Transform::default(),
+                    Visibility::Hidden,
                     RemotePlayerAura(rp.id),
                 ));
                 parent.spawn((
@@ -2901,7 +3012,7 @@ fn animate_remote_players(
         (Without<RemotePlayerAura>, Without<RemotePlayerShadow>),
     >,
     mut auras: Query<
-        (&RemotePlayerAura, &mut Visibility),
+        (&RemotePlayerAura, &mut Sprite, &mut Transform, &mut Visibility),
         (Without<RemotePlayerPart>, Without<RemotePlayerShadow>),
     >,
 ) {
@@ -2909,7 +3020,8 @@ fn animate_remote_players(
         return;
     }
     let dt = time.delta_secs().min(0.05);
-    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, npcres::PlayerAppearance)> =
+    // (rider_action, dir, frac, horse, moving, running, anim_t, appearance)
+    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, bool, bool, f32, npcres::PlayerAppearance)> =
         HashMap::new();
 
     for (mut m, mut tf) in &mut marks {
@@ -2962,18 +3074,40 @@ fn animate_remote_players(
         } else {
             (m.anim_t / cycle).rem_euclid(1.0)
         };
+        let rider_action = if m.horse && matches!(action, PlayerAction::Walk | PlayerAction::Run) {
+            PlayerAction::Stand
+        } else {
+            action
+        };
         let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon);
-        state_map.insert(m.id, (action, m.dir, frac, m.horse, appearance));
+        state_map.insert(m.id, (rider_action, m.dir, frac, m.horse, moving_anim, !is_walk, m.anim_t, appearance));
     }
 
-    for (aura, mut vis) in &mut auras {
-        if let Some(&(_, _, _, horse, _)) = state_map.get(&aura.0) {
-            *vis = if horse { Visibility::Visible } else { Visibility::Hidden };
+    for (aura, mut sp, mut tf, mut vis) in &mut auras {
+        let Some(&(_, dir, _, horse, moving, running, anim_t, _)) = state_map.get(&aura.0) else {
+            continue;
+        };
+        if !horse {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        let (horse_dx, horse_dy, _, horse_frac) = horse_gallop_motion(moving, running, anim_t, dir);
+        let (horse_spr_path, horse_tint) = mount_horse_visual(None, moving);
+        sp.color = horse_tint;
+        if let Some(spr) = files.spr(horse_spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
+            let frame_idx = (dir % dirs) * fpd + (((horse_frac * fpd as f32) as usize) % fpd);
+            apply_spr_frame(&spr, horse_spr_path, frame_idx, -0.000035, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+            tf.translation.x += horse_dx;
+            tf.translation.y += horse_dy;
+        } else {
+            *vis = Visibility::Hidden;
         }
     }
 
     for (sh, mut sp, mut tf, mut vis) in &mut shadows {
-        let Some(&(action, dir, frac, _, appearance)) = state_map.get(&sh.0) else {
+        let Some(&(action, dir, frac, _, _, _, _, appearance)) = state_map.get(&sh.0) else {
             continue;
         };
         let Some(path) = player_res.shadow_path(action, appearance.weapon) else {
@@ -2991,7 +3125,7 @@ fn animate_remote_players(
     }
 
     for (part, mut sp, mut tf, mut vis) in &mut parts {
-        let Some(&(action, dir, frac, _, appearance)) = state_map.get(&part.0) else {
+        let Some(&(action, dir, frac, horse, moving, running, anim_t, appearance)) = state_map.get(&part.0) else {
             continue;
         };
         let rank = player_res.layer_rank(dir, part.1);
@@ -3008,5 +3142,10 @@ fn animate_remote_players(
         let fpd = (spr.frames.len() / dirs).max(1);
         let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, z, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+        if horse {
+            let (horse_dx, _, rider_dy, _) = horse_gallop_motion(moving, running, anim_t, dir);
+            tf.translation.x += horse_dx * 0.85;
+            tf.translation.y += 16.0 + rider_dy;
+        }
     }
 }

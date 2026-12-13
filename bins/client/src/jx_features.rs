@@ -295,6 +295,7 @@ pub const SHOP_CATALOG: &[(&str, &str, &str, i32)] = &[
     ("hp_pot", "Kim Sáng Dược (x5)", "Hồi +120 Sinh lực · Phím tắt [Q] / ô 1", 50),
     ("mp_pot", "Ngưng Thần Đan (x5)", "Hồi +120 Nội lực · Phím tắt [E] / ô 2", 50),
     ("full_pot", "Ngũ Hoa Ngọc Lộ Hoàn (x3)", "Hồi +150 Sinh & Nội lực · Phím tắt [C] / ô 3", 120),
+    ("horse", "Chiến Mã (Xích Thố)", "Trang bị ô Ngựa · Nhấn [H] để lên/xuống ngựa", 500),
     ("weapon", "Vũ khí ngẫu nhiên", "Rèn vũ khí theo cấp hiện tại vào hành trang", 100),
     ("armor", "Y phục ngẫu nhiên", "May y phục theo cấp hiện tại vào hành trang", 120),
     ("boot", "Giày ngẫu nhiên", "Chế tác giày tăng tốc chạy vào hành trang", 80),
@@ -842,12 +843,17 @@ pub fn handle_horse_and_potions(
     net: Res<Net>,
     audio: Res<Audio>,
     mut actions: ResMut<HudActions>,
-    stats: Res<PlayerStats>,
+    _stats: Res<PlayerStats>,
     mut aura_q: Query<(&mut Transform, &mut Visibility), With<HorseAura>>,
     player_q: Query<&Player>,
+    mut auto_mounted: Local<bool>,
 ) {
     if !f.in_game {
         return;
+    }
+    if !*auto_mounted && std::env::var_os("JX_MOUNT").is_some() {
+        *auto_mounted = true;
+        let _ = net.tx.send("horse".into());
     }
     if !chat.typing && !dialog.open {
         if keys.just_pressed(KeyCode::KeyH) || std::mem::take(&mut actions.toggle_horse) {
@@ -869,14 +875,9 @@ pub fn handle_horse_and_potions(
         }
     }
 
-    // Keep mounted golden steed aura anchored under the player
-    if let (Ok(p), Ok((mut tf, mut vis))) = (player_q.single(), aura_q.single_mut()) {
-        if stats.horse {
-            tf.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0 - 6.0, crate::world::depth(p.pos.y / 2.0) - 0.0002);
-            *vis = Visibility::Visible;
-        } else {
-            *vis = Visibility::Hidden;
-        }
+    // Legacy flat HorseAura hidden now that PlayerHorse renders the real 8-dir steed sprite
+    if let (Ok(_p), Ok((_tf, mut vis))) = (player_q.single(), aura_q.single_mut()) {
+        *vis = Visibility::Hidden;
     }
 }
 

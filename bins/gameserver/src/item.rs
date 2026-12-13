@@ -2,7 +2,7 @@
 
 use jx_data::{DataRoot, TabFile};
 
-pub const EQUIP_SLOT_COUNT: usize = 10;
+pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_CAPACITY: usize = 30;
 
 #[allow(dead_code)]
@@ -17,9 +17,10 @@ pub const EQUIP_SLOT_NAMES: [&str; EQUIP_SLOT_COUNT] = [
     "Nhẫn 2",
     "Ngọc bội",
     "Giày",
+    "Ngựa",
 ];
 
-/// Exact VLTK (`KItemList::ms_ActivedEquip`) activator pairs for each of the 10 equipment slots.
+/// Exact VLTK (`KItemList::ms_ActivedEquip`) activator pairs for each equipment slot.
 pub const ACTIVATED_BY: [[usize; 2]; EQUIP_SLOT_COUNT] = [
     [3, 1], // 0 Mũ         <- Áo, Dây chuyền
     [4, 7], // 1 Dây chuyền <- Đai lưng, Nhẫn 2
@@ -31,6 +32,7 @@ pub const ACTIVATED_BY: [[usize; 2]; EQUIP_SLOT_COUNT] = [
     [5, 8], // 7 Nhẫn 2     <- Bao tay, Ngọc bội
     [9, 6], // 8 Ngọc bội   <- Giày, Nhẫn 1
     [2, 0], // 9 Giày       <- Vũ khí, Mũ
+    [3, 9], // 10 Ngựa      <- Áo, Giày
 ];
 
 /// Five-elements mutual generation (`KMath.cpp`: Kim 0 -> Thủy 2 -> Mộc 1 -> Hỏa 3 -> Thổ 4 -> Kim 0).
@@ -68,6 +70,7 @@ pub fn equip_slots_for_detail(detail: u8) -> &'static [usize] {
         7 => &[0],        // helm -> Mũ
         8 => &[5],        // cuff -> Bao tay
         9 => &[8],        // pendant -> Ngọc bội
+        10 => &[10],      // horse -> Ngựa
         _ => &[],
     }
 }
@@ -374,6 +377,30 @@ impl ItemCatalog {
         Self {
             templates,
             magic_rows,
+        }
+    }
+
+    pub fn make_horse(uid: u32, name: &str, level: i32, icon: &str) -> ItemInstance {
+        ItemInstance {
+            uid,
+            name: name.to_string(),
+            detail: 10,
+            particular: 0,
+            series: 0,
+            level,
+            req_level: 1,
+            req_sex: None,
+            quality: 2,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            price: 50000,
+            obj_idx: 40,
+            icon: icon.to_string(),
+            magic: vec![
+                MagicLine { attr_id: 111, val: 60 }, // Tốc độ di chuyển +60%
+                MagicLine { attr_id: 85, val: 500 }, // Sinh lực +500
+            ],
         }
     }
 
