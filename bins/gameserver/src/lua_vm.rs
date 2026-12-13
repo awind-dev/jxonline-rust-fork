@@ -1015,4 +1015,65 @@ mod tests {
         assert_eq!(pv.stats.fight_state, 0);
         assert_eq!(out_enter.warped, Some((53, 1652 * 32, 3237 * 32)));
     }
+
+    #[test]
+    fn baling_martial_master_quest_teaches_khinh_cong_210() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::new();
+        let master = r"\script\两湖区\巴陵县\npc\巴陵县武师.lua";
+        let stake = r"\script\两湖区\巴陵县\npc\巴陵县木桩.lua";
+        let sandbag = r"\script\两湖区\巴陵县\npc\巴陵县沙袋.lua";
+        let dummy = r"\script\两湖区\巴陵县\npc\巴陵县木人.lua";
+
+        let mut pv = ScriptPlayerView {
+            world: 53,
+            x: 53493,
+            y: 95313,
+            stats: CharacterStats::new_wood(&tables),
+        };
+
+        // Step 0: Say("Võ Sư: ...", 2, "Học/yes", "Không học/no"); cash == 0 -> rejected, Task(33) stays 0
+        let o0 = run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        assert!(matches!(
+            o0.dialog,
+            Some(LuaDialog::Select { ref text, ref options })
+                if text.contains("Võ Sư:") && options.iter().any(|(l, _)| l == "Học") && options.iter().any(|(l, _)| l == "Không học")
+        ));
+        run_script(&root, &tables, &loaded_worlds, master, "yes", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 0);
+
+        // Give 50 silver -> pay 50, Task(33) becomes 2
+        pv.stats.cash = 50;
+        run_script(&root, &tables, &loaded_worlds, master, "yes", &mut pv).unwrap();
+        assert_eq!(pv.stats.cash, 0);
+        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 2);
+
+        // Step 1: Kill 50 木桩 -> Task(33) advances to 4
+        for _ in 0..50 {
+            run_script(&root, &tables, &loaded_worlds, stake, "OnDeath", &mut pv).unwrap();
+        }
+        assert_eq!(pv.stats.task_temps.get(&28).copied().unwrap_or(0), 50);
+        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 4);
+
+        // Step 2: Kill 50 沙袋 -> Task(33) advances to 6
+        for _ in 0..50 {
+            run_script(&root, &tables, &loaded_worlds, sandbag, "OnDeath", &mut pv).unwrap();
+        }
+        assert_eq!(pv.stats.task_temps.get(&29).copied().unwrap_or(0), 50);
+        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 6);
+
+        // Step 3: Kill 50 木人 -> Martial Master teaches Khinh Công (210, lv 1) and Task(33) = 10
+        for _ in 0..50 {
+            run_script(&root, &tables, &loaded_worlds, dummy, "OnDeath", &mut pv).unwrap();
+        }
+        assert_eq!(pv.stats.task_temps.get(&30).copied().unwrap_or(0), 50);
+        let fin = run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        assert!(fin.skills_changed);
+        assert!(fin.messages.iter().any(|m| m == "Chúc mừng ngươi đã học thành Khinh Công!"));
+        assert_eq!(pv.stats.have_magic(210), 1);
+        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 10);
+    }
 }

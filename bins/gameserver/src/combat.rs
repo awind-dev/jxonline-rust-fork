@@ -15,6 +15,7 @@ pub struct NpcTemplate {
     pub params: NpcFormulaParams,
     pub walk_speed: i32,
     pub revive_ticks: u64,
+    pub has_drops: bool,
 }
 
 #[derive(Default)]
@@ -40,8 +41,12 @@ impl NpcTemplateTable {
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
+            let has_drops = !tab.get(row, "DropRateFile").unwrap_or("").trim().is_empty();
             let revive_ticks = if revive_frame > 0 {
                 (revive_frame as u64).max(180)
+            } else if walk_speed == 0 {
+                // Training dummies (ReviveFrame=0, static) respawn quickly for Võ Sư quest
+                27
             } else {
                 360
             };
@@ -77,6 +82,7 @@ impl NpcTemplateTable {
                 params,
                 walk_speed,
                 revive_ticks,
+                has_drops,
             });
         }
         Self { rows }
@@ -135,15 +141,21 @@ pub struct NpcInstance {
     pub max_dmg: i32,
     pub walk_speed: i32,
     pub revive_ticks: u64,
+    pub has_drops: bool,
     pub state: NpcState,
     pub aggro: Option<String>,
     pub next_attack_tick: u64,
+    pub patrol_target: Option<(i32, i32)>,
+    pub next_patrol_tick: u64,
 }
 
 impl NpcInstance {
     pub fn visible_at(&self, now: u64) -> bool {
         match self.state {
-            NpcState::Dead { death_tick, .. } => now.saturating_sub(death_tick) <= 45,
+            NpcState::Dead { death_tick, revive_at } => {
+                let linger = if revive_at.saturating_sub(death_tick) <= 36 { 10 } else { 45 };
+                now.saturating_sub(death_tick) <= linger
+            }
             _ => true,
         }
     }
@@ -211,9 +223,12 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 max_dmg: stats.max_dmg,
                 walk_speed: tpl.map(|t| t.walk_speed).unwrap_or(4),
                 revive_ticks: tpl.map(|t| t.revive_ticks).unwrap_or(960),
+                has_drops: tpl.is_some_and(|t| t.has_drops),
                 state: NpcState::Stand,
                 aggro: None,
                 next_attack_tick: 0,
+                patrol_target: None,
+                next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
             });
             next_id += 1;
         }
@@ -309,6 +324,8 @@ pub fn tick_npcs(
                     npc.x = npc.spawn_x;
                     npc.y = npc.spawn_y;
                     npc.aggro = None;
+                    npc.patrol_target = None;
+                    npc.next_patrol_tick = now + 54;
                     npc.state = NpcState::Stand;
                 }
                 continue;
@@ -328,6 +345,7 @@ pub fn tick_npcs(
         }
 
         if let Some(ref acct) = npc.aggro.clone() {
+            npc.patrol_target = None;
             if npc.max_dmg <= 0 {
                 npc.aggro = None;
                 continue;
@@ -401,6 +419,47 @@ pub fn tick_npcs(
                 }
             } else {
                 npc.state = NpcState::Stand;
+            }
+        } else if npc.walk_speed > 0 && npc.max_dmg > 0 {
+            if npc.patrol_target.is_none() && now >= npc.next_patrol_tick {
+                let s = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9));
+                let ox = (rng_percent(s) * 256 / 100) - 128;
+                let oy = (rng_percent(s ^ 0x5A5A_A5A5) * 256 / 100) - 128;
+                let px = npc.spawn_x + ox;
+                let py = npc.spawn_y + oy;
+                let in_safe = safe_zones
+                    .get(&npc.world)
+                    .is_some_and(|sz| sz.contains(&(px.div_euclid(32), py.div_euclid(32))));
+                if !in_safe && walkable(obstacles, npc.world, px, py) && ox.abs().max(oy.abs()) >= 32 {
+                    npc.patrol_target = Some((px, py));
+                } else {
+                    npc.next_patrol_tick = now + 54;
+                }
+            }
+            if let Some((gx, gy)) = npc.patrol_target {
+                let spd = npc.walk_speed.max(3);
+                if scene_dist(npc.x, npc.y, gx, gy) <= spd as f64 {
+                    npc.patrol_target = None;
+                    npc.state = NpcState::Stand;
+                    npc.next_patrol_tick = now + 72 + (rng_percent(now ^ npc.id as u64) as u64 % 72);
+                } else if let Some((nx, ny)) = step_toward(npc.x, npc.y, gx, gy, spd, npc.world, obstacles, false) {
+                    let enters_safe = safe_zones
+                        .get(&npc.world)
+                        .is_some_and(|s| s.contains(&(nx.div_euclid(32), ny.div_euclid(32))));
+                    if enters_safe {
+                        npc.patrol_target = None;
+                        npc.state = NpcState::Stand;
+                        npc.next_patrol_tick = now + 90;
+                    } else {
+                        npc.x = nx;
+                        npc.y = ny;
+                        npc.state = NpcState::Walk;
+                    }
+                } else {
+                    npc.patrol_target = None;
+                    npc.state = NpcState::Stand;
+                    npc.next_patrol_tick = now + 54;
+                }
             }
         } else if npc.x != npc.spawn_x || npc.y != npc.spawn_y {
             if let Some((nx, ny)) = step_toward(

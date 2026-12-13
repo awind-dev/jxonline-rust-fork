@@ -6,6 +6,11 @@
 pub const REGION_W: i32 = 512;
 pub const REGION_H: i32 = 1024;
 pub const CELL: i32 = 32;
+pub const OBSTACLE_NULL: u8 = 0;
+pub const OBSTACLE_NORMAL: u8 = 1;
+pub const OBSTACLE_FLY: u8 = 2;
+pub const OBSTACLE_JUMP: u8 = 3;
+pub const OBSTACLE_JUMP_FLY: u8 = 4;
 const GRID_W: usize = 16;
 const GRID_H: usize = 32;
 
@@ -48,6 +53,10 @@ pub fn locate(x: i32, y: i32) -> ((i32, i32), usize) {
 
 pub fn is_blocked(grid: &Obstacles, cell: usize) -> bool {
     grid.get(cell).is_some_and(|k| *k != 0)
+}
+
+pub fn obstacle_kind(grid: &Obstacles, cell: usize) -> u8 {
+    grid.get(cell).copied().unwrap_or(OBSTACLE_NORMAL)
 }
 
 #[cfg(test)]

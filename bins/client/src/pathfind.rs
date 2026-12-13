@@ -111,8 +111,17 @@ impl ObstacleMap {
         gy: i32,
         fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
     ) -> bool {
+        self.obstacle_kind_at(gx, gy, fallback) == jx_data::OBSTACLE_NULL
+    }
+
+    pub fn obstacle_kind_at(
+        &self,
+        gx: i32,
+        gy: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> u8 {
         if self.blocked_overrides.contains(&(gx, gy)) {
-            return false;
+            return jx_data::OBSTACLE_NORMAL;
         }
         let rx = gx.div_euclid(REGION_CELLS_W);
         let ry = gy.div_euclid(REGION_CELLS_H);
@@ -121,11 +130,45 @@ impl ObstacleMap {
         let idx = cx * (REGION_CELLS_H as usize) + cy;
 
         if let Some(grid) = self.regions.get(&(rx, ry)) {
-            return !jx_data::is_blocked(grid, idx);
+            return jx_data::obstacle_kind(grid, idx);
         }
         fallback
             .and_then(|fb| fb.get(&(rx, ry)))
-            .is_some_and(|grid| !jx_data::is_blocked(grid, idx))
+            .map(|grid| jx_data::obstacle_kind(grid, idx))
+            .unwrap_or(jx_data::OBSTACLE_NORMAL)
+    }
+
+    /// Khinh Công raycast matching server `compute_jump_pos`: leaps over `Jump`/`JumpFly` cells up to 400 scene units.
+    pub fn compute_jump_landing(
+        &self,
+        start: Vec2,
+        target: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> Option<Vec2> {
+        const MAX_JUMP_DIST: f32 = 400.0;
+        const JUMP_STEP: f32 = 12.0;
+
+        let delta = target - start;
+        let raw_dist = delta.length();
+        if raw_dist < 16.0 {
+            return None;
+        }
+        let steps = (raw_dist.min(MAX_JUMP_DIST) / JUMP_STEP).floor() as i32;
+        if steps < 1 {
+            return None;
+        }
+        let dir = delta / raw_dist;
+        let mut last_valid = None;
+        for i in 1..=steps {
+            let p = start + dir * (JUMP_STEP * i as f32);
+            let c = scene_to_cell(p);
+            match self.obstacle_kind_at(c.0, c.1, fallback) {
+                jx_data::OBSTACLE_NULL => last_valid = Some(p),
+                jx_data::OBSTACLE_NORMAL | jx_data::OBSTACLE_FLY => break,
+                _ => {}
+            }
+        }
+        last_valid.filter(|p| p.distance(start) >= 16.0)
     }
 
     fn nearest_walkable(
@@ -584,5 +627,28 @@ mod tests {
             let end = simulate_walk_strict(&map, spawn, &path);
             assert!(end.distance(goal) <= 24.0, "ended at {end:?} vs {goal:?}");
         }
+    }
+
+    #[test]
+    fn compute_jump_landing_leaps_over_jumpfly_and_stops_at_normal_wall() {
+        let mut map = ObstacleMap::default();
+        let mut grid = empty_region();
+        grid[5 * 32 + 5] = jx_data::OBSTACLE_JUMP_FLY;
+        grid[9 * 32 + 5] = jx_data::OBSTACLE_NORMAL;
+        map.regions.insert((0, 0), grid);
+
+        let start = cell_center((3, 5));
+        let landing = map
+            .compute_jump_landing(start, cell_center((12, 5)), None)
+            .expect("should jump across OBSTACLE_JUMP_FLY fence");
+        let lc = scene_to_cell(landing);
+        assert!(lc.0 > 5 && lc.0 < 9, "landed at {lc:?}");
+
+        let blocked = map.compute_jump_landing(
+            Vec2::new(8.0 * 32.0 + 24.0, 5.0 * 32.0 + 16.0),
+            cell_center((10, 5)),
+            None,
+        );
+        assert!(blocked.is_none());
     }
 }

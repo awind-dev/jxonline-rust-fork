@@ -1,5 +1,6 @@
 mod boot;
 mod combat;
+mod item;
 mod listen;
 mod lua_vm;
 mod player;

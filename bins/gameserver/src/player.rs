@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use jx_data::{DataRoot, IniFile, TabFile};
 
+use crate::item::{accrues, equip_slots_for_detail, ItemInstance, ACTIVATED_BY, BAG_CAPACITY, EQUIP_SLOT_COUNT};
+
 #[derive(Clone, Debug)]
 pub struct SeriesGrowth {
     pub life_per_level: i32,
@@ -238,6 +240,41 @@ pub struct CharacterStats {
     pub tasks: HashMap<i32, i32>,
     pub task_temps: HashMap<i32, i32>,
     pub event_items: HashMap<String, i32>,
+    pub equipped: [Option<ItemInstance>; EQUIP_SLOT_COUNT],
+    pub bag: Vec<ItemInstance>,
+    pub equip_hp_bonus: i32,
+    pub equip_mp_bonus: i32,
+    pub equip_sp_bonus: i32,
+    pub equip_ws_bonus: i32,
+    pub equip_speed_bonus: i32,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct EquipBonuses {
+    pub base_min_dmg: i32,
+    pub base_max_dmg: i32,
+    pub base_defense: i32,
+    pub hp: i32,
+    pub mp: i32,
+    pub sp: i32,
+    pub hp_regen: i32,
+    pub mp_regen: i32,
+    pub sp_regen: i32,
+    pub str_b: i32,
+    pub dex_b: i32,
+    pub vit_b: i32,
+    pub ar: i32,
+    pub speed_pct: i32,
+    pub dmg_pct: i32,
+    pub flat_dmg: i32,
+    pub def_pct: i32,
+    pub rphy: i32,
+    pub rcold: i32,
+    pub rlight: i32,
+    pub rfire: i32,
+    pub rpois: i32,
+    pub steal_life_pct: i32,
+    pub steal_mana_pct: i32,
 }
 
 impl CharacterStats {
@@ -279,6 +316,13 @@ impl CharacterStats {
             tasks: HashMap::new(),
             task_temps: HashMap::new(),
             event_items: HashMap::new(),
+            equipped: [const { None }; EQUIP_SLOT_COUNT],
+            bag: Vec::new(),
+            equip_hp_bonus: 0,
+            equip_mp_bonus: 0,
+            equip_sp_bonus: 0,
+            equip_ws_bonus: 0,
+            equip_speed_bonus: 0,
         }
     }
 
@@ -307,16 +351,203 @@ impl CharacterStats {
             .unwrap_or(-1)
     }
 
-    pub fn damage(&self) -> i32 {
-        self.strength / 5 + 1
+    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements.
+    pub fn equip_active_count(&self, slot: usize) -> u8 {
+        let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
+            return 0;
+        };
+        let mut count = u8::from(accrues(self.series, item.series));
+        for &act_slot in &ACTIVATED_BY[slot] {
+            if let Some(other) = self.equipped.get(act_slot).and_then(Option::as_ref) {
+                if accrues(other.series, item.series) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    pub fn compute_equip_bonuses(&self) -> EquipBonuses {
+        let mut b = EquipBonuses::default();
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            let Some(item) = item_opt else { continue };
+            let active = self.equip_active_count(slot) as usize;
+            b.base_min_dmg += item.min_dmg;
+            b.base_max_dmg += item.max_dmg.max(item.min_dmg);
+            b.base_defense += item.defense;
+            for (idx, line) in item.magic.iter().enumerate() {
+                // Even indices (0,2,4) = dòng hiện; odd indices (1,3,5) = dòng ẩn unlocked by Five Elements.
+                if (idx & 1) == 1 && (idx >> 1) >= active {
+                    continue;
+                }
+                match line.attr_id {
+                    85 => b.hp += line.val,
+                    88 => b.hp_regen += line.val,
+                    89 => b.mp += line.val,
+                    92 => b.mp_regen += line.val,
+                    93 => b.sp += line.val,
+                    96 => b.sp_regen += line.val,
+                    97 => b.str_b += line.val,
+                    98 => b.dex_b += line.val,
+                    99 => b.vit_b += line.val,
+                    101 => b.rpois += line.val,
+                    102 => b.rfire += line.val,
+                    103 => b.rlight += line.val,
+                    104 => b.rphy += line.val,
+                    105 => b.rcold += line.val,
+                    111 => b.speed_pct += line.val,
+                    114 => {
+                        b.rcold += line.val;
+                        b.rfire += line.val;
+                        b.rlight += line.val;
+                        b.rpois += line.val;
+                    }
+                    121..=125 => b.flat_dmg += line.val,
+                    126 => b.dmg_pct += line.val,
+                    136 => b.steal_life_pct += line.val,
+                    137 => b.steal_mana_pct += line.val,
+                    150 => b.def_pct += line.val,
+                    166 => b.ar += line.val,
+                    _ => {}
+                }
+            }
+        }
+        b
+    }
+
+    pub fn damage_min(&self) -> i32 {
+        let eb = self.compute_equip_bonuses();
+        let eff_str = self.strength + eb.str_b;
+        let eq = (eb.base_min_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
+        eff_str / 5 + 1 + eq
+    }
+
+    pub fn damage_max(&self) -> i32 {
+        let eb = self.compute_equip_bonuses();
+        let eff_str = self.strength + eb.str_b;
+        let eq = (eb.base_max_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
+        eff_str / 5 + 1 + eq
     }
 
     pub fn attack_rating(&self) -> i32 {
-        (self.dexterity * 4 - 28).max(0)
+        let eb = self.compute_equip_bonuses();
+        let eff_dex = self.dexterity + eb.dex_b;
+        (eff_dex * 4 - 28).max(0) + eb.ar
     }
 
     pub fn defense(&self) -> i32 {
-        self.dexterity / 4
+        let eb = self.compute_equip_bonuses();
+        let eff_dex = self.dexterity + eb.dex_b;
+        let eq_def = (eb.base_defense * (100 + eb.def_pct) + 50) / 100;
+        eff_dex / 4 + eq_def
+    }
+
+    pub fn resistances(&self, tables: &PlayerTables) -> (i32, i32, i32, i32, i32) {
+        let g = &tables.series[(self.series as usize).min(4)];
+        let eb = self.compute_equip_bonuses();
+        (
+            (g.physics_res + eb.rphy).clamp(-100, 75),
+            (g.cold_res + eb.rcold).clamp(-100, 75),
+            (g.light_res + eb.rlight).clamp(-100, 75),
+            (g.fire_res + eb.rfire).clamp(-100, 75),
+            (g.poison_res + eb.rpois).clamp(-100, 75),
+        )
+    }
+
+    pub fn recalc_equip_bonuses(&mut self, tables: &PlayerTables) {
+        let g = &tables.series[(self.series as usize).min(4)];
+        let eb = self.compute_equip_bonuses();
+        let new_hp = eb.hp + eb.vit_b * g.life_per_vitality;
+        let new_mp = eb.mp;
+        let new_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
+        let new_ws = if eb.speed_pct > 0 {
+            (tables.walk_speed * eb.speed_pct / 100).max(1)
+        } else {
+            0
+        };
+        let new_rs = if eb.speed_pct > 0 {
+            (tables.run_speed * eb.speed_pct / 100).max(1)
+        } else {
+            0
+        };
+
+        self.life_max = (self.life_max - self.equip_hp_bonus + new_hp).max(1);
+        self.mana_max = (self.mana_max - self.equip_mp_bonus + new_mp).max(1);
+        self.stamina_max = (self.stamina_max - self.equip_sp_bonus + new_sp).max(1);
+        self.walk_speed = (self.walk_speed - self.equip_ws_bonus + new_ws).max(1);
+        self.run_speed = (self.run_speed - self.equip_speed_bonus + new_rs).max(1);
+        self.life = self.life.min(self.life_max);
+        self.mana = self.mana.min(self.mana_max);
+        self.stamina = self.stamina.min(self.stamina_max);
+
+        self.equip_hp_bonus = new_hp;
+        self.equip_mp_bonus = new_mp;
+        self.equip_sp_bonus = new_sp;
+        self.equip_ws_bonus = new_ws;
+        self.equip_speed_bonus = new_rs;
+    }
+
+    pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
+        let idx = self
+            .bag
+            .iter()
+            .position(|i| i.uid == uid)
+            .ok_or("no_item")?;
+        let item = &self.bag[idx];
+        if self.level < item.req_level {
+            return Err("req_level");
+        }
+        let slots = equip_slots_for_detail(item.detail);
+        let &slot = slots
+            .iter()
+            .find(|&&s| self.equipped[s].is_none())
+            .or_else(|| slots.first())
+            .ok_or("invalid_slot")?;
+
+        let new_item = self.bag.remove(idx);
+        let name = new_item.name.clone();
+        if let Some(old_item) = self.equipped[slot].replace(new_item) {
+            self.bag.insert(idx, old_item);
+        }
+        self.recalc_equip_bonuses(tables);
+        Ok(name)
+    }
+
+    pub fn unequip_slot(&mut self, slot: usize, tables: &PlayerTables) -> Result<String, &'static str> {
+        if slot >= EQUIP_SLOT_COUNT {
+            return Err("invalid_slot");
+        }
+        if self.equipped[slot].is_none() {
+            return Err("empty_slot");
+        }
+        if self.bag.len() >= BAG_CAPACITY {
+            return Err("bag_full");
+        }
+        let item = self.equipped[slot].take().unwrap();
+        let name = item.name.clone();
+        self.bag.push(item);
+        self.recalc_equip_bonuses(tables);
+        Ok(name)
+    }
+
+    pub fn remove_from_bag(&mut self, uid: u32) -> Option<ItemInstance> {
+        let idx = self.bag.iter().position(|i| i.uid == uid)?;
+        Some(self.bag.remove(idx))
+    }
+
+    pub fn inv_lines(&self) -> String {
+        let mut out = String::new();
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if let Some(item) = item_opt {
+                let act = self.equip_active_count(slot);
+                out.push_str(&format!("eq {slot} {}\n", item.protocol_fields(act)));
+            }
+        }
+        for (idx, item) in self.bag.iter().enumerate() {
+            out.push_str(&format!("bag {idx} {}\n", item.protocol_fields(0)));
+        }
+        out.push_str("inv_end\n");
+        out
     }
 
     /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s):
@@ -358,13 +589,18 @@ impl CharacterStats {
 
     /// Runs every 20 ticks (~1.11s): recovers mana naturally, and recovers HP only when out of combat.
     pub fn tick_regen(&mut self, in_combat: bool) -> bool {
+        let eb = self.compute_equip_bonuses();
         let mut changed = false;
         if !in_combat && self.life > 0 && self.life < self.life_max {
-            self.life += 1;
+            self.life = (self.life + 1 + eb.hp_regen.max(0)).min(self.life_max);
             changed = true;
         }
         if self.mana < self.mana_max {
-            self.mana += 1;
+            self.mana = (self.mana + 1 + eb.mp_regen.max(0)).min(self.mana_max);
+            changed = true;
+        }
+        if eb.sp_regen > 0 && self.stamina < self.stamina_max && self.move_state != MoveState::Run {
+            self.stamina = (self.stamina + eb.sp_regen).min(self.stamina_max);
             changed = true;
         }
         changed
@@ -457,7 +693,11 @@ impl CharacterStats {
     }
 
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
-        let g = &tables.series[(self.series as usize).min(4)];
+        let eb = self.compute_equip_bonuses();
+        let (rphy, rcold, rlight, rfire, rpois) = self.resistances(tables);
+        let eff_str = self.strength + eb.str_b;
+        let eff_dex = self.dexterity + eb.dex_b;
+        let eff_vit = self.vitality + eb.vit_b;
         let run = if self.move_state == MoveState::Run && (self.fight_state == 0 || self.stamina > 0) { 1 } else { 0 };
         let sit = if self.move_state == MoveState::Sit { 1 } else { 0 };
         let faction = if self.faction.is_empty() {
@@ -466,7 +706,7 @@ impl CharacterStats {
             self.faction.replace(' ', "_")
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} faction={} cash={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} faction={} cash={}\n",
             self.series,
             self.level,
             self.exp,
@@ -477,22 +717,23 @@ impl CharacterStats {
             self.mana_max,
             self.stamina,
             self.stamina_max,
-            self.strength,
-            self.dexterity,
-            self.vitality,
+            eff_str,
+            eff_dex,
+            eff_vit,
             self.energy,
             self.attr_points,
             self.skill_points,
             self.walk_speed,
             self.run_speed,
-            self.damage(),
+            self.damage_min(),
+            self.damage_max(),
             self.attack_rating(),
             self.defense(),
-            g.physics_res,
-            g.cold_res,
-            g.light_res,
-            g.fire_res,
-            g.poison_res,
+            rphy,
+            rcold,
+            rlight,
+            rfire,
+            rpois,
             run,
             sit,
             self.fight_state,
@@ -543,7 +784,8 @@ mod tests {
         assert_eq!(stats.life_max, 41);
         assert_eq!(stats.mana_max, 38);
         assert_eq!(stats.stamina_max, 100);
-        assert_eq!(stats.damage(), 5);
+        assert_eq!(stats.damage_min(), 5);
+        assert_eq!(stats.damage_max(), 5);
         assert_eq!(stats.attack_rating(), 112);
         assert_eq!(stats.defense(), 8);
     }
@@ -646,5 +888,178 @@ mod tests {
         stats.tick_update();
         assert_eq!(stats.life, 503);
         assert_eq!(stats.mana, 503);
+    }
+
+    #[test]
+    fn equip_and_unequip_applies_and_reverts_stats() {
+        use crate::item::MagicLine;
+
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        let base_hp = stats.life_max;
+        let base_dmg = stats.damage_min();
+        let base_def = stats.defense();
+        let base_spd = stats.run_speed;
+
+        stats.bag.push(ItemInstance {
+            uid: 101,
+            name: "铁匕首".into(),
+            detail: 0,
+            series: 3, // Hỏa (được Mộc của nhân vật kích 1 dòng ẩn!)
+            level: 1,
+            req_level: 1,
+            quality: 1,
+            price: 100,
+            icon: "\\spr\\item\\equip\\closeweapon\\obj-sword01.spr".into(),
+            obj_idx: 9,
+            min_dmg: 4,
+            max_dmg: 7,
+            defense: 0,
+            magic: vec![MagicLine { attr_id: 85, val: 15 }],
+        });
+        stats.bag.push(ItemInstance {
+            uid: 102,
+            name: "草鞋".into(),
+            detail: 5,
+            series: 0,
+            level: 2,
+            req_level: 1,
+            quality: 1,
+            price: 200,
+            icon: "\\spr\\item\\equip\\boots\\obj-shoes01.spr".into(),
+            obj_idx: 28,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 12,
+            magic: vec![MagicLine { attr_id: 111, val: 15 }], // +15% walk/run speed -> +1..+2
+        });
+
+        stats.equip_from_bag(101, &tables).expect("equip weapon");
+        assert_eq!(stats.bag.len(), 1);
+        assert_eq!(stats.damage_min(), base_dmg + 4);
+        assert_eq!(stats.damage_max(), base_dmg + 7);
+        assert_eq!(stats.life_max, base_hp + 15);
+        assert_eq!(stats.defense(), base_def);
+
+        stats.equip_from_bag(102, &tables).expect("equip boots");
+        assert!(stats.bag.is_empty());
+        assert_eq!(stats.defense(), base_def + 12);
+        assert_eq!(stats.run_speed, base_spd + 1);
+
+        stats.unequip_slot(2, &tables).expect("unequip weapon");
+        stats.unequip_slot(9, &tables).expect("unequip boots");
+        assert_eq!(stats.bag.len(), 2);
+        assert_eq!(stats.damage_min(), base_dmg);
+        assert_eq!(stats.life_max, base_hp);
+        assert_eq!(stats.run_speed, base_spd);
+        assert_eq!(stats.defense(), base_def);
+    }
+
+    #[test]
+    fn five_elements_hidden_lines_activate_and_deactivate_accurately() {
+        use crate::item::MagicLine;
+
+        let Some(tables) = load_tables() else { return };
+        // Player is Wood (series = 1). Wood accrues Fire (3), NOT Earth (4).
+        let mut stats = CharacterStats::new_wood(&tables);
+        let (_, _, _, base_fire, base_poison) = stats.resistances(&tables);
+        let base_hp = stats.life_max;
+
+        // Armor (slot 3) of Metal (0), activated by: player's Earth? No -> active_count = 0 initially;
+        // ACTIVATED_BY[3] = [7 (Nhẫn 2), 4 (Đai lưng)], needing Earth (4) to activate Metal (0).
+        stats.bag.push(ItemInstance {
+            uid: 201,
+            name: "测试铁甲".into(),
+            detail: 2, // armor -> slot 3
+            series: 0, // Metal
+            level: 1,
+            req_level: 1,
+            quality: 1,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 40,
+            magic: vec![
+                MagicLine { attr_id: 85, val: 20 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
+                MagicLine { attr_id: 101, val: 15 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
+                MagicLine { attr_id: 89, val: 30 },  // idx 2: Dòng hiện -> Nội +30 (always active)
+                MagicLine { attr_id: 102, val: 18 }, // idx 3: Dòng ẩn 2 -> Kháng hỏa +18%
+            ],
+        });
+        // Belt (slot 4) of Earth (4) activates Armor's 1st hidden line (Earth -> Metal).
+        stats.bag.push(ItemInstance {
+            uid: 202,
+            name: "测试腰带".into(),
+            detail: 6, // belt -> slot 4
+            series: 4, // Earth
+            level: 1,
+            req_level: 1,
+            quality: 0,
+            price: 50,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 5,
+            magic: vec![],
+        });
+        // Ring (detail 3 -> fills slot 6 Nhẫn 1 first; second ring goes into slot 7 Nhẫn 2!) of Earth (4).
+        stats.bag.push(ItemInstance {
+            uid: 203,
+            name: "测试绿戒1".into(),
+            detail: 3,
+            series: 2,
+            level: 1,
+            req_level: 1,
+            quality: 0,
+            price: 50,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            magic: vec![],
+        });
+        stats.bag.push(ItemInstance {
+            uid: 204,
+            name: "测试土戒2".into(),
+            detail: 3,
+            series: 4, // Earth in slot 7 activates Armor's 2nd hidden line!
+            level: 1,
+            req_level: 1,
+            quality: 0,
+            price: 50,
+            icon: String::new(),
+            obj_idx: 22,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            magic: vec![],
+        });
+
+        stats.equip_from_bag(201, &tables).unwrap();
+        assert_eq!(stats.equip_active_count(3), 0);
+        assert_eq!(stats.life_max, base_hp + 20); // visible active
+        assert_eq!(stats.resistances(&tables).4, base_poison); // hidden 1 inactive
+        assert_eq!(stats.resistances(&tables).3, base_fire);   // hidden 2 inactive
+
+        stats.equip_from_bag(202, &tables).unwrap(); // equips Belt (slot 4, Earth)
+        assert_eq!(stats.equip_active_count(3), 1);
+        assert_eq!(stats.resistances(&tables).4, base_poison + 15); // hidden 1 unlocked!
+        assert_eq!(stats.resistances(&tables).3, base_fire);        // hidden 2 still locked
+
+        stats.equip_from_bag(203, &tables).unwrap(); // Nhẫn 1
+        stats.equip_from_bag(204, &tables).unwrap(); // Nhẫn 2 (Earth)
+        assert_eq!(stats.equip_active_count(3), 2);
+        assert_eq!(stats.resistances(&tables).4, base_poison + 15);
+        assert_eq!(stats.resistances(&tables).3, base_fire + 18); // hidden 2 unlocked!
+
+        // Remove Belt -> active drops back to 1 (hidden 2 turns off cleanly)
+        stats.unequip_slot(4, &tables).unwrap();
+        assert_eq!(stats.equip_active_count(3), 1);
+        assert_eq!(stats.resistances(&tables).4, base_poison + 15);
+        assert_eq!(stats.resistances(&tables).3, base_fire);
     }
 }

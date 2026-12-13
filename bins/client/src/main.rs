@@ -6,6 +6,7 @@ mod audio;
 mod dialog_ui;
 mod files;
 mod hud_ui;
+mod inv_ui;
 mod minimap;
 mod npcres;
 mod pathfind;
@@ -66,6 +67,22 @@ enum Label {
     Status,
 }
 
+#[derive(Clone, Debug)]
+struct JumpMotion {
+    start: Vec2,
+    end: Vec2,
+    elapsed: f32,
+    duration: f32,
+    peak_height: f32,
+}
+
+impl JumpMotion {
+    fn height(&self) -> f32 {
+        let u = (self.elapsed / self.duration.max(0.01)).clamp(0.0, 1.0);
+        4.0 * self.peak_height * u * (1.0 - u)
+    }
+}
+
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
 struct Player {
@@ -76,6 +93,8 @@ struct Player {
     path_retries: u8,
     hold_replan_cd: f32,
     last_click_cell: Option<(i32, i32)>,
+    jump: Option<JumpMotion>,
+    jump_cd: f32,
     dir: usize,
     moving: bool,
     running: bool,
@@ -84,6 +103,7 @@ struct Player {
     prev_action: Option<PlayerAction>,
     attack_target: Option<u32>,
     talk_target: Option<u32>,
+    pickup_target: Option<u32>,
     attack_cd: f32,
     attack_anim_t: f32,
     attack_anim_action: Option<PlayerAction>,
@@ -123,7 +143,70 @@ struct NpcMark {
     action: NpcAction,
     x: i32,
     y: i32,
+    render_pos: Vec2,
     name: String,
+}
+
+#[derive(Component)]
+struct GroundDropRoot;
+
+#[derive(Component)]
+struct GroundDropLabel {
+    id: u32,
+    is_money: bool,
+    quality: u8,
+}
+
+#[derive(Clone, Debug)]
+struct NetDrop {
+    id: u32,
+    x: i32,
+    y: i32,
+    is_money: bool,
+    obj_idx: i32,
+    quality: u8,
+    name: String,
+}
+
+#[derive(Resource, Default)]
+struct ObjCatalog {
+    images: HashMap<i32, String>,
+}
+
+impl ObjCatalog {
+    fn load(files: &Files) -> Self {
+        let mut images = HashMap::new();
+        if let Some(txt) = files.text("settings/obj/ObjData.txt") {
+            let mut lines = txt.lines();
+            if let Some(hdr_line) = lines.next() {
+                let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+                let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+                if let (Some(c_id), Some(c_img)) = (col("DataID"), col("ImageName")) {
+                    for line in lines {
+                        let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+                        let Ok(id) = cols.get(c_id).map(|s| s.trim()).unwrap_or("").parse::<i32>() else {
+                            continue;
+                        };
+                        let img = cols.get(c_img).map(|s| s.trim()).unwrap_or("");
+                        if !img.is_empty() {
+                            images.insert(id, img.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        info!("loaded {} ground object definitions", images.len());
+        Self { images }
+    }
+}
+
+#[derive(Resource, Default)]
+struct GroundLoot {
+    incoming: Vec<NetDrop>,
+    fresh: Option<Vec<NetDrop>>,
+    active: HashMap<u32, Entity>,
+    positions: HashMap<u32, Vec2>,
+    hovered_drop: Option<u32>,
 }
 
 #[derive(Component)]
@@ -231,6 +314,7 @@ struct Sync {
     incoming_dlg_opts: Vec<String>,
     combat_events: Vec<CombatEvent>,
     pending_warp: Option<(i32, i32, i32)>,
+    pending_jump_land: Option<Vec2>,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
@@ -281,6 +365,9 @@ fn main() {
         .insert_resource(hud_ui::HudActions::default())
         .insert_resource(minimap::MinimapState::default())
         .insert_resource(pathfind::PathGrid::default())
+        .insert_resource(inv_ui::InventoryState::default())
+        .insert_resource(ObjCatalog::default())
+        .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
@@ -301,6 +388,7 @@ fn main() {
                     dialog_ui::update_dialog_ui,
                     hud_ui::sync_button_states,
                     hud_ui::update_ui_input,
+                    inv_ui::update_inventory_ui,
                     minimap::update_minimap_input,
                     walk,
                     sync_ground_target_marker,
@@ -309,6 +397,8 @@ fn main() {
                     hud_ui::sync_top_and_bars,
                     hud_ui::sync_status_panel,
                     hud_ui::sync_skills_panel,
+                    inv_ui::sync_inventory_ui,
+                    inv_ui::sync_inventory_tooltip,
                     minimap::sync_minimap_ui,
                     minimap::sync_minimap_path_dots,
                     dialog_ui::sync_dialog_ui,
@@ -317,8 +407,7 @@ fn main() {
                 animate_player,
                 sync_player_hp_bar,
                 report,
-                show_npcs,
-                animate_npcs,
+                (show_npcs, interpolate_npcs, animate_npcs, sync_ground_drops).chain(),
                 animate_floating_text,
                 world::stream,
                 (autologin, shot).chain(),
@@ -337,6 +426,7 @@ fn setup(
     commands.insert_resource(npcres::NpcTables::load(&files));
     commands.insert_resource(PlayerRes::load(&files));
     commands.insert_resource(hud_ui::SkillCatalog::load(&files));
+    commands.insert_resource(ObjCatalog::load(&files));
     let mut audio = audio::Audio::start(files.clone());
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
@@ -479,6 +569,11 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                 Ok(_) => {
                     let l = line.trim();
                     let forward = l.starts_with("npc ")
+                        || l.starts_with("drop ")
+                        || l == "drops_end"
+                        || l.starts_with("eq ")
+                        || l.starts_with("bag ")
+                        || l == "inv_end"
                         || l.starts_with("stat ")
                         || l.starts_with("skill ")
                         || l == "skills_end"
@@ -511,6 +606,8 @@ fn network(
     mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
     mut stats: ResMut<hud_ui::PlayerStats>,
+    mut inv: ResMut<inv_ui::InventoryState>,
+    mut loot: ResMut<GroundLoot>,
     mut dialog: ResMut<dialog_ui::DialogState>,
     audio: Res<audio::Audio>,
 ) {
@@ -526,6 +623,42 @@ fn network(
             if leveled {
                 audio.play_game(audio::GameSound::LevelUp);
             }
+            continue;
+        }
+        if parts.first() == Some(&"eq") && parts.len() >= 16 {
+            if let Ok(slot) = parts[1].parse::<usize>() {
+                if slot < inv_ui::EQUIP_SLOT_COUNT {
+                    inv.incoming_eq[slot] = inv_ui::ClientItem::parse_fields(&parts[2..]);
+                }
+            }
+            continue;
+        }
+        if parts.first() == Some(&"bag") && parts.len() >= 16 {
+            if let Some(it) = inv_ui::ClientItem::parse_fields(&parts[2..]) {
+                inv.incoming_bag.push(it);
+            }
+            continue;
+        }
+        if msg == "inv_end" {
+            inv.equipped = std::mem::take(&mut inv.incoming_eq);
+            inv.bag = std::mem::take(&mut inv.incoming_bag);
+            continue;
+        }
+        if parts.first() == Some(&"drop") && parts.len() >= 9 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            loot.incoming.push(NetDrop {
+                id: n(1) as u32,
+                x: n(2),
+                y: n(3),
+                is_money: parts[4] == "money",
+                obj_idx: n(5),
+                quality: n(6).clamp(0, 3) as u8,
+                name: parts[8..].join(" ").replace('_', " "),
+            });
+            continue;
+        }
+        if msg == "drops_end" {
+            loot.fresh = Some(std::mem::take(&mut loot.incoming));
             continue;
         }
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
@@ -613,7 +746,17 @@ fn network(
             }
             continue;
         }
-        if !msg.starts_with("ok move ") && !msg.starts_with("npc ") && !msg.starts_with("ok npcs ") && !msg.starts_with("ok attack ") {
+        if !msg.starts_with("ok move ")
+            && !msg.starts_with("ok jump ")
+            && !msg.starts_with("npc ")
+            && !msg.starts_with("ok npcs ")
+            && !msg.starts_with("ok attack ")
+            && !msg.starts_with("ok pickup ")
+            && !msg.starts_with("ok equip ")
+            && !msg.starts_with("ok unequip ")
+            && !msg.starts_with("ok dropitem ")
+            && msg != "ok inv"
+        {
             info!("server: {msg}");
         }
         if parts.first() == Some(&"npc") && parts.len() >= 11 {
@@ -638,6 +781,8 @@ fn network(
         } else if parts.len() == 3 && parts[..2] == ["ok", "addskill"] {
             stats.skills = std::mem::take(&mut sync.incoming_skills);
             audio.play_game(audio::GameSound::LearnSkill);
+        } else if parts.len() >= 2 && parts[..2] == ["ok", "pickup"] {
+            audio.play_ui(audio::UiSound::PickPutItem);
         } else if parts.len() >= 2
             && matches!(
                 parts[..2],
@@ -647,12 +792,22 @@ fn network(
                     | ["ok", "talk"]
                     | ["ok", "choose"]
                     | ["ok", "attack"]
+                    | ["ok", "inv"]
+                    | ["ok", "equip"]
+                    | ["ok", "unequip"]
+                    | ["ok", "dropitem"]
             )
         {
             // already reflected in preceding lines
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
             sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
         } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
+            sync.snap = None;
+        } else if parts.len() == 4 && parts[..2] == ["ok", "jump"] {
+            sync.pending_jump_land = Some(Vec2::new(
+                parts[2].parse().unwrap_or(0.0),
+                parts[3].parse().unwrap_or(0.0),
+            ));
             sync.snap = None;
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
             // login ok -> enter with role name = capitalised account
@@ -669,16 +824,21 @@ fn network(
             f.in_game = true;
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
+            let _ = net.tx.send("inv".into());
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
                 "fail not_learned" => "Chưa học võ công này, đạt cấp 10 hãy tìm đệ tử môn phái để nhập phái học!",
-                "fail req_level" => "Cấp độ nhân vật chưa đủ để nâng kỹ năng này!",
+                "fail req_level" => "Cấp độ nhân vật chưa đủ để sử dụng hoặc nâng cấp!",
                 "fail no_skill_point" => "Không đủ điểm kỹ năng!",
                 "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",
                 "fail no_mana" => "Không đủ nội lực!",
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
+                "fail skill_not_learned" => "Chưa học võ công này!",
+                "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
+                "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
+                "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
                 _ => msg.as_str(),
             };
             dialog.push_msg(hint);
@@ -743,13 +903,23 @@ fn enter_game(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     ui_state.player_coords = (x, y);
+    let open_panels = std::env::var_os("JX_OPEN_PANELS").is_some();
+    let open_inv = std::env::var_os("JX_OPEN_INV").is_some();
+    let show_tip = std::env::var_os("JX_SHOW_TIP").is_some();
     hud_ui::spawn_in_game_ui(
         &mut commands,
         font.0.clone(),
         &f.role,
-        std::env::var_os("JX_OPEN_PANELS").is_some(),
+        open_panels,
         &mut ui_state,
     );
+    if open_inv {
+        ui_state.status_open = true;
+        ui_state.inventory_open = true;
+    } else if show_tip {
+        ui_state.inventory_open = true;
+    }
+    inv_ui::spawn_inventory_panel(&mut commands, font.0.clone(), open_inv || show_tip);
     minimap::spawn_minimap_ui(&mut commands, font.0.clone());
     dialog_ui::spawn_dialog_ui(&mut commands, font.0.clone());
     commands
@@ -764,6 +934,8 @@ fn enter_game(
                 path_retries: 0,
                 hold_replan_cd: 0.0,
                 last_click_cell: None,
+                jump: None,
+                jump_cd: 0.0,
                 dir: 0,
                 moving: false,
                 running: true,
@@ -772,6 +944,7 @@ fn enter_game(
                 prev_action: None,
                 attack_target: None,
                 talk_target: None,
+                pickup_target: None,
                 attack_cd: 0.0,
                 attack_anim_t: 0.0,
                 attack_anim_action: None,
@@ -835,11 +1008,13 @@ fn handle_warp(
     mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<audio::Audio>,
     mut registry: ResMut<NpcRegistry>,
+    mut loot: ResMut<GroundLoot>,
     mut minimap_state: ResMut<minimap::MinimapState>,
     win: Query<&Window>,
-    npcs_q: Query<Entity, With<NpcMark>>,
-    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>)>,
-    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>)>,
+    npcs_q: Query<Entity, (With<NpcMark>, Without<GroundDropRoot>)>,
+    drops_q: Query<Entity, (With<GroundDropRoot>, Without<NpcMark>)>,
+    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>, Without<GroundDropRoot>)>,
+    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>, Without<GroundDropRoot>)>,
 ) {
     let Some((wid, x, y)) = sync.pending_warp.take() else { return };
     if !f.in_game {
@@ -858,8 +1033,10 @@ fn handle_warp(
         p.path.clear();
         p.path_goal = None;
         p.last_click_cell = None;
+        p.jump = None;
         p.attack_target = None;
         p.talk_target = None;
+        p.pickup_target = None;
         p.moving = false;
         p.sitting = false;
         if !world_changed && (new_pos - prev_pos).length() <= 512.0 {
@@ -878,6 +1055,14 @@ fn handle_warp(
             commands.entity(e).despawn();
         }
         registry.active.clear();
+        for e in &drops_q {
+            commands.entity(e).despawn();
+        }
+        loot.active.clear();
+        loot.positions.clear();
+        loot.hovered_drop = None;
+        loot.fresh = None;
+        loot.incoming.clear();
         view.reset_for_warp(&mut commands);
         view.dir = world::map_dir(&files, wid);
         let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
@@ -891,6 +1076,7 @@ fn handle_warp(
 fn send_actions(
     f: Res<Form>,
     mut actions: ResMut<hud_ui::HudActions>,
+    mut inv: ResMut<inv_ui::InventoryState>,
     mut dialog: ResMut<dialog_ui::DialogState>,
     net: Res<Net>,
 ) {
@@ -905,6 +1091,15 @@ fn send_actions(
     }
     if let Some(amt) = actions.add_exp.take() {
         let _ = net.tx.send(format!("addexp {amt}"));
+    }
+    if let Some(uid) = inv.pending_equip.take() {
+        let _ = net.tx.send(format!("equip {uid}"));
+    }
+    if let Some(slot) = inv.pending_unequip.take() {
+        let _ = net.tx.send(format!("unequip {slot}"));
+    }
+    if let Some(uid) = inv.pending_drop.take() {
+        let _ = net.tx.send(format!("dropitem {uid}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
         let _ = net.tx.send(format!("choose {idx}"));
@@ -940,6 +1135,7 @@ struct NavParams<'w> {
     minimap_state: ResMut<'w, minimap::MinimapState>,
     path_grid: ResMut<'w, pathfind::PathGrid>,
     dialog: ResMut<'w, dialog_ui::DialogState>,
+    loot: ResMut<'w, GroundLoot>,
 }
 
 fn plan_path_to(
@@ -983,7 +1179,12 @@ fn step_along_target(p: &mut Player, cur_speed: i32, dt: f32) -> Vec2 {
     }
 }
 
-/// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; WASD/arrows move; `R` toggles run/walk; `1/2` selects skills.
+fn scene_dir_from_dir8(dir8: usize) -> Vec2 {
+    let angle = (dir8 % 8) as f32 * std::f32::consts::FRAC_PI_4;
+    Vec2::new(-angle.sin(), angle.cos() * 2.0).normalize_or_zero()
+}
+
+/// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -1019,6 +1220,7 @@ fn walk(
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
     let dt = time.delta_secs().min(0.05);
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
+    p.jump_cd = (p.jump_cd - dt).max(0.0);
 
     if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -1031,7 +1233,10 @@ fn walk(
         p.running = false;
     }
 
-    if !nav.dialog.open && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit)) {
+    if !nav.dialog.open
+        && p.jump.is_none()
+        && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit))
+    {
         if p.sitting {
             p.sitting = false;
             p.anim_t = 0.0;
@@ -1044,6 +1249,7 @@ fn walk(
             p.last_click_cell = None;
             p.attack_target = None;
             p.talk_target = None;
+            p.pickup_target = None;
             p.anim_t = 0.0;
         }
     }
@@ -1056,18 +1262,28 @@ fn walk(
             if let Some(sk) = stats
                 .skills
                 .iter()
-                .find(|s| !matches!(s.id, 1 | 2 | 53) && s.level >= 1)
+                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1)
             {
                 stats.active_skill = sk.id;
             }
         }
     }
 
+    if let Some(land) = sync.pending_jump_land.take() {
+        if let Some(ref mut jm) = p.jump {
+            jm.end = land;
+        } else {
+            p.pos = land;
+        }
+    }
+
     if let Some(s) = sync.snap.take() {
         let rejected = p.pos;
         p.pos = s;
+        p.jump = None;
         p.attack_target = None;
         p.talk_target = None;
+        p.pickup_target = None;
         p.last_click_cell = None;
         if let Some(goal) = p.path_goal {
             let rc = pathfind::scene_to_cell(rejected);
@@ -1093,6 +1309,7 @@ fn walk(
         p.sitting = false;
         p.attack_target = None;
         p.talk_target = None;
+        p.pickup_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
         plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog, true);
@@ -1116,18 +1333,19 @@ fn walk(
                 if n.action == NpcAction::Dead {
                     continue;
                 }
-                let nx = n.x as f32;
-                let nsy = n.y as f32 * 0.5;
+                let nx = n.render_pos.x;
+                let nsy = n.render_pos.y * 0.5;
+                let ny = n.render_pos.y as i32;
                 let dx = (sc.x - nx).abs();
                 let dy = sc.y - nsy;
                 if dx <= 34.0 && (-78.0..=16.0).contains(&dy) {
                     let dist2 = dx * dx + (dy + 28.0) * (dy + 28.0);
                     let replace = match best {
                         None => true,
-                        Some((_, by, bdist)) => n.y > by || (n.y == by && dist2 < bdist),
+                        Some((_, by, bdist)) => ny > by || (ny == by && dist2 < bdist),
                     };
                     if replace {
-                        best = Some((n.id, n.y, dist2));
+                        best = Some((n.id, ny, dist2));
                     }
                 }
             }
@@ -1135,7 +1353,87 @@ fn walk(
         })
     };
 
-    if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open {
+    nav.loot.hovered_drop = if ui_state.pointer_over_ui || p.hovered_npc.is_some() {
+        None
+    } else {
+        cursor_screen.and_then(|sc| {
+            let mut best: Option<(u32, f32)> = None;
+            for (&id, &pos) in &nav.loot.positions {
+                let dx = (sc.x - pos.x).abs();
+                let dy = sc.y - pos.y * 0.5;
+                if dx <= 28.0 && (-34.0..=18.0).contains(&dy) {
+                    let dist2 = dx * dx + (dy + 8.0) * (dy + 8.0);
+                    if best.is_none_or(|(_, bdist)| dist2 < bdist) {
+                        best = Some((id, dist2));
+                    }
+                }
+            }
+            best.map(|(id, _)| id)
+        })
+    };
+
+    if !nav.dialog.open && p.jump.is_none() {
+        let right_click_jump = !ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
+        let hotkey_jump = keys.just_pressed(KeyCode::Space)
+            || keys.just_pressed(KeyCode::Digit3)
+            || std::mem::take(&mut actions.trigger_jump);
+        let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
+        if !has_jump && hotkey_jump {
+            nav.dialog.push_msg(
+                "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
+            );
+        } else if has_jump && (right_click_jump || hotkey_jump) && p.jump_cd <= 0.0 {
+            if stats.mp < 1 {
+                nav.dialog.push_msg("Không đủ nội lực để thi triển Khinh Công!");
+            } else {
+                let target_scene = if right_click_jump || keys.just_pressed(KeyCode::Space) {
+                    if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
+                        Vec2::new(sc.x, sc.y * 2.0)
+                    } else {
+                        p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                    }
+                } else {
+                    p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                };
+                if let Some(end) = nav.path_grid.map.compute_jump_landing(
+                    p.pos,
+                    target_scene,
+                    Some(&view.obstacles),
+                ) {
+                    let dist = end.distance(p.pos);
+                    let duration = (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72);
+                    let peak_height = (dist * 0.24).clamp(26.0, 92.0);
+                    p.sitting = false;
+                    p.moving = false;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.talk_target = None;
+                    p.attack_target = None;
+                    p.pickup_target = None;
+                    p.dir = dir8_from_screen(end.x - p.pos.x, (end.y - p.pos.y) * 0.5);
+                    p.anim_t = 0.0;
+                    p.jump_cd = 0.35;
+                    p.jump = Some(JumpMotion {
+                        start: p.pos,
+                        end,
+                        elapsed: 0.0,
+                        duration,
+                        peak_height,
+                    });
+                    let _ = net.tx.send(format!(
+                        "jump {} {}",
+                        target_scene.x as i32, target_scene.y as i32
+                    ));
+                } else {
+                    nav.dialog.push_msg("Không thể nhảy tới vị trí này!");
+                }
+            }
+        }
+    }
+
+    if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open && p.jump.is_none() {
         if mouse.just_pressed(MouseButton::Left) {
             let mut picked_npc = false;
             if let Some(nid) = p.hovered_npc {
@@ -1144,6 +1442,7 @@ fn walk(
                         p.sitting = false;
                         p.talk_target = Some(nid);
                         p.attack_target = None;
+                        p.pickup_target = None;
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
@@ -1155,6 +1454,7 @@ fn walk(
                         p.sitting = false;
                         p.attack_target = Some(nid);
                         p.talk_target = None;
+                        p.pickup_target = None;
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
@@ -1165,8 +1465,25 @@ fn walk(
                     }
                 }
             }
-            if !picked_npc {
+            let mut picked_entity = picked_npc;
+            if !picked_entity {
+                if let Some(did) = nav.loot.hovered_drop {
+                    p.sitting = false;
+                    p.pickup_target = Some(did);
+                    p.attack_target = None;
+                    p.talk_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.hold_replan_cd = 0.0;
+                    f.mouse_armed = false;
+                    picked_entity = true;
+                }
+            }
+            if !picked_entity {
                 if let Some(sc) = cursor_screen {
+                    p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
                     p.path_retries = 0;
@@ -1198,6 +1515,7 @@ fn walk(
                 let goal_cell = pathfind::scene_to_cell(goal);
                 let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
                 if screen_delta.length() < 6.0 {
+                    p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
                     p.target = None;
@@ -1205,6 +1523,7 @@ fn walk(
                     p.path_goal = None;
                     p.last_click_cell = None;
                 } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
                     p.sitting = false;
@@ -1215,6 +1534,7 @@ fn walk(
                 } else if (p.last_click_cell != Some(goal_cell) || (p.target.is_none() && p.path.is_empty()))
                     && p.hold_replan_cd <= 0.0
                 {
+                    p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
                     p.sitting = false;
@@ -1241,172 +1561,232 @@ fn walk(
         p.attack_anim_action = None;
     }
 
-    let cur_speed = if p.running { stats.run_speed } else { stats.walk_speed };
-    let mut delta = Vec2::ZERO; // scene units
-    if d != Vec2::ZERO {
-        p.sitting = false;
-        p.target = None;
-        p.path.clear();
-        p.path_goal = None;
-        p.last_click_cell = None;
-        p.attack_target = None;
-        p.talk_target = None;
-        let scene_dir = Vec2::new(d.x, d.y * 2.0);
-        delta = hud_ui::scene_step(scene_dir, cur_speed, dt);
-    } else if let Some(tid) = p.talk_target {
-        if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
-            let goal = Vec2::new(npc.x as f32, npc.y as f32);
-            let to = goal - p.pos;
-            if to.length() <= 160.0 {
-                p.talk_target = None;
-                p.target = None;
-                p.path.clear();
-                p.path_goal = None;
-                p.last_click_cell = None;
-                p.dir = dir8_from_screen(to.x, to.y * 0.5);
-                let _ = net.tx.send(format!("talk {tid}"));
-            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
-                p.path.clear();
-                p.path_goal = None;
-                p.target = None;
-                delta = hud_ui::scene_step(to, cur_speed, dt);
-            } else {
-                let goal_cell = pathfind::scene_to_cell(goal);
-                let mut ok = true;
-                if (p.target.is_none() && p.path.is_empty())
-                    || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
-                {
-                    p.hold_replan_cd = 0.25;
-                    p.last_click_cell = Some(goal_cell);
-                    p.path_retries = 0;
-                    ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
-                    if !ok {
-                        p.talk_target = None;
-                        p.last_click_cell = None;
-                        nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
-                    }
-                }
-                if ok {
-                    delta = step_along_target(&mut p, cur_speed, dt);
-                }
-            }
+    if let Some(mut jm) = p.jump.take() {
+        jm.elapsed += dt;
+        let u = (jm.elapsed / jm.duration.max(0.01)).clamp(0.0, 1.0);
+        p.pos = jm.start.lerp(jm.end, u);
+        p.moving = false;
+        if u < 1.0 {
+            p.jump = Some(jm);
         } else {
-            p.talk_target = None;
+            p.anim_t = 0.0;
+            let _ = net.tx.send(format!("move {} {} stand", p.pos.x as i32, p.pos.y as i32));
+        }
+    } else {
+        let cur_speed = if p.running { stats.run_speed } else { stats.walk_speed };
+        let mut delta = Vec2::ZERO; // scene units
+        if d != Vec2::ZERO {
+            p.sitting = false;
+            p.target = None;
             p.path.clear();
             p.path_goal = None;
-            p.target = None;
             p.last_click_cell = None;
-        }
-    } else if let Some(aid) = p.attack_target {
-        if let Some(npc) = npcs_q.iter().find(|n| n.id == aid && n.action != NpcAction::Dead) {
-            let goal = Vec2::new(npc.x as f32, npc.y as f32);
-            let to = goal - p.pos;
-            let use_skill = if stats.active_skill != 53 && stats.mp >= 4 {
-                stats.active_skill
+            p.attack_target = None;
+            p.talk_target = None;
+            p.pickup_target = None;
+            let scene_dir = Vec2::new(d.x, d.y * 2.0);
+            delta = hud_ui::scene_step(scene_dir, cur_speed, dt);
+        } else if let Some(tid) = p.talk_target {
+            if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
+                let goal = npc.render_pos;
+                let to = goal - p.pos;
+                if to.length() <= 160.0 {
+                    p.talk_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                    let _ = net.tx.send(format!("talk {tid}"));
+                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(to, cur_speed, dt);
+                } else {
+                    let goal_cell = pathfind::scene_to_cell(goal);
+                    let mut ok = true;
+                    if (p.target.is_none() && p.path.is_empty())
+                        || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(goal_cell);
+                        p.path_retries = 0;
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        if !ok {
+                            p.talk_target = None;
+                            p.last_click_cell = None;
+                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                        }
+                    }
+                    if ok {
+                        delta = step_along_target(&mut p, cur_speed, dt);
+                    }
+                }
             } else {
-                53
-            };
-            let range = if use_skill == 45 { 360.0 } else { 88.0 };
-            if to.length() <= range {
-                p.target = None;
+                p.talk_target = None;
                 p.path.clear();
                 p.path_goal = None;
+                p.target = None;
                 p.last_click_cell = None;
-                if stats.fight_state == 0 {
-                    if p.attack_cd <= 0.0 {
-                        p.attack_cd = 1.0;
-                        nav.dialog.push_msg("Khu vực an toàn trong thành không thể chiến đấu!");
-                    }
-                    p.attack_target = None;
+            }
+        } else if let Some(aid) = p.attack_target {
+            if let Some(npc) = npcs_q.iter().find(|n| n.id == aid && n.action != NpcAction::Dead) {
+                let goal = npc.render_pos;
+                let to = goal - p.pos;
+                let use_skill = if !matches!(stats.active_skill, 53 | 210) && stats.mp >= 4 {
+                    stats.active_skill
                 } else {
+                    53
+                };
+                let range = if use_skill == 45 { 360.0 } else { 88.0 };
+                if to.length() <= range {
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    if stats.fight_state == 0 {
+                        if p.attack_cd <= 0.0 {
+                            p.attack_cd = 1.0;
+                            nav.dialog.push_msg("Khu vực an toàn trong thành không thể chiến đấu!");
+                        }
+                        p.attack_target = None;
+                    } else {
+                        if to.length_squared() > 1.0 {
+                            p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                        }
+                        if p.attack_cd <= 0.0 {
+                            p.attack_cd = 0.65;
+                            let act = if use_skill == 53 {
+                                PlayerAction::Attack
+                            } else {
+                                PlayerAction::Magic
+                            };
+                            p.attack_anim_action = Some(act);
+                            p.attack_anim_t = 12.0 / 18.0;
+                            p.anim_t = 0.0;
+                            p.pending_oneshot_sfx = Some(act);
+                            let _ = net.tx.send(format!("attack {aid} {use_skill}"));
+                        }
+                    }
+                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(to, cur_speed, dt);
+                } else {
+                    let goal_cell = pathfind::scene_to_cell(goal);
+                    let mut ok = true;
+                    if (p.target.is_none() && p.path.is_empty())
+                        || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(goal_cell);
+                        p.path_retries = 0;
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        if !ok {
+                            p.attack_target = None;
+                            p.last_click_cell = None;
+                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                        }
+                    }
+                    if ok {
+                        delta = step_along_target(&mut p, cur_speed, dt);
+                    }
+                }
+            } else {
+                p.attack_target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.target = None;
+                p.last_click_cell = None;
+            }
+        } else if let Some(did) = p.pickup_target {
+            if let Some(goal) = nav.loot.positions.get(&did).copied() {
+                let to = goal - p.pos;
+                if to.length() <= 110.0 {
+                    p.pickup_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
                     if to.length_squared() > 1.0 {
                         p.dir = dir8_from_screen(to.x, to.y * 0.5);
                     }
-                    if p.attack_cd <= 0.0 {
-                        p.attack_cd = 0.65;
-                        let act = if use_skill == 53 {
-                            PlayerAction::Attack
-                        } else {
-                            PlayerAction::Magic
-                        };
-                        p.attack_anim_action = Some(act);
-                        p.attack_anim_t = 12.0 / 18.0;
-                        p.anim_t = 0.0;
-                        p.pending_oneshot_sfx = Some(act);
-                        let _ = net.tx.send(format!("attack {aid} {use_skill}"));
+                    let _ = net.tx.send(format!("pickup {did}"));
+                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(to, cur_speed, dt);
+                } else {
+                    let goal_cell = pathfind::scene_to_cell(goal);
+                    let mut ok = true;
+                    if (p.target.is_none() && p.path.is_empty())
+                        || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(goal_cell);
+                        p.path_retries = 0;
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        if !ok {
+                            p.pickup_target = None;
+                            p.last_click_cell = None;
+                            nav.dialog.push_msg("Không tìm thấy đường đi tới vật phẩm này.");
+                        }
+                    }
+                    if ok {
+                        delta = step_along_target(&mut p, cur_speed, dt);
                     }
                 }
-            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+            } else {
+                p.pickup_target = None;
                 p.path.clear();
                 p.path_goal = None;
                 p.target = None;
-                delta = hud_ui::scene_step(to, cur_speed, dt);
-            } else {
-                let goal_cell = pathfind::scene_to_cell(goal);
-                let mut ok = true;
-                if (p.target.is_none() && p.path.is_empty())
-                    || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
-                {
-                    p.hold_replan_cd = 0.25;
-                    p.last_click_cell = Some(goal_cell);
-                    p.path_retries = 0;
-                    ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
-                    if !ok {
-                        p.attack_target = None;
-                        p.last_click_cell = None;
-                        nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
-                    }
-                }
-                if ok {
-                    delta = step_along_target(&mut p, cur_speed, dt);
-                }
-            }
-        } else {
-            p.attack_target = None;
-            p.path.clear();
-            p.path_goal = None;
-            p.target = None;
-            p.last_click_cell = None;
-        }
-    } else if p.target.is_some() {
-        delta = step_along_target(&mut p, cur_speed, dt);
-    }
-
-    let prev_pos = p.pos;
-    if delta != Vec2::ZERO {
-        let pos = p.pos;
-        // try the full step, then slide along one axis, otherwise stop
-        if view.walkable(pos.x + delta.x, pos.y + delta.y) {
-            p.pos += delta;
-        } else if view.walkable(pos.x + delta.x, pos.y) {
-            p.pos.x += delta.x;
-        } else if view.walkable(pos.x, pos.y + delta.y) {
-            p.pos.y += delta.y;
-        } else if let Some(goal) = p.path_goal {
-            let rc = pathfind::scene_to_cell(pos + delta);
-            if p.path_retries < 2 {
-                p.path_retries += 1;
-                if rc != pathfind::scene_to_cell(pos) {
-                    nav.path_grid.map.blocked_overrides.insert(rc);
-                }
-                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
-            } else {
-                p.target = None;
-                p.path.clear();
-                p.path_goal = None;
                 p.last_click_cell = None;
-                p.talk_target = None;
-                p.attack_target = None;
             }
-        } else {
-            p.target = None;
+        } else if p.target.is_some() {
+            delta = step_along_target(&mut p, cur_speed, dt);
         }
-        p.dir = dir8_from_screen(delta.x, delta.y * 0.5);
-    }
-    let now_moving = (p.pos - prev_pos).length_squared() > 0.01;
-    if now_moving != p.moving {
-        p.moving = now_moving;
-        p.anim_t = 0.0;
+
+        let prev_pos = p.pos;
+        if delta != Vec2::ZERO {
+            let pos = p.pos;
+            // try the full step, then slide along one axis, otherwise stop
+            if view.walkable(pos.x + delta.x, pos.y + delta.y) {
+                p.pos += delta;
+            } else if view.walkable(pos.x + delta.x, pos.y) {
+                p.pos.x += delta.x;
+            } else if view.walkable(pos.x, pos.y + delta.y) {
+                p.pos.y += delta.y;
+            } else if let Some(goal) = p.path_goal {
+                let rc = pathfind::scene_to_cell(pos + delta);
+                if p.path_retries < 2 {
+                    p.path_retries += 1;
+                    if rc != pathfind::scene_to_cell(pos) {
+                        nav.path_grid.map.blocked_overrides.insert(rc);
+                    }
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                } else {
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.talk_target = None;
+                    p.attack_target = None;
+                    p.pickup_target = None;
+                }
+            } else {
+                p.target = None;
+            }
+            p.dir = dir8_from_screen(delta.x, delta.y * 0.5);
+        }
+        let now_moving = (p.pos - prev_pos).length_squared() > 0.01;
+        if now_moving != p.moving {
+            p.moving = now_moving;
+            p.anim_t = 0.0;
+        }
     }
     p.anim_t += dt;
 
@@ -1452,7 +1832,11 @@ fn sync_ground_target_marker(
         return;
     };
     if let Some(goal) = p.path_goal {
-        if p.talk_target.is_none() && p.attack_target.is_none() && (goal - p.pos).length() > 14.0 {
+        if p.talk_target.is_none()
+            && p.attack_target.is_none()
+            && p.pickup_target.is_none()
+            && (goal - p.pos).length() > 14.0
+        {
             let pulse = 1.0 + 0.15 * (time.elapsed_secs() * 7.0).sin();
             tf.translation = Vec3::new(goal.x, -goal.y / 2.0, -8.0);
             tf.scale = Vec3::splat(pulse);
@@ -1516,7 +1900,10 @@ fn animate_player(
     } else {
         Color::WHITE
     };
-    let action = if p.attack_anim_t > 0.0 {
+    let jump_h = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
+    let action = if p.jump.is_some() {
+        PlayerAction::Jump
+    } else if p.attack_anim_t > 0.0 {
         p.attack_anim_action.unwrap_or(PlayerAction::Attack)
     } else if p.moving {
         if p.running {
@@ -1538,13 +1925,16 @@ fn animate_player(
         PlayerAction::Run => (10.0, stats.run_speed.max(1) as f32),
         PlayerAction::Stand
         | PlayerAction::Sit
+        | PlayerAction::Jump
         | PlayerAction::Attack
         | PlayerAction::Magic
         | PlayerAction::Hurt
         | PlayerAction::Dead => (1.0, 1.0),
     };
     let cycle = (player_res.cycle_secs(action) * base_speed / cur_speed).max(0.1);
-    let frac = if p.attack_anim_t > 0.0 {
+    let frac = if let Some(ref jm) = p.jump {
+        (jm.elapsed / jm.duration.max(0.01)).clamp(0.0, 0.999)
+    } else if p.attack_anim_t > 0.0 {
         (1.0 - p.attack_anim_t / cycle).clamp(0.0, 0.999)
     } else if action == PlayerAction::Sit {
         // KNpc::OnSit holds the final frame once seated
@@ -1552,13 +1942,14 @@ fn animate_player(
     } else {
         (p.anim_t / cycle).rem_euclid(1.0)
     };
-    if p.moving && matches!(action, PlayerAction::Walk | PlayerAction::Run) && frac < 0.25 {
+    if p.jump.is_none() && p.moving && matches!(action, PlayerAction::Walk | PlayerAction::Run) && frac < 0.25 {
         audio.play_player_action(action);
     }
     let dir = p.dir;
 
     let set_part = |path: Option<&str>,
                     local_z: f32,
+                    lift_y: f32,
                     cache: &mut AnimCache,
                     images: &mut Assets<Image>,
                     sprite: &mut Sprite,
@@ -1576,12 +1967,14 @@ fn animate_player(
         let fpd = (spr.frames.len() / dirs).max(1);
         let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
+        tf.translation.y += lift_y;
     };
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
             player_res.shadow_path(action),
             -0.00004,
+            0.0,
             &mut cache,
             &mut images,
             &mut sp,
@@ -1596,6 +1989,7 @@ fn animate_player(
         set_part(
             player_res.part_path(action, part.0),
             z,
+            jump_h,
             &mut cache,
             &mut images,
             &mut sp,
@@ -1626,7 +2020,7 @@ fn report(
         || p.running != sync.last_sent_running
         || p.sitting != sync.last_sent_sitting;
     let move_interval = if p.moving { 0.15 } else { 0.25 };
-    if state_changed || sync.since_move >= move_interval {
+    if p.jump.is_none() && (state_changed || sync.since_move >= move_interval) {
         sync.since_move = 0.0;
         sync.last_sent_moving = p.moving;
         sync.last_sent_running = p.running;
@@ -1647,7 +2041,7 @@ fn report(
     let need_npcs = sync.last_npcs_rx != rx
         || sync.last_npcs_ry != ry
         || (p.pos - sync.last_npcs_pos).length() >= 96.0
-        || sync.since_report >= 0.25;
+        || sync.since_report >= 0.10;
 
     if need_npcs {
         sync.since_report = 0.0;
@@ -1724,11 +2118,15 @@ fn show_npcs(
                 }
                 mark.x = n.x;
                 mark.y = n.y;
+                let target = Vec2::new(n.x as f32, n.y as f32);
+                if (target - mark.render_pos).length() > 384.0 {
+                    mark.render_pos = target;
+                    tf.translation = Vec3::new(target.x, -target.y * 0.5, world::depth(target.y * 0.5));
+                }
                 mark.level = n.level;
                 mark.hp = n.hp;
                 mark.hp_max = n.hp_max;
                 mark.action = n.action;
-                tf.translation = Vec3::new(n.x as f32, -(n.y as f32) / 2.0, world::depth(n.y as f32 / 2.0));
             }
         }
         for mut anim in &mut anim_q {
@@ -1800,6 +2198,7 @@ fn show_npcs(
                         action: n.action,
                         x: n.x,
                         y: n.y,
+                        render_pos: Vec2::new(n.x as f32, n.y as f32),
                         name: n.name.clone(),
                     },
                 ))
@@ -1874,7 +2273,7 @@ fn show_npcs(
 
     let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize)> = root_q
         .iter()
-        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.x, m.y, m.template)))
+        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.render_pos.x as i32, m.render_pos.y as i32, m.template)))
         .collect();
 
     ui_state.target = targeted_id.or(hovered_id).and_then(|tid| {
@@ -1985,6 +2384,119 @@ fn show_npcs(
     }
 }
 
+fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)>) {
+    let dt = time.delta_secs().min(0.05);
+    let alpha = 1.0 - (-14.0 * dt).exp();
+    for (mut mark, mut tf) in &mut q {
+        let target = Vec2::new(mark.x as f32, mark.y as f32);
+        let delta = target - mark.render_pos;
+        if delta.length_squared() < 0.25 {
+            mark.render_pos = target;
+        } else {
+            mark.render_pos += delta * alpha;
+        }
+        tf.translation = Vec3::new(
+            mark.render_pos.x,
+            -mark.render_pos.y * 0.5,
+            world::depth(mark.render_pos.y * 0.5),
+        );
+    }
+}
+
+fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
+    if hovered {
+        Color::srgb(1.0, 1.0, 0.35)
+    } else if is_money {
+        Color::srgb(1.0, 0.84, 0.25)
+    } else if quality > 0 {
+        Color::srgb(0.45, 0.82, 1.0)
+    } else {
+        Color::srgb(0.95, 0.95, 0.95)
+    }
+}
+
+fn sync_ground_drops(
+    mut commands: Commands,
+    mut loot: ResMut<GroundLoot>,
+    obj_cat: Res<ObjCatalog>,
+    files: Res<Files>,
+    font: Res<CjkFont>,
+    mut cache: ResMut<AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut label_q: Query<(&GroundDropLabel, &mut TextColor)>,
+) {
+    if let Some(list) = loot.fresh.take() {
+        let wanted: HashSet<u32> = list.iter().map(|d| d.id).collect();
+        loot.active.retain(|id, e| {
+            if wanted.contains(id) {
+                true
+            } else {
+                commands.entity(*e).despawn();
+                false
+            }
+        });
+        loot.positions.clear();
+        for d in &list {
+            loot.positions.insert(d.id, Vec2::new(d.x as f32, d.y as f32));
+        }
+
+        for d in &list {
+            if loot.active.contains_key(&d.id) {
+                continue;
+            }
+            let img_opt = obj_cat
+                .images
+                .get(&d.obj_idx)
+                .and_then(|p| files.spr(p).and_then(|spr| cache.get_or_insert(&mut images, p, &spr, 0)));
+            let base_color = drop_label_color(loot.hovered_drop == Some(d.id), d.is_money, d.quality);
+            let e = commands
+                .spawn((
+                    Transform::from_xyz(
+                        d.x as f32,
+                        -(d.y as f32) * 0.5,
+                        world::depth(d.y as f32 * 0.5) - 0.0002,
+                    ),
+                    Visibility::Visible,
+                    GroundDropRoot,
+                ))
+                .with_children(|parent| {
+                    if let Some(img) = img_opt {
+                        parent.spawn((
+                            Sprite::from_image(img),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, 6.0, 0.0),
+                        ));
+                    } else {
+                        parent.spawn((
+                            Sprite::from_color(base_color, Vec2::new(12.0, 12.0)),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, 6.0, 0.0)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+                        ));
+                    }
+                    parent.spawn((
+                        Text2d::new(d.name.clone()),
+                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                        TextColor(base_color),
+                        Transform::from_xyz(0.0, 24.0, 145.0),
+                        GroundDropLabel {
+                            id: d.id,
+                            is_money: d.is_money,
+                            quality: d.quality,
+                        },
+                    ));
+                })
+                .id();
+            loot.active.insert(d.id, e);
+        }
+    }
+
+    for (lbl, mut color) in &mut label_q {
+        color.0 = drop_label_color(loot.hovered_drop == Some(lbl.id), lbl.is_money, lbl.quality);
+    }
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
@@ -1997,19 +2509,21 @@ fn sync_player_hp_bar(
     if !f.in_game {
         return;
     }
-    let sit_drop = player_q
+    let (sit_drop, jump_h) = player_q
         .single()
         .map(|p| {
-            if p.sitting && !p.moving && p.attack_anim_t <= 0.0 {
+            let sit = if p.sitting && !p.moving && p.attack_anim_t <= 0.0 && p.jump.is_none() {
                 let frac = (p.anim_t / player_res.cycle_secs(PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
                 if frac >= 0.8 { 26.0 } else { 0.0 }
             } else {
                 0.0
-            }
+            };
+            let jh = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
+            (sit, jh)
         })
-        .unwrap_or(0.0);
-    let hp_y = 71.0 - sit_drop;
-    let name_y = 82.0 - sit_drop;
+        .unwrap_or((0.0, 0.0));
+    let hp_y = 71.0 - sit_drop + jump_h;
+    let name_y = 82.0 - sit_drop + jump_h;
     for mut tf in &mut bg_q {
         tf.translation.y = hp_y;
     }

@@ -162,6 +162,7 @@ pub enum PlayerAction {
     Walk,
     Run,
     Sit,
+    Jump,
     Attack,
     Magic,
     Hurt,
@@ -284,6 +285,7 @@ impl PlayerRes {
             (PlayerAction::Walk, "空手走路"),
             (PlayerAction::Run, "空手跑步"),
             (PlayerAction::Sit, "打坐"),
+            (PlayerAction::Jump, "跳跃"),
             (PlayerAction::Attack, "空手攻击"),
             (PlayerAction::Magic, "暗器投掷"),
             (PlayerAction::Hurt, "空手受伤"),
@@ -340,6 +342,7 @@ impl PlayerRes {
         self.parts
             .get(&(action, part_id))
             .or_else(|| match action {
+                PlayerAction::Jump => self.parts.get(&(PlayerAction::Run, part_id)),
                 PlayerAction::Sit
                 | PlayerAction::Attack
                 | PlayerAction::Magic
@@ -354,6 +357,7 @@ impl PlayerRes {
         self.shadows
             .get(&action)
             .or_else(|| match action {
+                PlayerAction::Jump => self.shadows.get(&PlayerAction::Run),
                 PlayerAction::Sit
                 | PlayerAction::Attack
                 | PlayerAction::Magic
@@ -370,6 +374,7 @@ impl PlayerRes {
             PlayerAction::Walk => self.walk_secs,
             PlayerAction::Run => self.run_secs,
             PlayerAction::Sit => 15.0 / 18.0,
+            PlayerAction::Jump => 14.0 / 18.0,
             PlayerAction::Attack | PlayerAction::Magic => 12.0 / 18.0,
             PlayerAction::Hurt => 10.0 / 18.0,
             PlayerAction::Dead => 14.0 / 18.0,
