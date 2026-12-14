@@ -22,7 +22,7 @@ use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate, BAG_CAPACITY,
     EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE,
 };
-use crate::lua_vm::{run_script, LuaDialog, ScriptOutcome, ScriptPlayerView};
+use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind};
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
@@ -1027,6 +1027,16 @@ fn run_role_script(
     script: &str,
     func: &str,
 ) -> Result<(ScriptOutcome, RoleSnapshot), String> {
+    run_role_script_arg(world, acct_name, script, func, 0)
+}
+
+fn run_role_script_arg(
+    world: &World,
+    acct_name: &str,
+    script: &str,
+    func: &str,
+    arg_idx: i64,
+) -> Result<(ScriptOutcome, RoleSnapshot), String> {
     let mut pv = {
         let accounts = world.accounts.lock().expect("accounts");
         let role = accounts
@@ -1042,7 +1052,15 @@ fn run_role_script(
     };
     let outcome = {
         let root = world.root.lock().expect("root");
-        run_script(&root, &world.player_tables, &world.loaded_worlds, script, func, &mut pv)?
+        crate::lua_vm::run_script_with_arg(
+            &root,
+            &world.player_tables,
+            &world.loaded_worlds,
+            script,
+            func,
+            arg_idx,
+            &mut pv,
+        )?
     };
     Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
 }
@@ -2097,11 +2115,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if npc.kind != 3 {
                     return "fail not_talker\n".to_string();
                 }
-                if npc.script.is_empty() {
-                    return "fail no_script\n".to_string();
-                }
                 if scene_dist(npc.x, npc.y, role.x, role.y) > 400.0 {
                     return "fail too_far\n".to_string();
+                }
+                if npc.script.is_empty() {
+                    let greeting = format!("{} : Xin chào thiếu hiệp! Chúc hành tẩu giang hồ bình an.", npc.name);
+                    return format!(
+                        "dlg_text {}\ndlg_opt 0 Xác nhận\ndlg_end\nok talk\n",
+                        escape_dlg_text(&greeting)
+                    );
                 }
                 npc.script.clone()
             };
@@ -2188,7 +2210,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some((script, cb)) = action else {
                 return "dlg_close\nok choose\n".to_string();
             };
-            let (outcome, snap) = match run_role_script(world, &name, &script, &cb) {
+            let (outcome, snap) = match run_role_script_arg(world, &name, &script, &cb, idx as i64) {
                 Ok(r) => r,
                 Err(e) => return format!("fail lua {}\n", clean_line(&e)),
             };

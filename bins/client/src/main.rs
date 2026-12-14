@@ -1872,7 +1872,7 @@ fn walk(
                 let ny = n.render_pos.y as i32;
                 let dx = (sc.x - nx).abs();
                 let dy = sc.y - nsy;
-                if dx <= 34.0 && (-78.0..=16.0).contains(&dy) {
+                if dx <= 40.0 && (-86.0..=20.0).contains(&dy) {
                     let dist2 = dx * dx + (dy + 28.0) * (dy + 28.0);
                     let replace = match best {
                         None => true,
@@ -2265,7 +2265,7 @@ fn walk(
             if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
                 let goal = npc.render_pos;
                 let to = goal - p.pos;
-                if to.length() <= 160.0 {
+                if to.length() <= 220.0 {
                     p.talk_target = None;
                     p.target = None;
                     p.path.clear();
@@ -2291,7 +2291,12 @@ fn walk(
                         if !ok {
                             p.talk_target = None;
                             p.last_click_cell = None;
-                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
+                            if to.length() <= 360.0 {
+                                p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                                let _ = net.tx.send(format!("talk {tid}"));
+                            } else {
+                                nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
+                            }
                         }
                     }
                     if ok {
