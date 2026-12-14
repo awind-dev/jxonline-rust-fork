@@ -120,7 +120,10 @@ pub(crate) struct Player {
     pub(crate) pickup_target: Option<u32>,
     attack_cd: f32,
     attack_anim_t: f32,
+    attack_anim_dur: f32,
+    attack_anim_init: bool,
     attack_anim_action: Option<PlayerAction>,
+    attack_swing_seq: u32,
     hurt_flash_t: f32,
     stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
@@ -1444,7 +1447,10 @@ fn enter_game(
                 pickup_target: None,
                 attack_cd: 0.0,
                 attack_anim_t: 0.0,
+                attack_anim_dur: 12.0 / 18.0,
+                attack_anim_init: false,
                 attack_anim_action: None,
+                attack_swing_seq: 0,
                 hurt_flash_t: 0.0,
                 stealth_t: 0.0,
                 pending_oneshot_sfx: None,
@@ -1795,6 +1801,7 @@ fn walk(
         p.talk_target = None;
         p.pickup_target = None;
         p.attack_anim_t = 0.0;
+        p.attack_anim_init = false;
         p.attack_anim_action = None;
         p.hovered_npc = None;
         nav.loot.hovered_drop = None;
@@ -2093,8 +2100,16 @@ fn walk(
                     actions.pending_buffs.push(sid);
                     actions.pending_missiles.push((sid, p.pos, p.pos));
                     let _ = net.tx.send(format!("cast {sid}"));
-                    p.attack_anim_t = 0.35;
-                    p.attack_anim_action = Some(PlayerAction::Magic);
+                    let act = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
+                        .unwrap_or(PlayerAction::Magic);
+                    p.attack_anim_action = Some(act);
+                    p.attack_anim_t = 0.48;
+                    p.attack_anim_dur = 0.48;
+                    p.attack_anim_init = true;
                     p.anim_t = 0.0;
                 }
             } else {
@@ -2433,21 +2448,25 @@ fn walk(
                                         ));
                                     }
                                 }
-                                let act = if matches!(use_skill, 1 | 2 | 53) {
-                                    PlayerAction::Attack
-                                } else {
-                                    PlayerAction::Magic
-                                };
+                                let act = nav
+                                    .catalog
+                                    .0
+                                    .get(&use_skill)
+                                    .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
+                                    .unwrap_or(PlayerAction::Attack);
+                                p.attack_swing_seq = p.attack_swing_seq.wrapping_add(1);
                                 p.last_attack_skill = use_skill;
                                 p.attack_anim_action = Some(act);
                                 p.attack_anim_t = 12.0 / 18.0;
+                                p.attack_anim_dur = 12.0 / 18.0;
+                                p.attack_anim_init = true;
                                 p.anim_t = 0.0;
                                 let has_cast_snd = nav
                                     .catalog
                                     .0
                                     .get(&use_skill)
                                     .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
-                                if act == PlayerAction::Attack || !has_cast_snd {
+                                if matches!(act, PlayerAction::Attack | PlayerAction::Attack2) || !has_cast_snd {
                                     p.pending_oneshot_sfx = Some(act);
                                 }
                                 actions.pending_missiles.push((use_skill, p.pos, goal));
@@ -2721,6 +2740,30 @@ fn animate_player(
         }
         p.prev_action = Some(action);
     }
+    let horse_idx = if stats.horse {
+        Some(
+            inv.equipped[10]
+                .as_ref()
+                .map(|i| player_res.horse_res_from_item(&i.icon, &i.name))
+                .unwrap_or(1),
+        )
+    } else {
+        None
+    };
+    let appearance = player_res.appearance_from_equipped(
+        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
+        horse_idx,
+        stats.sex,
+    );
+    if p.attack_anim_init && p.attack_anim_t > 0.0 {
+        p.attack_anim_init = false;
+        let spr_dur = player_res.action_cycle_secs(action, appearance, &files);
+        p.attack_anim_dur = spr_dur;
+        p.attack_anim_t = spr_dur;
+    }
+
     let (base_speed, cur_speed) = match action {
         PlayerAction::Walk => (5.0, stats.walk_speed.max(1) as f32),
         PlayerAction::Run => (10.0, stats.run_speed.max(1) as f32),
@@ -2728,6 +2771,7 @@ fn animate_player(
         | PlayerAction::Sit
         | PlayerAction::Jump
         | PlayerAction::Attack
+        | PlayerAction::Attack2
         | PlayerAction::Magic
         | PlayerAction::Hurt
         | PlayerAction::Dead => (1.0, 1.0),
@@ -2739,7 +2783,7 @@ fn animate_player(
     } else if let Some(ref jm) = p.jump {
         (jm.elapsed / jm.duration.max(0.01)).clamp(0.0, 0.999)
     } else if p.attack_anim_t > 0.0 {
-        (1.0 - p.attack_anim_t / cycle).clamp(0.0, 0.999)
+        (1.0 - p.attack_anim_t / p.attack_anim_dur.max(0.1)).clamp(0.0, 0.999)
     } else if action == PlayerAction::Sit {
         // KNpc::OnSit holds the final frame once seated
         (p.anim_t / cycle).clamp(0.0, 0.999)
@@ -2777,24 +2821,6 @@ fn animate_player(
         apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
         tf.translation.y += lift_y;
     };
-
-    let horse_idx = if stats.horse {
-        Some(
-            inv.equipped[10]
-                .as_ref()
-                .map(|i| player_res.horse_res_from_item(&i.icon, &i.name))
-                .unwrap_or(1),
-        )
-    } else {
-        None
-    };
-    let appearance = player_res.appearance_from_equipped(
-        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
-        horse_idx,
-        stats.sex,
-    );
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
