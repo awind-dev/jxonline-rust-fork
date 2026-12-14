@@ -2009,7 +2009,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             save_account_snapshot(world, &name);
             reply
         }
-        // jump <tx> <ty>
+        // jump <tx> <ty> [skill_id]  (210 Khinh Công, 710 Mê Ảnh Tung, 40 Đoạn Hồn Thích)
         "jump" => {
             let (Some(name), Some(tx), Some(ty)) = (
                 account.clone(),
@@ -2018,6 +2018,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             ) else {
                 return "fail jump <tx> <ty>\n".to_string();
             };
+            let skill_id = parts
+                .next()
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&id| matches!(id, 210 | 710 | 40))
+                .unwrap_or(210);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();
@@ -2025,10 +2030,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             if role.stats.is_dead() {
                 return "fail player_dead\n".to_string();
             }
-            if role.stats.have_magic(210) < 1 {
+            if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
-            if role.stats.mana < 1 {
+            let mana_cost = match skill_id {
+                710 => 18,
+                40 => 12,
+                _ => 1,
+            };
+            if role.stats.mana < mana_cost {
                 return "fail no_mana\n".to_string();
             }
             let Some((lx, ly)) = compute_jump_pos(
@@ -2043,7 +2053,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             ) else {
                 return format!("fail blocked {} {}\n", role.x, role.y);
             };
-            role.stats.mana -= 1;
+            role.stats.mana -= mana_cost;
             if role.stats.move_state == MoveState::Sit {
                 role.stats.move_state = MoveState::Stand;
             }

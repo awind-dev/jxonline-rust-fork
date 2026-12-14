@@ -1878,6 +1878,17 @@ fn spawn_skill_visuals(
                 from_scene,
                 10,
             );
+            // Blink skills (e.g. 710 Mê Ảnh Tung) leave an afterimage at departure AND arrival!
+            if skill_id == 710 && from_scene.distance_squared(to_scene) > 64.0 {
+                spawn_impact_burst(
+                    commands,
+                    files,
+                    &meta.pre_cast_spr,
+                    AnimInfo::default(),
+                    to_scene,
+                    10,
+                );
+            }
         }
     }
     if meta.start_skill_id > 0 && meta.start_skill_id != skill_id && depth < 2 {

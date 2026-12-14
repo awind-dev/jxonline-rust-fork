@@ -121,6 +121,7 @@ pub(crate) struct Player {
     attack_anim_t: f32,
     attack_anim_action: Option<PlayerAction>,
     hurt_flash_t: f32,
+    stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
     hovered_npc: Option<u32>,
 }
@@ -1402,6 +1403,7 @@ fn enter_game(
                 attack_anim_t: 0.0,
                 attack_anim_action: None,
                 hurt_flash_t: 0.0,
+                stealth_t: 0.0,
                 pending_oneshot_sfx: None,
                 hovered_npc: None,
             },
@@ -1922,24 +1924,36 @@ fn walk(
         };
 
         if let Some((sid, from_right_click)) = trigger_skill {
-            if sid == 210 {
-                let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
-                if !has_jump {
-                    nav.chat.push_sys(
-                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
-                    );
-                } else if p.jump_cd <= 0.0 {
-                    if stats.mp < 1 {
-                        nav.chat.push_sys("Không đủ nội lực để thi triển Khinh Công!");
+            if sid == 210 || sid == 710 {
+                let is_blink = sid == 710;
+                let has_skill = stats.skills.iter().any(|s| s.id == sid && s.level >= 1);
+                let mana_need = if is_blink { 18 } else { 1 };
+                if !has_skill {
+                    nav.chat.push_sys(if is_blink {
+                        "Chưa học Mê Ảnh Tung!"
                     } else {
-                        let target_scene = if from_right_click || keys.just_pressed(KeyCode::Space) || quick_cast.is_some() {
+                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học."
+                    });
+                } else if p.jump_cd <= 0.0 {
+                    if stats.mp < mana_need {
+                        nav.chat.push_sys(if is_blink {
+                            "Không đủ nội lực để thi triển Mê Ảnh Tung!"
+                        } else {
+                            "Không đủ nội lực để thi triển Khinh Công!"
+                        });
+                    } else {
+                        let fallback_dist = if is_blink { 360.0 } else { 320.0 };
+                        let target_scene = if from_right_click
+                            || keys.just_pressed(KeyCode::Space)
+                            || quick_cast.is_some()
+                        {
                             if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
                                 Vec2::new(sc.x, sc.y * 2.0)
                             } else {
-                                p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                                p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
                             }
                         } else {
-                            p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                            p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
                         };
                         if let Some(end) = nav.path_grid.map.compute_jump_landing(
                             p.pos,
@@ -1947,8 +1961,17 @@ fn walk(
                             Some(&view.obstacles),
                         ) {
                             let dist = end.distance(p.pos);
-                            let duration = (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72);
-                            let peak_height = (dist * 0.24).clamp(26.0, 92.0);
+                            let (duration, peak_height, cd) = if is_blink {
+                                // Authentic Mê Ảnh Tung: instant flat shadow-blink!
+                                ((dist / 2600.0).clamp(0.08, 0.14), 0.0, 0.75)
+                            } else {
+                                (
+                                    (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72),
+                                    (dist * 0.24).clamp(26.0, 92.0),
+                                    0.35,
+                                )
+                            };
+                            let start = p.pos;
                             p.sitting = false;
                             p.moving = false;
                             p.target = None;
@@ -1958,22 +1981,34 @@ fn walk(
                             p.talk_target = None;
                             p.attack_target = None;
                             p.pickup_target = None;
-                            p.dir = dir8_from_screen(end.x - p.pos.x, (end.y - p.pos.y) * 0.5);
+                            p.dir = dir8_from_screen(end.x - start.x, (end.y - start.y) * 0.5);
                             p.anim_t = 0.0;
-                            p.jump_cd = 0.35;
+                            p.jump_cd = cd;
                             p.jump = Some(JumpMotion {
-                                start: p.pos,
+                                start,
                                 end,
                                 elapsed: 0.0,
                                 duration,
                                 peak_height,
                             });
-                            let _ = net.tx.send(format!(
-                                "jump {} {}",
-                                target_scene.x as i32, target_scene.y as i32
-                            ));
+                            if is_blink {
+                                actions.pending_missiles.push((710, start, end));
+                                let _ = net.tx.send(format!(
+                                    "jump {} {} 710",
+                                    target_scene.x as i32, target_scene.y as i32
+                                ));
+                            } else {
+                                let _ = net.tx.send(format!(
+                                    "jump {} {}",
+                                    target_scene.x as i32, target_scene.y as i32
+                                ));
+                            }
                         } else {
-                            nav.chat.push_sys("Không thể nhảy tới vị trí này!");
+                            nav.chat.push_sys(if is_blink {
+                                "Không thể dịch chuyển tới vị trí này!"
+                            } else {
+                                "Không thể nhảy tới vị trí này!"
+                            });
                         }
                     }
                 }
@@ -1982,7 +2017,7 @@ fn walk(
                 .0
                 .get(&sid)
                 .is_some_and(|m| m.skill_style == 2 || m.is_aura)
-                || matches!(sid, 15 | 20 | 36 | 93 | 124 | 171 | 173 | 175 | 277 | 710 | 712 | 713 | 715 | 716)
+                || matches!(sid, 15 | 20 | 36 | 93 | 124 | 171 | 173 | 175 | 277 | 712 | 713 | 715 | 716)
             {
                 if let Some(Err(req_wp)) = nav
                     .catalog
@@ -1994,6 +2029,9 @@ fn walk(
                         "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
                     ));
                 } else {
+                    if sid == 713 {
+                        p.stealth_t = 15.0;
+                    }
                     actions.pending_buffs.push(sid);
                     actions.pending_missiles.push((sid, p.pos, p.pos));
                     let _ = net.tx.send(format!("cast {sid}"));
@@ -2298,7 +2336,31 @@ fn walk(
                                     "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
                                 ));
                             } else {
+                                p.stealth_t = 0.0;
                                 p.attack_cd = 0.65;
+                                // Đoạn Hồn Thích (40): dash straight into melee range on strike!
+                                if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
+                                    let stop_at = goal - to.normalize() * 48.0;
+                                    if let Some(end) = nav.path_grid.map.compute_jump_landing(
+                                        p.pos,
+                                        stop_at,
+                                        Some(&view.obstacles),
+                                    ) {
+                                        let start = p.pos;
+                                        p.jump_cd = 0.5;
+                                        p.jump = Some(JumpMotion {
+                                            start,
+                                            end,
+                                            elapsed: 0.0,
+                                            duration: 0.16,
+                                            peak_height: 0.0,
+                                        });
+                                        let _ = net.tx.send(format!(
+                                            "jump {} {} 40",
+                                            stop_at.x as i32, stop_at.y as i32
+                                        ));
+                                    }
+                                }
                                 let act = if matches!(use_skill, 1 | 2 | 53) {
                                     PlayerAction::Attack
                                 } else {
@@ -2547,19 +2609,26 @@ fn animate_player(
     }
     let Ok(mut p) = player.single_mut() else { return };
     p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
+    p.stealth_t = (p.stealth_t - time.delta_secs()).max(0.0);
     if let Some(sfx) = p.pending_oneshot_sfx.take() {
         audio.play_player_oneshot_for(sfx, stats.sex, stats.horse);
     }
     let hurt_tint = if p.hurt_flash_t > 0.0 {
         Color::srgb(1.0, 0.42, 0.42)
+    } else if p.stealth_t > 0.0 {
+        Color::srgba(0.84, 0.94, 1.0, 0.38)
     } else {
         Color::WHITE
     };
     let jump_h = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
     let action = if dialog.dead || stats.hp <= 0 {
         PlayerAction::Dead
-    } else if p.jump.is_some() {
-        PlayerAction::Jump
+    } else if let Some(ref jm) = p.jump {
+        if jm.peak_height > 1.0 {
+            PlayerAction::Jump
+        } else {
+            PlayerAction::Run
+        }
     } else if p.attack_anim_t > 0.0 {
         p.attack_anim_action.unwrap_or(PlayerAction::Attack)
     } else if p.moving {
