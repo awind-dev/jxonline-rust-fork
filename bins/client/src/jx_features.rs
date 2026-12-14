@@ -1606,6 +1606,22 @@ impl MissleCatalog {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum MissileMotion {
+    /// Stationary at `target_scene` (ground traps, target-zone bursts, falling sky-drops).
+    Stationary,
+    /// Straight line from `start_scene` to `target_scene` (`MoveKind == 1`).
+    Straight,
+    /// Cubic Bézier curve `P0 -> C1 -> C2 -> P3` with dynamic tangent orientation `B'(u)`.
+    /// Used for authentic VLTK 1 converging trajectories:
+    /// - `MoveKind == 100`: Cửu Cung Phi Tinh (`342`) & Tán Hoa Tiêu (`341`) 5-star converging fan
+    /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
+    /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
+    CubicBezier { c1: Vec2, c2: Vec2 },
+    /// Orbiting circle around `target_scene` (`MoveKind == 3`, e.g. Bách Độc Xuyên Tâm `384`).
+    Orbit { radius: f32, start_angle: f32 },
+}
+
 #[derive(Component)]
 pub struct SkillMissile {
     pub start_scene: Vec2,
@@ -1614,11 +1630,10 @@ pub struct SkillMissile {
     pub height: i32,
     pub z_speed: i32,
     pub move_kind: i32,
-    pub weave_sign: f32,
+    pub motion: MissileMotion,
     pub delay: f32,
     pub t: f32,
     pub duration: f32,
-    pub stationary: bool,
     pub loop_play: bool,
     pub interval: u32,
     pub spr_path: String,
@@ -1649,6 +1664,19 @@ fn rotate_iso(v: Vec2, angle_rad: f32) -> Vec2 {
     let sy = v.y * 0.5;
     let (s, c) = angle_rad.sin_cos();
     Vec2::new(sx * c - sy * s, (sx * s + sy * c) * 2.0)
+}
+
+/// Evaluate cubic Bézier position `B(u)` and instantaneous velocity tangent `B'(u)`.
+fn eval_cubic_bezier(p0: Vec2, c1: Vec2, c2: Vec2, p3: Vec2, u: f32) -> (Vec2, Vec2) {
+    let v = 1.0 - u;
+    let pos = p0 * (v * v * v)
+        + c1 * (3.0 * v * v * u)
+        + c2 * (3.0 * v * u * u)
+        + p3 * (u * u * u);
+    let tan = (c1 - p0) * (3.0 * v * v)
+        + (c2 - c1) * (6.0 * v * u)
+        + (p3 - c2) * (3.0 * u * u);
+    (pos, tan)
 }
 
 fn position_spr_effect(
@@ -1769,6 +1797,9 @@ fn spawn_skill_visuals(
         }
     }
     if meta.start_skill_id > 0 && meta.start_skill_id != skill_id && depth < 2 {
+        // Target-zone skills (MisslesForm == 6, e.g. 380 Phong Sương Toái Ảnh -> 331, 82 Tứ Tượng Đồng Quy -> 243)
+        // anchor their StartSkillId at `to_scene` (around the target) instead of the caster!
+        let start_from = if meta.missles_form == 6 { to_scene } else { from_scene };
         spawn_skill_visuals(
             commands,
             files,
@@ -1777,14 +1808,14 @@ fn spawn_skill_visuals(
             audio,
             sex,
             meta.start_skill_id,
-            from_scene,
+            start_from,
             to_scene,
             depth + 1,
         );
     }
 
     // Melee (SkillStyle == 1) and buff/debuff (SkillStyle == 2) skills delegate to their
-    // sub-skill's MisslesForm & ChildSkillNum (e.g. 318->317, 1055->1083, 322->326, 1059->1087).
+    // sub-skill's MisslesForm & ChildSkillNum (e.g. 318->317, 322->326, 323->327, 324->407, 325->408).
     if matches!(meta.skill_style, 1 | 2)
         && meta.child_skill_id > 0
         && meta.child_skill_id != skill_id
@@ -1853,7 +1884,9 @@ fn spawn_skill_visuals(
     }
 
     audio.play_skill_sfx(&def.fly_snd);
-    let count = meta.child_skill_num.clamp(1, 16) as usize;
+    let base_count = meta.child_skill_num.clamp(1, 16) as usize;
+    // Thiên La Địa Võng (58) scales to 5 homing golden knives at Lv.20 via Lua.
+    let count = if skill_id == 58 { 5 } else { base_count };
     let aim = {
         let d = to_scene - from_scene;
         if d.length_squared() > 1.0 {
@@ -1864,98 +1897,245 @@ fn spawn_skill_visuals(
     };
     let aim_dist = aim.length().clamp(96.0, 440.0);
     let aim_unit = aim.normalize();
-    let stationary = def.move_kind == 0;
+    let stationary = def.move_kind == 0 || (def.speed == 0 && def.move_kind != 3);
+    let is_homing = def.move_kind == 5 || def.move_kind == 100;
 
-    // Build authentic VLTK 1 missile formation trajectories: (start, target, delay, weave_sign).
-    let mut trajectories: Vec<(Vec2, Vec2, f32, f32)> = Vec::with_capacity(count);
-    match meta.missles_form {
-        // 0: Parallel Wall (e.g. 357 Phi Long Tại Thiên 4 rồng, 328 Tam Nga Tề Tuyết 3 kiếm)
-        0 if count > 1 => {
-            let perp = rotate_iso(aim_unit, std::f32::consts::FRAC_PI_2);
-            let perp_norm = if perp.length_squared() > 0.001 {
-                perp / (perp.x * perp.x + (perp.y * 0.5) * (perp.y * 0.5)).sqrt().max(0.001)
-            } else {
-                Vec2::new(1.0, 0.0)
-            };
-            for i in 0..count {
-                let offset_idx = i as f32 - (count as f32 - 1.0) * 0.5;
-                let off = perp_norm * (offset_idx * 30.0);
-                let weave = if i % 2 == 0 { 1.0 } else { -1.0 };
-                trajectories.push((from_scene + off * 0.55, to_scene + off, 0.0, weave));
-            }
+    // Build authentic VLTK 1 missile trajectories: (start, target, delay, motion, duration_override).
+    let mut trajectories: Vec<(Vec2, Vec2, f32, MissileMotion, Option<f32>)> = Vec::with_capacity(count);
+    if def.move_kind == 3 {
+        // Orbiting missile around target (e.g. 384 Bách Độc Xuyên Tâm)
+        let orbit_n = count.max(1);
+        for i in 0..orbit_n {
+            let start_angle = std::f32::consts::TAU * (i as f32 / orbit_n as f32);
+            let start_pt = to_scene + rotate_iso(Vec2::new(66.0, 0.0), start_angle);
+            trajectories.push((
+                start_pt,
+                to_scene,
+                0.0,
+                MissileMotion::Orbit { radius: 66.0, start_angle },
+                Some(1.05),
+            ));
         }
-        // 1: Staggered Line Burst (e.g. 50 Truy Tâm Tiễn 2 mũi, 368 Nhân Kiếm Hợp Nhất 3 kiếm)
-        1 if count > 1 => {
-            for i in 0..count {
-                trajectories.push((from_scene, to_scene, i as f32 * 0.085, 1.0));
-            }
-        }
-        // 2: Fan Spread (e.g. 341 Tán Hoa Tiêu 5 tiêu, 342 Cửu Cung Phi Tinh 5 tiêu, 336 Băng Tung Vô Ảnh 5 băng, 1071 Càn Khôn Nhất Trịch 5 tiêu)
-        2 if count > 1 => {
-            let cone = ((count.saturating_sub(1) as f32) * 12.0_f32.to_radians())
-                .min(64.0_f32.to_radians());
-            let fly_len = aim_dist.max(220.0);
-            for i in 0..count {
-                let frac = i as f32 / (count - 1) as f32;
-                let angle = -cone * 0.5 + cone * frac;
-                let ray = rotate_iso(aim_unit * fly_len, angle);
-                trajectories.push((from_scene, from_scene + ray, 0.0, 1.0));
-            }
-        }
-        // 3: 360° Circle Radiating Ring (e.g. 301 Bạo Vũ Lê Hoa 8 hướng, 1098 Thiết Liên Tứ Sát 8 hướng)
-        3 => {
-            let n = count.max(6);
-            let origin = if depth > 0 { from_scene } else { from_scene };
-            let radius = if stationary {
-                48.0
-            } else {
-                (def.speed.max(16) as f32 * def.life_time.clamp(8, 22) as f32 * 0.55)
-                    .clamp(115.0, 250.0)
-            };
-            for i in 0..n {
-                let angle = std::f32::consts::TAU * (i as f32 / n as f32);
-                let ray = rotate_iso(Vec2::new(radius, 0.0), angle);
-                let start = if stationary { origin + ray } else { origin };
-                trajectories.push((start, origin + ray, 0.0, 1.0));
-            }
-        }
-        // 6: Target Zone / Rain Multi-Drop (e.g. 302 Bạo Vũ core, 362 Meteor, 375 Lôi Động 4 bolts, 54 Mạn Thiên Hoa Vũ)
-        6 if count > 1 => {
-            for i in 0..count {
-                let pos = if i == 0 {
-                    to_scene
+    } else {
+        match meta.missles_form {
+            // 0: Parallel Wall — straight (328 Tam Nga Tề Tuyết 3 kiếm) OR homing converging wall
+            //    (357 Phi Long Tại Thiên 4 rồng, 359 Thiên Hạ Vô Cẩu 3 bổng: fan wide then converge on target!)
+            0 if count > 1 => {
+                let perp = rotate_iso(aim_unit, std::f32::consts::FRAC_PI_2);
+                let perp_norm = if perp.length_squared() > 0.001 {
+                    perp / (perp.x * perp.x + (perp.y * 0.5) * (perp.y * 0.5)).sqrt().max(0.001)
                 } else {
-                    let angle = std::f32::consts::TAU * ((i - 1) as f32 / (count - 1) as f32)
-                        + 0.4;
-                    to_scene + rotate_iso(Vec2::new(50.0, 0.0), angle)
+                    Vec2::new(1.0, 0.0)
                 };
-                let start = if stationary { pos } else { from_scene };
-                trajectories.push((start, pos, i as f32 * 0.08, 1.0));
+                if is_homing {
+                    let mid1 = from_scene.lerp(to_scene, 0.36);
+                    let mid2 = from_scene.lerp(to_scene, 0.74);
+                    let dur = (aim_dist / ((def.speed.max(18) as f32) * GAME_FPS)).clamp(0.40, 0.78);
+                    for i in 0..count {
+                        let offset_idx = i as f32 - (count as f32 - 1.0) * 0.5;
+                        let c1 = mid1 + perp_norm * (offset_idx * 68.0);
+                        let c2 = mid2 + perp_norm * (offset_idx * 24.0);
+                        trajectories.push((
+                            from_scene,
+                            to_scene,
+                            0.0,
+                            MissileMotion::CubicBezier { c1, c2 },
+                            Some(dur),
+                        ));
+                    }
+                } else {
+                    for i in 0..count {
+                        let offset_idx = i as f32 - (count as f32 - 1.0) * 0.5;
+                        let off = perp_norm * (offset_idx * 30.0);
+                        trajectories.push((
+                            from_scene + off * 0.55,
+                            to_scene + off,
+                            0.0,
+                            MissileMotion::Straight,
+                            None,
+                        ));
+                    }
+                }
             }
-        }
-        // 7: Ground Trap / Self or Target Ring (e.g. 303..351 traps, 363 fire field, 1113 purple trap)
-        7 if count > 1 => {
-            for i in 0..count {
-                let angle = std::f32::consts::TAU * (i as f32 / count as f32);
-                let pos = to_scene + rotate_iso(Vec2::new(42.0, 0.0), angle);
-                let start = if stationary { pos } else { from_scene };
-                trajectories.push((start, pos, 0.0, 1.0));
+            // 1: Line Burst — staggered straight (50 Truy Tâm Tiễn, 368 Nhân Kiếm) OR homing converging fan (58 Thiên La Địa Võng!)
+            1 if is_homing => {
+                let n = count.max(3);
+                let cone = 76.0_f32.to_radians();
+                let dur = (aim_dist / ((def.speed.max(16) as f32) * GAME_FPS)).clamp(0.42, 0.78);
+                for i in 0..n {
+                    let frac = i as f32 / (n - 1).max(1) as f32;
+                    let angle = -cone * 0.5 + cone * frac;
+                    let c1 = from_scene + rotate_iso(aim_unit * (aim_dist * 0.52).max(110.0), angle);
+                    let c2 = to_scene + rotate_iso(-aim_unit * (aim_dist * 0.25).max(48.0), -angle * 0.35);
+                    trajectories.push((
+                        from_scene,
+                        to_scene,
+                        0.0,
+                        MissileMotion::CubicBezier { c1, c2 },
+                        Some(dur),
+                    ));
+                }
             }
-        }
-        // 12 or other multi-missile special forms (e.g. 318 Đạt Ma Độ Giang)
-        _ if count > 1 => {
-            let cone = 26.0_f32.to_radians();
-            for i in 0..count {
-                let frac = i as f32 / (count - 1) as f32;
-                let angle = -cone * 0.5 + cone * frac;
-                let ray = rotate_iso(aim_unit * aim_dist.max(140.0), angle);
-                trajectories.push((from_scene, from_scene + ray, i as f32 * 0.06, 1.0));
+            1 if count > 1 => {
+                let capped = count.min(6);
+                for i in 0..capped {
+                    trajectories.push((
+                        from_scene,
+                        to_scene,
+                        i as f32 * 0.08,
+                        MissileMotion::Straight,
+                        None,
+                    ));
+                }
             }
-        }
-        // Single projectile or stationary zone
-        _ => {
-            let start = if stationary { to_scene } else { from_scene };
-            trajectories.push((start, to_scene, 0.0, 1.0));
+            // 2: Fan Spread
+            //    - MoveKind == 100 / 5 (342 Cửu Cung Phi Tinh, 341 Tán Hoa Tiêu): 5 stars fan out WIDE then CURVE INWARD & CONVERGE on target!
+            //    - MoveKind == 1 (336 Băng Tung Vô Ảnh, 128 Kháng Long Hữu Hối): crisp straight fan
+            2 if count > 1 => {
+                if is_homing {
+                    let cone = 92.0_f32.to_radians();
+                    let dur = (aim_dist / ((def.speed.max(22) as f32) * GAME_FPS)).clamp(0.38, 0.72);
+                    for i in 0..count {
+                        let frac = i as f32 / (count - 1) as f32;
+                        let angle = -cone * 0.5 + cone * frac;
+                        let c1 = from_scene + rotate_iso(aim_unit * (aim_dist * 0.54).max(115.0), angle);
+                        let c2 = to_scene + rotate_iso(-aim_unit * (aim_dist * 0.26).max(52.0), -angle * 0.4);
+                        trajectories.push((
+                            from_scene,
+                            to_scene,
+                            0.0,
+                            MissileMotion::CubicBezier { c1, c2 },
+                            Some(dur),
+                        ));
+                    }
+                } else {
+                    let n = count.min(8);
+                    let cone = ((n.saturating_sub(1) as f32) * 12.0_f32.to_radians())
+                        .min(64.0_f32.to_radians());
+                    let fly_len = aim_dist.max(220.0);
+                    for i in 0..n {
+                        let frac = i as f32 / (n - 1) as f32;
+                        let angle = -cone * 0.5 + cone * frac;
+                        let ray = rotate_iso(aim_unit * fly_len, angle);
+                        trajectories.push((
+                            from_scene,
+                            from_scene + ray,
+                            0.0,
+                            MissileMotion::Straight,
+                            None,
+                        ));
+                    }
+                }
+            }
+            // 3: 360° Circle
+            //    - MoveKind == 5 (380->331 Phong Sương Toái Ảnh): 4 frost petals burst OUT from target then CURVE BACK & CONVERGE into target!
+            //    - Skill 243 (82->243 Tứ Tượng Đồng Quy): 4 ice pillars rush INWARD from diamond ring into target!
+            //    - Standard (301 Bạo Vũ Lê Hoa 8-way, 112 Bích Hải Triều Sinh 16-way): radiate outward in 360°
+            3 => {
+                let n = count.max(1);
+                if def.move_kind == 5 {
+                    // Authentic Phong Sương Toái Ảnh (380 -> 331): 4 frost beams shoot outward in petals, then curve inward & converge onto target!
+                    let petal_r = 165.0;
+                    for i in 0..n {
+                        let angle = std::f32::consts::TAU * (i as f32 / n as f32)
+                            + std::f32::consts::FRAC_PI_4;
+                        let c1 = to_scene + rotate_iso(Vec2::new(petal_r, 0.0), angle - 0.55);
+                        let c2 = to_scene + rotate_iso(Vec2::new(petal_r, 0.0), angle + 0.55);
+                        trajectories.push((
+                            to_scene,
+                            to_scene,
+                            0.0,
+                            MissileMotion::CubicBezier { c1, c2 },
+                            Some(0.68),
+                        ));
+                    }
+                } else if skill_id == 243 {
+                    // Authentic Tứ Tượng Đồng Quy (82 -> 243): 4 ice crystals converge inward onto target
+                    for i in 0..n {
+                        let angle = std::f32::consts::TAU * (i as f32 / n as f32);
+                        let start = to_scene + rotate_iso(Vec2::new(96.0, 0.0), angle);
+                        trajectories.push((start, to_scene, 0.0, MissileMotion::Straight, Some(0.42)));
+                    }
+                } else {
+                    let origin = from_scene;
+                    let radius = if stationary {
+                        48.0
+                    } else {
+                        (def.speed.max(16) as f32 * def.life_time.clamp(8, 22) as f32 * 0.45)
+                            .clamp(110.0, 210.0)
+                    };
+                    for i in 0..n {
+                        let angle = std::f32::consts::TAU * (i as f32 / n as f32);
+                        let ray = rotate_iso(Vec2::new(radius, 0.0), angle);
+                        let start = if stationary { origin + ray } else { origin };
+                        let motion = if stationary {
+                            MissileMotion::Stationary
+                        } else {
+                            MissileMotion::Straight
+                        };
+                        trajectories.push((start, origin + ray, 0.0, motion, None));
+                    }
+                }
+            }
+            // 6: Target Zone / Rain Multi-Drop (302 Bạo Vũ core, 362 Meteor, 105 Vũ Đả Lê Hoa, 108 Mục Dã Lưu Tinh, 375 Lôi Động 4 bolts)
+            6 if count > 1 => {
+                for i in 0..count {
+                    let pos = if i == 0 {
+                        to_scene
+                    } else {
+                        let angle = std::f32::consts::TAU * ((i - 1) as f32 / (count - 1) as f32)
+                            + 0.4;
+                        to_scene + rotate_iso(Vec2::new(50.0, 0.0), angle)
+                    };
+                    let start = if stationary { pos } else { from_scene };
+                    let motion = if stationary {
+                        MissileMotion::Stationary
+                    } else {
+                        MissileMotion::Straight
+                    };
+                    trajectories.push((start, pos, i as f32 * 0.08, motion, None));
+                }
+            }
+            // 7: Ground Trap / Self or Target Ring (303..351 traps, 363 fire field, 329 lotus)
+            7 if count > 1 => {
+                for i in 0..count {
+                    let angle = std::f32::consts::TAU * (i as f32 / count as f32);
+                    let pos = to_scene + rotate_iso(Vec2::new(42.0, 0.0), angle);
+                    let start = if stationary { pos } else { from_scene };
+                    let motion = if stationary {
+                        MissileMotion::Stationary
+                    } else {
+                        MissileMotion::Straight
+                    };
+                    trajectories.push((start, pos, 0.0, motion, None));
+                }
+            }
+            // 12 or other multi-missile special forms
+            _ if count > 1 => {
+                let cone = 26.0_f32.to_radians();
+                for i in 0..count {
+                    let frac = i as f32 / (count - 1) as f32;
+                    let angle = -cone * 0.5 + cone * frac;
+                    let ray = rotate_iso(aim_unit * aim_dist.max(140.0), angle);
+                    trajectories.push((
+                        from_scene,
+                        from_scene + ray,
+                        i as f32 * 0.06,
+                        MissileMotion::Straight,
+                        None,
+                    ));
+                }
+            }
+            // Single projectile or stationary zone
+            _ => {
+                let start = if stationary { to_scene } else { from_scene };
+                let motion = if stationary {
+                    MissileMotion::Stationary
+                } else {
+                    MissileMotion::Straight
+                };
+                trajectories.push((start, to_scene, 0.0, motion, None));
+            }
         }
     }
 
@@ -1965,9 +2145,9 @@ fn spawn_skill_visuals(
         0
     };
     let fly_interval = if meta.fly_event_time > 0 {
-        (meta.fly_event_time as f32 / GAME_FPS).clamp(0.32, 0.72)
+        (meta.fly_event_time as f32 / GAME_FPS).clamp(0.18, 0.52)
     } else {
-        0.55
+        0.45
     };
 
     let (end_spr, end_info, end_snd) = if stationary {
@@ -1989,7 +2169,7 @@ fn spawn_skill_visuals(
     };
     let interval = def.fly_info.interval.max(1);
 
-    for (idx, (s_pos, t_pos, delay, weave_sign)) in trajectories.into_iter().enumerate() {
+    for (idx, (s_pos, t_pos, delay, motion, dur_override)) in trajectories.into_iter().enumerate() {
         let dir_vec = {
             let d = t_pos - s_pos;
             if d.length_squared() > 1.0 {
@@ -1998,10 +2178,14 @@ fn spawn_skill_visuals(
                 aim
             }
         };
-        let duration = if stationary {
+        let is_stat = matches!(motion, MissileMotion::Stationary);
+        let is_sky_drop = def.height >= 200 && (def.z_speed < 0 || is_stat);
+        let duration = if let Some(d_ov) = dur_override {
+            d_ov
+        } else if is_stat {
             if fly_skill_id > 0 {
-                (def.life_time.clamp(24, 54) as f32 / GAME_FPS).clamp(1.2, 2.6)
-            } else if def.z_speed < 0 && def.height > 40 {
+                (def.life_time.clamp(24, 48) as f32 / GAME_FPS).clamp(1.1, 2.2)
+            } else if is_sky_drop {
                 (def.life_time.max(8) as f32 / GAME_FPS).clamp(0.45, 0.95)
             } else if meta.missles_form == 7 && def.life_time >= 54 {
                 (def.life_time as f32 / GAME_FPS).clamp(1.4, 3.2)
@@ -2035,12 +2219,11 @@ fn spawn_skill_visuals(
                 height: def.height,
                 z_speed: def.z_speed,
                 move_kind: def.move_kind,
-                weave_sign,
+                motion,
                 delay,
                 t: 0.0,
                 duration,
-                stationary,
-                loop_play: def.loop_play || (stationary && (fly_skill_id > 0 || meta.missles_form == 7)),
+                loop_play: def.loop_play || (is_stat && (fly_skill_id > 0 || meta.missles_form == 7)),
                 interval,
                 spr_path: def.fly_spr.clone(),
                 end_spr: end_spr.clone(),
@@ -2117,25 +2300,31 @@ pub fn tick_skill_missiles(
         }
         m.t += dt;
         let u = (m.t / m.duration).clamp(0.0, 1.0);
-        let scene_pos = if m.stationary {
-            m.target_scene
-        } else if m.move_kind == 5 {
-            // Weaving dragon/snake flight (e.g. Phi Long Tại Thiên)
-            let base = m.start_scene.lerp(m.target_scene, u);
-            let perp = rotate_iso(m.dir_vec.normalize_or_zero(), std::f32::consts::FRAC_PI_2);
-            let amp = (u * std::f32::consts::TAU * 1.5).sin() * 18.0 * m.weave_sign * (1.0 - u * 0.4);
-            base + perp * amp
-        } else {
-            m.start_scene.lerp(m.target_scene, u)
+        let (scene_pos, face_dir) = match m.motion {
+            MissileMotion::Stationary => (m.target_scene, m.dir_vec),
+            MissileMotion::Straight => (m.start_scene.lerp(m.target_scene, u), m.dir_vec),
+            MissileMotion::CubicBezier { c1, c2 } => {
+                let (pos, tan) = eval_cubic_bezier(m.start_scene, c1, c2, m.target_scene, u);
+                let dir = if tan.length_squared() > 0.01 { tan } else { m.dir_vec };
+                (pos, dir)
+            }
+            MissileMotion::Orbit { radius, start_angle } => {
+                let ang = start_angle + u * std::f32::consts::TAU * 1.5;
+                let pos = m.target_scene + rotate_iso(Vec2::new(radius, 0.0), ang);
+                let tan = rotate_iso(Vec2::new(0.0, 1.0), ang);
+                (pos, tan)
+            }
         };
 
+        let is_sky_drop =
+            m.height >= 200 && (m.z_speed < 0 || matches!(m.motion, MissileMotion::Stationary));
         let cur_height = if m.move_kind == 7 {
-            // Parabolic lob (e.g. Phích Lịch Đơn, Tích Lịch Loạn Hoàn Kích)
+            // Parabolic lob (e.g. 45 Phích Lịch Đơn)
             let arc = (m.z_speed.abs() as f32 / 140.0).clamp(48.0, 96.0);
             m.height + (arc * 4.0 * u * (1.0 - u)).round() as i32
-        } else if m.z_speed < 0 && m.height > 40 {
-            // Sky-drop falling meteor (e.g. Thiên Ngoại Lưu Tinh)
-            ((m.height as f32) * (1.0 - u)).round() as i32
+        } else if is_sky_drop {
+            // Sky-drop falling meteor / ice rain (105 Vũ Đả Lê Hoa, 108 Mục Dã Lưu Tinh, 362 Thiên Ngoại Lưu Tinh)
+            ((m.height as f32) * (1.0 - u) + 10.0 * u).round() as i32
         } else {
             m.height
         };
@@ -2152,7 +2341,7 @@ pub fn tick_skill_missiles(
         if let Some(spr) = files.spr(&m.spr_path) {
             let dirs = (spr.directions as usize).max(1);
             let fpd = (spr.frames.len() / dirs).max(1);
-            let dir = dir_from_screen(m.dir_vec.x, m.dir_vec.y * 0.5, dirs);
+            let dir = dir_from_screen(face_dir.x, face_dir.y * 0.5, dirs);
             let frame_in_dir = if m.loop_play {
                 ((m.t * GAME_FPS / m.interval.max(1) as f32) as usize) % fpd
             } else {
@@ -2180,10 +2369,10 @@ pub fn tick_skill_missiles(
             let end_info = m.end_info;
             let end_snd = m.end_snd.clone();
             let tp = m.target_scene;
-            let end_h = if m.z_speed < 0 && m.height > 40 { 10 } else { m.height };
+            let end_h = if is_sky_drop { 10 } else { m.height };
             let end_sid = m.end_skill_id;
             let next_depth = m.depth + 1;
-            let fwd = m.dir_vec.normalize_or_zero();
+            let fwd = face_dir.normalize_or_zero();
             commands.entity(e).despawn();
             if !end_spr.is_empty() {
                 spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, end_h);
@@ -2442,5 +2631,29 @@ mod tests {
                 || (!m.collide_spr.is_empty() && files.spr(&m.collide_spr).is_some());
             assert!(any_spr, "skill {sid} (M{expect_mid}) has no loadable fly/collide SPR");
         }
+
+        // Converging Bézier curve math: Phong Sương Toái Ảnh petal loop & Cửu Cung Phi Tinh fan
+        let target = Vec2::new(500.0, 500.0);
+        let c1 = target + rotate_iso(Vec2::new(165.0, 0.0), 0.2);
+        let c2 = target + rotate_iso(Vec2::new(165.0, 0.0), 1.3);
+        let (p_start, _) = eval_cubic_bezier(target, c1, c2, target, 0.0);
+        let (p_mid, _) = eval_cubic_bezier(target, c1, c2, target, 0.5);
+        let (p_end, _) = eval_cubic_bezier(target, c1, c2, target, 1.0);
+        assert!(p_start.distance(target) < 0.01);
+        assert!(p_mid.distance(target) > 80.0, "petal should arc outward before converging");
+        assert!(p_end.distance(target) < 0.01, "petal must converge back onto target");
+
+        // Authentic 10x-120x converging trajectories
+        assert_eq!(skills.0[&380].start_skill_id, 331, "Phong Sương Toái Ảnh -> 331");
+        assert_eq!(skills.0[&331].missles_form, 3);
+        assert_eq!(skills.0[&331].child_skill_num, 4);
+        assert_eq!(missles.for_skill(&skills, 331).expect("M144").move_kind, 5);
+        assert_eq!(skills.0[&82].start_skill_id, 243, "Tứ Tượng Đồng Quy -> 243");
+        assert_eq!(skills.0[&243].child_skill_num, 4);
+        assert_eq!(missles.for_skill(&skills, 342).expect("M152").move_kind, 100);
+        assert_eq!(missles.for_skill(&skills, 341).expect("M151").move_kind, 100);
+        assert_eq!(missles.for_skill(&skills, 58).expect("M67").move_kind, 5);
+        assert_eq!(missles.for_skill(&skills, 357).expect("M166").move_kind, 5);
+        assert_eq!(missles.for_skill(&skills, 359).expect("M168").move_kind, 5);
     }
 }

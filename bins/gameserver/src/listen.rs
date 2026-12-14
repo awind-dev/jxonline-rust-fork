@@ -1335,7 +1335,8 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             _ => &[0],
         };
         let canonical = crate::player::sect_skill_list(vip_faction);
-        let has_canonical_skills = canonical.iter().all(|&sid| s.have_magic(sid) >= 1);
+        let has_canonical_skills = canonical.iter().all(|&sid| s.have_magic(sid) >= 1)
+            && !s.skills.iter().any(|sk| sk.id >= 1000);
         let has_gold = s
             .equipped
             .iter()
