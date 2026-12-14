@@ -10,8 +10,8 @@ pub use client::{ClientError, GoddessClient};
 pub use protocol::{Request, Response};
 pub use schema::{
     crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_role_data,
-    AccountRecord, ItemData, MagicLineData, RoleData, RoleSummary, SkillData, EQUIP_SLOTS,
-    MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
+    AccountRecord, ItemData, MagicLineData, QuickPotionRef, RoleData, RoleSummary, SkillData,
+    EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -25,6 +25,8 @@ mod tests {
         equipped[3] = Some(ItemData {
             uid: 42,
             name: "锁子甲".into(),
+            genre: 0,
+            count: 1,
             detail: 2,
             particular: 0,
             series: 0,
@@ -90,7 +92,31 @@ mod tests {
             event_items,
             notes: vec![],
             equipped,
-            bag: vec![],
+            bag: vec![ItemData {
+                uid: 43,
+                name: "金创药（小）".into(),
+                genre: 1,
+                count: 5,
+                detail: 0,
+                particular: 0,
+                series: 0,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                quality: 0,
+                price: 50,
+                icon: r"\spr\item\medecine\obj-potion01.spr".into(),
+                obj_idx: 18,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                magic: vec![MagicLineData { attr_id: 153, val: 10 }],
+            }],
+            quick_potions: [
+                Some(QuickPotionRef { detail: 0, level: 1 }),
+                Some(QuickPotionRef { detail: 1, level: 1 }),
+                Some(QuickPotionRef { detail: 2, level: 1 }),
+            ],
             saved_at_unix: 1700000000,
         }
     }
@@ -112,7 +138,24 @@ mod tests {
         };
         assert_eq!(*back, role);
         assert_eq!(got_crc, role_crc32(&back));
-        assert_eq!(back.max_item_uid(), 42);
+        assert_eq!(back.max_item_uid(), 43);
+        assert_eq!(back.bag[0].genre, 1);
+        assert_eq!(back.bag[0].count, 5);
+        assert_eq!(back.quick_potions[2], Some(QuickPotionRef { detail: 2, level: 1 }));
+
+        // Backwards-compatibility: legacy JSON without genre/count/quick_potions still loads cleanly.
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        let obj = legacy_val.as_object_mut().unwrap();
+        obj.remove("quick_potions");
+        for it in obj.get_mut("bag").unwrap().as_array_mut().unwrap() {
+            let io = it.as_object_mut().unwrap();
+            io.remove("genre");
+            io.remove("count");
+        }
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.quick_potions, [None, None, None]);
+        assert_eq!(legacy.bag[0].genre, 0);
+        assert_eq!(legacy.bag[0].count, 1);
 
         role.cash += 1;
         assert_ne!(role_crc32(&role), expected_crc);

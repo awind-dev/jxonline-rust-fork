@@ -385,6 +385,7 @@ struct Sync {
     combat_events: Vec<CombatEvent>,
     pending_warp: Option<(i32, i32, i32)>,
     pending_jump_land: Option<Vec2>,
+    force_stand: bool,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
@@ -442,6 +443,7 @@ fn main() {
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
+        .insert_resource(hud_ui::PotionCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
@@ -602,6 +604,7 @@ fn setup(
     commands.insert_resource(PlayerRes::load(&files));
     let skill_catalog = hud_ui::SkillCatalog::load(&files);
     commands.insert_resource(skill_catalog);
+    commands.insert_resource(hud_ui::PotionCatalog::load(&files));
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
@@ -918,6 +921,7 @@ fn network(
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
             shop.shop_id = rest.trim().parse().unwrap_or(0);
+            shop.tab = 0;
             shop.open = true;
             dialog.open = false;
             continue;
@@ -1056,6 +1060,9 @@ fn network(
             && !msg.starts_with("ok equip ")
             && !msg.starts_with("ok unequip ")
             && !msg.starts_with("ok dropitem ")
+            && !msg.starts_with("ok usepotion ")
+            && !msg.starts_with("ok useitem ")
+            && !msg.starts_with("ok bindpotion ")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -1086,6 +1093,15 @@ fn network(
             stats.on_skills_synced();
             audio.play_game(audio::GameSound::LearnSkill);
         } else if parts.len() >= 2 && parts[..2] == ["ok", "pickup"] {
+            audio.play_ui(audio::UiSound::PickPutItem);
+        } else if (parts.len() == 3 && parts[..2] == ["ok", "usepotion"] && parts[2] != "0")
+            || (parts.len() == 3 && parts[..2] == ["ok", "useitem"])
+        {
+            audio.play_game(audio::GameSound::UseItem);
+            sync.force_stand = true;
+        } else if (parts.len() == 3 && parts[..2] == ["ok", "bindpotion"])
+            || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
+        {
             audio.play_ui(audio::UiSound::PickPutItem);
         } else if parts.len() >= 2
             && matches!(
@@ -1287,6 +1303,7 @@ fn enter_game(
     mut audio: ResMut<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
+    potions: Res<hud_ui::PotionCatalog>,
 ) {
     if !f.in_game || f.started {
         return;
@@ -1342,7 +1359,7 @@ fn enter_game(
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
     quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
-    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
+    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, &potions, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
@@ -1540,6 +1557,12 @@ fn send_actions(
     }
     if let Some(uid) = inv.pending_drop.take() {
         let _ = net.tx.send(format!("dropitem {uid}"));
+    }
+    if let Some(uid) = inv.pending_use_item.take() {
+        let _ = net.tx.send(format!("useitem {uid}"));
+    }
+    if let Some((slot, detail, level)) = inv.pending_bind_potion.take() {
+        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
         let _ = net.tx.send(format!("choose {idx}"));
@@ -1739,6 +1762,11 @@ fn walk(
     }
     if stats.fight_state != 0 && (stats.sp <= 0 || stats.sp_smooth <= 0.0) {
         p.running = false;
+    }
+
+    if std::mem::take(&mut sync.force_stand) && p.sitting {
+        p.sitting = false;
+        p.anim_t = 0.0;
     }
 
     if !nav.dialog.open
