@@ -1341,7 +1341,7 @@ fn enter_game(
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images, font.0.clone());
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
     quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
-    jx_features::spawn_world_map_ui(&mut commands, font.0.clone());
+    jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     wm.current_world = wid;

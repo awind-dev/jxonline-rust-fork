@@ -3116,8 +3116,8 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
         let slots = crate::world::load_worlds(&root);
-        let target_worlds: [i32; 23] = [
-            20, 53, 99, 100, 101, // 5 starter villages
+        let target_worlds: [i32; 24] = [
+            20, 53, 99, 100, 101, 174, // starter villages + Long Tuyền Thôn
             13, 25, 49, 59, 81, 103, 115, 131, 154, 183, // 10 sect HQs
             1, 2, 11, 37, 121, 153, 162, 176, // 8 iconic cities/towns/maps
         ];

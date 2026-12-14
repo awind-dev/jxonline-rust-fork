@@ -1644,12 +1644,26 @@ fn export_map() -> Result<(), String> {
             return Err(format!("{v_wor} invalid rect bounds: {width}x{height}"));
         }
 
+        let alt_v_folder = rel_folder
+            .strip_suffix('村')
+            .map(|stem| format!(r"\maps\{stem}"));
+
         let mut sprite_names: HashSet<String> = HashSet::new();
         let mut cells_ok = 0u32;
         for y in top..=bottom {
             for x in left..=right {
                 let vc = format!(r"{v_folder}\v_{y:03}\{x:03}_Region_C.dat");
-                if let Some(bytes) = catalog.read(&vc)? {
+                let bytes = match catalog.read(&vc)? {
+                    Some(b) => Some(b),
+                    None => match alt_v_folder.as_deref() {
+                        Some(alt) => {
+                            let alt_vc = format!(r"{alt}\v_{y:03}\{x:03}_Region_C.dat");
+                            catalog.read(&alt_vc)?
+                        }
+                        None => None,
+                    },
+                };
+                if let Some(bytes) = bytes {
                     write_side(&out_root, "client", &vc, &bytes)?;
                     write_side(&out_root, "server", &vc, &bytes)?;
                     ground_names(&bytes, &mut sprite_names);
