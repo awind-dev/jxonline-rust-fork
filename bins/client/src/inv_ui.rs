@@ -18,9 +18,13 @@ pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_CAPACITY: usize = 30;
 
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
+const BORDER_HOANG_KIM: Color = Color::srgb_u8(255, 212, 48);
 const BG_MAGIC: Color = Color::srgba(0.11, 0.16, 0.25, 0.96);
+const BG_HOANG_KIM: Color = Color::srgba(0.30, 0.21, 0.03, 0.94);
+const BG_HOANG_KIM_EQ: Color = Color::srgba(0.38, 0.27, 0.04, 0.62);
 const BG_TOOLTIP: Color = Color::srgba(0.05, 0.04, 0.04, 0.96);
 const TEXT_BLUE: Color = Color::srgb_u8(116, 199, 255);
+const TEXT_HOANG_KIM: Color = Color::srgb_u8(255, 220, 68);
 const TEXT_HIDDEN_OFF: Color = Color::srgb_u8(105, 120, 145);
 const TEXT_RED: Color = Color::srgb_u8(245, 92, 92);
 const TEXT_JADE: Color = Color::srgb_u8(140, 224, 165);
@@ -963,7 +967,9 @@ pub fn sync_inventory_ui(
         let item = inv.equipped.get(btn.0).and_then(Option::as_ref);
         bg.0 = if let Some(it) = item {
             if hot {
-                Color::srgba(0.32, 0.28, 0.14, 0.55)
+                Color::srgba(0.42, 0.34, 0.12, 0.68)
+            } else if it.quality >= 2 {
+                BG_HOANG_KIM_EQ
             } else if it.quality > 0 {
                 Color::srgba(0.10, 0.22, 0.45, 0.52)
             } else {
@@ -977,7 +983,13 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(if hot {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality > 0 { BORDER_BLUE } else { BORDER_GOLD }
+            if it.quality >= 2 {
+                BORDER_HOANG_KIM
+            } else if it.quality > 0 {
+                BORDER_BLUE
+            } else {
+                BORDER_GOLD
+            }
         } else {
             Color::srgba(0.45, 0.42, 0.35, 0.45)
         });
@@ -990,14 +1002,26 @@ pub fn sync_inventory_ui(
         bg.0 = if hot {
             BG_BTN_HOVER
         } else if let Some(it) = item {
-            if it.quality > 0 { BG_MAGIC } else { BG_BTN }
+            if it.quality >= 2 {
+                BG_HOANG_KIM
+            } else if it.quality > 0 {
+                BG_MAGIC
+            } else {
+                BG_BTN
+            }
         } else {
             BG_CARD
         };
         *border = BorderColor::all(if hot || selected {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality > 0 { BORDER_BLUE } else { BORDER_GOLD }
+            if it.quality >= 2 {
+                BORDER_HOANG_KIM
+            } else if it.quality > 0 {
+                BORDER_BLUE
+            } else {
+                BORDER_GOLD
+            }
         } else {
             BORDER_DIM
         });
@@ -1034,7 +1058,13 @@ pub fn sync_inventory_ui(
                 text.0.clear();
             } else {
                 text.0 = it.name.clone();
-                color.0 = if it.quality > 0 { TEXT_BLUE } else { TEXT_MAIN };
+                color.0 = if it.quality >= 2 {
+                    TEXT_HOANG_KIM
+                } else if it.quality > 0 {
+                    TEXT_BLUE
+                } else {
+                    TEXT_MAIN
+                };
             }
         } else {
             text.0 = EQUIP_SLOT_LABELS[lbl.0].to_string();
@@ -1063,8 +1093,15 @@ pub fn sync_inventory_ui(
                     } else {
                         ""
                     };
-                    t.0 = format!("{prefix}{} (Cấp {})", it.name, it.level);
-                    color.0 = if it.quality > 0 { TEXT_BLUE } else { TEXT_MAIN };
+                    let q_tag = if it.quality >= 2 { "[Hoàng Kim] " } else { "" };
+                    t.0 = format!("{prefix}{q_tag}{} (Cấp {})", it.name, it.level);
+                    color.0 = if it.quality >= 2 {
+                        TEXT_HOANG_KIM
+                    } else if it.quality > 0 {
+                        TEXT_BLUE
+                    } else {
+                        TEXT_MAIN
+                    };
                 } else {
                     t.0 = "Di chuột vào trang bị để xem chỉ số".to_string();
                     color.0 = TEXT_MAIN;
@@ -1170,8 +1207,15 @@ pub fn sync_inventory_tooltip(
             InvTipLineKind::Title => {
                 node.display = Display::Flex;
                 let prefix = if worn_slot.is_some() { "[Đang mặc] " } else { "" };
-                text.0 = format!("{prefix}{} (Cấp {})", item.name, item.level);
-                color.0 = if item.quality > 0 { TEXT_BLUE } else { TEXT_MAIN };
+                let q_tag = if item.quality >= 2 { "[Hoàng Kim] " } else { "" };
+                text.0 = format!("{prefix}{q_tag}{} (Cấp {})", item.name, item.level);
+                color.0 = if item.quality >= 2 {
+                    TEXT_HOANG_KIM
+                } else if item.quality > 0 {
+                    TEXT_BLUE
+                } else {
+                    TEXT_MAIN
+                };
             }
             InvTipLineKind::Series => {
                 node.display = Display::Flex;

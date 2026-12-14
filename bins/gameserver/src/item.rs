@@ -103,7 +103,7 @@ pub struct ItemInstance {
     pub req_level: i32,
     /// `magic_requiresex` (38): `None` = unisex, `Some(0)` = Male, `Some(1)` = Female.
     pub req_sex: Option<u8>,
-    pub quality: u8, // 0 = normal (white), 1 = magic (blue)
+    pub quality: u8, // 0 = normal (white), 1 = magic (blue), 2 = gold (Hoàng Kim)
     pub price: i32,
     pub icon: String,
     pub obj_idx: i32,
@@ -404,6 +404,223 @@ impl ItemCatalog {
         }
     }
 
+    /// Build the iconic VLTK 1 Hoàng Kim set (Định Quốc + An Bang + Hoàng Kim Vũ Khí).
+    pub fn make_gold_set(sex: u8, alloc_uid: &mut impl FnMut() -> u32) -> Vec<ItemInstance> {
+        let is_female = sex == 1;
+        let cap_icon = if is_female {
+            r"\spr\item\equip\cap\obj-fm-cap20-3.spr"
+        } else {
+            r"\spr\item\equip\cap\obj-ma-cap20-3.spr"
+        };
+        let armor_icon = if is_female {
+            r"\spr\item\equip\armor\obj-fm-cloth20-3.spr"
+        } else {
+            r"\spr\item\equip\armor\obj-ma-cloth20-3.spr"
+        };
+        vec![
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "Định Quốc Ô Sa Phát Quán".to_string(),
+                detail: 7,
+                particular: 0,
+                series: 0,
+                level: 10,
+                req_level: 1,
+                req_sex: Some(sex),
+                quality: 2,
+                price: 500_000,
+                icon: cap_icon.to_string(),
+                obj_idx: 18,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 120,
+                magic: vec![
+                    MagicLine { attr_id: 85, val: 200 },  // Sinh lực tối đa +200
+                    MagicLine { attr_id: 114, val: 15 },  // Kháng tất cả +15%
+                    MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
+                    MagicLine { attr_id: 43, val: 1 },    // Không thể phá hủy
+                ],
+            },
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "Định Quốc Thanh Sa Trường Sam".to_string(),
+                detail: 2,
+                particular: 0,
+                series: 2,
+                level: 10,
+                req_level: 1,
+                req_sex: Some(sex),
+                quality: 2,
+                price: 800_000,
+                icon: armor_icon.to_string(),
+                obj_idx: 22,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 260,
+                magic: vec![
+                    MagicLine { attr_id: 85, val: 260 },  // Sinh lực tối đa +260
+                    MagicLine { attr_id: 114, val: 20 },  // Kháng tất cả +20%
+                    MagicLine { attr_id: 104, val: 25 },  // Phòng thủ vật lý +25%
+                    MagicLine { attr_id: 113, val: 40 },  // Thời gian phục hồi +40%
+                ],
+            },
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "Thiên Quang Băng Hàn Kiếm".to_string(),
+                detail: 0,
+                particular: 0,
+                series: 2,
+                level: 10,
+                req_level: 1,
+                req_sex: None,
+                quality: 2,
+                price: 1_200_000,
+                icon: r"\spr\item\equip\closeweapon\obj-sword24.spr".to_string(),
+                obj_idx: 4,
+                min_dmg: 85,
+                max_dmg: 145,
+                defense: 0,
+                magic: vec![
+                    MagicLine { attr_id: 115, val: 30 },  // Tốc độ xuất chiêu +30%
+                    MagicLine { attr_id: 126, val: 120 }, // Sát thương vật lý +120%
+                    MagicLine { attr_id: 123, val: 65 },  // Băng sát ngoại công +65
+                    MagicLine { attr_id: 136, val: 8 },   // Hút sinh lực 8%
+                    MagicLine { attr_id: 137, val: 6 },   // Hút nội lực 6%
+                    MagicLine { attr_id: 139, val: 2 },   // Kỹ năng vốn có +2
+                ],
+            },
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "An Bang Băng Tinh Thạch Hạng Liên".to_string(),
+                detail: 4,
+                particular: 0,
+                series: 2,
+                level: 10,
+                req_level: 1,
+                req_sex: None,
+                quality: 2,
+                price: 900_000,
+                icon: r"\spr\item\equip\nick\obj-neck15.spr".to_string(),
+                obj_idx: 26,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                magic: vec![
+                    MagicLine { attr_id: 114, val: 25 },  // Kháng tất cả +25%
+                    MagicLine { attr_id: 85, val: 180 },  // Sinh lực tối đa +180
+                    MagicLine { attr_id: 89, val: 180 },  // Nội lực tối đa +180
+                    MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
+                ],
+            },
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "An Bang Kê Huyết Thạch Giới Chỉ".to_string(),
+                detail: 3,
+                particular: 0,
+                series: 3,
+                level: 10,
+                req_level: 1,
+                req_sex: None,
+                quality: 2,
+                price: 650_000,
+                icon: r"\spr\item\equip\ring\obj-ring10.spr".to_string(),
+                obj_idx: 25,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                magic: vec![
+                    MagicLine { attr_id: 85, val: 150 },  // Sinh lực tối đa +150
+                    MagicLine { attr_id: 102, val: 30 },  // Kháng hỏa +30%
+                    MagicLine { attr_id: 110, val: 40 },  // Thời gian choáng -40%
+                    MagicLine { attr_id: 134, val: 12 },  // Chuyển hóa sát thương thành nội lực +12%
+                ],
+            },
+            ItemInstance {
+                uid: alloc_uid(),
+                name: "Định Quốc Xích Quyên Nhuyễn Hài".to_string(),
+                detail: 5,
+                particular: 0,
+                series: 4,
+                level: 10,
+                req_level: 1,
+                req_sex: None,
+                quality: 2,
+                price: 700_000,
+                icon: r"\spr\item\equip\boots\obj-shoes20.spr".to_string(),
+                obj_idx: 28,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 95,
+                magic: vec![
+                    MagicLine { attr_id: 111, val: 40 },  // Tốc độ di chuyển +40%
+                    MagicLine { attr_id: 150, val: 25 },  // Né tránh +25%
+                    MagicLine { attr_id: 106, val: 40 },  // Thời gian làm chậm -40%
+                    MagicLine { attr_id: 85, val: 160 },  // Sinh lực tối đa +160
+                ],
+            },
+        ]
+    }
+
+    /// Roll one random iconic Hoàng Kim equipment piece (for Shop / Boss loot).
+    pub fn roll_gold_equip(uid: u32, sex: u8, seed: u64) -> ItemInstance {
+        let mut dummy = uid;
+        let mut pool = Self::make_gold_set(sex, &mut || {
+            let id = dummy;
+            dummy = dummy.wrapping_add(1);
+            id
+        });
+        pool.push(ItemInstance {
+            uid,
+            name: "Định Quốc Ngân Tàm Yêu Đái".to_string(),
+            detail: 6,
+            particular: 0,
+            series: 1,
+            level: 10,
+            req_level: 1,
+            req_sex: None,
+            quality: 2,
+            price: 600_000,
+            icon: r"\spr\item\equip\sash\obj-sash20.spr".to_string(),
+            obj_idx: 29,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 80,
+            magic: vec![
+                MagicLine { attr_id: 85, val: 180 },
+                MagicLine { attr_id: 101, val: 30 },
+                MagicLine { attr_id: 108, val: 40 },
+                MagicLine { attr_id: 135, val: 15 },
+            ],
+        });
+        pool.push(ItemInstance {
+            uid,
+            name: "An Bang Điền Hoàng Thạch Ngọc Bội".to_string(),
+            detail: 9,
+            particular: 0,
+            series: 4,
+            level: 10,
+            req_level: 1,
+            req_sex: None,
+            quality: 2,
+            price: 650_000,
+            icon: r"\spr\item\equip\waist\obj-waist10.spr".to_string(),
+            obj_idx: 31,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            magic: vec![
+                MagicLine { attr_id: 85, val: 160 },
+                MagicLine { attr_id: 103, val: 30 },
+                MagicLine { attr_id: 105, val: 30 },
+                MagicLine { attr_id: 135, val: 20 },
+            ],
+        });
+        let idx = (splitmix(seed ^ 0x474F_4C44) as usize) % pool.len();
+        let mut item = pool.swap_remove(idx);
+        item.uid = uid;
+        item
+    }
+
     pub fn roll_money_drop(npc_level: i16, seed: u64) -> i32 {
         let lv = (npc_level as i32).clamp(1, 100);
         let r = splitmix(seed ^ 0x4D4F_4E45);
@@ -580,5 +797,23 @@ mod tests {
             saw_item && saw_lv1_wearable && saw_visible_and_hidden,
             "expected Grade-1 Lv1-wearable drops with visible & hidden magic lines"
         );
+    }
+
+    #[test]
+    fn builds_hoang_kim_equipment_sets_for_both_genders() {
+        for sex in [0u8, 1u8] {
+            let mut next = 100u32;
+            let set = ItemCatalog::make_gold_set(sex, &mut || {
+                let id = next;
+                next += 1;
+                id
+            });
+            assert_eq!(set.len(), 6);
+            assert!(set.iter().all(|it| it.quality == 2 && it.magic.len() >= 4));
+            assert!(set.iter().all(|it| it.req_sex.is_none() || it.req_sex == Some(sex)));
+        }
+        let rolled = ItemCatalog::roll_gold_equip(999, 0, 42);
+        assert_eq!(rolled.uid, 999);
+        assert_eq!(rolled.quality, 2);
     }
 }

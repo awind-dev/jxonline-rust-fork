@@ -315,6 +315,7 @@ pub const SHOP_CATALOG: &[(&str, &str, &str, i32)] = &[
     ("mp_pot", "Ngưng Thần Đan (x5)", "Hồi +120 Nội lực · Phím tắt [E] / ô 2", 50),
     ("full_pot", "Ngũ Hoa Ngọc Lộ Hoàn (x3)", "Hồi +150 Sinh & Nội lực · Phím tắt [C] / ô 3", 120),
     ("horse", "Chiến Mã (Xích Thố)", "Trang bị ô Ngựa · Nhấn [H] để lên/xuống ngựa", 500),
+    ("gold_set", "Rương Trang Bị Hoàng Kim", "Nhận ngẫu nhiên 1 món An Bang / Định Quốc · Kích hoạt Vòng sáng Hoàng Kim", 10000),
     ("weapon", "Vũ khí ngẫu nhiên", "Rèn vũ khí theo cấp hiện tại vào hành trang", 100),
     ("armor", "Y phục ngẫu nhiên", "May y phục theo cấp hiện tại vào hành trang", 120),
     ("boot", "Giày ngẫu nhiên", "Chế tác giày tăng tốc chạy vào hành trang", 80),
