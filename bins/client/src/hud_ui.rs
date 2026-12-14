@@ -116,6 +116,7 @@ pub struct SkillMeta {
     pub max_level: i32,
     pub horse_limit: i32,
     pub eqt_limit: i32,
+    pub state_special_id: u16,
     pub pre_cast_spr: String,
     pub start_skill_id: u16,
     pub fly_skill_id: u16,
@@ -368,14 +369,15 @@ impl SkillCatalog {
         let c_max_lv = col("MaxLevel");
         let c_horse = col("HorseLimit");
         let c_eqt = col("EqtLimit");
+        let c_state_id = col("StateSpecialId");
         let c_pre_cast = col("PreCastSpr");
         let c_start_ev = col("StartEvent");
         let c_start_id = col("StartSkillId");
         let c_fly_ev = col("FlyEvent");
         let c_fly_id = col("FlySkillId");
         let c_fly_time = col("FlyEventTime");
-        let c_colide_ev = col("ColideEvent");
-        let c_colide_id = col("ColideSkillId");
+        let c_colide_ev = col("ColideEvent").or_else(|| col("CollideEvent"));
+        let c_colide_id = col("ColideSkillId").or_else(|| col("CollidSkillId"));
         let c_vanish_ev = col("VanishedEvent");
         let c_vanish_id = col("VanishedSkillId");
         let c_man_snd = col("ManCastSnd");
@@ -451,6 +453,7 @@ impl SkillCatalog {
                     max_level: cell_i32(&cells, c_max_lv),
                     horse_limit: cell_i32(&cells, c_horse),
                     eqt_limit: cell_i32_or(&cells, c_eqt, -2),
+                    state_special_id: cell_i32(&cells, c_state_id).max(0) as u16,
                     pre_cast_spr: clean_asset_path(&cell_str(&cells, c_pre_cast)),
                     start_skill_id: if cell_i32(&cells, c_start_ev) != 0 {
                         cell_i32(&cells, c_start_id).max(0) as u16
@@ -851,6 +854,7 @@ pub struct HudActions {
     pub use_potion: Option<u8>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
     pub pending_hit_impacts: Vec<(u16, Vec2)>,
+    pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,

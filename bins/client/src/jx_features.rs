@@ -1606,6 +1606,89 @@ impl MissleCatalog {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateLayer {
+    Head,
+    Body,
+    Foot,
+}
+
+#[derive(Clone, Debug)]
+pub struct StateGraphicDef {
+    #[allow(dead_code)]
+    pub id: u16,
+    pub spr_path: String,
+    pub layer: StateLayer,
+    pub fps: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct StateGraphicCatalog(pub HashMap<u16, StateGraphicDef>);
+
+impl StateGraphicCatalog {
+    pub fn load(files: &Files) -> Self {
+        let mut map = HashMap::new();
+        let Some(txt) = files.text("settings/NpcRes/状态图形对照表.txt") else {
+            warn!("missing settings/NpcRes/状态图形对照表.txt");
+            return Self(map);
+        };
+        for (row_idx, line) in txt.lines().skip(1).enumerate() {
+            let trimmed = line.trim_end_matches('\r');
+            if trimmed.trim().is_empty() {
+                continue;
+            }
+            let cells: Vec<&str> = trimmed.split('\t').collect();
+            let id_from_col0: Option<u16> = cells
+                .first()
+                .and_then(|s| {
+                    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+                    digits.parse::<u16>().ok()
+                });
+            let id = id_from_col0.unwrap_or((row_idx + 1) as u16);
+            let raw_spr = cells.get(1).copied().unwrap_or("").trim();
+            if raw_spr.is_empty() || raw_spr.eq_ignore_ascii_case("special") || raw_spr == "特殊" || raw_spr == "0" {
+                continue;
+            }
+            let spr_path = clean_asset_path(raw_spr);
+            let pos_str = cells.get(2).copied().unwrap_or("").trim();
+            let layer = if pos_str.eq_ignore_ascii_case("head") || pos_str == "头顶" {
+                StateLayer::Head
+            } else if pos_str.eq_ignore_ascii_case("foot") || pos_str == "脚底" {
+                StateLayer::Foot
+            } else {
+                StateLayer::Body
+            };
+            let raw_fps = cells
+                .get(8)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(14.0);
+            let fps = raw_fps.clamp(8.0, 22.0);
+            map.insert(
+                id,
+                StateGraphicDef {
+                    id,
+                    spr_path,
+                    layer,
+                    fps,
+                },
+            );
+        }
+        info!("loaded {} client state graphic definitions", map.len());
+        Self(map)
+    }
+}
+
+#[derive(Component)]
+pub struct PlayerBuffEffect {
+    pub skill_id: u16,
+    pub is_aura: bool,
+    pub layer: StateLayer,
+    pub spr_path: String,
+    pub t: f32,
+    pub duration: f32,
+    pub fps: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum MissileMotion {
     /// Stationary at `target_scene` (ground traps, target-zone bursts, falling sky-drops).
@@ -1770,6 +1853,7 @@ fn spawn_skill_visuals(
     files: &Files,
     skills: &SkillCatalog,
     missles: &MissleCatalog,
+    states: &StateGraphicCatalog,
     audio: &Audio,
     sex: i32,
     skill_id: u16,
@@ -1785,7 +1869,7 @@ fn spawn_skill_visuals(
     };
     if depth == 0 {
         audio.play_skill_sfx(meta.cast_snd(sex));
-        if !meta.pre_cast_spr.is_empty() {
+        if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
             spawn_impact_burst(
                 commands,
                 files,
@@ -1805,6 +1889,7 @@ fn spawn_skill_visuals(
             files,
             skills,
             missles,
+            states,
             audio,
             sex,
             meta.start_skill_id,
@@ -1826,6 +1911,7 @@ fn spawn_skill_visuals(
             files,
             skills,
             missles,
+            states,
             audio,
             sex,
             meta.child_skill_id,
@@ -1854,6 +1940,52 @@ fn spawn_skill_visuals(
 
     if def.fly_spr.is_empty() || files.spr(&def.fly_spr).is_none() {
         audio.play_skill_sfx(&def.fly_snd);
+        // Target curse/debuff skills (e.g. Ngũ Độc/Thiên Nhẫn/Côn Lôn bùa chú) use StateSpecialId with empty M20 fly_spr!
+        if meta.state_special_id > 0 && meta.skill_style != 2 && !meta.is_aura && from_scene.distance_squared(to_scene) > 4.0 {
+            if let Some(st) = states.0.get(&meta.state_special_id) {
+                if files.spr(&st.spr_path).is_some() {
+                    let h = match st.layer {
+                        StateLayer::Foot => 0,
+                        StateLayer::Body => 22,
+                        StateLayer::Head => 56,
+                    };
+                    commands.spawn((
+                        Sprite::default(),
+                        bevy::sprite::Anchor::TOP_LEFT,
+                        Transform::from_xyz(
+                            to_scene.x,
+                            -to_scene.y * 0.5 + (h as f32) * 0.866,
+                            crate::world::depth(to_scene.y * 0.5) + 0.06,
+                        ),
+                        Visibility::Hidden,
+                        SkillMissile {
+                            start_scene: to_scene,
+                            target_scene: to_scene,
+                            dir_vec: Vec2::new(0.0, 1.0),
+                            height: h,
+                            z_speed: 0,
+                            move_kind: 0,
+                            motion: MissileMotion::Stationary,
+                            delay: 0.0,
+                            t: 0.0,
+                            duration: 2.6,
+                            loop_play: true,
+                            interval: 1,
+                            spr_path: st.spr_path.clone(),
+                            end_spr: String::new(),
+                            end_info: AnimInfo::default(),
+                            end_snd: String::new(),
+                            fly_skill_id: 0,
+                            fly_interval: 1.0,
+                            fly_timer: 1.0,
+                            fly_emitted: 0,
+                            end_skill_id: 0,
+                            depth: depth + 1,
+                        },
+                    ));
+                }
+            }
+        }
         // Skills with no flight sprite (e.g. 249 Tiểu Lý Phi Đao) still show their hit/vanish burst cleanly.
         if !matches!(skill_id, 1 | 2 | 53) {
             let (burst_spr, burst_info, burst_snd) = if !def.collide_spr.is_empty() {
@@ -1872,6 +2004,7 @@ fn spawn_skill_visuals(
                 files,
                 skills,
                 missles,
+                states,
                 audio,
                 sex,
                 end_skill_id,
@@ -2223,7 +2356,9 @@ fn spawn_skill_visuals(
                 delay,
                 t: 0.0,
                 duration,
-                loop_play: def.loop_play || (is_stat && (fly_skill_id > 0 || meta.missles_form == 7)),
+                loop_play: def.loop_play
+                    || (is_stat
+                        && (fly_skill_id > 0 || (meta.missles_form == 7 && def.life_time >= 54))),
                 interval,
                 spr_path: def.fly_spr.clone(),
                 end_spr: end_spr.clone(),
@@ -2246,6 +2381,7 @@ pub fn tick_skill_missiles(
     files: Res<Files>,
     skills: Res<SkillCatalog>,
     missles: Res<MissleCatalog>,
+    states: Res<StateGraphicCatalog>,
     stats: Res<PlayerStats>,
     audio: Res<Audio>,
     mut cache: ResMut<crate::AnimCache>,
@@ -2263,6 +2399,7 @@ pub fn tick_skill_missiles(
             &files,
             &skills,
             &missles,
+            &states,
             &audio,
             stats.sex,
             skill_id,
@@ -2372,14 +2509,13 @@ pub fn tick_skill_missiles(
             let end_h = if is_sky_drop { 10 } else { m.height };
             let end_sid = m.end_skill_id;
             let next_depth = m.depth + 1;
-            let fwd = face_dir.normalize_or_zero();
             commands.entity(e).despawn();
             if !end_spr.is_empty() {
                 spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, end_h);
                 audio.play_skill_sfx(&end_snd);
             }
             if end_sid > 0 && next_depth <= 2 {
-                deferred_spawns.push((end_sid, tp, tp + fwd * 64.0, next_depth));
+                deferred_spawns.push((end_sid, tp, tp, next_depth));
             }
         }
     }
@@ -2390,6 +2526,7 @@ pub fn tick_skill_missiles(
             &files,
             &skills,
             &missles,
+            &states,
             &audio,
             stats.sex,
             sid,
@@ -2423,6 +2560,116 @@ pub fn tick_skill_missiles(
         }
         if u >= 1.0 {
             commands.entity(e).despawn();
+        }
+    }
+}
+
+/// Render persistent VLTK 1 buff & aura overlays (`StateSpecialId` from `状态图形对照表.txt`)
+/// following the player (Foot auras like Lưu Thủy / Mộng Điệp / La Hán Trận / Thất Tinh Trận / Vô Hình Cổ,
+/// Body shields like Kim Chung Tráo / Hộ Thể Hàn Băng / Túy Điệp Cuồng Vũ,
+/// Head buffs like Tọa Vọng Vô Ngã / Tĩnh Tâm Quyết / Thiên Ma Giải Thể).
+#[allow(clippy::too_many_arguments)]
+pub fn tick_player_buff_effects(
+    mut commands: Commands,
+    time: Res<Time>,
+    files: Res<Files>,
+    skills: Res<SkillCatalog>,
+    states: Res<StateGraphicCatalog>,
+    stats: Res<PlayerStats>,
+    mut cache: ResMut<crate::AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut actions: ResMut<HudActions>,
+    player_q: Query<&crate::Player>,
+    mut last_right_aura: Local<Option<u16>>,
+    mut effects: Query<(Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut PlayerBuffEffect)>,
+) {
+    let Ok(player) = player_q.single() else {
+        return;
+    };
+
+    // Authentic VLTK 1 behavior: selecting an Aura skill (`IsAura == 1`) onto the Right-Click slot
+    // immediately activates its foot aura under the character!
+    let active_right_aura = stats.right_skill.filter(|sid| {
+        skills
+            .0
+            .get(sid)
+            .is_some_and(|m| m.is_aura && m.state_special_id > 0)
+    });
+    if active_right_aura != *last_right_aura {
+        *last_right_aura = active_right_aura;
+        if let Some(aid) = active_right_aura {
+            actions.pending_buffs.push(aid);
+        }
+    }
+
+    for sid in actions.pending_buffs.drain(..) {
+        let Some(meta) = skills.0.get(&sid) else {
+            continue;
+        };
+        if meta.state_special_id == 0 {
+            continue;
+        }
+        let Some(st) = states.0.get(&meta.state_special_id) else {
+            continue;
+        };
+        if files.spr(&st.spr_path).is_none() {
+            continue;
+        }
+        for (e, _, _, _, existing) in &effects {
+            if (meta.is_aura && existing.is_aura) || existing.skill_id == sid {
+                commands.entity(e).despawn();
+            }
+        }
+        let duration = if meta.is_aura { 180.0 } else { 35.0 };
+        commands.spawn((
+            Sprite::default(),
+            bevy::sprite::Anchor::TOP_LEFT,
+            Transform::from_xyz(player.pos.x, -player.pos.y * 0.5, crate::world::depth(player.pos.y * 0.5)),
+            Visibility::Hidden,
+            PlayerBuffEffect {
+                skill_id: sid,
+                is_aura: meta.is_aura,
+                layer: st.layer,
+                spr_path: st.spr_path.clone(),
+                t: 0.0,
+                duration,
+                fps: st.fps,
+            },
+        ));
+    }
+
+    let dt = time.delta_secs();
+    let riding = stats.horse;
+    let dead = stats.hp <= 0;
+    for (e, mut tf, mut sp, mut vis, mut b) in &mut effects {
+        b.t += dt;
+        if dead || b.t >= b.duration {
+            commands.entity(e).despawn();
+            continue;
+        }
+        if let Some(spr) = files.spr(&b.spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
+            let frame_idx = ((b.t * b.fps) as usize) % fpd;
+            let (h, z_bias) = match b.layer {
+                StateLayer::Foot => (0, -0.015),
+                StateLayer::Body => (if riding { 34 } else { 22 }, 0.04),
+                StateLayer::Head => (if riding { 74 } else { 58 }, 0.06),
+            };
+            position_spr_effect(
+                &files,
+                &mut cache,
+                &mut images,
+                &b.spr_path,
+                frame_idx,
+                player.pos,
+                h,
+                z_bias,
+                &mut tf,
+                &mut sp,
+                &mut vis,
+            );
+            sp.color = Color::WHITE;
         }
     }
 }
@@ -2655,5 +2902,78 @@ mod tests {
         assert_eq!(missles.for_skill(&skills, 58).expect("M67").move_kind, 5);
         assert_eq!(missles.for_skill(&skills, 357).expect("M166").move_kind, 5);
         assert_eq!(missles.for_skill(&skills, 359).expect("M168").move_kind, 5);
+
+        // CollideEvent chains (Nhiếp Hồn Nguyệt Ảnh 339 -> 340 golden falling blade, traps, Thiên La, Huyền Âm, Lôi Động)
+        for (sid, expect_colide, expect_mid) in [
+            (339u16, 340u16, 150u16),
+            (58, 227, 36),
+            (303, 304, 128),
+            (343, 344, 154),
+            (345, 346, 156),
+            (347, 348, 158),
+            (349, 350, 160),
+            (351, 352, 162),
+            (355, 383, 204),
+            (375, 387, 193),
+        ] {
+            assert_eq!(
+                skills.0[&sid].colide_skill_id, expect_colide,
+                "skill {sid} should chain CollideSkillId={expect_colide}"
+            );
+            let m = missles
+                .for_skill(&skills, expect_colide)
+                .unwrap_or_else(|| panic!("missing missle for collide skill {expect_colide}"));
+            assert_eq!(m.id, expect_mid);
+            assert!(
+                files.spr(&m.fly_spr).is_some(),
+                "missing collide sub-skill SPR for {expect_colide}: {}",
+                m.fly_spr
+            );
+        }
+
+        // Support / Buff / Aura StateGraphicCatalog (状态图形对照表.txt) across all 10 sects
+        let states = StateGraphicCatalog::load(&files);
+        assert!(states.0.len() >= 60, "expected full StateGraphicCatalog, got {}", states.0.len());
+        for (sid, expect_state_id) in [
+            (16u16, 45u16),  // La Hán Trận (Thiếu Lâm)
+            (15, 52),        // Bất Động Minh Vương (Thiếu Lâm)
+            (273, 53),       // Như Lai Thiên Diệp (Thiếu Lâm)
+            (33, 46),        // Tĩnh Tâm Quyết (Thiên Vương)
+            (36, 47),        // Thiên Vương Chiến Ý (Thiên Vương)
+            (42, 49),        // Kim Chung Tráo (Thiên Vương)
+            (69, 6),         // Vô Hình Cổ (Ngũ Độc)
+            (86, 39),        // Lưu Thủy (Nga Mi)
+            (89, 40),        // Mộng Điệp (Nga Mi)
+            (92, 41),        // Phật Tâm Từ Hữu (Nga Mi)
+            (282, 55),       // Thanh Âm Phạn Xướng (Nga Mi)
+            (332, 56),       // Phổ Độ Chúng Sinh (Nga Mi)
+            (712, 41),       // Bế Nguyệt Phất Trần (Nga Mi)
+            (100, 31),       // Hộ Thể Hàn Băng (Thúy Yên)
+            (109, 33),       // Tuyết Ảnh (Thúy Yên)
+            (124, 57),       // Hoạt Bất Lưu Thủ (Cái Bang)
+            (130, 43),       // Túy Điệp Cuồng Vũ (Cái Bang)
+            (150, 30),       // Thiên Ma Giải Thể (Thiên Nhẫn)
+            (157, 19),       // Tọa Vọng Vô Ngã (Võ Đang)
+            (159, 20),       // Thất Tinh Trận (Võ Đang)
+            (716, 122),      // Xuất Ứ Bất Nhiễm (Võ Đang)
+            (178, 16),       // Nhất Khí Tam Thanh (Côn Lôn)
+        ] {
+            let meta = skills.0.get(&sid).unwrap_or_else(|| panic!("missing support skill {sid}"));
+            assert_eq!(meta.state_special_id, expect_state_id, "skill {sid} StateSpecialId");
+            let st = states
+                .0
+                .get(&expect_state_id)
+                .unwrap_or_else(|| panic!("missing StateGraphic {expect_state_id} for skill {sid}"));
+            assert!(
+                files.spr(&st.spr_path).is_some(),
+                "missing buff/aura SPR for skill {sid} (state {expect_state_id}): {}",
+                st.spr_path
+            );
+        }
+        // PreCastSpr instant support skills (Sư Tử Hống 20, Mê Ảnh Tung 710, Ngự Tuyết Ẩn 713)
+        for sid in [20u16, 710, 713] {
+            let pc = &skills.0[&sid].pre_cast_spr;
+            assert!(!pc.is_empty() && files.spr(pc).is_some(), "missing PreCastSpr for {sid}: {pc}");
+        }
     }
 }

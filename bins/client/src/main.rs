@@ -96,8 +96,8 @@ impl JumpMotion {
 
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
-struct Player {
-    pos: Vec2,
+pub(crate) struct Player {
+    pub(crate) pos: Vec2,
     target: Option<Vec2>,
     path: VecDeque<Vec2>,
     path_goal: Option<Vec2>,
@@ -445,6 +445,7 @@ fn main() {
         .insert_resource(hud_ui::SkillCatalog::default())
         .insert_resource(hud_ui::PotionCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
+        .insert_resource(jx_features::StateGraphicCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
@@ -527,6 +528,7 @@ fn main() {
                     jx_features::update_chat_ui,
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
+                    jx_features::tick_player_buff_effects,
                 )
                     .chain(),
                 animate_player,
@@ -606,6 +608,7 @@ fn setup(
     commands.insert_resource(skill_catalog);
     commands.insert_resource(hud_ui::PotionCatalog::load(&files));
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
+    commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
@@ -1979,7 +1982,7 @@ fn walk(
                 .0
                 .get(&sid)
                 .is_some_and(|m| m.skill_style == 2 || m.is_aura)
-                || matches!(sid, 20 | 93 | 710 | 712 | 713 | 715)
+                || matches!(sid, 15 | 20 | 36 | 93 | 124 | 171 | 173 | 175 | 277 | 710 | 712 | 713 | 715 | 716)
             {
                 if let Some(Err(req_wp)) = nav
                     .catalog
@@ -1991,6 +1994,7 @@ fn walk(
                         "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
                     ));
                 } else {
+                    actions.pending_buffs.push(sid);
                     actions.pending_missiles.push((sid, p.pos, p.pos));
                     let _ = net.tx.send(format!("cast {sid}"));
                     p.attack_anim_t = 0.35;
