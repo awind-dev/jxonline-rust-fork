@@ -144,18 +144,73 @@ impl RoleStore {
         })
     }
 
-    fn ensure_vip_default_role(&mut self, acct_key: &str) {
-        let is_vip = matches!(
-            acct_key,
-            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
-        );
-        if !is_vip {
-            return;
+    fn vip_profile(acct_key: &str) -> Option<(&'static str, u8, i32)> {
+        match acct_key {
+            "thieulam" => Some(("少林派", 0, 0)),
+            "thienvuong" => Some(("天王帮", 0, 0)),
+            "duongmon" | "gm" | "vip" => Some(("唐门", 1, 0)),
+            "ngudoc" => Some(("五毒教", 1, 0)),
+            "ngami" | "nu" | "gm_nu" | "vip_nu" => Some(("峨嵋派", 2, 1)),
+            "thuyyen" => Some(("翠烟门", 2, 1)),
+            "caibang" => Some(("丐帮", 3, 0)),
+            "thiennhan" => Some(("天忍教", 3, 0)),
+            "vodang" => Some(("武当派", 4, 0)),
+            "conlon" => Some(("昆仑派", 4, 0)),
+            _ => None,
         }
+    }
+
+    /// Pre-seed one Lv.150 VIP test account (password `1234`) for each of the 10 sects.
+    pub fn seed_ten_sect_accounts(&mut self) {
+        const SECT_ACCOUNTS: [&str; 10] = [
+            "thieulam",
+            "thienvuong",
+            "duongmon",
+            "ngudoc",
+            "ngami",
+            "thuyyen",
+            "caibang",
+            "thiennhan",
+            "vodang",
+            "conlon",
+        ];
+        for acct_key in SECT_ACCOUNTS {
+            if !self.accounts.contains_key(acct_key) {
+                let rec = AccountRecord {
+                    account: acct_key.to_string(),
+                    password: "1234".to_string(),
+                    roles: Vec::new(),
+                };
+                if write_json_atomic(&self.account_path(acct_key), &rec).is_ok() {
+                    self.accounts.insert(acct_key.to_string(), rec);
+                }
+            }
+            self.ensure_vip_default_role(acct_key);
+        }
+    }
+
+    fn ensure_vip_default_role(&mut self, acct_key: &str) {
+        let Some((faction, series, sex)) = Self::vip_profile(acct_key) else {
+            return;
+        };
         let Some(acct) = self.accounts.get(acct_key).cloned() else {
             return;
         };
         if !acct.roles.is_empty() {
+            // Repair previously created sect roles if faction/series didn't match their sect.
+            if let Some(first_name) = acct.roles.first() {
+                let role_path = self.role_path(first_name);
+                if let Some(role) = self.roles.get_mut(first_name) {
+                    if role.faction != faction || role.series != series || role.sex != sex {
+                        role.faction = faction.to_string();
+                        role.series = series;
+                        role.sex = sex;
+                        role.saved_at_unix = unix_now();
+                        let _ = write_json_atomic(&role_path, role);
+                        self.dirty_since_backup = true;
+                    }
+                }
+            }
             return;
         }
         let mut chars = acct_key.chars();
@@ -166,12 +221,9 @@ impl RoleStore {
         if self.roles.contains_key(&role_name) {
             return;
         }
-        let is_female = matches!(acct_key, "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu");
-        let sex = if is_female { 1 } else { 0 };
-        let series = if is_female { 2 } else { 1 };
         let mut role = jx_role::starter_role_data(acct_key, &role_name, series, sex, 53);
         role.level = 150;
-        role.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
+        role.faction = faction.to_string();
         role.cash = 100_000_000;
         role.saved_at_unix = unix_now();
         if write_json_atomic(&self.role_path(&role_name), &role).is_err() {

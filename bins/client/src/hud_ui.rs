@@ -115,13 +115,47 @@ pub struct SkillMeta {
     pub req_level: i32,
     pub max_level: i32,
     pub horse_limit: i32,
+    pub eqt_limit: i32,
+    pub pre_cast_spr: String,
+    pub start_skill_id: u16,
+    pub fly_skill_id: u16,
+    pub fly_event_time: i32,
+    pub colide_skill_id: u16,
+    pub vanished_skill_id: u16,
     pub man_cast_snd: String,
     pub fm_cast_snd: String,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
 
+/// Vietnamese label for Kingsoft `Skills.txt` `EqtLimit` (`-2` = any weapon).
+pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
+    match eqt_limit {
+        -1 => Some("Tay không (không cầm vũ khí)"),
+        0 => Some("Kiếm"),
+        1 => Some("Đao"),
+        2 => Some("Côn / Bổng"),
+        3 => Some("Thương"),
+        4 => Some("Chùy"),
+        5 => Some("Song Đao"),
+        100 => Some("Phi Tiêu (Ám khí)"),
+        101 => Some("Phi Đao (Ám khí)"),
+        102 => Some("Tụ Tiễn / Nỏ (Ám khí)"),
+        _ => None,
+    }
+}
+
 impl SkillMeta {
+    pub fn check_weapon(&self, weapon_code: i32) -> Result<(), &'static str> {
+        if self.eqt_limit == -2 {
+            return Ok(());
+        }
+        if self.eqt_limit == weapon_code {
+            return Ok(());
+        }
+        Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí phù hợp"))
+    }
+
     pub fn cast_snd(&self, sex: i32) -> &str {
         let primary = if sex != 0 {
             &self.fm_cast_snd
@@ -333,6 +367,17 @@ impl SkillCatalog {
         let c_req_lv = col("ReqLevel");
         let c_max_lv = col("MaxLevel");
         let c_horse = col("HorseLimit");
+        let c_eqt = col("EqtLimit");
+        let c_pre_cast = col("PreCastSpr");
+        let c_start_ev = col("StartEvent");
+        let c_start_id = col("StartSkillId");
+        let c_fly_ev = col("FlyEvent");
+        let c_fly_id = col("FlySkillId");
+        let c_fly_time = col("FlyEventTime");
+        let c_colide_ev = col("ColideEvent");
+        let c_colide_id = col("ColideSkillId");
+        let c_vanish_ev = col("VanishedEvent");
+        let c_vanish_id = col("VanishedSkillId");
         let c_man_snd = col("ManCastSnd");
         let c_fm_snd = col("FMCastSnd");
         let c_script = col("LvlSetScript");
@@ -349,6 +394,11 @@ impl SkillCatalog {
             idx.and_then(|i| cells.get(i))
                 .and_then(|s| s.trim().parse::<i32>().ok())
                 .unwrap_or(0)
+        };
+        let cell_i32_or = |cells: &[&str], idx: Option<usize>, default: i32| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(default)
         };
 
         for line in lines {
@@ -400,6 +450,29 @@ impl SkillCatalog {
                     req_level: cell_i32(&cells, c_req_lv),
                     max_level: cell_i32(&cells, c_max_lv),
                     horse_limit: cell_i32(&cells, c_horse),
+                    eqt_limit: cell_i32_or(&cells, c_eqt, -2),
+                    pre_cast_spr: clean_asset_path(&cell_str(&cells, c_pre_cast)),
+                    start_skill_id: if cell_i32(&cells, c_start_ev) != 0 {
+                        cell_i32(&cells, c_start_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    fly_skill_id: if cell_i32(&cells, c_fly_ev) != 0 {
+                        cell_i32(&cells, c_fly_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    fly_event_time: cell_i32(&cells, c_fly_time),
+                    colide_skill_id: if cell_i32(&cells, c_colide_ev) != 0 {
+                        cell_i32(&cells, c_colide_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    vanished_skill_id: if cell_i32(&cells, c_vanish_ev) != 0 {
+                        cell_i32(&cells, c_vanish_id).max(0) as u16
+                    } else {
+                        0
+                    },
                     man_cast_snd: clean_asset_path(&cell_str(&cells, c_man_snd)),
                     fm_cast_snd: clean_asset_path(&cell_str(&cells, c_fm_snd)),
                     lvl_set_script: cell_str(&cells, c_script),
@@ -2131,8 +2204,8 @@ fn spawn_skills_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0));
+    // Crop out the bottom baked-in "trang 1 trang 2" strip (y >= 242) so it never bleeds behind Row 5
+    let skill_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0, 0, 0, 191, 240);
     let mut panel_ent = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -2146,14 +2219,14 @@ fn spawn_skills_panel(
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.09, 0.09, 0.08, 0.96)),
+        BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.97)),
         BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
         GlobalZIndex(20),
         UiBlocker,
         SkillsPanel,
     ));
     if let Some(h) = skill_bg {
-        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.42, 0.40, 0.36, 0.32)));
+        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.28, 0.28, 0.26, 0.24)));
     }
     panel_ent.with_children(|panel| {
             if let Some(h) = top_scroll {
@@ -3082,7 +3155,9 @@ pub fn sync_skills_panel(
     for (icon, mut img) in &mut row_icons {
         let Some(entry) = visible.get(icon.0) else { continue };
         let Some(meta) = catalog.0.get(&entry.id) else { continue };
-        if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
+        let h = load_icon(&files, &mut images, &mut icon_cache, &meta.icon)
+            .or_else(|| load_icon(&files, &mut images, &mut icon_cache, r"\spr\Ui\技能图标\icon_sk_ty_ap.spr"));
+        if let Some(h) = h {
             if img.image != h {
                 img.image = h;
             }

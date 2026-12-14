@@ -149,6 +149,11 @@ pub struct NpcInstance {
     pub next_attack_tick: u64,
     pub patrol_target: Option<(i32, i32)>,
     pub next_patrol_tick: u64,
+    pub slow_until: u64,
+    pub stun_until: u64,
+    pub poison_ticks: u8,
+    pub poison_dmg: i32,
+    pub next_poison_tick: u64,
 }
 
 impl NpcInstance {
@@ -250,6 +255,11 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_attack_tick: 0,
                 patrol_target: None,
                 next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
+                slow_until: 0,
+                stun_until: 0,
+                poison_ticks: 0,
+                poison_dmg: 0,
+                next_poison_tick: 0,
             });
             next_id += 1;
         }
@@ -348,6 +358,9 @@ pub fn tick_npcs(
                     npc.aggro = None;
                     npc.patrol_target = None;
                     npc.next_patrol_tick = now + 54;
+                    npc.slow_until = 0;
+                    npc.stun_until = 0;
+                    npc.poison_ticks = 0;
                     npc.state = NpcState::Stand;
                 }
                 continue;
@@ -363,6 +376,18 @@ pub fn tick_npcs(
         }
 
         if npc.kind != 0 {
+            continue;
+        }
+
+        // Five-Elements Poison DoT (Độc sát)
+        if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
+            npc.poison_ticks -= 1;
+            npc.next_poison_tick = now + 18;
+            npc.hp = (npc.hp - npc.poison_dmg).max(1);
+        }
+        // Five-Elements Lightning Stun (Lôi sát choáng)
+        if now < npc.stun_until {
+            npc.state = NpcState::Stand;
             continue;
         }
 
@@ -448,7 +473,11 @@ pub fn tick_npcs(
                 npc.y,
                 role.x,
                 role.y,
-                npc.walk_speed.max(5),
+                if now < npc.slow_until {
+                    (npc.walk_speed.max(5) / 2).max(2)
+                } else {
+                    npc.walk_speed.max(5)
+                },
                 npc.world,
                 obstacles,
                 true,
