@@ -2045,7 +2045,7 @@ fn animate_player(
     let Ok(mut p) = player.single_mut() else { return };
     p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
     if let Some(sfx) = p.pending_oneshot_sfx.take() {
-        audio.play_player_oneshot(sfx);
+        audio.play_player_oneshot_for(sfx, stats.sex, stats.horse);
     }
     let hurt_tint = if p.hurt_flash_t > 0.0 {
         Color::srgb(1.0, 0.42, 0.42)
