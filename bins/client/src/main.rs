@@ -915,8 +915,7 @@ fn network(
         }
         if let Some(rest) = msg.strip_prefix("msg ") {
             let vi_msg = vi::sys_msg(rest);
-            dialog.push_msg(&vi_msg);
-            chat.push("other", format!("[Hệ thống] {vi_msg}"), Color::srgb(0.98, 0.85, 0.48));
+            chat.push_sys(&vi_msg);
             continue;
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
@@ -1241,7 +1240,7 @@ fn network(
                 "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!",
                 _ => msg.as_str(),
             };
-            dialog.push_msg(hint);
+            chat.push_sys(hint);
         } else {
             f.incoming_roles.clear();
             f.auto_enter = false;
@@ -1603,9 +1602,9 @@ fn audio_hotkeys(
 struct NavParams<'w> {
     minimap_state: ResMut<'w, minimap::MinimapState>,
     path_grid: ResMut<'w, pathfind::PathGrid>,
-    dialog: ResMut<'w, dialog_ui::DialogState>,
+    dialog: Res<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
-    chat: Res<'w, jx_features::ChatState>,
+    chat: ResMut<'w, jx_features::ChatState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
 }
 
@@ -1646,7 +1645,7 @@ fn plan_path_to(
     goal: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-    dialog: &mut dialog_ui::DialogState,
+    chat: &mut jx_features::ChatState,
     notify_on_fail: bool,
 ) -> bool {
     let dist = p.pos.distance(goal);
@@ -1666,7 +1665,7 @@ fn plan_path_to(
         p.path_goal = None;
         p.target = None;
         if notify_on_fail {
-            dialog.push_msg("Không tìm thấy đường đi tới vị trí này.");
+            chat.push_sys("Không tìm thấy đường đi tới vị trí này.");
         }
         false
     }
@@ -1813,7 +1812,7 @@ fn walk(
                 if rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
                     nav.path_grid.map.blocked_overrides.insert(rc);
                 }
-                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
             } else {
                 p.target = None;
                 p.path.clear();
@@ -1838,7 +1837,7 @@ fn walk(
         p.pickup_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
-        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog, true);
+        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
     }
 
     let cursor_screen = win
@@ -1919,12 +1918,12 @@ fn walk(
             if sid == 210 {
                 let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
                 if !has_jump {
-                    nav.dialog.push_msg(
+                    nav.chat.push_sys(
                         "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
                     );
                 } else if p.jump_cd <= 0.0 {
                     if stats.mp < 1 {
-                        nav.dialog.push_msg("Không đủ nội lực để thi triển Khinh Công!");
+                        nav.chat.push_sys("Không đủ nội lực để thi triển Khinh Công!");
                     } else {
                         let target_scene = if from_right_click || keys.just_pressed(KeyCode::Space) || quick_cast.is_some() {
                             if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
@@ -1967,7 +1966,7 @@ fn walk(
                                 target_scene.x as i32, target_scene.y as i32
                             ));
                         } else {
-                            nav.dialog.push_msg("Không thể nhảy tới vị trí này!");
+                            nav.chat.push_sys("Không thể nhảy tới vị trí này!");
                         }
                     }
                 }
@@ -2096,7 +2095,7 @@ fn walk(
                             p.path_goal = Some(goal);
                             p.target = Some(goal);
                         } else {
-                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, true);
+                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, true);
                         }
                     }
                 }
@@ -2133,7 +2132,7 @@ fn walk(
                     p.hold_replan_cd = 0.15;
                     p.last_click_cell = Some(goal_cell);
                     p.path_retries = 0;
-                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                 }
             }
         }
@@ -2204,11 +2203,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.talk_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
                         }
                     }
                     if ok {
@@ -2248,7 +2247,7 @@ fn walk(
                     if stats.fight_state == 0 {
                         if p.attack_cd <= 0.0 {
                             p.attack_cd = 1.0;
-                            nav.dialog.push_msg("Khu vực an toàn trong thành không thể chiến đấu!");
+                            nav.chat.push_sys("Khu vực an toàn trong thành không thể chiến đấu!");
                         }
                         p.attack_target = None;
                     } else {
@@ -2292,11 +2291,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.attack_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
                         }
                     }
                     if ok {
@@ -2337,11 +2336,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.pickup_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới vật phẩm này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới vật phẩm này.");
                         }
                     }
                     if ok {
@@ -2376,7 +2375,7 @@ fn walk(
                     if rc != pathfind::scene_to_cell(pos) {
                         nav.path_grid.map.blocked_overrides.insert(rc);
                     }
-                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                 } else {
                     p.target = None;
                     p.path.clear();

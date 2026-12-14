@@ -772,16 +772,16 @@ pub fn sync_minimap_asset(
     }
 }
 
-fn try_submit_coord(state: &mut MinimapState, dialog: &mut DialogState, audio: &Audio) {
+fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::jx_features::ChatState, audio: &Audio) {
     let Some((hx, hy)) = parse_coord_input(&state.coord_input) else {
-        dialog.push_msg("Nhập 2 số tọa độ hợp lệ, ví dụ: 478 999 hoặc 478, 999");
+        chat.push_sys("Nhập 2 số tọa độ hợp lệ, ví dụ: 478 999 hoặc 478, 999");
         return;
     };
     let sx = hx as f32 * 100.0 + 50.0;
     let sy = hy as f32 * 100.0 + 50.0;
     if let Some((min_x, min_y, max_x, max_y)) = state.world_bounds {
         if sx < min_x - 100.0 || sx > max_x + 100.0 || sy < min_y - 100.0 || sy > max_y + 100.0 {
-            dialog.push_msg(&format!("Tọa độ ({hx}, {hy}) nằm ngoài bản đồ hiện tại."));
+            chat.push_sys(format!("Tọa độ ({hx}, {hy}) nằm ngoài bản đồ hiện tại."));
             return;
         }
     }
@@ -789,7 +789,7 @@ fn try_submit_coord(state: &mut MinimapState, dialog: &mut DialogState, audio: &
     state.coord_input.clear();
     state.coord_focused = false;
     audio.play_ui(UiSound::WndOpenClose);
-    dialog.push_msg(&format!("Đang tự động tìm đường tới ({hx}, {hy})..."));
+    chat.push_sys(format!("Đang tự động tìm đường tới ({hx}, {hy})..."));
 }
 
 /// Handles coordinate input focus/typing, `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
@@ -799,7 +799,7 @@ pub fn update_minimap_input(
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
     f: Res<Form>,
-    mut dialog: ResMut<DialogState>,
+    dialog: Res<DialogState>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     audio: Res<Audio>,
     mut state: ResMut<MinimapState>,
@@ -901,7 +901,7 @@ pub fn update_minimap_input(
     }
 
     if go_hot && released {
-        try_submit_coord(&mut state, &mut dialog, &audio);
+        try_submit_coord(&mut state, &mut chat, &audio);
         state.coord_consumed_key = true;
     }
 
@@ -916,7 +916,7 @@ pub fn update_minimap_input(
                     state.coord_focused = false;
                 }
                 Key::Enter => {
-                    try_submit_coord(&mut state, &mut dialog, &audio);
+                    try_submit_coord(&mut state, &mut chat, &audio);
                 }
                 Key::Backspace => {
                     state.coord_input.pop();
