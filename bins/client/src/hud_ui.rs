@@ -1962,8 +1962,8 @@ fn spawn_skills_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0));
+    // Crop out the bottom baked-in "trang 1 trang 2" strip (y >= 242) so it never bleeds behind Row 5
+    let skill_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0, 0, 0, 191, 240);
     let mut panel_ent = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -1977,14 +1977,14 @@ fn spawn_skills_panel(
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.09, 0.09, 0.08, 0.96)),
+        BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.97)),
         BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
         GlobalZIndex(20),
         UiBlocker,
         SkillsPanel,
     ));
     if let Some(h) = skill_bg {
-        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.42, 0.40, 0.36, 0.32)));
+        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.28, 0.28, 0.26, 0.24)));
     }
     panel_ent.with_children(|panel| {
             if let Some(h) = top_scroll {
