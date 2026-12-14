@@ -413,7 +413,7 @@ fn spawn_btn(
         .spawn((
             action,
             Node {
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(4.0)),
                 align_items: AlignItems::Center,
@@ -488,11 +488,13 @@ pub fn rebuild_p0_bar(
             P0BarRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(8.0),
-                left: Val::Px(268.0),
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(5.0),
-                padding: UiRect::all(Val::Px(4.0)),
+                top: Val::Px(44.0),
+                left: Val::Px(8.0),
+                width: Val::Px(142.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::all(Val::Px(5.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(5.0)),
                 ..default()
@@ -501,12 +503,12 @@ pub fn rebuild_p0_bar(
             BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.8)),
             GlobalZIndex(45),
         ))
-        .with_children(|row| {
-            spawn_btn(row, &font.0, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 12.0);
-            spawn_btn(row, &font.0, "Cài Auto", P0Btn::OpenAutoSettings, BTN_BG, TEXT_GOLD, 12.0);
-            spawn_btn(row, &font.0, "[B] Rương", P0Btn::OpenStoreBox, BTN_BG, TEXT_MAIN, 12.0);
-            spawn_btn(row, &font.0, datau_lbl, P0Btn::OpenDaTau, datau_bg, TEXT_GOLD, 12.0);
-            spawn_btn(row, &font.0, portal_lbl, P0Btn::UsePortal, BTN_BG, Color::srgb(0.55, 0.92, 1.0), 12.0);
+        .with_children(|col| {
+            spawn_btn(col, &font.0, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 12.0);
+            spawn_btn(col, &font.0, "Cài đặt Auto", P0Btn::OpenAutoSettings, BTN_BG, TEXT_GOLD, 12.0);
+            spawn_btn(col, &font.0, "[B] Rương Đồ", P0Btn::OpenStoreBox, BTN_BG, TEXT_MAIN, 12.0);
+            spawn_btn(col, &font.0, datau_lbl, P0Btn::OpenDaTau, datau_bg, TEXT_GOLD, 12.0);
+            spawn_btn(col, &font.0, portal_lbl, P0Btn::UsePortal, BTN_BG, Color::srgb(0.55, 0.92, 1.0), 12.0);
         });
 }
 
@@ -546,7 +548,7 @@ pub fn rebuild_p0_panels(
                 Node {
                     position_type: PositionType::Absolute,
                     top: Val::Px(64.0),
-                    left: Val::Px(260.0),
+                    left: Val::Px(160.0),
                     width: Val::Px(370.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
@@ -622,8 +624,8 @@ pub fn rebuild_p0_panels(
                 P0PanelRoot,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(56.0),
-                    left: Val::Px(180.0),
+                    top: Val::Px(64.0),
+                    left: Val::Px(160.0),
                     width: Val::Px(560.0),
                     max_height: Val::Px(460.0),
                     flex_direction: FlexDirection::Column,
@@ -767,8 +769,8 @@ pub fn rebuild_p0_panels(
                 P0PanelRoot,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(74.0),
-                    left: Val::Px(240.0),
+                    top: Val::Px(64.0),
+                    left: Val::Px(160.0),
                     width: Val::Px(430.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(8.0),
@@ -1094,13 +1096,13 @@ pub fn tick_auto_play(
     }
     if p0.auto.potion_cd <= 0.0 {
         if hp_pct <= 35 && stats.potions[2] > 0 {
-            let _ = net.tx.send("usepotion 2".into());
+            let _ = net.tx.send("usepotion 3".into());
             p0.auto.potion_cd = 0.85;
         } else if hp_pct <= p0.auto.hp_pct && stats.potions[0] > 0 {
-            let _ = net.tx.send("usepotion 0".into());
+            let _ = net.tx.send("usepotion 1".into());
             p0.auto.potion_cd = 0.85;
         } else if mp_pct <= p0.auto.mp_pct && stats.potions[1] > 0 {
-            let _ = net.tx.send("usepotion 1".into());
+            let _ = net.tx.send("usepotion 2".into());
             p0.auto.potion_cd = 0.85;
         }
     }

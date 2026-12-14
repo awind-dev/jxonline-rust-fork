@@ -1095,6 +1095,7 @@ fn network(
             && !msg.starts_with("ok datau_")
             && !msg.starts_with("ok use_portal")
             && !msg.starts_with("ok buy_portal")
+            && !msg.starts_with("ok cast ")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -1150,6 +1151,19 @@ fn network(
                     | ["ok", "unequip"]
                     | ["ok", "dropitem"]
                     | ["ok", "revive"]
+                    | ["ok", "cast"]
+                    | ["ok", "box_open"]
+                    | ["ok", "box_put"]
+                    | ["ok", "box_take"]
+                    | ["ok", "box_deposit"]
+                    | ["ok", "box_withdraw"]
+                    | ["ok", "use_portal"]
+                    | ["ok", "buy_portal"]
+                    | ["ok", "datau_open"]
+                    | ["ok", "datau_accept"]
+                    | ["ok", "datau_complete"]
+                    | ["ok", "datau_reward"]
+                    | ["ok", "datau_cancel"]
             )
         {
             if parts[..2] == ["ok", "revive"] {
