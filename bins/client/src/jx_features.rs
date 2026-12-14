@@ -633,6 +633,16 @@ impl ChatState {
             self.lines.remove(0);
         }
     }
+
+    pub fn push_sys(&mut self, msg: impl AsRef<str>) {
+        let cleaned = crate::dialog_ui::strip_jx_tags(msg.as_ref())
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            return;
+        }
+        self.push("other", format!("[Hệ thống] {cleaned}"), TEXT_GOLD);
+    }
 }
 
 #[derive(Component)]

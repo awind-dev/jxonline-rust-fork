@@ -2210,9 +2210,9 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
-    chat: Res<crate::jx_features::ChatState>,
+    mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
-    mut dialog: ResMut<DialogState>,
+    dialog: Res<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
     mut actions: ResMut<HudActions>,
     audio: Res<Audio>,
@@ -2469,7 +2469,7 @@ pub fn update_ui_input(
                 } else {
                     catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
                 };
-                dialog.push_msg(&format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
+                chat.push_sys(format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
                 audio.play_ui(UiSound::WndOpenClose);
             } else if let Some(sid) = stats.quick_keys[idx] {
                 if stats.skills.iter().any(|s| s.id == sid && s.level >= 1) {
