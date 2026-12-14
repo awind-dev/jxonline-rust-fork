@@ -1275,7 +1275,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             .iter()
             .flatten()
             .any(|i| i.quality >= 2 && i.detail != 10);
-        if is_vip && (s.level < 150 || !has_gold || s.skills.len() < 8) {
+        if is_vip && (s.level < 150 || !has_gold || s.skills.len() < 14) {
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
@@ -1297,37 +1297,50 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
             let sect_skills: &[(u16, i32)] = if is_female {
                 &[
-                    (77, 20),  // Nga Mi Kiếm Pháp
-                    (79, 20),  // Nga Mi Chưởng Pháp
-                    (80, 20),  // Phiêu Tuyết Xuyên Vân
-                    (82, 20),  // Tứ Tượng Đồng Quy
-                    (85, 20),  // Nhất Diệp Tri Thu
-                    (86, 20),  // Lưu Thủy
-                    (88, 20),  // Bất Diệt Bất Tuyệt
-                    (89, 20),  // Mộng Điệp
-                    (91, 20),  // Phật Quang Phổ Chiếu
-                    (92, 20),  // Phật Tâm Từ Hựu
-                    (93, 20),  // Từ Hàng Phổ Độ
-                    (252, 20), // Phật Pháp Vô Biên
-                    (210, 10), // Khinh Công
+                    (77, 20),   // Nga Mi Kiếm Pháp
+                    (79, 20),   // Nga Mi Chưởng Pháp
+                    (80, 20),   // Phiêu Tuyết Xuyên Vân (10x)
+                    (82, 20),   // Tứ Tượng Đồng Quy (30x)
+                    (86, 20),   // Lưu Thủy
+                    (88, 20),   // Bất Diệt Bất Tuyệt (60x)
+                    (89, 20),   // Mộng Điệp
+                    (91, 20),   // Phật Quang Phổ Chiếu (60x)
+                    (92, 20),   // Phật Tâm Từ Hựu
+                    (93, 20),   // Từ Hàng Phổ Độ
+                    (252, 20),  // Phật Pháp Vô Biên
+                    (328, 20),  // Tam Nga Tề Tuyết (90x)
+                    (332, 20),  // Phổ Độ Chúng Sinh (90x)
+                    (380, 20),  // Phong Sương Toái Ảnh (90x)
+                    (712, 20),  // Bế Nguyệt Phất Trần (120x)
+                    (1061, 20), // Kiếm Hoa Vãn Tinh (150x)
+                    (1062, 20), // Băng Vũ Lạc Tinh (150x)
+                    (210, 10),  // Khinh Công
                 ]
             } else {
                 &[
-                    (43, 20),  // Đường Môn Ám Khí
-                    (45, 20),  // Tích Lịch Đạn
-                    (47, 20),  // Đoạt Hồn Tiêu
-                    (48, 20),  // Tâm Nhãn
-                    (50, 20),  // Truy Tâm Tiễn
-                    (54, 20),  // Mạn Thiên Hoa Vũ
-                    (55, 20),  // Tôi Độc Thuật
-                    (58, 20),  // Thiên La Địa Võng
-                    (249, 20), // Tiểu Lý Phi Đao
-                    (210, 10), // Khinh Công
+                    (43, 20),   // Đường Môn Ám Khí
+                    (45, 20),   // Tích Lịch Đạn (10x)
+                    (47, 20),   // Đoạt Hồn Tiêu (20x)
+                    (48, 20),   // Tâm Nhãn
+                    (50, 20),   // Truy Tâm Tiễn (30x)
+                    (54, 20),   // Mạn Thiên Hoa Vũ (50x)
+                    (55, 20),   // Tôi Độc Thuật
+                    (58, 20),   // Thiên La Địa Võng (60x)
+                    (249, 20),  // Tiểu Lý Phi Đao (60x)
+                    (302, 20),  // Bạo Vũ Lê Hoa (90x)
+                    (339, 20),  // Nhiếp Hồn Nguyệt Ảnh (90x)
+                    (342, 20),  // Cửu Cung Phi Tinh (90x)
+                    (351, 20),  // Loạn Hoàn Kích (90x)
+                    (710, 20),  // Mê Ảnh Tung (120x)
+                    (1069, 20), // Vô Ảnh Xuyên (150x)
+                    (1070, 20), // Thiết Liên Tứ Sát (150x)
+                    (210, 10),  // Khinh Công
                 ]
             };
             for &(sid, lv) in sect_skills {
                 s.learn_magic(sid, lv);
             }
+            s.recalc_equip_bonuses(&world.player_tables);
             if s.equipped[10].is_none() {
                 let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                 let horse_item = crate::item::ItemCatalog::make_horse(
@@ -2081,6 +2094,54 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             out
         }
         // attack <npc_id> [skill_id]
+        "cast" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
+                return "fail cast <skill_id>\n".to_string();
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if role.stats.is_dead() {
+                return "fail player_dead\n".to_string();
+            }
+            let lv = role.stats.have_magic(skill_id);
+            if lv < 1 {
+                return "fail skill_not_learned\n".to_string();
+            }
+            let sdef = world.player_tables.skill_def(skill_id);
+            let mana_cost = sdef.map(|d| d.mana_cost(lv)).unwrap_or(6);
+            if role.stats.mana < mana_cost {
+                return "fail no_mana\n".to_string();
+            }
+            role.stats.mana -= mana_cost;
+            let msg = match skill_id {
+                // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
+                93 | 332 | 712 => {
+                    let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
+                    role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
+                    format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
+                }
+                89 => {
+                    let mp_gain = (role.stats.mana_max * (20 + lv).min(50)) / 100;
+                    role.stats.mana = (role.stats.mana + mp_gain).min(role.stats.mana_max);
+                    format!("Thi triển Mộng Điệp hồi phục +{mp_gain} Nội lực!")
+                }
+                _ => {
+                    let hp_gain = (role.stats.life_max / 10).max(40);
+                    role.stats.life = (role.stats.life + hp_gain).min(role.stats.life_max);
+                    role.stats.stamina = role.stats.stamina_max;
+                    "Kích hoạt võ công hỗ trợ thành công!".to_string()
+                }
+            };
+            format!(
+                "msg {msg}\n{}ok cast {skill_id}\n",
+                role.stats.stat_line(&world.player_tables)
+            )
+        }
         "attack" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -2137,26 +2198,38 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     }
                     lv
                 };
-                let mana_cost = if CharacterStats::is_basic_attack(skill_id) { 0 } else { 4 };
+                let sdef = world.player_tables.skill_def(skill_id);
+                let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
+                    0
+                } else {
+                    sdef.map(|d| d.mana_cost(skill_lv)).unwrap_or(4)
+                };
                 if role.stats.mana < mana_cost {
                     return "fail no_mana\n".to_string();
                 }
                 let max_range = world.player_tables.skill_range(skill_id) as f64 + 64.0;
+                let aoe_radius = if CharacterStats::is_basic_attack(skill_id) {
+                    0.0
+                } else {
+                    sdef.map(|d| d.aoe_radius()).unwrap_or(0.0)
+                };
+                let elem = crate::player::SkillDef::element_effect(skill_id);
                 let player_ar = role.stats.attack_rating();
                 let seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
 
                 let mut npcs = world.npcs.lock().expect("npcs");
-                let Some(npc) = npcs.iter_mut().find(|n| n.id == npc_id && n.world == role.world) else {
+                let Some(primary_idx) = npcs.iter().position(|n| n.id == npc_id && n.world == role.world) else {
                     return "fail no_npc\n".to_string();
                 };
-                if npc.kind != 0 {
+                if npcs[primary_idx].kind != 0 {
                     return "fail not_hostile\n".to_string();
                 }
-                if npc.state.is_dead() {
+                if npcs[primary_idx].state.is_dead() {
                     return "fail dead\n".to_string();
                 }
-                if scene_dist(npc.x, npc.y, role.x, role.y) > max_range {
+                let (tx, ty, tworld) = (npcs[primary_idx].x, npcs[primary_idx].y, npcs[primary_idx].world);
+                if scene_dist(tx, ty, role.x, role.y) > max_range {
                     return "fail too_far\n".to_string();
                 }
 
@@ -2165,55 +2238,134 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     role.stats.move_state = MoveState::Stand;
                 }
                 role.last_combat_tick = now;
-                let was_unaggroed = npc.aggro.is_none();
-                if check_hit_target(player_ar, npc.def, seed) {
-                    let dmg = if CharacterStats::is_basic_attack(skill_id) {
-                        base_dmg
-                    } else {
-                        base_dmg + skill_lv * 8
+
+                let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
+                    match elem {
+                        Some(crate::player::SkillElement::Cold) => {
+                            target.slow_until = now + 54;
+                            base
+                        }
+                        Some(crate::player::SkillElement::Poison) => {
+                            target.poison_ticks = 4;
+                            target.poison_dmg = (15 + skill_lv * 3).max(10);
+                            target.next_poison_tick = now + 18;
+                            base
+                        }
+                        Some(crate::player::SkillElement::Light) => {
+                            target.stun_until = now + 22;
+                            base
+                        }
+                        Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
+                        None => base,
                     }
-                    .max(1);
-                    npc.hp = (npc.hp - dmg).max(0);
-                    if npc.hp <= 0 {
-                        npc.state = NpcState::Dead {
-                            death_tick: now,
-                            revive_at: now + npc.revive_ticks,
+                };
+
+                let primary_step = {
+                    let npc = &mut npcs[primary_idx];
+                    let was_unaggroed = npc.aggro.is_none();
+                    if check_hit_target(player_ar, npc.def, seed) {
+                        let raw_dmg = if CharacterStats::is_basic_attack(skill_id) {
+                            base_dmg
+                        } else {
+                            sdef.map(|d| d.scaled_damage(base_dmg, skill_lv))
+                                .unwrap_or(base_dmg + skill_lv * 8)
                         };
-                        npc.aggro = None;
-                        CombatStep::Kill {
-                            dmg,
-                            hp_max: npc.hp_max,
-                            exp: npc.exp,
-                            npc_level: npc.level,
-                            npc_name: npc.name.clone(),
-                            npc_world: npc.world,
-                            npc_x: npc.x,
-                            npc_y: npc.y,
-                            has_drops: npc.has_drops,
-                            script: npc.script.clone(),
-                            prev_temps,
+                        let dmg = apply_elem(npc, raw_dmg).max(1);
+                        npc.hp = (npc.hp - dmg).max(0);
+                        if npc.hp <= 0 {
+                            npc.state = NpcState::Dead {
+                                death_tick: now,
+                                revive_at: now + npc.revive_ticks,
+                            };
+                            npc.aggro = None;
+                            CombatStep::Kill {
+                                dmg,
+                                hp_max: npc.hp_max,
+                                exp: npc.exp,
+                                npc_level: npc.level,
+                                npc_name: npc.name.clone(),
+                                npc_world: npc.world,
+                                npc_x: npc.x,
+                                npc_y: npc.y,
+                                has_drops: npc.has_drops,
+                                script: npc.script.clone(),
+                                prev_temps,
+                            }
+                        } else {
+                            if !matches!(npc.state, NpcState::Attack { .. }) {
+                                npc.state = NpcState::Hurt { until: now + 4 };
+                            }
+                            if was_unaggroed {
+                                npc.next_attack_tick = now + 8;
+                            }
+                            npc.aggro = Some(name.clone());
+                            CombatStep::Hit {
+                                dmg,
+                                hp: npc.hp,
+                                hp_max: npc.hp_max,
+                            }
                         }
                     } else {
-                        if !matches!(npc.state, NpcState::Attack { .. }) {
-                            npc.state = NpcState::Hurt { until: now + 4 };
-                        }
                         if was_unaggroed {
                             npc.next_attack_tick = now + 8;
                         }
                         npc.aggro = Some(name.clone());
-                        CombatStep::Hit {
-                            dmg,
-                            hp: npc.hp,
-                            hp_max: npc.hp_max,
+                        CombatStep::Miss
+                    }
+                };
+
+                // AOE multi-target splash for area/multi-missile skills (up to 6 additional nearby mobs)
+                if aoe_radius > 0.0 {
+                    let mut splash_count = 0usize;
+                    let splash_base = sdef
+                        .map(|d| (d.scaled_damage(base_dmg, skill_lv) * 75) / 100)
+                        .unwrap_or(base_dmg + skill_lv * 6)
+                        .max(1);
+                    for (idx, other) in npcs.iter_mut().enumerate() {
+                        if idx == primary_idx
+                            || other.world != tworld
+                            || other.kind != 0
+                            || other.state.is_dead()
+                        {
+                            continue;
+                        }
+                        if scene_dist(other.x, other.y, tx, ty) > aoe_radius {
+                            continue;
+                        }
+                        let sdmg = apply_elem(other, splash_base).max(1);
+                        other.hp = (other.hp - sdmg).max(0);
+                        if other.hp <= 0 {
+                            other.state = NpcState::Dead {
+                                death_tick: now,
+                                revive_at: now + other.revive_ticks,
+                            };
+                            other.aggro = None;
+                            let exp_gain = other.exp;
+                            if exp_gain > 0 {
+                                role.stats.add_exp(exp_gain, &world.player_tables);
+                            }
+                            role.pending_events
+                                .push(format!("kill {} {} {}", other.id, sdmg, exp_gain));
+                        } else {
+                            if !matches!(other.state, NpcState::Attack { .. }) {
+                                other.state = NpcState::Hurt { until: now + 4 };
+                            }
+                            if other.aggro.is_none() {
+                                other.next_attack_tick = now + 10;
+                            }
+                            other.aggro = Some(name.clone());
+                            role.pending_events.push(format!(
+                                "hit {} {} {} {}",
+                                other.id, sdmg, other.hp, other.hp_max
+                            ));
+                        }
+                        splash_count += 1;
+                        if splash_count >= 6 {
+                            break;
                         }
                     }
-                } else {
-                    if was_unaggroed {
-                        npc.next_attack_tick = now + 8;
-                    }
-                    npc.aggro = Some(name.clone());
-                    CombatStep::Miss
                 }
+                primary_step
             };
 
             let mut death_msgs = Vec::new();

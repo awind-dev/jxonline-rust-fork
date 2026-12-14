@@ -2869,7 +2869,9 @@ pub fn sync_skills_panel(
     for (icon, mut img) in &mut row_icons {
         let Some(entry) = visible.get(icon.0) else { continue };
         let Some(meta) = catalog.0.get(&entry.id) else { continue };
-        if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
+        let h = load_icon(&files, &mut images, &mut icon_cache, &meta.icon)
+            .or_else(|| load_icon(&files, &mut images, &mut icon_cache, r"\spr\Ui\技能图标\icon_sk_ty_ap.spr"));
+        if let Some(h) = h {
             if img.image != h {
                 img.image = h;
             }

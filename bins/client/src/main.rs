@@ -1943,6 +1943,14 @@ fn walk(
                         }
                     }
                 }
+            } else if matches!(
+                sid,
+                16 | 20 | 42 | 86 | 89 | 92 | 93 | 100 | 109 | 130 | 150 | 157 | 160 | 172 | 332 | 710 | 712 | 713 | 715
+            ) {
+                let _ = net.tx.send(format!("cast {sid}"));
+                p.attack_anim_t = 0.35;
+                p.attack_anim_action = Some(PlayerAction::Magic);
+                p.anim_t = 0.0;
             } else {
                 // Combat skill triggered by Right-click or F2..F8:
                 // 1) hovered monster, 2) current attack target, 3) nearest alive monster to cursor/player.

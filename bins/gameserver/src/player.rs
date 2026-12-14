@@ -38,11 +38,115 @@ impl Default for SeriesGrowth {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkillElement {
+    Cold,
+    Poison,
+    Light,
+    Fire,
+}
+
 #[derive(Clone, Debug)]
 pub struct SkillDef {
     pub req_level: i32,
     pub max_level: i32,
     pub attack_radius: i32,
+    pub skill_style: i32,
+    pub missles_form: i32,
+    pub is_aura: bool,
+    pub target_self: bool,
+    pub target_ally: bool,
+    pub target_enemy: bool,
+}
+
+impl SkillDef {
+    pub fn is_passive(&self) -> bool {
+        self.skill_style == 3
+    }
+
+    pub fn is_buff_or_heal(&self) -> bool {
+        self.skill_style == 2 || self.is_aura || ((self.target_self || self.target_ally) && !self.target_enemy)
+    }
+
+    pub fn aoe_radius(&self) -> f64 {
+        if self.is_passive() || self.is_buff_or_heal() {
+            return 0.0;
+        }
+        match self.missles_form {
+            3 | 4 | 5 | 6 | 12 => {
+                if self.req_level >= 150 {
+                    260.0
+                } else if self.req_level >= 80 {
+                    220.0
+                } else {
+                    170.0
+                }
+            }
+            _ if self.req_level >= 150 => 220.0,
+            _ if self.req_level >= 80 => 180.0,
+            _ => 0.0,
+        }
+    }
+
+    pub fn mana_cost(&self, level: i32) -> i32 {
+        let lv = level.max(1);
+        if self.req_level >= 150 {
+            28 + lv
+        } else if self.req_level >= 120 {
+            22 + lv
+        } else if self.req_level >= 80 {
+            16 + lv / 2
+        } else if self.req_level >= 50 {
+            10 + lv / 2
+        } else if self.req_level >= 20 {
+            6 + lv / 3
+        } else {
+            4
+        }
+    }
+
+    pub fn scaled_damage(&self, base_dmg: i32, level: i32) -> i32 {
+        let lv = level.max(1);
+        let tier_pct = if self.req_level >= 150 {
+            260
+        } else if self.req_level >= 120 {
+            220
+        } else if self.req_level >= 80 {
+            200
+        } else if self.req_level >= 50 {
+            150
+        } else if self.req_level >= 30 {
+            125
+        } else {
+            105
+        };
+        let flat = if self.req_level >= 150 {
+            lv * 18
+        } else if self.req_level >= 80 {
+            lv * 14
+        } else {
+            lv * 8
+        };
+        ((base_dmg * tier_pct) / 100 + flat).max(1)
+    }
+
+    pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
+        match skill_id {
+            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng)
+            56 | 57 | 80 | 82 | 88 | 91 | 99..=111 | 328 | 336 | 337 | 380 | 1061..=1065 => {
+                Some(SkillElement::Cold)
+            }
+            // Poison / DoT (Ngũ Độc, Đường Môn độc)
+            45 | 54 | 55 | 63..=76 | 302 | 351 | 353 | 355 | 390 | 1066 | 1067 | 1069..=1072 => {
+                Some(SkillElement::Poison)
+            }
+            // Lightning / Stun (Võ Đang, Côn Lôn)
+            153..=190 | 365 | 368 | 372 | 375 | 394 | 1078..=1081 => Some(SkillElement::Light),
+            // Fire / Burn (Cái Bang, Thiên Nhẫn)
+            116..=150 | 357 | 359 | 361 | 362 | 1073..=1077 => Some(SkillElement::Fire),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -114,13 +218,32 @@ impl PlayerTables {
                 let sid = id as u16;
                 let req_level = tab.get_int(row, "ReqLevel", 0).max(0);
                 let raw_max = tab.get_int(row, "MaxLevel", 0);
-                let max_level = if raw_max <= 0 { 1 } else { raw_max };
+                let max_level = if raw_max <= 0 { 20 } else { raw_max };
                 let attack_radius = tab.get_int(row, "AttackRadius", 75).max(50);
+                let skill_style = tab.get_int(row, "SkillStyle", 0);
+                let missles_form = tab.get_int(row, "MisslesForm", 1);
+                let is_aura = tab.get_int(row, "IsAura", 0) != 0;
+                let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
+                let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
+                let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
                 let name = tab.get(row, "SkillName").unwrap_or("").trim().to_string();
                 if !name.is_empty() {
                     skill_by_name.insert(name, sid);
                 }
-                skills.insert(sid, SkillDef { req_level, max_level, attack_radius });
+                skills.insert(
+                    sid,
+                    SkillDef {
+                        req_level,
+                        max_level,
+                        attack_radius,
+                        skill_style,
+                        missles_form,
+                        is_aura,
+                        target_self,
+                        target_ally,
+                        target_enemy,
+                    },
+                );
             }
         }
 
@@ -156,6 +279,10 @@ impl PlayerTables {
 
     pub fn skill_range(&self, id: u16) -> i32 {
         self.skills.get(&id).map(|d| d.attack_radius).unwrap_or(75)
+    }
+
+    pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
+        self.skills.get(&id)
     }
 }
 
@@ -460,6 +587,34 @@ impl CharacterStats {
                     166 => b.ar += line.val,
                     _ => {}
                 }
+            }
+        }
+        for s in &self.skills {
+            if s.level <= 0 {
+                continue;
+            }
+            let lv = s.level;
+            match s.id {
+                // Weapon masteries across all 10 sects
+                3..=12 | 21 | 29 | 34 | 36 | 43 | 44 | 77 | 79 | 95 | 97 | 114 | 132 | 151 | 167 | 168 => {
+                    b.dmg_pct += lv * 3;
+                    b.ar += lv * 10;
+                }
+                // Heart / Defense / 120x Passive skills (Tâm Nhãn, Kim Chung Tráo, Dịch Cân, Băng Tâm, 120x)
+                20 | 42 | 48 | 51 | 55 | 87 | 92 | 252..=254 | 708 | 709 | 711 | 714 | 717 => {
+                    b.hp += lv * 15;
+                    b.mp += lv * 10;
+                    b.rphy += lv / 2;
+                    b.rcold += lv / 2;
+                    b.rfire += lv / 2;
+                    b.rlight += lv / 2;
+                    b.rpois += lv / 2;
+                }
+                // Movement passives / auras (Lưu Thủy, Thê Vân Tung, Thanh Phong Phù, Mê Ảnh Tung)
+                86 | 160 | 172 | 710 => {
+                    b.speed_pct += lv * 2;
+                }
+                _ => {}
             }
         }
         b
