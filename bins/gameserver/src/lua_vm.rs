@@ -40,6 +40,11 @@ tinsert = table.insert
 tremove = table.remove
 nt_getTask = function(id) return GetTask(id) end
 nt_setTask = function(id, v) return SetTask(id, v) end
+nt_getCamp = function() return GetCamp() end
+GetTong = function() return "", 0 end
+CheckIsCanGet150SkillTask = function() return 0 end
+GetTimerId = function() return 0 end
+GetReputeLevel = function() return 0 end
 GetByte = function(val, idx)
     val = math.floor(val or 0)
     idx = math.floor(idx or 1)
@@ -499,6 +504,7 @@ pub struct ScriptOutcome {
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub skills_changed: bool,
+    pub notes_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
 }
 
@@ -601,6 +607,45 @@ lua_cb!(cb_talk, |ctx, lib, l| {
     }
     if !pages.is_empty() {
         ctx.outcome.dialog = Some(LuaDialog::Talk { pages, callback });
+    }
+    0
+});
+
+fn strip_jx_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut tag = String::new();
+            let mut closed = false;
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    closed = true;
+                    break;
+                }
+                tag.push(tc);
+                if tag.len() > 24 {
+                    break;
+                }
+            }
+            if !closed {
+                out.push('<');
+                out.push_str(&tag);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+lua_cb!(cb_add_note, |ctx, lib, l| {
+    if let Some(raw) = read_str(lib, l, 1) {
+        let clean = strip_jx_tags(&raw);
+        if !clean.is_empty() {
+            ctx.player.stats.add_note(&clean);
+            ctx.outcome.notes_changed = true;
+        }
     }
     0
 });
@@ -1020,6 +1065,7 @@ fn register_jx_api(st: &LuaState) {
         ("AddItem", cb_add_event_item),
         ("DelItem", cb_del_item),
         ("HaveItem", cb_have_item),
+        ("GetItemCount", cb_have_item),
         ("Sale", cb_sale),
         ("OpenBox", cb_open_box),
         ("SetTimer", cb_noop_zero),
@@ -1027,7 +1073,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetRestTime", cb_noop_zero),
         ("SetPropState", cb_noop_zero),
         ("IncludeLib", cb_noop_zero),
-        ("AddNote", cb_noop_zero),
+        ("AddNote", cb_add_note),
         ("GetLastFactionNumber", cb_get_last_faction_number),
         ("SetLastFactionNumber", cb_noop_zero),
         ("AddOwnExp", cb_add_own_exp),
@@ -1398,5 +1444,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wudu_lv10_sangzhu_accept_and_complete() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::new();
+        let script = r"\script\江南区\五毒教\墨蛛寨\npc\路人_桑珠.lua";
+
+        let mut pv = ScriptPlayerView {
+            world: 186,
+            x: 51111,
+            y: 102122,
+            stats: {
+                let mut s = CharacterStats::new_wood(&tables);
+                s.series = 1;
+                s.level = 10;
+                s.faction = "wudu".into();
+                s.tasks.insert(10, 10 * 256);
+                s
+            },
+        };
+
+        // 1. Talking to Tang Châu at Lv.10 offers the Lv.10 quest without crashing on nt_getCamp()
+        let out_main = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
+            .expect("Sangzhu main should not fail");
+        assert!(
+            matches!(out_main.dialog, Some(LuaDialog::Select { ref options, .. }) if options.iter().any(|(_, cb)| cb == "L10_get_yes")),
+            "expected Lv.10 quest Say dialog, got {:?}",
+            out_main.dialog
+        );
+
+        // 2. Accepting sets Task(10) = 10*256 + 10 and records quest note
+        let out_acc = run_script(&root, &tables, &loaded_worlds, script, "L10_get_yes", &mut pv)
+            .expect("L10_get_yes should not fail");
+        assert_eq!(pv.stats.tasks.get(&10).copied(), Some(10 * 256 + 10));
+        assert!(out_acc.notes_changed);
+        assert!(pv.stats.notes.iter().any(|n| n.contains("Tang Châu")));
+
+        // 3. Handing in 10 spiders ("86") + 10 arsenic ("220") advances via GetItemCount(86) & L10_prise
+        pv.stats.event_items.insert("86".into(), 10);
+        pv.stats.event_items.insert("220".into(), 1);
+        let out_check = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
+            .expect("Sangzhu hand-in check should not fail");
+        assert!(
+            matches!(out_check.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "L10_prise"),
+            "expected Talk -> L10_prise, got {:?}",
+            out_check.dialog
+        );
+
+        let out_done = run_script(&root, &tables, &loaded_worlds, script, "L10_prise", &mut pv)
+            .expect("L10_prise should not fail");
+        assert_eq!(pv.stats.tasks.get(&10).copied(), Some(20 * 256));
+        assert!(out_done.skills_changed);
+        assert!(pv.stats.have_magic(62) >= 0, "expected skill 62");
+        assert!(pv.stats.have_magic(60) >= 0, "expected skill 60");
+        assert!(pv.stats.have_magic(67) >= 0, "expected skill 67");
     }
 }

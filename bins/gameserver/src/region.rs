@@ -27,6 +27,7 @@ pub struct NpcSpawn {
 pub struct LoadedMap {
     pub id: i32,
     pub folder: String,
+    pub indoor: bool,
     pub cells: usize,
     pub npcs: Vec<NpcSpawn>,
     pub spawn_x: i32,
@@ -41,6 +42,7 @@ pub struct LoadedMap {
 /// Cells inside the `.wor` rect with no file are left empty.
 pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let WorldState::Loaded {
+        indoor,
         left,
         top,
         right,
@@ -121,6 +123,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     Some(LoadedMap {
         id: slot.id,
         folder: slot.folder.clone(),
+        indoor,
         cells,
         npcs,
         spawn_x,

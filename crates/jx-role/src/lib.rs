@@ -88,6 +88,7 @@ mod tests {
             tasks,
             task_temps,
             event_items,
+            notes: vec![],
             equipped,
             bag: vec![],
             saved_at_unix: 1700000000,

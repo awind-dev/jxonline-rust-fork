@@ -240,6 +240,7 @@ pub struct CharacterStats {
     pub tasks: HashMap<i32, i32>,
     pub task_temps: HashMap<i32, i32>,
     pub event_items: HashMap<String, i32>,
+    pub notes: Vec<String>,
     pub equipped: [Option<ItemInstance>; EQUIP_SLOT_COUNT],
     pub bag: Vec<ItemInstance>,
     pub equip_hp_bonus: i32,
@@ -316,6 +317,7 @@ impl CharacterStats {
             tasks: HashMap::new(),
             task_temps: HashMap::new(),
             event_items: HashMap::new(),
+            notes: Vec::new(),
             equipped: [const { None }; EQUIP_SLOT_COUNT],
             bag: Vec::new(),
             equip_hp_bonus: 0,
@@ -332,6 +334,22 @@ impl CharacterStats {
 
     pub fn is_dead(&self) -> bool {
         self.life <= 0
+    }
+
+    /// Record a quest journal entry (`AddNote`), keeping the latest 30 distinct entries.
+    pub fn add_note(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.notes.last().is_some_and(|last| last == trimmed) {
+            return;
+        }
+        self.notes.push(trimmed.to_string());
+        if self.notes.len() > 30 {
+            let drop_n = self.notes.len() - 30;
+            self.notes.drain(0..drop_n);
+        }
     }
 
     /// Original `KNpc::DeathPunish(enumDEATH_MODE_NPC_KILL)`:

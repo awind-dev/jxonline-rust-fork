@@ -11,6 +11,8 @@ mod inv_ui;
 mod minimap;
 mod npcres;
 mod pathfind;
+mod quest_ui;
+mod skill_tooltip;
 mod ui;
 mod world;
 
@@ -378,6 +380,7 @@ fn main() {
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
+        .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
         .insert_resource(hud_ui::HudActions::default())
@@ -387,6 +390,7 @@ fn main() {
         .insert_resource(ObjCatalog::default())
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
+        .insert_resource(quest_ui::QuestJournalState::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -412,10 +416,11 @@ fn main() {
                     minimap::sync_minimap_asset,
                     pathfind::sync_path_grid,
                     dialog_ui::update_dialog_ui,
+                    minimap::update_minimap_input,
                     hud_ui::sync_button_states,
                     hud_ui::update_ui_input,
                     inv_ui::update_inventory_ui,
-                    minimap::update_minimap_input,
+                    quest_ui::update_quest_input,
                     walk,
                     sync_ground_target_marker,
                     send_actions,
@@ -425,13 +430,19 @@ fn main() {
                         hud_ui::sync_skill_picker,
                         hud_ui::sync_status_panel,
                         hud_ui::sync_skills_panel,
+                        skill_tooltip::sync_skill_tooltip,
                     )
                         .chain(),
                     inv_ui::sync_inventory_ui,
                     inv_ui::sync_inventory_tooltip,
-                    minimap::sync_minimap_ui,
-                    minimap::sync_minimap_path_dots,
+                    (
+                        minimap::sync_minimap_ui,
+                        minimap::sync_minimap_coord_ui,
+                        minimap::sync_minimap_path_dots,
+                    )
+                        .chain(),
                     dialog_ui::sync_dialog_ui,
+                    quest_ui::sync_quest_ui,
                 )
                     .chain(),
                 animate_player,
@@ -642,6 +653,9 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("stat ")
                         || l.starts_with("skill ")
                         || l == "skills_end"
+                        || l.starts_with("quest ")
+                        || l.starts_with("note ")
+                        || l == "quests_end"
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
                         || l.starts_with("kill ")
@@ -683,10 +697,23 @@ fn network(
     mut inv: ResMut<inv_ui::InventoryState>,
     mut loot: ResMut<GroundLoot>,
     mut dialog: ResMut<dialog_ui::DialogState>,
+    mut quests: ResMut<quest_ui::QuestJournalState>,
     audio: Res<audio::Audio>,
 ) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if let Some(rest) = msg.strip_prefix("quest ") {
+            quests.push_incoming_quest(rest);
+            continue;
+        }
+        if let Some(rest) = msg.strip_prefix("note ") {
+            quests.push_incoming_note(rest);
+            continue;
+        }
+        if msg == "quests_end" {
+            quests.commit_incoming();
+            continue;
+        }
         let parts: Vec<&str> = msg.split_whitespace().collect();
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
@@ -883,6 +910,7 @@ fn network(
             && !msg.starts_with("ok unequip ")
             && !msg.starts_with("ok dropitem ")
             && msg != "ok inv"
+            && msg != "ok quests"
         {
             info!("server: {msg}");
         }
@@ -922,6 +950,7 @@ fn network(
                     | ["ok", "choose"]
                     | ["ok", "attack"]
                     | ["ok", "inv"]
+                    | ["ok", "quests"]
                     | ["ok", "equip"]
                     | ["ok", "unequip"]
                     | ["ok", "dropitem"]
@@ -1027,6 +1056,7 @@ fn network(
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
+            let _ = net.tx.send("quests".into());
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
@@ -1157,8 +1187,10 @@ fn enter_game(
         ui_state.inventory_open = true;
     }
     inv_ui::spawn_inventory_panel(&mut commands, font.0.clone(), open_inv || show_tip);
+    skill_tooltip::spawn_skill_tooltip(&mut commands, font.0.clone());
     minimap::spawn_minimap_ui(&mut commands, font.0.clone());
     dialog_ui::spawn_dialog_ui(&mut commands, font.0.clone());
+    quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
     commands
         .spawn((
             Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.0001),
@@ -1350,19 +1382,21 @@ fn send_actions(
 fn audio_hotkeys(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
+    minimap: Res<minimap::MinimapState>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut audio: ResMut<audio::Audio>,
 ) {
     if !f.in_game {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyM) || std::mem::take(&mut actions.toggle_mute) {
+    let allow_keys = !minimap.blocks_keyboard();
+    if (allow_keys && keys.just_pressed(KeyCode::KeyM)) || std::mem::take(&mut actions.toggle_mute) {
         audio.toggle_mute();
     }
-    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+    if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
-    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+    if allow_keys && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
         audio.adjust_volume(0.1);
     }
     if actions.vol_delta.abs() > f32::EPSILON {
@@ -1377,6 +1411,38 @@ struct NavParams<'w> {
     path_grid: ResMut<'w, pathfind::PathGrid>,
     dialog: ResMut<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
+}
+
+fn resolve_hud_coord_target(
+    hx: i32,
+    hy: i32,
+    path_grid: &pathfind::PathGrid,
+    view: &world::MapView,
+) -> Vec2 {
+    let center = Vec2::new(hx as f32 * 100.0 + 50.0, hy as f32 * 100.0 + 50.0);
+    let min_gx = (hx * 100).div_euclid(32);
+    let max_gx = (hx * 100 + 99).div_euclid(32);
+    let min_gy = (hy * 100).div_euclid(32);
+    let max_gy = (hy * 100 + 99).div_euclid(32);
+    let mut best: Option<(f32, Vec2)> = None;
+    for gx in min_gx..=max_gx {
+        for gy in min_gy..=max_gy {
+            let cx = gx * 32 + 16;
+            let cy = gy * 32 + 16;
+            if cx.div_euclid(100) != hx || cy.div_euclid(100) != hy {
+                continue;
+            }
+            if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
+                continue;
+            }
+            let pt = Vec2::new(cx as f32, cy as f32);
+            let dist2 = pt.distance_squared(center);
+            if best.is_none_or(|(bd, _)| dist2 < bd) {
+                best = Some((dist2, pt));
+            }
+        }
+    }
+    best.map(|(_, pt)| pt).unwrap_or(center)
 }
 
 fn plan_path_to(
@@ -1489,7 +1555,9 @@ fn walk(
         return;
     }
 
-    if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
+    let allow_keys = !nav.minimap_state.blocks_keyboard();
+
+    if (allow_keys && keys.just_pressed(KeyCode::KeyR)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
         } else if stats.fight_state == 0 || (stats.sp > 0 && stats.sp_smooth >= 1.0) {
@@ -1502,7 +1570,7 @@ fn walk(
 
     if !nav.dialog.open
         && p.jump.is_none()
-        && (keys.just_pressed(KeyCode::KeyV) || std::mem::take(&mut actions.toggle_sit))
+        && ((allow_keys && keys.just_pressed(KeyCode::KeyV)) || std::mem::take(&mut actions.toggle_sit))
     {
         if p.sitting {
             p.sitting = false;
@@ -1555,6 +1623,11 @@ fn walk(
             p.path.clear();
             p.path_goal = None;
         }
+    }
+
+    if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
+        let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
+        nav.minimap_state.pending_move_target = Some(mt);
     }
 
     if let Some(mt) = nav.minimap_state.pending_move_target.take() {
@@ -1627,7 +1700,8 @@ fn walk(
     if !nav.dialog.open && p.jump.is_none() {
         let right_click = !ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
         let quick_cast = actions.cast_skill.take();
-        let space_jump = keys.just_pressed(KeyCode::Space) || std::mem::take(&mut actions.trigger_jump);
+        let space_jump = (allow_keys && keys.just_pressed(KeyCode::Space))
+            || std::mem::take(&mut actions.trigger_jump);
 
         // Resolve which skill (if any) is triggered by Right-click, F2..F8 quick-cast, or Space.
         let trigger_skill: Option<(u16, bool)> = if let Some(sid) = quick_cast {
@@ -1865,7 +1939,7 @@ fn walk(
     }
 
     let mut d = Vec2::ZERO;
-    if !nav.dialog.open {
+    if !nav.dialog.open && allow_keys {
         if keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
         if keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
         if keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }

@@ -449,6 +449,7 @@ mod tests {
             tasks: BTreeMap::new(),
             task_temps: BTreeMap::new(),
             event_items: BTreeMap::new(),
+            notes: vec![],
             equipped: [const { None }; EQUIP_SLOTS],
             bag: vec![],
             saved_at_unix: 0,

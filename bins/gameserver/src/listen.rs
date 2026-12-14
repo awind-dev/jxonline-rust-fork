@@ -21,6 +21,7 @@ use crate::combat::{
 use crate::item::{GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, BAG_CAPACITY, EQUIP_SLOT_COUNT};
 use crate::lua_vm::{run_script, LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind};
+use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
 
 const TICK: Duration = Duration::from_millis(1000 / 18);
@@ -173,6 +174,7 @@ impl Role {
                 .iter()
                 .map(|(k, &v)| (k.clone(), v))
                 .collect::<BTreeMap<_, _>>(),
+            notes: self.stats.notes.clone(),
             equipped,
             bag: self.stats.bag.iter().map(item_to_data).collect(),
             saved_at_unix: 0,
@@ -231,6 +233,7 @@ impl Role {
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
         stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
+        stats.notes = data.notes.clone();
         stats.equipped = equipped;
         stats.bag = data.bag.iter().map(item_from_data).collect();
         stats.equip_hp_bonus = 0;
@@ -310,6 +313,7 @@ struct World {
     root: Mutex<DataRoot>,
     player_tables: PlayerTables,
     loaded_worlds: HashMap<i32, (i32, i32)>,
+    indoor_worlds: HashSet<i32>,
     /// (world, rev_id) -> (x, y) from `\settings\RevivePos.ini`
     revive_positions: HashMap<(i32, i32), (i32, i32)>,
     /// world -> first (x, y) entry in `\settings\RevivePos.ini`
@@ -329,6 +333,8 @@ struct World {
     safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
+    /// Live NPC & doorway coordinate index for the F12 Quest Guide
+    quest_guide: QuestGuideIndex,
 }
 
 fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, HashMap<i32, (i32, i32)>) {
@@ -359,27 +365,44 @@ fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, H
 }
 
 impl World {
+    fn validate_revive_candidate(&self, w: i32, x: i32, y: i32) -> Option<(i32, i32, i32)> {
+        if !self.loaded_worlds.contains_key(&w) {
+            return None;
+        }
+        let min_cells = if self.indoor_worlds.contains(&w) {
+            1
+        } else {
+            MIN_OUTDOOR_OPEN_CELLS
+        };
+        find_nearest_open_walkable(&self.obstacles, w, x, y, min_cells, 40)
+            .map(|(nx, ny)| (w, nx, ny))
+    }
+
     fn resolve_revive_pos(&self, rev_world: i32, rev_id: i32, cur_world: i32) -> (i32, i32, i32) {
         if let Some(&(x, y)) = self.revive_positions.get(&(rev_world, rev_id)) {
-            if self.loaded_worlds.contains_key(&rev_world) {
-                return (rev_world, x, y);
+            if let Some(pos) = self.validate_revive_candidate(rev_world, x, y) {
+                return pos;
             }
         }
         if let Some(&(x, y)) = self.default_revive.get(&rev_world) {
-            if self.loaded_worlds.contains_key(&rev_world) {
-                return (rev_world, x, y);
+            if let Some(pos) = self.validate_revive_candidate(rev_world, x, y) {
+                return pos;
             }
         }
         if let Some(&(x, y)) = self.default_revive.get(&cur_world) {
-            if self.loaded_worlds.contains_key(&cur_world) {
-                return (cur_world, x, y);
+            if let Some(pos) = self.validate_revive_candidate(cur_world, x, y) {
+                return pos;
             }
         }
         if let Some(&(x, y)) = self.loaded_worlds.get(&rev_world) {
-            return (rev_world, x, y);
+            if let Some(pos) = self.validate_revive_candidate(rev_world, x, y) {
+                return pos;
+            }
         }
         if let Some(&(x, y)) = self.loaded_worlds.get(&cur_world) {
-            return (cur_world, x, y);
+            if let Some(pos) = self.validate_revive_candidate(cur_world, x, y) {
+                return pos;
+            }
         }
         (self.spawn_world, self.spawn_x, self.spawn_y)
     }
@@ -581,6 +604,7 @@ pub fn serve(
     let (revive_positions, default_revive) = load_revive_positions(&root);
     let trap_scripts = index_trap_scripts(&root);
     let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts);
+    let quest_guide = QuestGuideIndex::build(&root, maps, &npc_instances, &trap_scripts);
     let traps: HashMap<(i32, i32, i32), u32> = maps
         .iter()
         .flat_map(|m| m.traps.iter().map(move |(&(gx, gy), &tid)| ((m.id, gx, gy), tid)))
@@ -661,6 +685,7 @@ pub fn serve(
         root: Mutex::new(root),
         player_tables,
         loaded_worlds,
+        indoor_worlds: maps.iter().filter(|m| m.indoor).map(|m| m.id).collect(),
         revive_positions,
         default_revive,
         obstacles: maps
@@ -671,6 +696,7 @@ pub fn serve(
         trap_scripts,
         safe_zones,
         toggle_gate_tids,
+        quest_guide,
         npcs: Mutex::new(npc_instances),
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
@@ -897,6 +923,7 @@ fn emit_script_outcome(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
+    quest_guide: &QuestGuideIndex,
     out: &mut String,
 ) {
     for m in &outcome.messages {
@@ -911,6 +938,7 @@ fn emit_script_outcome(
     if let Some((w, x, y)) = outcome.warped {
         out.push_str(&format!("warp {w} {x} {y}\n"));
     }
+    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
     match outcome.dialog {
         Some(LuaDialog::Talk { pages, callback }) => {
             if let Some(first) = pages.first().cloned() {
@@ -1051,6 +1079,77 @@ fn is_walkable_pos(
         .is_some_and(|g| !jx_data::is_blocked(g, cell))
 }
 
+const MIN_OUTDOOR_OPEN_CELLS: usize = 64;
+
+/// Checks that `(x, y)` is walkable and connected to at least `min_cells` walkable cells
+/// so isolated obstacle pockets (such as `.wor` midpoint pockets) are rejected.
+fn is_open_walkable_pos(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    world_id: i32,
+    x: i32,
+    y: i32,
+    min_cells: usize,
+) -> bool {
+    if !is_walkable_pos(obstacles, world_id, x, y) {
+        return false;
+    }
+    if min_cells <= 1 {
+        return true;
+    }
+    let start = (x.div_euclid(32), y.div_euclid(32));
+    let mut visited = HashSet::with_capacity(min_cells);
+    let mut queue = VecDeque::new();
+    visited.insert(start);
+    queue.push_back(start);
+    while let Some((gx, gy)) = queue.pop_front() {
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let nx = gx + dx;
+            let ny = gy + dy;
+            if visited.contains(&(nx, ny)) {
+                continue;
+            }
+            if is_walkable_pos(obstacles, world_id, nx * 32 + 16, ny * 32 + 16) {
+                visited.insert((nx, ny));
+                if visited.len() >= min_cells {
+                    return true;
+                }
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    false
+}
+
+fn find_nearest_open_walkable(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    world_id: i32,
+    x: i32,
+    y: i32,
+    min_cells: usize,
+    max_radius: i32,
+) -> Option<(i32, i32)> {
+    if is_open_walkable_pos(obstacles, world_id, x, y, min_cells) {
+        return Some((x, y));
+    }
+    let gx = x.div_euclid(32);
+    let gy = y.div_euclid(32);
+    for r in 1..=max_radius {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let cx = (gx + dx) * 32 + 16;
+                let cy = (gy + dy) * 32 + 16;
+                if is_open_walkable_pos(obstacles, world_id, cx, cy, min_cells) {
+                    return Some((cx, cy));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn resolve_starter_spawn(
     obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
@@ -1061,7 +1160,7 @@ fn resolve_starter_spawn(
 ) -> (i32, i32, i32) {
     if target_world > 0 && loaded_worlds.contains_key(&target_world) {
         if let Some(&(rx, ry)) = default_revive.get(&target_world) {
-            if is_walkable_pos(obstacles, target_world, rx, ry) {
+            if is_open_walkable_pos(obstacles, target_world, rx, ry, MIN_OUTDOOR_OPEN_CELLS) {
                 return (target_world, rx, ry);
             }
         }
@@ -1071,13 +1170,20 @@ fn resolve_starter_spawn(
             .collect();
         candidates.sort_by_key(|c| c.0);
         for (_, rx, ry) in candidates {
-            if is_walkable_pos(obstacles, target_world, rx, ry) {
+            if is_open_walkable_pos(obstacles, target_world, rx, ry, MIN_OUTDOOR_OPEN_CELLS) {
                 return (target_world, rx, ry);
             }
         }
         if let Some(&(wx, wy)) = loaded_worlds.get(&target_world) {
-            if is_walkable_pos(obstacles, target_world, wx, wy) {
-                return (target_world, wx, wy);
+            if let Some((nx, ny)) = find_nearest_open_walkable(
+                obstacles,
+                target_world,
+                wx,
+                wy,
+                MIN_OUTDOOR_OPEN_CELLS,
+                40,
+            ) {
+                return (target_world, nx, ny);
             }
         }
     }
@@ -1085,6 +1191,7 @@ fn resolve_starter_spawn(
 }
 
 fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
+    let mut cached_reply: Option<(String, bool)> = None;
     // If switching away from a different loaded role on this account, flush + unlock the old role first.
     let old_role_data = {
         let mut accounts = world.accounts.lock().expect("accounts");
@@ -1095,19 +1202,50 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                 role: None,
                 active_session: Some(session_id),
             });
-        if let Some(existing) = record.role.as_ref() {
+        if let Some(existing) = record.role.as_mut() {
             if existing.name == role_name {
                 record.active_session = Some(session_id);
-                return format!(
-                    "ok {} {} {} {}\n",
-                    existing.name, existing.world, existing.x, existing.y
-                );
+                let min_cells = if world.indoor_worlds.contains(&existing.world) {
+                    1
+                } else {
+                    MIN_OUTDOOR_OPEN_CELLS
+                };
+                let mut relocated = false;
+                if !is_open_walkable_pos(&world.obstacles, existing.world, existing.x, existing.y, min_cells) {
+                    let safe = world.resolve_revive_pos(
+                        existing.stats.rev_pos.0,
+                        existing.stats.rev_pos.1,
+                        existing.world,
+                    );
+                    existing.world = safe.0;
+                    existing.x = safe.1;
+                    existing.y = safe.2;
+                    existing.last_trap_id = 0;
+                    let _ = sync_zone_fight_state(&world.safe_zones, existing);
+                    existing.pending_msgs.push(
+                        "Hệ thống phát hiện vị trí bị kẹt và đã đưa bạn về điểm hồi sinh an toàn."
+                            .into(),
+                    );
+                    relocated = true;
+                }
+                cached_reply = Some((
+                    format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
+                    relocated,
+                ));
+                None
+            } else {
+                record.role.take().map(|r| r.to_role_data(acct_name))
             }
-            record.role.take().map(|r| r.to_role_data(acct_name))
         } else {
             None
         }
     };
+    if let Some((reply, relocated)) = cached_reply {
+        if relocated {
+            save_account_snapshot(world, acct_name);
+        }
+        return reply;
+    }
     if let Some(old_data) = old_role_data {
         if world.save_tx.is_some() {
             let _ = save_role_sync(world, old_data, true);
@@ -1134,7 +1272,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         r
     };
 
-    let loaded_role = if let Some(goddess) = &world.goddess {
+    let (loaded_role, rescued) = if let Some(goddess) = &world.goddess {
         match goddess.load_role(role_name) {
             Ok(data) => {
                 if !data.account.eq_ignore_ascii_case(acct_name) {
@@ -1144,23 +1282,45 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                 world
                     .next_uid
                     .fetch_max(data.max_item_uid().saturating_add(1), Ordering::Relaxed);
-                let default_spawn = resolve_starter_spawn(
-                    &world.obstacles,
-                    &world.loaded_worlds,
-                    &world.revive_positions,
-                    &world.default_revive,
-                    (world.spawn_world, world.spawn_x, world.spawn_y),
-                    data.world,
-                );
+                let default_spawn = if data.x == 0 && data.y == 0 {
+                    resolve_starter_spawn(
+                        &world.obstacles,
+                        &world.loaded_worlds,
+                        &world.revive_positions,
+                        &world.default_revive,
+                        (world.spawn_world, world.spawn_x, world.spawn_y),
+                        data.world,
+                    )
+                } else {
+                    world.resolve_revive_pos(data.rev_pos.0, data.rev_pos.1, data.world)
+                };
                 let mut r = Role::from_role_data(
                     &data,
                     &world.player_tables,
                     &world.obstacles,
                     default_spawn,
                 );
+                let min_cells = if world.indoor_worlds.contains(&r.world) {
+                    1
+                } else {
+                    MIN_OUTDOOR_OPEN_CELLS
+                };
+                let rescued = if !is_open_walkable_pos(&world.obstacles, r.world, r.x, r.y, min_cells) {
+                    r.world = default_spawn.0;
+                    r.x = default_spawn.1;
+                    r.y = default_spawn.2;
+                    r.last_trap_id = 0;
+                    r.pending_msgs.push(
+                        "Hệ thống phát hiện vị trí bị kẹt và đã đưa bạn về điểm hồi sinh an toàn."
+                            .into(),
+                    );
+                    true
+                } else {
+                    r.world != data.world || r.x != data.x || r.y != data.y
+                };
                 let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
                 r.stat_dirty = false;
-                r
+                (r, rescued)
             }
             Err(ClientError::Remote { code, .. }) if code == "not_found" => {
                 let starter = make_starter();
@@ -1177,18 +1337,18 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                         return format!("fail {rc}\n");
                     }
                 }
-                starter
+                (starter, false)
             }
             Err(ClientError::Remote { code, .. }) => {
                 return format!("fail {code}\n");
             }
             Err(ClientError::Transport(err)) => {
                 eprintln!("goddess enter fallback to RAM ({err})");
-                make_starter()
+                (make_starter(), false)
             }
         }
     } else {
-        make_starter()
+        (make_starter(), false)
     };
 
     let (reply, role_out, online) = {
@@ -1210,6 +1370,9 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
         (reply, role_out, online)
     };
+    if rescued {
+        save_account_snapshot(world, acct_name);
+    }
     world.online_count.store(online, Ordering::Relaxed);
     if let Some(btx) = &world.bishop_tx {
         let _ = btx.send(GsToBishop::PlayerState {
@@ -1489,6 +1652,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 if let Some((w, wx, wy)) = outcome.warped {
                     out.push_str(&format!("warp {w} {wx} {wy}\n"));
+                    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
                 }
             }
             let _ = sync_zone_fight_state(&world.safe_zones, role);
@@ -1527,6 +1691,19 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail enter first\n".to_string();
             };
             format!("{}ok skills\n", role.stats.skill_lines(&world.player_tables))
+        }
+        "quests" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            format!(
+                "{}ok quests\n",
+                world.quest_guide.protocol_lines(role.world, &role.stats)
+            )
         }
         "addstat" => {
             let Some(name) = account.clone() else {
@@ -1585,7 +1762,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 };
                 role.stats.cash = role.stats.cash.saturating_add(50);
                 let levels = role.stats.add_exp(amount, &world.player_tables);
-                format!("{}ok addexp {levels}\n", role.stats.stat_line(&world.player_tables))
+                format!(
+                    "{}{}ok addexp {levels}\n",
+                    role.stats.stat_line(&world.player_tables),
+                    world.quest_guide.protocol_lines(role.world, &role.stats)
+                )
             };
             save_account_snapshot(world, &name);
             reply
@@ -1686,7 +1867,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats = snap.stats;
                 let _ = sync_zone_fight_state(&world.safe_zones, role);
                 let mut out = String::new();
-                emit_script_outcome(script, outcome, role, &world.player_tables, &mut out);
+                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
                 out.push_str("ok talk\n");
                 out
             };
@@ -1769,7 +1950,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats = snap.stats;
                 let _ = sync_zone_fight_state(&world.safe_zones, role);
                 let mut out = String::new();
-                emit_script_outcome(script, outcome, role, &world.player_tables, &mut out);
+                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
                 out.push_str("ok choose\n");
                 out
             };
@@ -2044,6 +2225,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if death_skills_changed {
                     out.push_str(&role.stats.skill_lines(&world.player_tables));
                     out.push_str("skills_end\n");
+                }
+                if was_kill {
+                    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
                 }
                 out.push_str(&format!("ok attack {npc_id}\n"));
                 out
@@ -2509,5 +2693,57 @@ mod tests {
                 "world {wid} wilds {out_pt:?} leaked into safe zone"
             );
         }
+    }
+
+    #[test]
+    fn all_ten_sect_hqs_and_five_starters_have_open_revive_positions() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let target_worlds: [i32; 15] = [
+            20, 53, 99, 100, 101, // 5 starter villages
+            13, 25, 49, 59, 81, 103, 115, 131, 154, 183, // 10 sect HQs
+        ];
+        let mut obstacles = HashMap::new();
+        for wid in target_worlds {
+            let slot = slots
+                .iter()
+                .find(|s| s.id == wid)
+                .unwrap_or_else(|| panic!("missing world {wid} in WorldSet.ini"));
+            let map = crate::region::load_map(&root, slot)
+                .unwrap_or_else(|| panic!("failed to load world {wid}"));
+            for (k, g) in map.obstacles {
+                obstacles.insert((wid, k.0, k.1), g);
+            }
+        }
+        let (revive_positions, default_revive) = load_revive_positions(&root);
+
+        for wid in target_worlds {
+            assert!(
+                default_revive.contains_key(&wid),
+                "world {wid} missing from RevivePos.ini"
+            );
+            let pts: Vec<(i32, i32, i32)> = revive_positions
+                .iter()
+                .filter_map(|(&(w, rid), &(x, y))| (w == wid).then_some((rid, x, y)))
+                .collect();
+            assert!(!pts.is_empty(), "world {wid} has no revive points");
+            for (rid, rx, ry) in pts {
+                assert!(
+                    is_open_walkable_pos(&obstacles, wid, rx, ry, MIN_OUTDOOR_OPEN_CELLS),
+                    "world {wid} revive id={rid} ({rx}, {ry}) is blocked or inside isolated pocket"
+                );
+            }
+        }
+
+        // Exact Ngũ Độc Giáo (world 183) revive entries + trapped pocket detection
+        assert_eq!(revive_positions.get(&(183, 70)), Some(&(55872, 85536)));
+        assert_eq!(revive_positions.get(&(183, 71)), Some(&(47712, 101664)));
+        assert!(!is_walkable_pos(&obstacles, 183, 43264, 93696), "wor midpoint is blocked");
+        assert!(is_walkable_pos(&obstacles, 183, 43184, 93744), "pocket cell itself is walkable");
+        assert!(
+            !is_open_walkable_pos(&obstacles, 183, 43184, 93744, MIN_OUTDOOR_OPEN_CELLS),
+            "(43184, 93744) must be detected as a trapped isolated pocket"
+        );
     }
 }

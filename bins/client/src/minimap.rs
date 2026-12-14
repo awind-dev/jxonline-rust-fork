@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
@@ -58,8 +59,15 @@ pub struct MinimapState {
     pub img_h: f32,
     pub lt_scene_x: f32,
     pub lt_scene_y: f32,
+    pub world_bounds: Option<(f32, f32, f32, f32)>,
     pub hover_coords: Option<(i32, i32)>,
     pub pending_move_target: Option<Vec2>,
+    pub pending_move_coord: Option<(i32, i32)>,
+    pub coord_input: String,
+    pub coord_focused: bool,
+    pub coord_consumed_key: bool,
+    coord_box_hot: bool,
+    go_was_hot: bool,
     /// Current viewport layout cached each frame for accurate mouse-to-scene mapping.
     vp_w: f32,
     vp_h: f32,
@@ -70,6 +78,10 @@ pub struct MinimapState {
 }
 
 impl MinimapState {
+    pub fn blocks_keyboard(&self) -> bool {
+        self.coord_focused || self.coord_consumed_key
+    }
+
     /// Convert scene coordinates `(sx, sy)` to minimap image pixel coordinates `(px, py)`.
     pub fn scene_to_map_px(&self, sx: f32, sy: f32) -> Vec2 {
         Vec2::new(
@@ -163,6 +175,61 @@ pub struct MinimapPathDot(pub usize);
 #[derive(Component)]
 pub struct MinimapFooter;
 
+#[derive(Component)]
+pub struct MinimapCoordBox;
+
+#[derive(Component)]
+pub struct MinimapCoordText;
+
+#[derive(Component)]
+pub struct MinimapGoBtn;
+
+pub fn parse_coord_input(s: &str) -> Option<(i32, i32)> {
+    let nums: Vec<i32> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<i32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if nums.len() == 2 && nums[0] >= 0 && nums[1] >= 0 {
+        Some((nums[0], nums[1]))
+    } else {
+        None
+    }
+}
+
+fn parse_wor_bounds(wor_text: &str) -> Option<(f32, f32, f32, f32)> {
+    let mut in_main = false;
+    for raw in wor_text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_main = sec.eq_ignore_ascii_case("MAIN");
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if k.trim().eq_ignore_ascii_case("rect") {
+            let nums: Vec<i32> = v
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            if nums.len() >= 4 {
+                return Some((
+                    nums[0] as f32 * REGION_SCENE_W,
+                    nums[1] as f32 * REGION_SCENE_H,
+                    (nums[2] + 1) as f32 * REGION_SCENE_W,
+                    (nums[3] + 1) as f32 * REGION_SCENE_H,
+                ));
+            }
+        }
+    }
+    None
+}
+
 fn parse_wor_lt_region(wor_text: &str) -> Option<(i32, i32)> {
     let mut in_main = false;
     let mut lt: Option<(i32, i32)> = None;
@@ -223,12 +290,8 @@ fn load_map_jpg(dir: &Path, images: &mut Assets<Image>) -> Option<(Handle<Image>
     Some((handle, w, h, lt_rx as f32 * REGION_SCENE_W, lt_ry as f32 * REGION_SCENE_H))
 }
 
-fn display_map_name(dir: Option<&Path>) -> String {
-    let raw = dir
-        .and_then(|d| d.file_name())
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    match raw.as_str() {
+pub fn display_map_name_str(raw: &str) -> String {
+    match raw {
         "" => "Giang Hồ".to_string(),
         "巴陵县" => "Ba Lăng Huyện".to_string(),
         "南岳镇" => "Nam Nhạc Trấn".to_string(),
@@ -239,8 +302,63 @@ fn display_map_name(dir: Option<&Path>) -> String {
         "朱仙镇" => "Chu Tiên Trấn".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),
+        // 10 sect outdoor maps
+        "五毒" => "Ngũ Độc Giáo".to_string(),
+        "少林派" => "Thiếu Lâm Tự".to_string(),
+        "天王帮" => "Thiên Vương Đảo".to_string(),
+        "唐门" => "Đường Môn".to_string(),
+        "峨嵋派" => "Nga Mi Sơn".to_string(),
+        "翠烟" => "Thúy Yên Môn".to_string(),
+        "丐帮" => "Cái Bang".to_string(),
+        "天忍教室外" => "Thiên Nhẫn Giáo".to_string(),
+        "武当派" => "Võ Đang Sơn".to_string(),
+        "昆仑派" => "Côn Lôn Sơn".to_string(),
+        // Ngũ Độc sub-maps
+        "墨蛛寨" => "Mặc Thù Trại".to_string(),
+        "赤蝎寨" => "Xích Yết Trại".to_string(),
+        "金蛇寨" => "Kim Xà Trại".to_string(),
+        "青蜈寨" => "Thanh Ngô Trại".to_string(),
+        "银蟾寨" => "Ngân Thiềm Trại".to_string(),
+        "总寨" => "Tổng Trại".to_string(),
+        "入门迷宫" => "Nhập Môn Mê Cung".to_string(),
+        // Common sect indoor halls
+        "方丈禅室" => "Phương Trượng Thiền Thất".to_string(),
+        "达摩堂" => "Đạt Ma Đường".to_string(),
+        "藏经阁" => "Tàng Kinh Các".to_string(),
+        "罗汉堂" => "La Hán Đường".to_string(),
+        "前殿" => "Tiền Điện".to_string(),
+        "天王大殿" => "Thiên Vương Đại Điện".to_string(),
+        "寝宫" => "Tẩm Cung".to_string(),
+        "武功房" => "Võ Công Phòng".to_string(),
+        "议事大厅" => "Nghị Sự Đại Sảnh".to_string(),
+        "祭祖厅" => "Tế Tổ Sảnh".to_string(),
+        "医药房" => "Y Dược Phòng".to_string(),
+        "暗器房" => "Ám Khí Phòng".to_string(),
+        "会客大厅" => "Hội Khách Đại Sảnh".to_string(),
+        "讲经堂" => "Giảng Kinh Đường".to_string(),
+        "正殿" => "Chính Điện".to_string(),
+        "左偏殿" => "Tả Thiên Điện".to_string(),
+        "百花厅" => "Bách Hoa Sảnh".to_string(),
+        "天忍教室内1" => "Thiên Nhẫn (Tầng 1)".to_string(),
+        "天忍教室内左2" => "Thiên Nhẫn (Tầng 2 Trái)".to_string(),
+        "天忍教室内右2" => "Thiên Nhẫn (Tầng 2 Phải)".to_string(),
+        "天忍教室内3" => "Thiên Nhẫn (Tầng 3)".to_string(),
+        "紫霄大殿" => "Tử Tiêu Đại Điện".to_string(),
+        "父母殿" => "Phụ Mẫu Điện".to_string(),
+        "十方殿" => "Thập Phương Điện".to_string(),
+        "龙虎殿" => "Long Hổ Điện".to_string(),
+        "紫微殿" => "Tử Vi Điện".to_string(),
+        "天微殿" => "Thiên Vi Điện".to_string(),
         other => other.to_string(),
     }
+}
+
+fn display_map_name(dir: Option<&Path>) -> String {
+    let raw = dir
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    display_map_name_str(&raw)
 }
 
 pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
@@ -416,11 +534,69 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                     ));
                 });
 
+                // Coordinate go-to input row (visible in both compact & expanded modes)
+                root.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        column_gap: Val::Px(4.0),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            height: Val::Px(22.0),
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_VP),
+                        BorderColor::all(BORDER_DIM),
+                        MinimapCoordBox,
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            Text::new("Tọa độ x, y"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                            TextColor(TEXT_MUTED),
+                            MinimapCoordText,
+                        ));
+                    });
+                    row.spawn((
+                        Node {
+                            width: Val::Px(34.0),
+                            height: Val::Px(22.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_BTN),
+                        BorderColor::all(BORDER_DIM),
+                        MinimapGoBtn,
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Text::new("Đi"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                            TextColor(TEXT_MAIN),
+                        ));
+                    });
+                });
+
                 // Expanded-mode footer tip
                 root.spawn((
-                    Text::new("Click lên bản đồ để tự động tìm đường · Nhấn Tab hoặc Esc để thu nhỏ"),
+                    Text::new("Click lên bản đồ hoặc nhập tọa độ + Enter để tự chạy · Tab/Esc để thu nhỏ"),
                     TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                    TextFont { font: font.into(), font_size: FontSize::Px(11.5), ..default() },
+                    TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
                     TextColor(TEXT_MUTED),
                     Node {
                         display: Display::None,
@@ -432,7 +608,7 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
         });
 }
 
-/// Reload `*24.jpg` whenever the active map directory changes (initial spawn or warp).
+/// Reload `.wor` bounds & `*24.jpg` whenever the active map directory changes (initial spawn or warp).
 pub fn sync_minimap_asset(
     f: Res<Form>,
     view: Res<MapView>,
@@ -447,7 +623,17 @@ pub fn sync_minimap_asset(
     }
     state.loaded_dir = view.dir.clone();
     state.has_image = false;
+    state.world_bounds = None;
+    state.coord_focused = false;
+    state.coord_input.clear();
     if let Some(ref dir) = view.dir {
+        if let (Some(name), Some(parent)) = (dir.file_name().map(|n| n.to_string_lossy()), dir.parent()) {
+            let wor_path = parent.join(format!("{name}.wor"));
+            if let Ok(wor_bytes) = std::fs::read(&wor_path) {
+                let wor_text = jx_data::decode_gbk(&wor_bytes);
+                state.world_bounds = parse_wor_bounds(&wor_text);
+            }
+        }
         if let Some((handle, w, h, lt_x, lt_y)) = load_map_jpg(dir, &mut images) {
             state.image_handle = handle;
             state.img_w = w;
@@ -455,6 +641,14 @@ pub fn sync_minimap_asset(
             state.lt_scene_x = lt_x;
             state.lt_scene_y = lt_y;
             state.has_image = true;
+            if state.world_bounds.is_none() {
+                state.world_bounds = Some((
+                    lt_x,
+                    lt_y,
+                    lt_x + w * MAP_SCALE_H,
+                    lt_y + h * MAP_SCALE_V,
+                ));
+            }
             info!(
                 "minimap loaded for {}: {}x{}, lt=({}, {})",
                 dir.display(),
@@ -469,36 +663,135 @@ pub fn sync_minimap_asset(
     }
 }
 
-/// Handles `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
+fn try_submit_coord(state: &mut MinimapState, dialog: &mut DialogState, audio: &Audio) {
+    let Some((hx, hy)) = parse_coord_input(&state.coord_input) else {
+        dialog.push_msg("Nhập 2 số tọa độ hợp lệ, ví dụ: 478 999 hoặc 478, 999");
+        return;
+    };
+    let sx = hx as f32 * 100.0 + 50.0;
+    let sy = hy as f32 * 100.0 + 50.0;
+    if let Some((min_x, min_y, max_x, max_y)) = state.world_bounds {
+        if sx < min_x - 100.0 || sx > max_x + 100.0 || sy < min_y - 100.0 || sy > max_y + 100.0 {
+            dialog.push_msg(&format!("Tọa độ ({hx}, {hy}) nằm ngoài bản đồ hiện tại."));
+            return;
+        }
+    }
+    state.pending_move_coord = Some((hx, hy));
+    state.coord_input.clear();
+    state.coord_focused = false;
+    audio.play_ui(UiSound::WndOpenClose);
+    dialog.push_msg(&format!("Đang tự động tìm đường tới ({hx}, {hy})..."));
+}
+
+/// Handles coordinate input focus/typing, `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
 pub fn update_minimap_input(
     keys: Res<ButtonInput<KeyCode>>,
+    mut key_ev: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
     f: Res<Form>,
-    dialog: Res<DialogState>,
+    mut dialog: ResMut<DialogState>,
     audio: Res<Audio>,
     mut state: ResMut<MinimapState>,
     mut toggle_q: Query<
         (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
-        (With<MinimapToggleBtn>, Without<MinimapViewport>),
+        (With<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapCoordBox>, Without<MinimapGoBtn>),
     >,
-    vp_q: Query<(&ComputedNode, &UiGlobalTransform), (With<MinimapViewport>, Without<MinimapToggleBtn>)>,
+    vp_q: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        (With<MinimapViewport>, Without<MinimapToggleBtn>, Without<MinimapCoordBox>, Without<MinimapGoBtn>),
+    >,
+    coord_box_q: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        (With<MinimapCoordBox>, Without<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapGoBtn>),
+    >,
+    go_btn_q: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        (With<MinimapGoBtn>, Without<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapCoordBox>),
+    >,
 ) {
-    if !f.in_game || dialog.open {
+    state.coord_consumed_key = false;
+    if !f.in_game || dialog.open || dialog.dead {
         state.hover_coords = None;
+        state.coord_focused = false;
+        state.coord_box_hot = false;
+        state.go_was_hot = false;
+        for _ in key_ev.read() {}
         return;
     }
 
-    if keys.just_pressed(KeyCode::Tab) {
-        state.expanded = !state.expanded;
-        audio.play_ui(UiSound::WndOpenClose);
-    } else if keys.just_pressed(KeyCode::Escape) && state.expanded {
-        state.expanded = false;
-        audio.play_ui(UiSound::WndOpenClose);
+    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let pressed = mouse.just_pressed(MouseButton::Left);
+    let released = mouse.just_released(MouseButton::Left);
+
+    let box_hot = coord_box_q
+        .single()
+        .ok()
+        .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
+    state.coord_box_hot = box_hot;
+
+    let go_hot = go_btn_q
+        .single()
+        .ok()
+        .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
+    if go_hot && !state.go_was_hot {
+        audio.play_ui(UiSound::OverOutgameBtn);
+    }
+    state.go_was_hot = go_hot;
+
+    if pressed {
+        if box_hot {
+            state.coord_focused = true;
+        } else if !go_hot {
+            state.coord_focused = false;
+        }
     }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let released = mouse.just_released(MouseButton::Left);
+    if go_hot && released {
+        try_submit_coord(&mut state, &mut dialog, &audio);
+        state.coord_consumed_key = true;
+    }
+
+    if state.coord_focused {
+        state.coord_consumed_key = true;
+        for e in key_ev.read() {
+            if !e.state.is_pressed() {
+                continue;
+            }
+            match &e.logical_key {
+                Key::Escape => {
+                    state.coord_focused = false;
+                }
+                Key::Enter => {
+                    try_submit_coord(&mut state, &mut dialog, &audio);
+                }
+                Key::Backspace => {
+                    state.coord_input.pop();
+                }
+                _ => {
+                    if let Some(t) = &e.text {
+                        for ch in t
+                            .chars()
+                            .filter(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '/' | '-' | '(' | ')'))
+                        {
+                            if state.coord_input.len() < 24 {
+                                state.coord_input.push(ch);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for _ in key_ev.read() {}
+        if keys.just_pressed(KeyCode::Tab) {
+            state.expanded = !state.expanded;
+            audio.play_ui(UiSound::WndOpenClose);
+        } else if keys.just_pressed(KeyCode::Escape) && state.expanded {
+            state.expanded = false;
+            audio.play_ui(UiSound::WndOpenClose);
+        }
+    }
 
     for (cn, tf, mut bg, mut border) in &mut toggle_q {
         let hot = cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
@@ -527,6 +820,41 @@ pub fn update_minimap_input(
                 }
             }
         }
+    }
+}
+
+pub fn sync_minimap_coord_ui(
+    f: Res<Form>,
+    state: Res<MinimapState>,
+    mut box_q: Query<&mut BorderColor, (With<MinimapCoordBox>, Without<MinimapGoBtn>)>,
+    mut txt_q: Query<(&mut Text, &mut TextColor), With<MinimapCoordText>>,
+    mut go_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<MinimapGoBtn>, Without<MinimapCoordBox>)>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let box_border = if state.coord_focused || state.coord_box_hot {
+        BORDER_GOLD_HI
+    } else {
+        BORDER_DIM
+    };
+    for mut border in &mut box_q {
+        *border = BorderColor::all(box_border);
+    }
+    let (display_txt, txt_col) = if state.coord_focused {
+        (format!("{}_", state.coord_input), TEXT_MAIN)
+    } else if !state.coord_input.is_empty() {
+        (state.coord_input.clone(), TEXT_MAIN)
+    } else {
+        ("Tọa độ x, y".into(), TEXT_MUTED)
+    };
+    for (mut txt, mut col) in &mut txt_q {
+        txt.0 = display_txt.clone();
+        col.0 = txt_col;
+    }
+    for (mut bg, mut border) in &mut go_q {
+        bg.0 = if state.go_was_hot { BG_BTN_HOVER } else { BG_BTN };
+        *border = BorderColor::all(if state.go_was_hot { BORDER_GOLD_HI } else { BORDER_DIM });
     }
 }
 
@@ -888,5 +1216,25 @@ mod tests {
         let (_, w, h, lt_x, lt_y) = load_map_jpg(&dir, &mut images).expect("baling 24.jpg");
         assert_eq!((w as i32, h as i32), (1056, 704));
         assert_eq!((lt_x as i32, lt_y as i32), (82 * 512, 89 * 1024));
+    }
+
+    #[test]
+    fn parses_various_coordinate_input_formats() {
+        assert_eq!(parse_coord_input("478 999"), Some((478, 999)));
+        assert_eq!(parse_coord_input("478, 999"), Some((478, 999)));
+        assert_eq!(parse_coord_input("478/999"), Some((478, 999)));
+        assert_eq!(parse_coord_input("(478, 999)"), Some((478, 999)));
+        assert_eq!(parse_coord_input("478-999"), Some((478, 999)));
+
+        assert_eq!(parse_coord_input(""), None);
+        assert_eq!(parse_coord_input("478"), None);
+        assert_eq!(parse_coord_input("478 999 1"), None);
+        assert_eq!(parse_coord_input("abc"), None);
+    }
+
+    #[test]
+    fn wudu_map_names_match_official_vltk_minimap() {
+        assert_eq!(display_map_name_str("墨蛛寨"), "Mặc Thù Trại");
+        assert_eq!(display_map_name_str("赤蝎寨"), "Xích Yết Trại");
     }
 }

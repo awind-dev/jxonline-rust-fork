@@ -5,6 +5,7 @@ mod item;
 mod listen;
 mod lua_vm;
 mod player;
+mod quest_guide;
 mod region;
 mod world;
 

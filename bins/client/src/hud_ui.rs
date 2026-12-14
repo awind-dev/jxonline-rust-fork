@@ -95,16 +95,48 @@ pub fn scene_step(scene_dir: Vec2, speed_per_tick: i32, dt: f32) -> Vec2 {
 
 #[derive(Clone, Debug)]
 pub struct SkillMeta {
+    pub id: u16,
     pub name: String,
     pub icon: String,
+    pub desc: String,
+    pub skill_style: i32,
+    pub is_physical: bool,
+    pub is_aura: bool,
+    pub attack_radius: i32,
+    pub cost_type: i32,
+    pub base_cost: i32,
+    pub time_per_cast: i32,
+    pub child_skill_num: i32,
+    pub req_level: i32,
+    pub max_level: i32,
+    pub horse_limit: i32,
+    pub lvl_set_script: String,
+    pub lvl_settings: Vec<(String, String)>,
 }
 
 #[derive(Resource, Default)]
 pub struct SkillCatalog(pub HashMap<u16, SkillMeta>);
 
+fn load_skill_names_vi(files: &Files) -> HashMap<u16, (String, String)> {
+    let mut out = HashMap::new();
+    let Some(txt) = files.text("settings/skill_names_vi.txt") else {
+        return out;
+    };
+    for line in txt.lines().skip(1) {
+        let mut parts = line.trim_end_matches('\r').splitn(3, '\t');
+        let Some(id_s) = parts.next() else { continue };
+        let Ok(id) = id_s.trim().parse::<u16>() else { continue };
+        let name = parts.next().unwrap_or("").trim().to_string();
+        let desc = parts.next().unwrap_or("").trim().to_string();
+        out.insert(id, (name, desc));
+    }
+    out
+}
+
 impl SkillCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
+        let vi_map = load_skill_names_vi(files);
         let Some(txt) = files.text("settings/Skills.txt") else {
             warn!("missing settings/Skills.txt");
             return Self(map);
@@ -118,14 +150,83 @@ impl SkillCatalog {
         let (Some(c_name), Some(c_id), Some(c_icon)) = (col("SkillName"), col("SkillId"), col("SkillIcon")) else {
             return Self(map);
         };
+        let c_desc = col("SkillDesc");
+        let c_style = col("SkillStyle");
+        let c_phys = col("IsPhysical");
+        let c_aura = col("IsAura");
+        let c_radius = col("AttackRadius");
+        let c_cost_type = col("SkillCostType");
+        let c_cost_val = col("CostValue");
+        let c_cast_time = col("TimePerCast");
+        let c_child_num = col("ChildSkillNum");
+        let c_req_lv = col("ReqLevel");
+        let c_max_lv = col("MaxLevel");
+        let c_horse = col("HorseLimit");
+        let c_script = col("LvlSetScript");
+        let lvl_cols: Vec<(Option<usize>, Option<usize>)> = (1..=10)
+            .map(|k| (col(&format!("LvlSetting{k}")), col(&format!("LvlData{k}"))))
+            .collect();
+
+        let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
+            idx.and_then(|i| cells.get(i))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let cell_i32 = |cells: &[&str], idx: Option<usize>| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+
         for line in lines {
             let cells: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
             let Ok(id) = cells.get(c_id).map(|s| s.trim()).unwrap_or("").parse::<u16>() else {
                 continue;
             };
-            let name = cells.get(c_name).map(|s| s.trim()).unwrap_or("").to_string();
+            let raw_name = cells.get(c_name).map(|s| s.trim()).unwrap_or("").to_string();
             let icon = cells.get(c_icon).map(|s| s.trim()).unwrap_or("").to_string();
-            map.insert(id, SkillMeta { name, icon });
+            let raw_desc = cell_str(&cells, c_desc);
+            let (name, desc) = if let Some((vi_name, vi_desc)) = vi_map.get(&id) {
+                (
+                    if vi_name.is_empty() { raw_name } else { vi_name.clone() },
+                    if vi_desc.is_empty() { raw_desc } else { vi_desc.clone() },
+                )
+            } else {
+                (raw_name, raw_desc)
+            };
+
+            let mut lvl_settings = Vec::new();
+            for &(cs, cd) in &lvl_cols {
+                let setting = cell_str(&cells, cs);
+                let data = cell_str(&cells, cd);
+                // Match `KSkills.cpp:2109`: empty LvlData is passed through; only literal "0" skips.
+                if !setting.is_empty() && data != "0" {
+                    lvl_settings.push((setting, data));
+                }
+            }
+
+            map.insert(
+                id,
+                SkillMeta {
+                    id,
+                    name,
+                    icon,
+                    desc,
+                    skill_style: cell_i32(&cells, c_style),
+                    is_physical: cell_i32(&cells, c_phys) != 0,
+                    is_aura: cell_i32(&cells, c_aura) != 0,
+                    attack_radius: cell_i32(&cells, c_radius),
+                    cost_type: cell_i32(&cells, c_cost_type),
+                    base_cost: cell_i32(&cells, c_cost_val),
+                    time_per_cast: cell_i32(&cells, c_cast_time),
+                    child_skill_num: cell_i32(&cells, c_child_num),
+                    req_level: cell_i32(&cells, c_req_lv),
+                    max_level: cell_i32(&cells, c_max_lv),
+                    horse_limit: cell_i32(&cells, c_horse),
+                    lvl_set_script: cell_str(&cells, c_script),
+                    lvl_settings,
+                },
+            );
         }
         info!("loaded {} client skill definitions", map.len());
         Self(map)
@@ -457,6 +558,7 @@ pub struct InGameUiState {
 pub struct HudActions {
     pub toggle_run: bool,
     pub toggle_sit: bool,
+    pub toggle_quests: bool,
     pub trigger_jump: bool,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
@@ -510,6 +612,7 @@ pub enum HudBtnAction {
     ToggleStatus,
     ToggleInventory,
     ToggleSkills,
+    ToggleQuests,
     CloseStatus,
     CloseSkills,
     AddExp,
@@ -1046,6 +1149,7 @@ pub fn spawn_in_game_ui(
                     (82.0, "Nhân vật", "[C]", HudBtnAction::ToggleStatus, Some(HudTextKind::StatusBadge)),
                     (84.0, "Hành trang", "[I]", HudBtnAction::ToggleInventory, Some(HudTextKind::InventoryBadge)),
                     (76.0, "Võ công", "[S]", HudBtnAction::ToggleSkills, Some(HudTextKind::SkillsBadge)),
+                    (80.0, "Nhiệm vụ", "[F12]", HudBtnAction::ToggleQuests, None),
                     (56.0, "+EXP", "[F9]", HudBtnAction::AddExp, None),
                 ] {
                     bar.spawn((
@@ -1693,6 +1797,7 @@ pub fn update_ui_input(
     win: Query<&Window>,
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
+    minimap: Res<crate::minimap::MinimapState>,
     mut stats: ResMut<PlayerStats>,
     mut dialog: ResMut<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
@@ -1717,35 +1822,37 @@ pub fn update_ui_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::KeyC) {
-        ui_state.status_open = !ui_state.status_open;
-        audio.play_ui(UiSound::WndOpenClose);
-    }
-    if keys.just_pressed(KeyCode::KeyI) {
-        ui_state.inventory_open = !ui_state.inventory_open;
-        if ui_state.inventory_open {
+    if !minimap.blocks_keyboard() {
+        if keys.just_pressed(KeyCode::KeyC) {
+            ui_state.status_open = !ui_state.status_open;
+            audio.play_ui(UiSound::WndOpenClose);
+        }
+        if keys.just_pressed(KeyCode::KeyI) {
+            ui_state.inventory_open = !ui_state.inventory_open;
+            if ui_state.inventory_open {
+                ui_state.skills_open = false;
+            }
+            audio.play_ui(UiSound::WndOpenClose);
+        }
+        if keys.just_pressed(KeyCode::KeyS) {
+            ui_state.skills_open = !ui_state.skills_open;
+            if ui_state.skills_open {
+                ui_state.inventory_open = false;
+            }
+            audio.play_ui(UiSound::WndOpenClose);
+        }
+        if keys.just_pressed(KeyCode::Escape)
+            && (ui_state.status_open || ui_state.skills_open || ui_state.inventory_open || ui_state.skill_picker.is_some())
+        {
+            ui_state.status_open = false;
             ui_state.skills_open = false;
-        }
-        audio.play_ui(UiSound::WndOpenClose);
-    }
-    if keys.just_pressed(KeyCode::KeyS) {
-        ui_state.skills_open = !ui_state.skills_open;
-        if ui_state.skills_open {
             ui_state.inventory_open = false;
+            ui_state.skill_picker = None;
+            audio.play_ui(UiSound::WndOpenClose);
         }
-        audio.play_ui(UiSound::WndOpenClose);
-    }
-    if keys.just_pressed(KeyCode::Escape)
-        && (ui_state.status_open || ui_state.skills_open || ui_state.inventory_open || ui_state.skill_picker.is_some())
-    {
-        ui_state.status_open = false;
-        ui_state.skills_open = false;
-        ui_state.inventory_open = false;
-        ui_state.skill_picker = None;
-        audio.play_ui(UiSound::WndOpenClose);
-    }
-    if keys.just_pressed(KeyCode::F9) {
-        actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50));
+        if keys.just_pressed(KeyCode::F9) {
+            actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50));
+        }
     }
 
     let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
@@ -1841,6 +1948,7 @@ pub fn update_ui_input(
                         ui_state.inventory_open = false;
                     }
                 }
+                HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
                 HudBtnAction::CloseSkills => ui_state.skills_open = false,
                 HudBtnAction::AddExp => actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50)),
@@ -1908,26 +2016,28 @@ pub fn update_ui_input(
     }
 
     // F2..F8: hover a learned skill in Skill Picker or Võ công panel to bind; press in-game to quick-cast
-    for (idx, &kc) in QUICK_KEY_CODES.iter().enumerate() {
-        if !keys.just_pressed(kc) {
-            continue;
-        }
-        if let Some(sid) = hovered_skill_id {
-            stats.bind_quick_key(idx, sid);
-            let sname = if sid == 2 {
-                "Đánh xa (Ám khí)"
-            } else if sid == 53 {
-                "Đánh thường"
-            } else {
-                catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
-            };
-            dialog.push_msg(&format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
-            audio.play_ui(UiSound::WndOpenClose);
-        } else if let Some(sid) = stats.quick_keys[idx] {
-            if stats.skills.iter().any(|s| s.id == sid && s.level >= 1) {
-                stats.right_skill = Some(sid);
-                actions.cast_skill = Some(sid);
-                ui_state.skill_picker = None;
+    if !minimap.blocks_keyboard() {
+        for (idx, &kc) in QUICK_KEY_CODES.iter().enumerate() {
+            if !keys.just_pressed(kc) {
+                continue;
+            }
+            if let Some(sid) = hovered_skill_id {
+                stats.bind_quick_key(idx, sid);
+                let sname = if sid == 2 {
+                    "Đánh xa (Ám khí)"
+                } else if sid == 53 {
+                    "Đánh thường"
+                } else {
+                    catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
+                };
+                dialog.push_msg(&format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
+                audio.play_ui(UiSound::WndOpenClose);
+            } else if let Some(sid) = stats.quick_keys[idx] {
+                if stats.skills.iter().any(|s| s.id == sid && s.level >= 1) {
+                    stats.right_skill = Some(sid);
+                    actions.cast_skill = Some(sid);
+                    ui_state.skill_picker = None;
+                }
             }
         }
     }
@@ -1996,11 +2106,7 @@ pub fn sync_top_and_bars(
     } else {
         format!("Âm lượng {}%", audio.volume_pct())
     };
-    let map_display = match ui_state.map_name.as_str() {
-        "" => "Giang Hồ",
-        "巴陵县" => "Ba Lăng Huyện",
-        other => other,
-    };
+    let map_display = crate::minimap::display_map_name_str(&ui_state.map_name);
     let zone_str = if stats.fight_state != 0 {
         "Chiến đấu"
     } else {
