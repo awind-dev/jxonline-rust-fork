@@ -55,6 +55,7 @@ pub struct SkillDef {
     pub req_level: i32,
     pub max_level: i32,
     pub attack_radius: i32,
+    pub eqt_limit: i32,
     pub skill_style: i32,
     pub missles_form: i32,
     pub is_aura: bool,
@@ -63,7 +64,33 @@ pub struct SkillDef {
     pub target_enemy: bool,
 }
 
+/// Authentic VLTK 1 `EqtLimit` weapon requirement labels (`detail * 100 + particular`).
+pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
+    match eqt_limit {
+        -2 => None,
+        -1 => Some("Tay không (Tháo vũ khí)"),
+        0 => Some("Kiếm"),
+        1 => Some("Đao"),
+        2 => Some("Côn / Bổng"),
+        3 => Some("Thương"),
+        4 => Some("Chùy"),
+        5 => Some("Song Đao"),
+        100 => Some("Phi Tiêu"),
+        101 => Some("Phi Đao"),
+        102 => Some("Tụ Tiễn (Nỏ)"),
+        _ => None,
+    }
+}
+
 impl SkillDef {
+    pub fn check_weapon(&self, equipped_weapon_code: i32) -> Result<(), &'static str> {
+        if self.eqt_limit == -2 || self.eqt_limit == equipped_weapon_code {
+            Ok(())
+        } else {
+            Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí môn phái"))
+        }
+    }
+
     pub fn is_passive(&self) -> bool {
         self.skill_style == 3
     }
@@ -224,6 +251,7 @@ impl PlayerTables {
                 let raw_max = tab.get_int(row, "MaxLevel", 0);
                 let max_level = if raw_max <= 0 { 20 } else { raw_max };
                 let attack_radius = tab.get_int(row, "AttackRadius", 75).max(50);
+                let eqt_limit = tab.get_int(row, "EqtLimit", -2);
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
@@ -240,6 +268,7 @@ impl PlayerTables {
                         req_level,
                         max_level,
                         attack_radius,
+                        eqt_limit,
                         skill_style,
                         missles_form,
                         is_aura,
@@ -581,6 +610,14 @@ impl CharacterStats {
 
     pub fn is_basic_attack(skill_id: u16) -> bool {
         matches!(skill_id, 1 | 2 | 53)
+    }
+
+    /// Authentic Kingsoft weapon code (`-1` unarmed, `detail * 100 + particular` when equipped).
+    pub fn equipped_weapon_code(&self) -> i32 {
+        match &self.equipped[2] {
+            None => -1,
+            Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
+        }
     }
 
     pub fn is_dead(&self) -> bool {

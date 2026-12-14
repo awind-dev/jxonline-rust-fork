@@ -661,6 +661,19 @@ pub fn build_skill_tooltip_lines(
     req_level: i32,
     hotkey: Option<&str>,
 ) -> Vec<(String, SkillTipTone)> {
+    build_skill_tooltip_lines_with_weapon(cache, files, meta, cur_level, max_level, req_level, hotkey, None)
+}
+
+pub fn build_skill_tooltip_lines_with_weapon(
+    cache: &mut SkillLevelCache,
+    files: &Files,
+    meta: &SkillMeta,
+    cur_level: i32,
+    max_level: i32,
+    req_level: i32,
+    hotkey: Option<&str>,
+    equipped_weapon: Option<i32>,
+) -> Vec<(String, SkillTipTone)> {
     let mut out = Vec::new();
     let title = match hotkey {
         Some(hk) => format!("{}  [{hk}]", meta.name),
@@ -684,6 +697,18 @@ pub fn build_skill_tooltip_lines(
 
     if !meta.desc.is_empty() {
         out.push((meta.desc.clone(), SkillTipTone::Desc));
+    }
+
+    if let Some(wp_name) = crate::hud_ui::weapon_limit_name(meta.eqt_limit) {
+        let matched = equipped_weapon.map(|w| meta.check_weapon(w).is_ok());
+        match matched {
+            Some(true) => out.push((format!("Yêu cầu vũ khí: {wp_name} ✓"), SkillTipTone::Maxed)),
+            Some(false) => out.push((
+                format!("Yêu cầu vũ khí: {wp_name} (chưa trang bị)"),
+                SkillTipTone::Warn,
+            )),
+            None => out.push((format!("Yêu cầu vũ khí: {wp_name}"), SkillTipTone::Warn)),
+        }
     }
 
     match meta.horse_limit {
@@ -801,10 +826,11 @@ pub fn sync_skill_tooltip(
     dialog: Res<DialogState>,
     win: Query<&Window>,
     stats: Res<PlayerStats>,
+    inv: Res<crate::inv_ui::InventoryState>,
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
     mut cache: ResMut<SkillLevelCache>,
-    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>)>>,
+    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32)>>,
     mut rows: Query<(&SkillRow, &ComputedNode, &UiGlobalTransform, &mut BorderColor), Without<SkillTooltipPanel>>,
     mut tip_panel_q: Query<&mut Node, With<SkillTooltipPanel>>,
     mut lines_q: Query<
@@ -858,13 +884,14 @@ pub fn sync_skill_tooltip(
     };
 
     let hk = stats.hotkey_label(entry.id).map(str::to_string);
-    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone());
+    let wp_code = inv.equipped_weapon_code();
+    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone(), wp_code);
     if last_key.as_ref() == Some(&key) {
         return;
     }
     *last_key = Some(key);
 
-    let lines = build_skill_tooltip_lines(
+    let lines = build_skill_tooltip_lines_with_weapon(
         &mut cache,
         &files,
         meta,
@@ -872,6 +899,7 @@ pub fn sync_skill_tooltip(
         entry.max_level,
         entry.req_level,
         hk.as_deref(),
+        Some(wp_code),
     );
 
     for (line_tag, mut node, mut text, mut font, mut color) in &mut lines_q {

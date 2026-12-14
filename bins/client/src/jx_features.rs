@@ -1488,8 +1488,12 @@ pub struct MissleDef {
     pub move_kind: i32,
     pub height: i32,
     pub speed: i32,
+    pub z_speed: i32,
     pub life_time: i32,
     pub loop_play: bool,
+    pub start_spr: String,
+    pub start_info: AnimInfo,
+    pub start_snd: String,
     pub fly_spr: String,
     pub fly_info: AnimInfo,
     pub fly_snd: String,
@@ -1523,8 +1527,12 @@ impl MissleCatalog {
         let c_mk = col("MoveKind");
         let c_h = col("MissleHeight");
         let c_spd = col("Speed");
+        let c_zspd = col("Zspeed");
         let c_lt = col("LifeTime");
         let c_loop = col("LoopPlay");
+        let c_a1 = col("AnimFile1");
+        let c_i1 = col("AnimFileInfo1");
+        let c_s1 = col("SndFile1");
         let c_a2 = col("AnimFile2");
         let c_i2 = col("AnimFileInfo2");
         let c_s2 = col("SndFile2");
@@ -1558,8 +1566,12 @@ impl MissleCatalog {
                     move_kind: cell_i32(&cells, c_mk),
                     height: cell_i32(&cells, c_h),
                     speed: cell_i32(&cells, c_spd),
+                    z_speed: cell_i32(&cells, c_zspd),
                     life_time: cell_i32(&cells, c_lt),
                     loop_play: cell_i32(&cells, c_loop) != 0,
+                    start_spr: clean_asset_path(&cell_str(&cells, c_a1)),
+                    start_info: AnimInfo::parse(&cell_str(&cells, c_i1)),
+                    start_snd: clean_asset_path(&cell_str(&cells, c_s1)),
                     fly_spr: clean_asset_path(&cell_str(&cells, c_a2)),
                     fly_info: AnimInfo::parse(&cell_str(&cells, c_i2)),
                     fly_snd: clean_asset_path(&cell_str(&cells, c_s2)),
@@ -1591,6 +1603,10 @@ pub struct SkillMissile {
     pub target_scene: Vec2,
     pub dir_vec: Vec2,
     pub height: i32,
+    pub z_speed: i32,
+    pub move_kind: i32,
+    pub weave_sign: f32,
+    pub delay: f32,
     pub t: f32,
     pub duration: f32,
     pub stationary: bool,
@@ -1600,6 +1616,12 @@ pub struct SkillMissile {
     pub end_spr: String,
     pub end_info: AnimInfo,
     pub end_snd: String,
+    pub fly_skill_id: u16,
+    pub fly_interval: f32,
+    pub fly_timer: f32,
+    pub fly_emitted: u8,
+    pub end_skill_id: u16,
+    pub depth: u8,
 }
 
 #[derive(Component)]
@@ -1609,6 +1631,15 @@ pub struct ImpactBurst {
     pub t: f32,
     pub duration: f32,
     pub spr_path: String,
+}
+
+/// Rotate a scene-space vector by `angle_rad` in isometric 2:1 screen space so
+/// circles, fans, and parallel walls look geometrically balanced on screen.
+fn rotate_iso(v: Vec2, angle_rad: f32) -> Vec2 {
+    let sx = v.x;
+    let sy = v.y * 0.5;
+    let (s, c) = angle_rad.sin_cos();
+    Vec2::new(sx * c - sy * s, (sx * s + sy * c) * 2.0)
 }
 
 fn position_spr_effect(
@@ -1696,6 +1727,305 @@ fn spawn_impact_burst(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_skill_visuals(
+    commands: &mut Commands,
+    files: &Files,
+    skills: &SkillCatalog,
+    missles: &MissleCatalog,
+    audio: &Audio,
+    sex: i32,
+    skill_id: u16,
+    from_scene: Vec2,
+    to_scene: Vec2,
+    depth: u8,
+) {
+    if depth > 2 {
+        return;
+    }
+    let Some(meta) = skills.0.get(&skill_id) else {
+        return;
+    };
+    if depth == 0 {
+        audio.play_skill_sfx(meta.cast_snd(sex));
+        if !meta.pre_cast_spr.is_empty() {
+            spawn_impact_burst(
+                commands,
+                files,
+                &meta.pre_cast_spr,
+                AnimInfo::default(),
+                from_scene,
+                10,
+            );
+        }
+    }
+    if meta.start_skill_id > 0 && meta.start_skill_id != skill_id && depth < 2 {
+        spawn_skill_visuals(
+            commands,
+            files,
+            skills,
+            missles,
+            audio,
+            sex,
+            meta.start_skill_id,
+            from_scene,
+            to_scene,
+            depth + 1,
+        );
+    }
+
+    let Some(def) = missles.for_skill(skills, skill_id) else {
+        return;
+    };
+    if !def.start_spr.is_empty() {
+        spawn_impact_burst(commands, files, &def.start_spr, def.start_info, from_scene, def.height);
+        audio.play_skill_sfx(&def.start_snd);
+    }
+
+    let end_skill_id = if meta.vanished_skill_id > 0 && meta.vanished_skill_id != skill_id {
+        meta.vanished_skill_id
+    } else if meta.colide_skill_id > 0 && meta.colide_skill_id != skill_id {
+        meta.colide_skill_id
+    } else {
+        0
+    };
+
+    if def.fly_spr.is_empty() {
+        audio.play_skill_sfx(&def.fly_snd);
+        // Skills with no flight sprite (e.g. 249 Tiểu Lý Phi Đao) still show their hit/vanish burst cleanly.
+        if !matches!(skill_id, 1 | 2 | 53) {
+            let (burst_spr, burst_info, burst_snd) = if !def.collide_spr.is_empty() {
+                (&def.collide_spr, def.collide_info, &def.collide_snd)
+            } else {
+                (&def.vanish_spr, def.vanish_info, &def.vanish_snd)
+            };
+            if !burst_spr.is_empty() {
+                spawn_impact_burst(commands, files, burst_spr, burst_info, to_scene, def.height);
+                audio.play_skill_sfx(burst_snd);
+            }
+        }
+        if end_skill_id > 0 && depth < 2 {
+            spawn_skill_visuals(
+                commands,
+                files,
+                skills,
+                missles,
+                audio,
+                sex,
+                end_skill_id,
+                to_scene,
+                to_scene,
+                depth + 1,
+            );
+        }
+        return;
+    }
+
+    audio.play_skill_sfx(&def.fly_snd);
+    let count = meta.child_skill_num.clamp(1, 16) as usize;
+    let aim = {
+        let d = to_scene - from_scene;
+        if d.length_squared() > 1.0 {
+            d
+        } else {
+            Vec2::new(0.0, 140.0)
+        }
+    };
+    let aim_dist = aim.length().clamp(96.0, 440.0);
+    let aim_unit = aim.normalize();
+    let stationary = def.move_kind == 0;
+
+    // Build authentic VLTK 1 missile formation trajectories: (start, target, delay, weave_sign).
+    let mut trajectories: Vec<(Vec2, Vec2, f32, f32)> = Vec::with_capacity(count);
+    match meta.missles_form {
+        // 0: Parallel Wall (e.g. 357 Phi Long Tại Thiên 4 rồng, 328 Tam Nga Tề Tuyết 3 kiếm)
+        0 if count > 1 => {
+            let perp = rotate_iso(aim_unit, std::f32::consts::FRAC_PI_2);
+            let perp_norm = if perp.length_squared() > 0.001 {
+                perp / (perp.x * perp.x + (perp.y * 0.5) * (perp.y * 0.5)).sqrt().max(0.001)
+            } else {
+                Vec2::new(1.0, 0.0)
+            };
+            for i in 0..count {
+                let offset_idx = i as f32 - (count as f32 - 1.0) * 0.5;
+                let off = perp_norm * (offset_idx * 30.0);
+                let weave = if i % 2 == 0 { 1.0 } else { -1.0 };
+                trajectories.push((from_scene + off * 0.55, to_scene + off, 0.0, weave));
+            }
+        }
+        // 1: Staggered Line Burst (e.g. 50 Truy Tâm Tiễn 2 mũi, 368 Nhân Kiếm Hợp Nhất 3 kiếm)
+        1 if count > 1 => {
+            for i in 0..count {
+                trajectories.push((from_scene, to_scene, i as f32 * 0.085, 1.0));
+            }
+        }
+        // 2: Fan Spread (e.g. 341 Tán Hoa Tiêu 5 tiêu, 342 Cửu Cung Phi Tinh 5 tiêu, 336 Băng Tung Vô Ảnh 5 băng, 1071 Càn Khôn Nhất Trịch 5 tiêu)
+        2 if count > 1 => {
+            let cone = ((count.saturating_sub(1) as f32) * 12.0_f32.to_radians())
+                .min(64.0_f32.to_radians());
+            let fly_len = aim_dist.max(220.0);
+            for i in 0..count {
+                let frac = i as f32 / (count - 1) as f32;
+                let angle = -cone * 0.5 + cone * frac;
+                let ray = rotate_iso(aim_unit * fly_len, angle);
+                trajectories.push((from_scene, from_scene + ray, 0.0, 1.0));
+            }
+        }
+        // 3: 360° Circle Radiating Ring (e.g. 301 Bạo Vũ Lê Hoa 8 hướng, 1098 Thiết Liên Tứ Sát 8 hướng)
+        3 => {
+            let n = count.max(6);
+            let origin = if depth > 0 { from_scene } else { from_scene };
+            let radius = if stationary {
+                48.0
+            } else {
+                (def.speed.max(16) as f32 * def.life_time.clamp(8, 22) as f32 * 0.55)
+                    .clamp(115.0, 250.0)
+            };
+            for i in 0..n {
+                let angle = std::f32::consts::TAU * (i as f32 / n as f32);
+                let ray = rotate_iso(Vec2::new(radius, 0.0), angle);
+                let start = if stationary { origin + ray } else { origin };
+                trajectories.push((start, origin + ray, 0.0, 1.0));
+            }
+        }
+        // 6: Target Zone / Rain Multi-Drop (e.g. 302 Bạo Vũ core, 362 Meteor, 375 Lôi Động 4 bolts, 54 Mạn Thiên Hoa Vũ)
+        6 if count > 1 => {
+            for i in 0..count {
+                let pos = if i == 0 {
+                    to_scene
+                } else {
+                    let angle = std::f32::consts::TAU * ((i - 1) as f32 / (count - 1) as f32)
+                        + 0.4;
+                    to_scene + rotate_iso(Vec2::new(50.0, 0.0), angle)
+                };
+                let start = if stationary { pos } else { from_scene };
+                trajectories.push((start, pos, i as f32 * 0.08, 1.0));
+            }
+        }
+        // 7: Ground Trap / Self or Target Ring (e.g. 303..351 traps, 363 fire field, 1113 purple trap)
+        7 if count > 1 => {
+            for i in 0..count {
+                let angle = std::f32::consts::TAU * (i as f32 / count as f32);
+                let pos = to_scene + rotate_iso(Vec2::new(42.0, 0.0), angle);
+                let start = if stationary { pos } else { from_scene };
+                trajectories.push((start, pos, 0.0, 1.0));
+            }
+        }
+        // 12 or other multi-missile special forms (e.g. 318 Đạt Ma Độ Giang)
+        _ if count > 1 => {
+            let cone = 26.0_f32.to_radians();
+            for i in 0..count {
+                let frac = i as f32 / (count - 1) as f32;
+                let angle = -cone * 0.5 + cone * frac;
+                let ray = rotate_iso(aim_unit * aim_dist.max(140.0), angle);
+                trajectories.push((from_scene, from_scene + ray, i as f32 * 0.06, 1.0));
+            }
+        }
+        // Single projectile or stationary zone
+        _ => {
+            let start = if stationary { to_scene } else { from_scene };
+            trajectories.push((start, to_scene, 0.0, 1.0));
+        }
+    }
+
+    let fly_skill_id = if meta.fly_skill_id > 0 && meta.fly_skill_id != skill_id && depth < 2 {
+        meta.fly_skill_id
+    } else {
+        0
+    };
+    let fly_interval = if meta.fly_event_time > 0 {
+        (meta.fly_event_time as f32 / GAME_FPS).clamp(0.32, 0.72)
+    } else {
+        0.55
+    };
+
+    let (end_spr, end_info, end_snd) = if stationary {
+        if !def.vanish_spr.is_empty() {
+            (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
+        } else {
+            (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
+        }
+    } else if !def.collide_spr.is_empty() {
+        (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
+    } else {
+        (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
+    };
+
+    let fpd = if def.fly_info.total_frames > 0 {
+        (def.fly_info.total_frames / def.fly_info.dirs.max(1)).max(1)
+    } else {
+        8
+    };
+    let interval = def.fly_info.interval.max(1);
+
+    for (idx, (s_pos, t_pos, delay, weave_sign)) in trajectories.into_iter().enumerate() {
+        let dir_vec = {
+            let d = t_pos - s_pos;
+            if d.length_squared() > 1.0 {
+                d
+            } else {
+                aim
+            }
+        };
+        let duration = if stationary {
+            if fly_skill_id > 0 {
+                (def.life_time.clamp(24, 54) as f32 / GAME_FPS).clamp(1.2, 2.6)
+            } else if def.z_speed < 0 && def.height > 40 {
+                (def.life_time.max(8) as f32 / GAME_FPS).clamp(0.45, 0.95)
+            } else if meta.missles_form == 7 && def.life_time >= 54 {
+                (def.life_time as f32 / GAME_FPS).clamp(1.4, 3.2)
+            } else {
+                let ticks = (fpd as u32 * interval).max(def.life_time.max(0) as u32).max(4);
+                (ticks as f32 / GAME_FPS).clamp(0.28, 1.6)
+            }
+        } else {
+            let speed_per_sec = (def.speed.max(12) as f32) * GAME_FPS;
+            let seg_dist = s_pos.distance(t_pos).max(1.0);
+            let min_dur = if def.move_kind == 7 { 0.34 } else { 0.14 };
+            (seg_dist / speed_per_sec).clamp(min_dur, 0.85)
+        };
+        // Only the primary missile emits chained fly/end sub-skills so multi-missile skills don't explode quadratically.
+        let emit_fly = if idx == 0 { fly_skill_id } else { 0 };
+        let emit_end = if idx == 0 { end_skill_id } else { 0 };
+        let init_h = def.height;
+        commands.spawn((
+            Sprite::default(),
+            bevy::sprite::Anchor::TOP_LEFT,
+            Transform::from_xyz(
+                s_pos.x,
+                -s_pos.y * 0.5 + (init_h as f32) * 0.866,
+                crate::world::depth(s_pos.y * 0.5) + 0.05,
+            ),
+            Visibility::Hidden,
+            SkillMissile {
+                start_scene: s_pos,
+                target_scene: t_pos,
+                dir_vec,
+                height: def.height,
+                z_speed: def.z_speed,
+                move_kind: def.move_kind,
+                weave_sign,
+                delay,
+                t: 0.0,
+                duration,
+                stationary,
+                loop_play: def.loop_play || (stationary && (fly_skill_id > 0 || meta.missles_form == 7)),
+                interval,
+                spr_path: def.fly_spr.clone(),
+                end_spr: end_spr.clone(),
+                end_info,
+                end_snd: end_snd.clone(),
+                fly_skill_id: emit_fly,
+                fly_interval,
+                fly_timer: 0.06,
+                fly_emitted: 0,
+                end_skill_id: emit_end,
+                depth,
+            },
+        ));
+    }
+}
+
 pub fn tick_skill_missiles(
     mut commands: Commands,
     time: Res<Time>,
@@ -1714,99 +2044,25 @@ pub fn tick_skill_missiles(
     >,
 ) {
     for (skill_id, from_scene, to_scene) in actions.pending_missiles.drain(..) {
-        if let Some(meta) = skills.0.get(&skill_id) {
-            audio.play_skill_sfx(meta.cast_snd(stats.sex));
-        }
-        let Some(def) = missles.for_skill(&skills, skill_id) else {
-            continue;
-        };
-        if def.fly_spr.is_empty() {
-            audio.play_skill_sfx(&def.fly_snd);
-            continue;
-        }
-        audio.play_skill_sfx(&def.fly_snd);
-        let dir_vec = to_scene - from_scene;
-        if def.move_kind == 0 {
-            let fpd = if def.fly_info.total_frames > 0 {
-                (def.fly_info.total_frames / def.fly_info.dirs.max(1)).max(1)
-            } else {
-                8
-            };
-            let interval = def.fly_info.interval.max(1);
-            let ticks = (fpd as u32 * interval).max(def.life_time.max(0) as u32).max(4);
-            let duration = (ticks as f32 / GAME_FPS).clamp(0.25, 1.8);
-            let (end_spr, end_info, end_snd) = if !def.vanish_spr.is_empty() {
-                (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
-            } else {
-                (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
-            };
-            commands.spawn((
-                Sprite::default(),
-                bevy::sprite::Anchor::TOP_LEFT,
-                Transform::from_xyz(
-                    to_scene.x,
-                    -to_scene.y * 0.5 + (def.height as f32) * 0.866,
-                    crate::world::depth(to_scene.y * 0.5) + 0.05,
-                ),
-                Visibility::Hidden,
-                SkillMissile {
-                    start_scene: to_scene,
-                    target_scene: to_scene,
-                    dir_vec,
-                    height: def.height,
-                    t: 0.0,
-                    duration,
-                    stationary: true,
-                    loop_play: def.loop_play,
-                    interval,
-                    spr_path: def.fly_spr.clone(),
-                    end_spr,
-                    end_info,
-                    end_snd,
-                },
-            ));
-        } else {
-            let speed_per_sec = (def.speed.max(8) as f32) * GAME_FPS;
-            let dist = from_scene.distance(to_scene).max(1.0);
-            let duration = (dist / speed_per_sec).clamp(0.10, 0.75);
-            let (end_spr, end_info, end_snd) = if !def.collide_spr.is_empty() {
-                (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
-            } else {
-                (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
-            };
-            commands.spawn((
-                Sprite::default(),
-                bevy::sprite::Anchor::TOP_LEFT,
-                Transform::from_xyz(
-                    from_scene.x,
-                    -from_scene.y * 0.5 + (def.height as f32) * 0.866,
-                    crate::world::depth(from_scene.y * 0.5) + 0.05,
-                ),
-                Visibility::Hidden,
-                SkillMissile {
-                    start_scene: from_scene,
-                    target_scene: to_scene,
-                    dir_vec,
-                    height: def.height,
-                    t: 0.0,
-                    duration,
-                    stationary: false,
-                    loop_play: def.loop_play,
-                    interval: def.fly_info.interval.max(1),
-                    spr_path: def.fly_spr.clone(),
-                    end_spr,
-                    end_info,
-                    end_snd,
-                },
-            ));
-        }
+        spawn_skill_visuals(
+            &mut commands,
+            &files,
+            &skills,
+            &missles,
+            &audio,
+            stats.sex,
+            skill_id,
+            from_scene,
+            to_scene,
+            0,
+        );
     }
 
     for (skill_id, target_scene) in actions.pending_hit_impacts.drain(..) {
         let Some(def) = missles.for_skill(&skills, skill_id) else {
             continue;
         };
-        if def.fly_spr.is_empty() && !def.collide_spr.is_empty() {
+        if def.fly_spr.is_empty() && !def.collide_spr.is_empty() && matches!(skill_id, 1 | 2 | 53 | 63) {
             spawn_impact_burst(
                 &mut commands,
                 &files,
@@ -1820,14 +2076,48 @@ pub fn tick_skill_missiles(
     }
 
     let dt = time.delta_secs();
+    let mut deferred_spawns: Vec<(u16, Vec2, Vec2, u8)> = Vec::new();
+
     for (e, mut tf, mut sp, mut vis, mut m) in &mut missiles {
+        if m.delay > 0.0 {
+            m.delay -= dt;
+            *vis = Visibility::Hidden;
+            continue;
+        }
         m.t += dt;
         let u = (m.t / m.duration).clamp(0.0, 1.0);
         let scene_pos = if m.stationary {
             m.target_scene
+        } else if m.move_kind == 5 {
+            // Weaving dragon/snake flight (e.g. Phi Long Tại Thiên)
+            let base = m.start_scene.lerp(m.target_scene, u);
+            let perp = rotate_iso(m.dir_vec.normalize_or_zero(), std::f32::consts::FRAC_PI_2);
+            let amp = (u * std::f32::consts::TAU * 1.5).sin() * 18.0 * m.weave_sign * (1.0 - u * 0.4);
+            base + perp * amp
         } else {
             m.start_scene.lerp(m.target_scene, u)
         };
+
+        let cur_height = if m.move_kind == 7 {
+            // Parabolic lob (e.g. Phích Lịch Đơn, Tích Lịch Loạn Hoàn Kích)
+            let arc = (m.z_speed.abs() as f32 / 140.0).clamp(48.0, 96.0);
+            m.height + (arc * 4.0 * u * (1.0 - u)).round() as i32
+        } else if m.z_speed < 0 && m.height > 40 {
+            // Sky-drop falling meteor (e.g. Thiên Ngoại Lưu Tinh)
+            ((m.height as f32) * (1.0 - u)).round() as i32
+        } else {
+            m.height
+        };
+
+        if m.fly_skill_id > 0 && m.depth < 2 && m.fly_emitted < 3 {
+            m.fly_timer -= dt;
+            if m.fly_timer <= 0.0 {
+                m.fly_emitted += 1;
+                m.fly_timer = m.fly_interval;
+                deferred_spawns.push((m.fly_skill_id, scene_pos, m.target_scene, m.depth + 1));
+            }
+        }
+
         if let Some(spr) = files.spr(&m.spr_path) {
             let dirs = (spr.directions as usize).max(1);
             let fpd = (spr.frames.len() / dirs).max(1);
@@ -1845,7 +2135,7 @@ pub fn tick_skill_missiles(
                 &m.spr_path,
                 frame_idx,
                 scene_pos,
-                m.height,
+                cur_height,
                 0.05,
                 &mut tf,
                 &mut sp,
@@ -1859,13 +2149,34 @@ pub fn tick_skill_missiles(
             let end_info = m.end_info;
             let end_snd = m.end_snd.clone();
             let tp = m.target_scene;
-            let h = m.height;
+            let end_h = if m.z_speed < 0 && m.height > 40 { 10 } else { m.height };
+            let end_sid = m.end_skill_id;
+            let next_depth = m.depth + 1;
+            let fwd = m.dir_vec.normalize_or_zero();
             commands.entity(e).despawn();
             if !end_spr.is_empty() {
-                spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, h);
+                spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, end_h);
                 audio.play_skill_sfx(&end_snd);
             }
+            if end_sid > 0 && next_depth <= 2 {
+                deferred_spawns.push((end_sid, tp, tp + fwd * 64.0, next_depth));
+            }
         }
+    }
+
+    for (sid, from_s, to_s, d) in deferred_spawns {
+        spawn_skill_visuals(
+            &mut commands,
+            &files,
+            &skills,
+            &missles,
+            &audio,
+            stats.sex,
+            sid,
+            from_s,
+            to_s,
+            d,
+        );
     }
 
     for (e, mut tf, mut sp, mut vis, mut b) in &mut bursts {
@@ -2026,5 +2337,58 @@ mod tests {
         assert!(files.spr(WORLD_MAP_ARROW_SPR).is_some(), "arrow.spr missing");
         let close_spr = files.spr(WORLD_MAP_CLOSE_SPR).expect("close spr missing");
         assert_eq!((close_spr.width as f32, close_spr.height as f32), (WORLD_MAP_CLOSE_W, WORLD_MAP_CLOSE_H));
+    }
+
+    #[test]
+    fn authentic_skill_formations_chains_and_weapon_limits_match_vltk1() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let skills = SkillCatalog::load(&files);
+        let missles = MissleCatalog::load(&files);
+
+        // Authentic weapon requirements (EqtLimit)
+        assert_eq!(skills.0[&302].eqt_limit, 102, "Bạo Vũ Lê Hoa requires Nỏ (102)");
+        assert_eq!(skills.0[&1070].eqt_limit, 102, "Thiết Liên Tứ Sát requires Nỏ (102)");
+        assert_eq!(skills.0[&342].eqt_limit, 100, "Cửu Cung Phi Tinh requires Phi Tiêu (100)");
+        assert_eq!(skills.0[&1071].eqt_limit, 100, "Càn Khôn Nhất Trịch requires Phi Tiêu (100)");
+        assert_eq!(skills.0[&339].eqt_limit, 101, "Nhiếp Hồn Nguyệt Ảnh requires Phi Đao (101)");
+        assert_eq!(skills.0[&249].eqt_limit, 101, "Tiểu Lý Phi Đao requires Phi Đao (101)");
+        assert_eq!(skills.0[&318].eqt_limit, -1, "Đạt Ma Độ Giang requires Tay không (-1)");
+        assert_eq!(skills.0[&45].eqt_limit, -2, "Phích Lịch Đơn accepts any weapon (-2)");
+        assert!(skills.0[&302].check_weapon(102).is_ok());
+        assert!(skills.0[&302].check_weapon(101).is_err());
+
+        // Multi-stage skill chains & multi-missile formations
+        assert_eq!(skills.0[&302].fly_skill_id, 301);
+        assert_eq!(skills.0[&301].missles_form, 3);
+        assert_eq!(skills.0[&301].child_skill_num, 8);
+        assert_eq!(skills.0[&1070].fly_skill_id, 1098);
+        assert_eq!(skills.0[&1098].missles_form, 3);
+        assert_eq!(skills.0[&1098].child_skill_num, 8);
+        assert_eq!(skills.0[&342].missles_form, 2);
+        assert_eq!(skills.0[&342].child_skill_num, 5);
+        assert_eq!(skills.0[&357].missles_form, 0);
+        assert_eq!(skills.0[&357].child_skill_num, 4);
+        assert_eq!(skills.0[&362].vanished_skill_id, 363);
+        assert_eq!(skills.0[&1110].vanished_skill_id, 1113);
+
+        // Parabolic arc & sky-drop vertical physics + sub-missile SPR presence
+        let m45 = missles.for_skill(&skills, 45).expect("M35");
+        assert_eq!(m45.move_kind, 7);
+        assert!(m45.z_speed > 0);
+        let m362 = missles.for_skill(&skills, 362).expect("M171");
+        assert!(m362.height >= 300 && m362.z_speed < 0);
+
+        for sid in [301u16, 302, 329, 342, 357, 362, 363, 371, 1070, 1098, 1110, 1113] {
+            let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
+            assert!(
+                files.spr(&m.fly_spr).is_some(),
+                "missing fly SPR for skill {sid}: {}",
+                m.fly_spr
+            );
+        }
     }
 }

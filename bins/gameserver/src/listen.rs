@@ -1322,7 +1322,12 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             .iter()
             .flatten()
             .any(|i| i.quality >= 2 && i.detail != 10);
-        if is_vip && (s.level < 150 || !has_gold || !has_canonical_skills) {
+        let needs_sect_weapons = vip_faction == "唐门"
+            && ![100i32, 101, 102].iter().all(|&wc| {
+                s.equipped[2].as_ref().is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
+                    || s.bag.iter().any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc)
+            });
+        if is_vip && (s.level < 150 || !has_gold || !has_canonical_skills || needs_sect_weapons) {
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
@@ -1386,16 +1391,24 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     s.bag.push(it);
                     let _ = s.equip_from_bag(uid, &world.player_tables);
                 }
-                for i in 0..10u64 {
-                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                    if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
-                        let slots = crate::item::equip_slots_for_detail(it.detail);
-                        if slots.iter().any(|&sl| s.equipped[sl].is_none()) {
-                            s.bag.push(it);
-                            let _ = s.equip_from_bag(uid, &world.player_tables);
-                        } else {
-                            s.bag.push(it);
-                        }
+            }
+            // Ensure sect-specific Hoàng Kim weapons (e.g. Phi Đao + Nỏ + Phi Tiêu for Đường Môn)
+            let sect_wps = crate::item::ItemCatalog::make_sect_gold_weapons(vip_faction, &mut || {
+                world.next_uid.fetch_add(1, Ordering::Relaxed)
+            });
+            for (idx, wp) in sect_wps.into_iter().enumerate() {
+                let wc = (wp.detail as i32) * 100 + wp.particular as i32;
+                let already = s.equipped[2]
+                    .as_ref()
+                    .is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
+                    || s.bag
+                        .iter()
+                        .any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc);
+                if !already && s.bag.len() < crate::item::BAG_CAPACITY {
+                    let uid = wp.uid;
+                    s.bag.push(wp);
+                    if idx == 0 {
+                        let _ = s.equip_from_bag(uid, &world.player_tables);
                     }
                 }
             }
@@ -2171,6 +2184,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail skill_not_learned\n".to_string();
             }
             let sdef = world.player_tables.skill_def(skill_id);
+            if let Some(d) = sdef {
+                if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+                    return format!(
+                        "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                    );
+                }
+            }
             let mana_cost = sdef.map(|d| d.mana_cost(lv)).unwrap_or(6);
             if role.stats.mana < mana_cost {
                 return "fail no_mana\n".to_string();
@@ -2257,6 +2277,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     lv
                 };
                 let sdef = world.player_tables.skill_def(skill_id);
+                if !CharacterStats::is_basic_attack(skill_id) {
+                    if let Some(d) = sdef {
+                        if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+                            return format!(
+                                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                            );
+                        }
+                    }
+                }
                 let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
                     0
                 } else {

@@ -1231,6 +1231,7 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
+                "fail wrong_weapon" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
@@ -1240,7 +1241,9 @@ fn network(
                 "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!",
                 _ => msg.as_str(),
             };
-            chat.push_sys(hint);
+            if !hint.is_empty() {
+                chat.push_sys(hint);
+            }
         } else {
             f.incoming_roles.clear();
             f.auto_enter = false;
@@ -1606,6 +1609,7 @@ struct NavParams<'w> {
     loot: ResMut<'w, GroundLoot>,
     chat: ResMut<'w, jx_features::ChatState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
+    inv: Res<'w, inv_ui::InventoryState>,
 }
 
 fn resolve_hud_coord_target(
@@ -1974,10 +1978,21 @@ fn walk(
                 sid,
                 16 | 20 | 42 | 86 | 89 | 92 | 93 | 100 | 109 | 130 | 150 | 157 | 160 | 172 | 332 | 710 | 712 | 713 | 715
             ) {
-                let _ = net.tx.send(format!("cast {sid}"));
-                p.attack_anim_t = 0.35;
-                p.attack_anim_action = Some(PlayerAction::Magic);
-                p.anim_t = 0.0;
+                if let Some(Err(req_wp)) = nav
+                    .catalog
+                    .0
+                    .get(&sid)
+                    .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
+                {
+                    nav.chat.push_sys(format!(
+                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                    ));
+                } else {
+                    let _ = net.tx.send(format!("cast {sid}"));
+                    p.attack_anim_t = 0.35;
+                    p.attack_anim_action = Some(PlayerAction::Magic);
+                    p.anim_t = 0.0;
+                }
             } else {
                 // Combat skill triggered by Right-click or F2..F8:
                 // 1) hovered monster, 2) current attack target, 3) nearest alive monster to cursor/player.
@@ -2263,26 +2278,39 @@ fn walk(
                             p.dir = dir8_from_screen(to.x, to.y * 0.5);
                         }
                         if p.attack_cd <= 0.0 {
-                            p.attack_cd = 0.65;
-                            let act = if matches!(use_skill, 1 | 2 | 53) {
-                                PlayerAction::Attack
-                            } else {
-                                PlayerAction::Magic
-                            };
-                            p.last_attack_skill = use_skill;
-                            p.attack_anim_action = Some(act);
-                            p.attack_anim_t = 12.0 / 18.0;
-                            p.anim_t = 0.0;
-                            let has_cast_snd = nav
+                            if let Some(Err(req_wp)) = nav
                                 .catalog
                                 .0
                                 .get(&use_skill)
-                                .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
-                            if act == PlayerAction::Attack || !has_cast_snd {
-                                p.pending_oneshot_sfx = Some(act);
+                                .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
+                            {
+                                p.attack_cd = 0.9;
+                                p.attack_target = None;
+                                nav.chat.push_sys(format!(
+                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                                ));
+                            } else {
+                                p.attack_cd = 0.65;
+                                let act = if matches!(use_skill, 1 | 2 | 53) {
+                                    PlayerAction::Attack
+                                } else {
+                                    PlayerAction::Magic
+                                };
+                                p.last_attack_skill = use_skill;
+                                p.attack_anim_action = Some(act);
+                                p.attack_anim_t = 12.0 / 18.0;
+                                p.anim_t = 0.0;
+                                let has_cast_snd = nav
+                                    .catalog
+                                    .0
+                                    .get(&use_skill)
+                                    .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
+                                if act == PlayerAction::Attack || !has_cast_snd {
+                                    p.pending_oneshot_sfx = Some(act);
+                                }
+                                actions.pending_missiles.push((use_skill, p.pos, goal));
+                                let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                             }
-                            actions.pending_missiles.push((use_skill, p.pos, goal));
-                            let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                         }
                     }
                 } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
