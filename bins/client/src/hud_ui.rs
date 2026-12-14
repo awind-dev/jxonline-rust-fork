@@ -150,6 +150,141 @@ pub fn clean_asset_path(s: &str) -> String {
 #[derive(Resource, Default)]
 pub struct SkillCatalog(pub HashMap<u16, SkillMeta>);
 
+#[derive(Clone, Debug)]
+pub struct ClientPotionDef {
+    pub name: String,
+    pub detail: u8,
+    pub level: i32,
+    pub price: i32,
+    pub icon: String,
+    pub effects: Vec<(u16, i32, i32)>,
+}
+
+impl ClientPotionDef {
+    pub fn short_name(&self) -> &'static str {
+        match (self.detail, self.level) {
+            (0, 1) => "K.Sáng T",
+            (0, 2) => "K.Sáng Tr",
+            (0, 3) => "K.Sáng Đ",
+            (0, 4) => "Hồi Thiên",
+            (0, 5) => "Cửu Chuyển",
+            (1, 1) => "N.Thần T",
+            (1, 2) => "N.Thần Tr",
+            (1, 3) => "N.Thần Đ",
+            (1, 4) => "Đại Bổ",
+            (1, 5) => "Ô Đầu",
+            (2, 1) => "T.Tiên T",
+            (2, 2) => "T.Tiên Tr",
+            (2, 3) => "T.Tiên Đ",
+            (2, 4) => "Thất Khiếu",
+            (2, 5) => "Ngũ Hoa",
+            (3, 1 | 2) => "Tam Hoa",
+            (3, 3) => "Bánh Tr.Thu",
+            (3, 4 | 5) => "Toàn Quả",
+            _ => "Dược phẩm",
+        }
+    }
+
+    pub fn effect_summary(&self) -> String {
+        let mut parts = Vec::new();
+        for &(attr_id, rate, frames) in &self.effects {
+            let secs = frames as f32 / GAME_FPS;
+            let ticks = (frames / 10).max(1);
+            let total = rate * ticks;
+            match attr_id {
+                153 => parts.push(format!("+{rate} HP/0.56s ({secs:.1}s · Tổng +{total})")),
+                154 => parts.push(format!("+{rate} MP/0.56s ({secs:.1}s · Tổng +{total})")),
+                95 => parts.push(format!("+{rate} Thể lực/0.56s ({secs:.1}s · Tổng +{total})")),
+                109 => parts.push(format!("Giải độc ({rate})")),
+                _ => {}
+            }
+        }
+        parts.join(" · ")
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct PotionCatalog(pub HashMap<(u8, i32), ClientPotionDef>);
+
+impl PotionCatalog {
+    pub fn load(files: &Files) -> Self {
+        let mut map = HashMap::new();
+        let Some(txt) = files.text("settings/item/potion.txt") else {
+            warn!("missing settings/item/potion.txt");
+            return Self(map);
+        };
+        let mut lines = txt.lines();
+        let Some(hdr_line) = lines.next() else {
+            return Self(map);
+        };
+        let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+        let col_eq = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+        let col_prefix = |prefix: &str| hdr.iter().position(|h| h.starts_with(prefix));
+        let c_name = col_eq("名称");
+        let c_detail = col_eq("具体类别");
+        let c_level = col_eq("等级");
+        let c_price = col_eq("价格");
+        let c_icon = col_eq("动画文件名");
+        let eff_cols: Vec<(Option<usize>, Option<usize>, Option<usize>)> = (1..=5)
+            .map(|i| {
+                (
+                    col_eq(&format!("药品属性{i}")),
+                    col_eq(&format!("属性{i}数值")),
+                    col_prefix(&format!("属性{i}时间")),
+                )
+            })
+            .collect();
+
+        let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
+            idx.and_then(|i| cells.get(i))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let cell_i32 = |cells: &[&str], idx: Option<usize>| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cells: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+            let raw_name = cell_str(&cells, c_name);
+            if raw_name.is_empty() {
+                continue;
+            }
+            let detail = cell_i32(&cells, c_detail).clamp(0, 10) as u8;
+            let level = cell_i32(&cells, c_level).max(1);
+            let price = cell_i32(&cells, c_price).max(1);
+            let icon = cell_str(&cells, c_icon);
+            let mut effects = Vec::new();
+            for &(ca, cv, ct) in &eff_cols {
+                let attr_id = cell_i32(&cells, ca);
+                let rate = cell_i32(&cells, cv);
+                let frames = cell_i32(&cells, ct);
+                if attr_id > 0 && rate > 0 {
+                    effects.push((attr_id as u16, rate, frames.max(1)));
+                }
+            }
+            map.insert(
+                (detail, level),
+                ClientPotionDef {
+                    name: crate::vi::item_name(&raw_name),
+                    detail,
+                    level,
+                    price,
+                    icon,
+                    effects,
+                },
+            );
+        }
+        info!("loaded {} client potion definitions", map.len());
+        Self(map)
+    }
+}
+
 fn load_skill_names_vi(files: &Files) -> HashMap<u16, (String, String)> {
     let mut out = HashMap::new();
     let Some(txt) = files.text("settings/skill_names_vi.txt") else {
@@ -331,6 +466,9 @@ pub struct PlayerStats {
     pub skills: Vec<SkillEntry>,
     pub horse: bool,
     pub potions: [i32; 3],
+    pub quick_potions: [Option<(u8, i32)>; 3],
+    pub hp_pot_frames: i32,
+    pub mp_pot_frames: i32,
 }
 
 impl Default for PlayerStats {
@@ -380,6 +518,9 @@ impl Default for PlayerStats {
             skills: Vec::new(),
             horse: false,
             potions: [5, 5, 2],
+            quick_potions: [Some((0, 1)), Some((1, 1)), Some((2, 1))],
+            hp_pot_frames: 0,
+            mp_pot_frames: 0,
         }
     }
 }
@@ -396,6 +537,24 @@ impl PlayerStats {
                     String::new()
                 } else {
                     v.replace('_', " ")
+                };
+                continue;
+            }
+            if let Some(slot_idx) = match k {
+                "qpot1" => Some(0usize),
+                "qpot2" => Some(1),
+                "qpot3" => Some(2),
+                _ => None,
+            } {
+                self.quick_potions[slot_idx] = if v == "none" {
+                    None
+                } else if let Some((ds, ls)) = v.split_once(':') {
+                    match (ds.parse::<u8>(), ls.parse::<i32>()) {
+                        (Ok(d), Ok(l)) => Some((d, l)),
+                        _ => self.quick_potions[slot_idx],
+                    }
+                } else {
+                    self.quick_potions[slot_idx]
                 };
                 continue;
             }
@@ -451,6 +610,8 @@ impl PlayerStats {
                 "pot1" => self.potions[0] = val.max(0),
                 "pot2" => self.potions[1] = val.max(0),
                 "pot3" => self.potions[2] = val.max(0),
+                "hpot" => self.hp_pot_frames = val.max(0),
+                "mpot" => self.mp_pot_frames = val.max(0),
                 _ => {}
             }
         }
@@ -757,6 +918,7 @@ pub enum HudTextKind {
     InventoryBadge,
     SkillsBadge,
     PotionCount(u8),
+    PotionName(u8),
     LeftSlotBadge,
     RightSlotBadge,
     RightSlotFallback,
@@ -767,6 +929,9 @@ pub struct HudTextTag(pub HudTextKind);
 
 #[derive(Component)]
 pub struct HotbarSlotIcon(pub usize);
+
+#[derive(Component)]
+pub struct QuickPotionIcon(pub u8);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatusField {
@@ -1228,9 +1393,9 @@ pub fn spawn_in_game_ui(
             bar_ent.with_children(|bar| {
                 // Quick-item potion slots 1/2/3 at exact INI positions (21, 55, 89, top 16) with real .spr icons
                 for (slot_num, left, key_lbl, init_cnt, spr_path) in [
-                    (1u8, 21.0, "Q", "5", r"\spr\item\medecine\obj-potion01.spr"),
-                    (2u8, 55.0, "E", "5", r"\spr\item\medecine\obj-potion06.spr"),
-                    (3u8, 89.0, "C", "2", r"\spr\item\medecine\obj-potion11.spr"),
+                    (1u8, 21.0, "1", "5", r"\spr\item\medecine\obj-potion01.spr"),
+                    (2u8, 55.0, "2", "5", r"\spr\item\medecine\obj-potion06.spr"),
+                    (3u8, 89.0, "3", "2", r"\spr\item\medecine\obj-potion11.spr"),
                 ] {
                     let pot_img = crate::ui::load_spr_frame(files, images, spr_path, 0);
                     bar.spawn((
@@ -1251,15 +1416,19 @@ pub fn spawn_in_game_ui(
                         HudBtn::new(PanelKind::Always, HudBtnAction::UsePotion(slot_num)),
                     ))
                     .with_children(|q| {
+                        let mut pot_node = q.spawn((
+                            ImageNode::default(),
+                            Node {
+                                width: Val::Px(24.0),
+                                height: Val::Px(24.0),
+                                ..default()
+                            },
+                            QuickPotionIcon(slot_num),
+                        ));
                         if let Some(h) = pot_img {
-                            q.spawn((
-                                ImageNode::new(h),
-                                Node {
-                                    width: Val::Px(24.0),
-                                    height: Val::Px(24.0),
-                                    ..default()
-                                },
-                            ));
+                            pot_node.insert(ImageNode::new(h));
+                        } else {
+                            pot_node.insert(Visibility::Hidden);
                         }
                         q.spawn((
                             Text::new(key_lbl),
@@ -2487,6 +2656,7 @@ pub fn sync_top_and_bars(
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
     catalog: Res<SkillCatalog>,
+    potions: Res<PotionCatalog>,
     files: Res<Files>,
     audio: Res<Audio>,
     player: Query<&Player>,
@@ -2501,7 +2671,8 @@ pub fn sync_top_and_bars(
         (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>, Option<&SkillsPanel>),
         (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>, With<SkillsPanel>)>),
     >,
-    mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility)>,
+    mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
+    mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
 ) {
     if !f.in_game {
         return;
@@ -2569,8 +2740,24 @@ pub fn sync_top_and_bars(
                 color.0 = camp_name_color(stats.cur_camp);
             }
             HudTextKind::Title => t.0 = stats.title_name().to_string(),
-            HudTextKind::HpText => t.0 = format!("{}/{}", stats.hp, stats.hp_max),
-            HudTextKind::MpText => t.0 = format!("{}/{}", stats.mp, stats.mp_max),
+            HudTextKind::HpText => {
+                if stats.hp_pot_frames > 0 {
+                    t.0 = format!("{}/{} (+)", stats.hp, stats.hp_max);
+                    color.0 = TEXT_JADE;
+                } else {
+                    t.0 = format!("{}/{}", stats.hp, stats.hp_max);
+                    color.0 = TEXT_MAIN;
+                }
+            }
+            HudTextKind::MpText => {
+                if stats.mp_pot_frames > 0 {
+                    t.0 = format!("{}/{} (+)", stats.mp, stats.mp_max);
+                    color.0 = Color::srgb_u8(120, 210, 255);
+                } else {
+                    t.0 = format!("{}/{}", stats.mp, stats.mp_max);
+                    color.0 = TEXT_MAIN;
+                }
+            }
             HudTextKind::SpText => t.0 = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
             HudTextKind::ExpText => {
                 let pct = (stats.exp as f32 / stats.next_exp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
@@ -2640,7 +2827,33 @@ pub fn sync_top_and_bars(
                 let idx = (slot.saturating_sub(1) as usize).min(2);
                 t.0 = stats.potions[idx].to_string();
             }
+            HudTextKind::PotionName(slot) => {
+                let idx = (slot.saturating_sub(1) as usize).min(2);
+                t.0 = stats.quick_potions[idx]
+                    .and_then(|key| potions.0.get(&key))
+                    .map(|p| p.short_name().to_string())
+                    .unwrap_or_else(|| "Trống".to_string());
+            }
         }
+    }
+
+    for (icon, mut img, mut vis) in &mut quick_pot_icons {
+        let idx = (icon.0.saturating_sub(1) as usize).min(2);
+        if let Some(def) = stats.quick_potions[idx].and_then(|k| potions.0.get(&k)) {
+            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &def.icon) {
+                if img.image != h {
+                    img.image = h;
+                }
+                img.color = if stats.potions[idx] == 0 {
+                    Color::srgba(0.45, 0.45, 0.45, 0.85)
+                } else {
+                    Color::WHITE
+                };
+                *vis = Visibility::Inherited;
+                continue;
+            }
+        }
+        *vis = Visibility::Hidden;
     }
 
     for (icon, mut img, mut vis) in &mut slot_icons {
@@ -2987,5 +3200,37 @@ mod tests {
         let vis_melee: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
         assert_eq!(vis_melee, vec![53, 45, 210]);
         assert_eq!(st.left_skill, 53);
+    }
+
+    #[test]
+    fn loads_potion_catalog_and_parses_quick_potion_stat_line() {
+        let mut st = PlayerStats::default();
+        st.apply_stat_line(
+            "stat series=1 level=5 hp=100 hpmax=200 mp=50 mpmax=100 pot1=4 pot2=9 pot3=1 qpot1=0:4 qpot2=1:4 qpot3=2:5 hpot=80 mpot=60",
+        );
+        assert_eq!(st.potions, [4, 9, 1]);
+        assert_eq!(st.quick_potions, [Some((0, 4)), Some((1, 4)), Some((2, 5))]);
+        assert_eq!(st.hp_pot_frames, 80);
+        assert_eq!(st.mp_pot_frames, 60);
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        crate::vi::load_dict(&files);
+        let potions = PotionCatalog::load(&files);
+        for d in 0..=2u8 {
+            for lv in 1..=5i32 {
+                let p = potions.0.get(&(d, lv)).unwrap_or_else(|| panic!("missing potion ({d},{lv})"));
+                assert!(!p.name.is_empty());
+                assert!(p.price > 0);
+                assert!(files.find(&p.icon).is_some(), "missing potion spr {}", p.icon);
+            }
+        }
+        let y5 = &potions.0[&(2, 5)];
+        assert_eq!(y5.name, "Ngũ Hoa Ngọc Lộ Hoàn");
+        assert_eq!(y5.price, 3000);
+        assert_eq!(y5.effects, vec![(153, 500, 100), (154, 500, 100)]);
     }
 }

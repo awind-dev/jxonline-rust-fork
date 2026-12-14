@@ -156,6 +156,9 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
 #[derive(Clone, Debug)]
 pub struct ClientItem {
     pub uid: u32,
+    pub genre: u8,
+    pub count: u16,
+    pub price: i32,
     pub detail: u8,
     pub particular: u8,
     pub series: u8,
@@ -168,6 +171,7 @@ pub struct ClientItem {
     pub max_dmg: i32,
     pub defense: i32,
     pub magic: Vec<(u16, i32)>,
+    pub magic_times: Vec<i32>,
     pub icon: String,
     pub name: String,
 }
@@ -187,27 +191,52 @@ impl ClientItem {
             1 => Some(1),
             _ => None,
         };
-        let _price = n(12)?;
-        let magic = if p[13] == "none" {
-            Vec::new()
-        } else {
-            p[13]
-                .split(',')
-                .filter_map(|tok| {
-                    let (a, v) = tok.split_once(':')?;
-                    Some((a.parse::<u16>().ok()?, v.parse::<i32>().ok()?))
-                })
-                .collect()
-        };
+        let price = n(12)?;
+        let mut magic = Vec::new();
+        let mut magic_times = Vec::new();
+        if p[13] != "none" {
+            for tok in p[13].split(',') {
+                let mut parts = tok.split(':');
+                let Some(a) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
+                    continue;
+                };
+                let Some(v) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
+                    continue;
+                };
+                let t = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                magic.push((a, v));
+                magic_times.push(t);
+            }
+        }
         let icon_raw = p[14];
         let icon = if icon_raw == "none" {
             String::new()
         } else {
             icon_raw.to_string()
         };
-        let name = crate::vi::item_name(&p[15..].join(" ").replace('_', " "));
+        let (genre, count, name_start) = if let Some(rest) = p[15].strip_prefix('g') {
+            if let Some((gs, cs)) = rest.split_once(':') {
+                if let (Ok(g), Ok(c)) = (gs.parse::<u8>(), cs.parse::<u16>()) {
+                    (g, c.max(1), 16usize)
+                } else {
+                    (0u8, 1u16, 15usize)
+                }
+            } else {
+                (0u8, 1u16, 15usize)
+            }
+        } else {
+            (0u8, 1u16, 15usize)
+        };
+        let name = if name_start < p.len() {
+            crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
+        } else {
+            "Vật phẩm".to_string()
+        };
         Some(Self {
             uid,
+            genre,
+            count,
+            price,
             detail,
             particular,
             series,
@@ -220,8 +249,24 @@ impl ClientItem {
             max_dmg: n(10)?,
             defense: n(11)?,
             magic,
+            magic_times,
             icon,
             name,
+        })
+    }
+
+    pub fn format_medicine_effect(&self, idx: usize) -> Option<String> {
+        let &(attr_id, rate) = self.magic.get(idx)?;
+        let frames = self.magic_times.get(idx).copied().unwrap_or(0).max(1);
+        let secs = frames as f32 / 18.0;
+        let ticks = (frames / 10).max(1);
+        let total = rate * ticks;
+        Some(match attr_id {
+            153 => format!("Hồi sinh lực +{rate}/0.56s trong {secs:.1}s (Tổng +{total})"),
+            154 => format!("Hồi nội lực +{rate}/0.56s trong {secs:.1}s (Tổng +{total})"),
+            95 => format!("Hồi thể lực +{rate}/0.56s trong {secs:.1}s (Tổng +{total})"),
+            109 => format!("Giải độc (hiệu lực {rate})"),
+            _ => format_magic_line(attr_id, rate),
         })
     }
 
@@ -245,6 +290,12 @@ impl ClientItem {
     }
 
     pub fn stats_summary(&self) -> String {
+        if self.genre == 1 {
+            return format!(
+                "Dược phẩm x{} · Giá {}l · Click trái: Uống",
+                self.count, self.price
+            );
+        }
         let mut s = Vec::new();
         if self.max_dmg > 0 {
             s.push(format!("ST {}-{}", self.min_dmg, self.max_dmg));
@@ -283,6 +334,14 @@ pub struct InventoryState {
     pub pending_equip: Option<u32>,
     pub pending_unequip: Option<usize>,
     pub pending_drop: Option<u32>,
+    pub pending_use_item: Option<u32>,
+    pub pending_bind_potion: Option<(u8, u8, i32)>,
+}
+
+impl InventoryState {
+    pub fn hovered_is_medicine(&self) -> bool {
+        matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| i.genre == 1))
+    }
 }
 
 #[derive(Component)]
@@ -319,6 +378,7 @@ pub struct InvEquipLabel(pub usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InvTextKind {
     BagHeader,
+    BagCount(usize),
     TipTitle,
     TipStats,
 }
@@ -585,13 +645,30 @@ pub fn spawn_inventory_panel(
                                                         Visibility::Hidden,
                                                         InvBagIcon(idx),
                                                     ));
+                                                    cell.spawn((
+                                                        Text::new(""),
+                                                        txt_nowrap(),
+                                                        TextFont {
+                                                            font: font.clone().into(),
+                                                            font_size: FontSize::Px(9.0),
+                                                            ..default()
+                                                        },
+                                                        TextColor(Color::WHITE),
+                                                        Node {
+                                                            position_type: PositionType::Absolute,
+                                                            right: Val::Px(1.0),
+                                                            bottom: Val::Px(0.0),
+                                                            ..default()
+                                                        },
+                                                        InvTextTag(InvTextKind::BagCount(idx)),
+                                                    ));
                                                 });
                                             }
                                         });
                                 }
                             });
 
-                        // 3 Dược phẩm row (Kim Sáng, Ngưng Thần, Ngũ Hoa) with real .spr icons
+                        // 3 Dược phẩm row (1 / 2 / 3) synced from PlayerStats + PotionCatalog
                         right
                             .spawn(Node {
                                 width: Val::Percent(100.0),
@@ -601,7 +678,7 @@ pub fn spawn_inventory_panel(
                             })
                             .with_children(|pwrap| {
                                 pwrap.spawn((
-                                    Text::new("Dược phẩm (Q / E / C)"),
+                                    Text::new("Dược phẩm phím tắt (1 / 2 / 3)"),
                                     txt_nowrap(),
                                     TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
                                     TextColor(TEXT_GOLD),
@@ -614,9 +691,9 @@ pub fn spawn_inventory_panel(
                                     })
                                     .with_children(|prow| {
                                         for (slot_num, spr_path, short_name) in [
-                                            (1u8, r"\spr\item\medecine\obj-potion01.spr", "Kim Sáng"),
-                                            (2u8, r"\spr\item\medecine\obj-potion06.spr", "Ngưng Thần"),
-                                            (3u8, r"\spr\item\medecine\obj-potion11.spr", "Ngũ Hoa"),
+                                            (1u8, r"\spr\item\medecine\obj-potion01.spr", "K.Sáng T"),
+                                            (2u8, r"\spr\item\medecine\obj-potion06.spr", "N.Thần T"),
+                                            (3u8, r"\spr\item\medecine\obj-potion11.spr", "T.Tiên T"),
                                         ] {
                                             let pot_icon = crate::ui::load_spr_frame(files, images, spr_path, 0);
                                             prow.spawn((
@@ -634,15 +711,19 @@ pub fn spawn_inventory_panel(
                                                 BorderColor::all(BORDER_DIM),
                                             ))
                                             .with_children(|pcell| {
+                                                let mut icon_ent = pcell.spawn((
+                                                    ImageNode::default(),
+                                                    Node {
+                                                        width: Val::Px(18.0),
+                                                        height: Val::Px(18.0),
+                                                        ..default()
+                                                    },
+                                                    crate::hud_ui::QuickPotionIcon(slot_num),
+                                                ));
                                                 if let Some(h) = pot_icon {
-                                                    pcell.spawn((
-                                                        ImageNode::new(h),
-                                                        Node {
-                                                            width: Val::Px(18.0),
-                                                            height: Val::Px(18.0),
-                                                            ..default()
-                                                        },
-                                                    ));
+                                                    icon_ent.insert(ImageNode::new(h));
+                                                } else {
+                                                    icon_ent.insert(Visibility::Hidden);
                                                 }
                                                 pcell
                                                     .spawn(Node {
@@ -660,9 +741,12 @@ pub fn spawn_inventory_panel(
                                                                 ..default()
                                                             },
                                                             TextColor(TEXT_MAIN),
+                                                            crate::hud_ui::HudTextTag(
+                                                                crate::hud_ui::HudTextKind::PotionName(slot_num),
+                                                            ),
                                                         ));
                                                         col.spawn((
-                                                            Text::new("99"),
+                                                            Text::new("0"),
                                                             txt_nowrap(),
                                                             TextFont {
                                                                 font: font.clone().into(),
@@ -845,6 +929,7 @@ pub fn spawn_inventory_panel(
 
 pub fn update_inventory_ui(
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     win: Query<&Window>,
     f: Res<Form>,
     audio: Res<Audio>,
@@ -910,9 +995,14 @@ pub fn update_inventory_ui(
             Some(InvSlotRef::Bag(idx)) => {
                 if let Some(item) = inv.bag.get(idx) {
                     let uid = item.uid;
-                    inv.selected_bag_uid = Some(uid);
-                    inv.pending_equip = Some(uid);
-                    audio.play_ui(UiSound::PickPutItem);
+                    if item.genre == 1 {
+                        inv.selected_bag_uid = Some(uid);
+                        inv.pending_use_item = Some(uid);
+                    } else {
+                        inv.selected_bag_uid = Some(uid);
+                        inv.pending_equip = Some(uid);
+                        audio.play_ui(UiSound::PickPutItem);
+                    }
                 }
             }
             _ => {}
@@ -923,6 +1013,21 @@ pub fn update_inventory_ui(
                 inv.pending_drop = Some(item.uid);
                 inv.selected_bag_uid = None;
                 audio.play_ui(UiSound::PickPutItem);
+            }
+        }
+    }
+
+    if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
+        if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
+            for (key, slot_num) in [
+                (KeyCode::Digit1, 1u8),
+                (KeyCode::Digit2, 2u8),
+                (KeyCode::Digit3, 3u8),
+            ] {
+                if keys.just_pressed(key) {
+                    inv.pending_bind_potion = Some((slot_num, detail, level));
+                    audio.play_ui(UiSound::PickPutItem);
+                }
             }
         }
     }
@@ -1086,24 +1191,41 @@ pub fn sync_inventory_ui(
                 t.0 = format!("Hành trang ({}/{}) · {} lượng", inv.bag.len(), BAG_CAPACITY, stats.cash);
                 color.0 = TEXT_GOLD;
             }
+            InvTextKind::BagCount(idx) => {
+                if let Some(it) = inv.bag.get(idx) {
+                    if it.genre == 1 || it.count > 1 {
+                        t.0 = format!("x{}", it.count);
+                        color.0 = Color::WHITE;
+                    } else {
+                        t.0.clear();
+                    }
+                } else {
+                    t.0.clear();
+                }
+            }
             InvTextKind::TipTitle => {
                 if let Some(it) = inspected {
-                    let prefix = if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
-                        "[Đang mặc] "
+                    if it.genre == 1 {
+                        t.0 = format!("{} (Cấp {}) x{}", it.name, it.level, it.count);
+                        color.0 = TEXT_JADE;
                     } else {
-                        ""
-                    };
-                    let q_tag = if it.quality >= 2 { "[Hoàng Kim] " } else { "" };
-                    t.0 = format!("{prefix}{q_tag}{} (Cấp {})", it.name, it.level);
-                    color.0 = if it.quality >= 2 {
-                        TEXT_HOANG_KIM
-                    } else if it.quality > 0 {
-                        TEXT_BLUE
-                    } else {
-                        TEXT_MAIN
-                    };
+                        let prefix = if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
+                            "[Đang mặc] "
+                        } else {
+                            ""
+                        };
+                        let q_tag = if it.quality >= 2 { "[Hoàng Kim] " } else { "" };
+                        t.0 = format!("{prefix}{q_tag}{} (Cấp {})", it.name, it.level);
+                        color.0 = if it.quality >= 2 {
+                            TEXT_HOANG_KIM
+                        } else if it.quality > 0 {
+                            TEXT_BLUE
+                        } else {
+                            TEXT_MAIN
+                        };
+                    }
                 } else {
-                    t.0 = "Di chuột vào trang bị để xem chỉ số".to_string();
+                    t.0 = "Di chuột vào vật phẩm để xem chỉ số".to_string();
                     color.0 = TEXT_MAIN;
                 }
             }
@@ -1203,6 +1325,43 @@ pub fn sync_inventory_tooltip(
     let base_line = item.base_stats_line();
 
     for (tag, mut node, mut text, mut color) in &mut lines_q {
+        if item.genre == 1 {
+            match tag.0 {
+                InvTipLineKind::Title => {
+                    node.display = Display::Flex;
+                    text.0 = format!("{} (Cấp {})", item.name, item.level);
+                    color.0 = TEXT_JADE;
+                }
+                InvTipLineKind::Series => {
+                    node.display = Display::Flex;
+                    text.0 = format!("Loại: Dược phẩm · Số lượng: x{}", item.count);
+                    color.0 = TEXT_GOLD;
+                }
+                InvTipLineKind::Base => {
+                    node.display = Display::Flex;
+                    text.0 = format!("Giá gốc: {} lượng / bình", item.price);
+                    color.0 = TEXT_MAIN;
+                }
+                InvTipLineKind::Req => {
+                    node.display = Display::Flex;
+                    text.0 = "Click trái: Uống · Phím 1/2/3: Gắn ô nhanh · Click phải: Vứt".into();
+                    color.0 = TEXT_MUTED;
+                }
+                InvTipLineKind::Magic(idx) => {
+                    if let Some(line) = item.format_medicine_effect(idx) {
+                        node.display = Display::Flex;
+                        text.0 = line;
+                        color.0 = TEXT_BLUE;
+                    } else {
+                        node.display = Display::None;
+                    }
+                }
+                InvTipLineKind::ActiveHint => {
+                    node.display = Display::None;
+                }
+            }
+            continue;
+        }
         match tag.0 {
             InvTipLineKind::Title => {
                 node.display = Display::Flex;
@@ -1309,5 +1468,16 @@ mod tests {
         assert_eq!(item.base_stats_line(), "Né tránh +36");
         assert_eq!(format_magic_line(150, 25), "Né tránh +25%");
         assert_eq!(series_name(accrued_by(0)), "Thổ");
+
+        let med_line = "500 2 0 0 5 1 -1 0 0 0 0 0 3000 153:500:100,154:500:100 \\spr\\item\\medecine\\obj-potion13.spr g1:5 五花玉露丸";
+        let med_fields: Vec<&str> = med_line.split_whitespace().collect();
+        let med = ClientItem::parse_fields(&med_fields).expect("parse medicine");
+        assert_eq!(med.genre, 1);
+        assert_eq!(med.count, 5);
+        assert_eq!(med.price, 3000);
+        assert_eq!(med.magic, vec![(153, 500), (154, 500)]);
+        assert_eq!(med.magic_times, vec![100, 100]);
+        assert!(med.format_medicine_effect(0).unwrap().contains("+500"));
+        assert!(med.format_medicine_effect(1).unwrap().contains("+5000"));
     }
 }

@@ -60,6 +60,7 @@ impl UiSound {
 pub enum GameSound {
     LevelUp = 9,
     LearnSkill = 10,
+    UseItem = 13,
 }
 
 #[derive(Default)]
@@ -134,7 +135,11 @@ impl AudioTables {
                 }
             }
             if let Some(sec) = sections.iter().find(|s| s.name.eq_ignore_ascii_case("Game")) {
-                for (key, kind) in [("9", GameSound::LevelUp), ("10", GameSound::LearnSkill)] {
+                for (key, kind) in [
+                    ("9", GameSound::LevelUp),
+                    ("10", GameSound::LearnSkill),
+                    ("13", GameSound::UseItem),
+                ] {
                     if let Some(raw) = sec.str(key) {
                         if let Some(vpath) = normalize_sound_path(raw) {
                             out.game_sounds.insert(kind, vpath);

@@ -4,6 +4,29 @@ use jx_data::{DataRoot, TabFile};
 
 pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_CAPACITY: usize = 30;
+pub const ITEM_GENRE_EQUIP: u8 = 0;
+pub const ITEM_GENRE_MEDICINE: u8 = 1;
+pub const POTION_MAX_STACK: u16 = 99;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PotionEffect {
+    pub attr_id: u16, // 153 = life_potion_v, 154 = mana_potion_v, 95 = stamina_replenish_v, 109 = antidote
+    pub rate: i32,    // restored per GAME_UPDATE_TIME (10 frames)
+    pub frames: i32,  // total duration in frames (18 FPS)
+}
+
+#[derive(Clone, Debug)]
+pub struct PotionTemplate {
+    pub name: String,
+    pub detail: u8, // 0=HP, 1=MP, 2=Yellow (HP+MP), 3=Stamina, 4=Antidote
+    pub level: i32, // 1..=5
+    pub price: i32,
+    pub icon: String,
+    pub obj_idx: i32,
+    #[allow(dead_code)]
+    pub desc: String,
+    pub effects: Vec<PotionEffect>,
+}
 
 #[allow(dead_code)]
 pub const EQUIP_SLOT_NAMES: [&str; EQUIP_SLOT_COUNT] = [
@@ -96,6 +119,8 @@ pub struct ItemTemplate {
 pub struct ItemInstance {
     pub uid: u32,
     pub name: String,
+    pub genre: u8,
+    pub count: u16,
     pub detail: u8,
     pub particular: u8,
     pub series: u8, // 0 Kim, 1 Mộc, 2 Thủy, 3 Hỏa, 4 Thổ
@@ -112,12 +137,21 @@ pub struct ItemInstance {
     pub defense: i32,
     /// Up to 6 magic attributes: even indices (0, 2, 4) = dòng hiện, odd indices (1, 3, 5) = dòng ẩn.
     pub magic: Vec<MagicLine>,
+    /// Parallel frame durations for medicine attributes; empty for equipment.
+    pub magic_times: Vec<i32>,
 }
 
 impl ItemInstance {
     pub fn protocol_fields(&self, active_count: u8) -> String {
         let magic_csv = if self.magic.is_empty() {
             "none".to_string()
+        } else if self.genre == ITEM_GENRE_MEDICINE && self.magic_times.len() == self.magic.len() {
+            self.magic
+                .iter()
+                .zip(self.magic_times.iter())
+                .map(|(m, &t)| format!("{}:{}:{}", m.attr_id, m.val, t))
+                .collect::<Vec<_>>()
+                .join(",")
         } else {
             self.magic
                 .iter()
@@ -133,7 +167,7 @@ impl ItemInstance {
         let name = self.name.replace(' ', "_");
         let req_sex = self.req_sex.map(|s| s as i32).unwrap_or(-1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -149,6 +183,8 @@ impl ItemInstance {
             self.price,
             magic_csv,
             icon,
+            self.genre,
+            self.count,
             name
         )
     }
@@ -230,6 +266,7 @@ pub struct MagicAttrRow {
 pub struct ItemCatalog {
     pub templates: Vec<ItemTemplate>,
     pub magic_rows: Vec<MagicAttrRow>,
+    pub potions: Vec<PotionTemplate>,
 }
 
 fn splitmix(mut z: u64) -> u64 {
@@ -374,9 +411,148 @@ impl ItemCatalog {
             }
         }
 
+        let mut potions = Vec::new();
+        if let Ok(txt) = root.read_text(r"\settings\item\potion.txt") {
+            let mut lines = txt.lines();
+            if let Some(hdr_line) = lines.next() {
+                let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+                let col_eq = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+                let col_prefix = |prefix: &str| hdr.iter().position(|h| h.starts_with(prefix));
+                let c_name = col_eq("名称");
+                let c_detail = col_eq("具体类别");
+                let c_level = col_eq("等级");
+                let c_price = col_eq("价格");
+                let c_icon = col_eq("动画文件名");
+                let c_obj = col_eq("对应物件索引");
+                let c_desc = col_eq("说明文字");
+                let eff_cols: Vec<(Option<usize>, Option<usize>, Option<usize>)> = (1..=5)
+                    .map(|i| {
+                        (
+                            col_eq(&format!("药品属性{i}")),
+                            col_eq(&format!("属性{i}数值")),
+                            col_prefix(&format!("属性{i}时间")),
+                        )
+                    })
+                    .collect();
+
+                let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
+                    idx.and_then(|i| cells.get(i))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default()
+                };
+                let cell_i32 = |cells: &[&str], idx: Option<usize>| -> i32 {
+                    idx.and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0)
+                };
+
+                for line in lines {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let cells: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+                    let name = cell_str(&cells, c_name);
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let detail = cell_i32(&cells, c_detail).clamp(0, 10) as u8;
+                    let level = cell_i32(&cells, c_level).max(1);
+                    let price = cell_i32(&cells, c_price).max(1);
+                    let icon = cell_str(&cells, c_icon);
+                    let obj_idx = cell_i32(&cells, c_obj).max(1);
+                    let desc = cell_str(&cells, c_desc);
+                    let mut effects = Vec::new();
+                    for &(ca, cv, ct) in &eff_cols {
+                        let attr_id = cell_i32(&cells, ca);
+                        let rate = cell_i32(&cells, cv);
+                        let frames = cell_i32(&cells, ct);
+                        if attr_id > 0 && rate > 0 {
+                            effects.push(PotionEffect {
+                                attr_id: attr_id as u16,
+                                rate,
+                                frames: frames.max(1),
+                            });
+                        }
+                    }
+                    potions.push(PotionTemplate {
+                        name,
+                        detail,
+                        level,
+                        price,
+                        icon,
+                        obj_idx,
+                        desc,
+                        effects,
+                    });
+                }
+            }
+        }
+
         Self {
             templates,
             magic_rows,
+            potions,
+        }
+    }
+
+    pub fn potion(&self, detail: u8, level: i32) -> Option<&PotionTemplate> {
+        self.potions
+            .iter()
+            .find(|p| p.detail == detail && p.level == level)
+    }
+
+    pub fn make_potion(&self, uid: u32, detail: u8, level: i32, count: u16) -> Option<ItemInstance> {
+        let tpl = self.potion(detail, level)?;
+        Some(ItemInstance {
+            uid,
+            name: tpl.name.clone(),
+            genre: ITEM_GENRE_MEDICINE,
+            count: count.clamp(1, POTION_MAX_STACK),
+            detail: tpl.detail,
+            particular: 0,
+            series: 0,
+            level: tpl.level,
+            req_level: 1,
+            req_sex: None,
+            quality: 0,
+            price: tpl.price,
+            icon: tpl.icon.clone(),
+            obj_idx: tpl.obj_idx,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            magic: tpl
+                .effects
+                .iter()
+                .map(|e| MagicLine {
+                    attr_id: e.attr_id,
+                    val: e.rate,
+                })
+                .collect(),
+            magic_times: tpl.effects.iter().map(|e| e.frames).collect(),
+        })
+    }
+
+    pub fn hydrate_medicine(&self, it: &mut ItemInstance) {
+        if it.genre != ITEM_GENRE_MEDICINE {
+            return;
+        }
+        if let Some(tpl) = self.potion(it.detail, it.level) {
+            it.magic = tpl
+                .effects
+                .iter()
+                .map(|e| MagicLine {
+                    attr_id: e.attr_id,
+                    val: e.rate,
+                })
+                .collect();
+            it.magic_times = tpl.effects.iter().map(|e| e.frames).collect();
+            if it.icon.is_empty() {
+                it.icon = tpl.icon.clone();
+            }
+            if it.price <= 0 {
+                it.price = tpl.price;
+            }
         }
     }
 
@@ -384,6 +560,8 @@ impl ItemCatalog {
         ItemInstance {
             uid,
             name: name.to_string(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 10,
             particular: 0,
             series: 0,
@@ -401,6 +579,7 @@ impl ItemCatalog {
                 MagicLine { attr_id: 111, val: 60 }, // Tốc độ di chuyển +60%
                 MagicLine { attr_id: 85, val: 500 }, // Sinh lực +500
             ],
+            magic_times: Vec::new(),
         }
     }
 
@@ -421,6 +600,8 @@ impl ItemCatalog {
             ItemInstance {
                 uid: alloc_uid(),
                 name: "Định Quốc Ô Sa Phát Quán".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 7,
                 particular: 0,
                 series: 0,
@@ -440,10 +621,13 @@ impl ItemCatalog {
                     MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
                     MagicLine { attr_id: 43, val: 1 },    // Không thể phá hủy
                 ],
+                magic_times: Vec::new(),
             },
             ItemInstance {
                 uid: alloc_uid(),
                 name: "Định Quốc Thanh Sa Trường Sam".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 2,
                 particular: 0,
                 series: 2,
@@ -463,10 +647,13 @@ impl ItemCatalog {
                     MagicLine { attr_id: 104, val: 25 },  // Phòng thủ vật lý +25%
                     MagicLine { attr_id: 113, val: 40 },  // Thời gian phục hồi +40%
                 ],
+                magic_times: Vec::new(),
             },
             ItemInstance {
                 uid: alloc_uid(),
                 name: "Thiên Quang Băng Hàn Kiếm".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 0,
                 particular: 0,
                 series: 2,
@@ -488,10 +675,13 @@ impl ItemCatalog {
                     MagicLine { attr_id: 137, val: 6 },   // Hút nội lực 6%
                     MagicLine { attr_id: 139, val: 2 },   // Kỹ năng vốn có +2
                 ],
+                magic_times: Vec::new(),
             },
             ItemInstance {
                 uid: alloc_uid(),
                 name: "An Bang Băng Tinh Thạch Hạng Liên".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 4,
                 particular: 0,
                 series: 2,
@@ -511,10 +701,13 @@ impl ItemCatalog {
                     MagicLine { attr_id: 89, val: 180 },  // Nội lực tối đa +180
                     MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
                 ],
+                magic_times: Vec::new(),
             },
             ItemInstance {
                 uid: alloc_uid(),
                 name: "An Bang Kê Huyết Thạch Giới Chỉ".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 3,
                 particular: 0,
                 series: 3,
@@ -534,10 +727,13 @@ impl ItemCatalog {
                     MagicLine { attr_id: 110, val: 40 },  // Thời gian choáng -40%
                     MagicLine { attr_id: 134, val: 12 },  // Chuyển hóa sát thương thành nội lực +12%
                 ],
+                magic_times: Vec::new(),
             },
             ItemInstance {
                 uid: alloc_uid(),
                 name: "Định Quốc Xích Quyên Nhuyễn Hài".to_string(),
+                genre: ITEM_GENRE_EQUIP,
+                count: 1,
                 detail: 5,
                 particular: 0,
                 series: 4,
@@ -557,6 +753,7 @@ impl ItemCatalog {
                     MagicLine { attr_id: 106, val: 40 },  // Thời gian làm chậm -40%
                     MagicLine { attr_id: 85, val: 160 },  // Sinh lực tối đa +160
                 ],
+                magic_times: Vec::new(),
             },
         ]
     }
@@ -572,6 +769,8 @@ impl ItemCatalog {
         pool.push(ItemInstance {
             uid,
             name: "Định Quốc Ngân Tàm Yêu Đái".to_string(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 6,
             particular: 0,
             series: 1,
@@ -591,10 +790,13 @@ impl ItemCatalog {
                 MagicLine { attr_id: 108, val: 40 },
                 MagicLine { attr_id: 135, val: 15 },
             ],
+            magic_times: Vec::new(),
         });
         pool.push(ItemInstance {
             uid,
             name: "An Bang Điền Hoàng Thạch Ngọc Bội".to_string(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 9,
             particular: 0,
             series: 4,
@@ -614,6 +816,7 @@ impl ItemCatalog {
                 MagicLine { attr_id: 105, val: 30 },
                 MagicLine { attr_id: 135, val: 20 },
             ],
+            magic_times: Vec::new(),
         });
         let idx = (splitmix(seed ^ 0x474F_4C44) as usize) % pool.len();
         let mut item = pool.swap_remove(idx);
@@ -717,6 +920,8 @@ impl ItemCatalog {
         Some(ItemInstance {
             uid,
             name: tpl.name.clone(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: tpl.detail,
             particular: tpl.particular,
             series,
@@ -731,6 +936,7 @@ impl ItemCatalog {
             max_dmg: tpl.max_dmg,
             defense: tpl.defense,
             magic,
+            magic_times: Vec::new(),
         })
     }
 }
@@ -815,5 +1021,58 @@ mod tests {
         let rolled = ItemCatalog::roll_gold_equip(999, 0, 42);
         assert_eq!(rolled.uid, 999);
         assert_eq!(rolled.quality, 2);
+    }
+
+    #[test]
+    fn loads_all_25_potions_from_potion_txt() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        assert_eq!(cat.potions.len(), 25, "expected 25 rows in potion.txt");
+
+        let hp1 = cat.potion(0, 1).expect("Kim Sáng Tiểu");
+        assert_eq!(hp1.price, 50);
+        assert_eq!(hp1.effects, vec![PotionEffect { attr_id: 153, rate: 10, frames: 100 }]);
+        assert!(hp1.icon.ends_with("obj-potion01.spr"));
+
+        let hp4 = cat.potion(0, 4).expect("Hồi Thiên Đơn");
+        assert_eq!(hp4.price, 1000);
+        assert_eq!(hp4.effects, vec![PotionEffect { attr_id: 153, rate: 50, frames: 200 }]);
+
+        let hp5 = cat.potion(0, 5).expect("Cửu Chuyển");
+        assert_eq!(hp5.price, 2000);
+        assert_eq!(hp5.effects, vec![PotionEffect { attr_id: 153, rate: 500, frames: 100 }]);
+
+        let mp1 = cat.potion(1, 1).expect("Ngưng Thần Tiểu");
+        assert_eq!(mp1.price, 50);
+        assert_eq!(mp1.effects, vec![PotionEffect { attr_id: 154, rate: 5, frames: 200 }]);
+
+        let mp4 = cat.potion(1, 4).expect("Đại Bổ Tán");
+        assert_eq!(mp4.price, 1000);
+        assert_eq!(mp4.effects, vec![PotionEffect { attr_id: 154, rate: 50, frames: 200 }]);
+
+        let y1 = cat.potion(2, 1).expect("Thừa Tiên Mật Tiểu");
+        assert_eq!(y1.price, 80);
+        assert_eq!(
+            y1.effects,
+            vec![
+                PotionEffect { attr_id: 153, rate: 10, frames: 100 },
+                PotionEffect { attr_id: 154, rate: 6, frames: 100 },
+            ]
+        );
+
+        let y5 = cat.potion(2, 5).expect("Ngũ Hoa Ngọc Lộ Hoàn");
+        assert_eq!(y5.price, 3000);
+        assert!(y5.icon.ends_with("obj-potion13.spr"));
+        assert_eq!(
+            y5.effects,
+            vec![
+                PotionEffect { attr_id: 153, rate: 500, frames: 100 },
+                PotionEffect { attr_id: 154, rate: 500, frames: 100 },
+            ]
+        );
+        let stack = cat.make_potion(500, 2, 5, 5).expect("make_potion");
+        let fields = stack.protocol_fields(0);
+        assert!(fields.contains("153:500:100,154:500:100"));
+        assert!(fields.contains(" g1:5 "));
     }
 }

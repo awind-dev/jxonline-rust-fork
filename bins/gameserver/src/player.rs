@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
 use jx_data::{DataRoot, IniFile, TabFile};
+use jx_role::QuickPotionRef;
 
-use crate::item::{accrues, equip_slots_for_detail, ItemInstance, ACTIVATED_BY, BAG_CAPACITY, EQUIP_SLOT_COUNT};
+use crate::item::{
+    accrues, equip_slots_for_detail, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY,
+    BAG_CAPACITY, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, POTION_MAX_STACK,
+};
 
 #[derive(Clone, Debug)]
 pub struct SeriesGrowth {
@@ -207,6 +211,61 @@ pub struct PlayerSkill {
     pub level: i32,
 }
 
+pub const GAME_UPDATE_TIME: i32 = 10;
+
+/// Active potion HoT state matching `KState` (`m_LifeState` / `m_ManaState` in `KNpc.cpp` & `KNpcAttribModify.cpp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PotionState {
+    /// Amount restored every `GAME_UPDATE_TIME` (10) frames (`nValue[0]`).
+    pub rate: i32,
+    /// Remaining frames at 18 FPS (`nTime`).
+    pub remaining_frames: i32,
+}
+
+impl PotionState {
+    /// Exact `KNpcAttribModify::LifePotionV` / `ManaPotionV` stacking formula:
+    /// `nTime = max(nY1, nY2); nValue[0] = (nX1 * nY1 + nX2 * nY2) / nTime;`
+    pub fn apply(&mut self, add_rate: i32, add_frames: i32) {
+        if add_rate <= 0 || add_frames <= 0 {
+            return;
+        }
+        let x1 = self.rate as i64;
+        let y1 = self.remaining_frames.max(0) as i64;
+        let x2 = add_rate as i64;
+        let y2 = add_frames as i64;
+        let new_time = y1.max(y2);
+        let new_rate = (x1 * y1 + x2 * y2) / new_time;
+        self.remaining_frames = new_time as i32;
+        self.rate = new_rate as i32;
+    }
+
+    /// Tick 1 server frame (18 FPS), matching `KNpc::ProcessState`:
+    /// decrements `remaining_frames`; whenever `remaining_frames % 10 == 0`, returns `rate`.
+    pub fn tick_frame(&mut self) -> (i32, bool) {
+        if self.remaining_frames <= 0 {
+            return (0, false);
+        }
+        self.remaining_frames -= 1;
+        let heal = if self.remaining_frames % GAME_UPDATE_TIME == 0 {
+            self.rate
+        } else {
+            0
+        };
+        let ended = if self.remaining_frames == 0 {
+            self.rate = 0;
+            true
+        } else {
+            false
+        };
+        (heal, ended)
+    }
+
+    pub fn clear(&mut self) {
+        self.rate = 0;
+        self.remaining_frames = 0;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -249,7 +308,10 @@ pub struct CharacterStats {
     pub equip_ws_bonus: i32,
     pub equip_speed_bonus: i32,
     pub horse: bool,
-    pub potions: [i32; 3],
+    pub quick_potions: [Option<QuickPotionRef>; 3],
+    pub life_potion: PotionState,
+    pub mana_potion: PotionState,
+    pub stamina_potion: PotionState,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -328,7 +390,14 @@ impl CharacterStats {
             equip_ws_bonus: 0,
             equip_speed_bonus: 0,
             horse: false,
-            potions: [5, 5, 2],
+            quick_potions: [
+                Some(QuickPotionRef { detail: 0, level: 1 }),
+                Some(QuickPotionRef { detail: 1, level: 1 }),
+                Some(QuickPotionRef { detail: 2, level: 1 }),
+            ],
+            life_potion: PotionState::default(),
+            mana_potion: PotionState::default(),
+            stamina_potion: PotionState::default(),
         }
     }
 
@@ -544,6 +613,9 @@ impl CharacterStats {
             .position(|i| i.uid == uid)
             .ok_or("no_item")?;
         let item = &self.bag[idx];
+        if item.genre == ITEM_GENRE_MEDICINE {
+            return Err("is_medicine");
+        }
         if self.level < item.req_level {
             return Err("req_level");
         }
@@ -588,6 +660,157 @@ impl CharacterStats {
     pub fn remove_from_bag(&mut self, uid: u32) -> Option<ItemInstance> {
         let idx = self.bag.iter().position(|i| i.uid == uid)?;
         Some(self.bag.remove(idx))
+    }
+
+    pub fn clear_potion_states(&mut self) {
+        self.life_potion.clear();
+        self.mana_potion.clear();
+        self.stamina_potion.clear();
+    }
+
+    /// Runs every server frame (18 FPS), applying `m_LifeState`/`m_ManaState` ticks every `GAME_UPDATE_TIME` (10) frames.
+    pub fn tick_potions(&mut self) -> bool {
+        if self.is_dead() {
+            let had = self.life_potion.remaining_frames > 0
+                || self.mana_potion.remaining_frames > 0
+                || self.stamina_potion.remaining_frames > 0;
+            self.clear_potion_states();
+            return had;
+        }
+        let mut changed = false;
+        let (hp_heal, hp_end) = self.life_potion.tick_frame();
+        if hp_heal > 0 && self.life < self.life_max {
+            self.life = (self.life + hp_heal).min(self.life_max);
+            changed = true;
+        } else if hp_end {
+            changed = true;
+        }
+        let (mp_heal, mp_end) = self.mana_potion.tick_frame();
+        if mp_heal > 0 && self.mana < self.mana_max {
+            self.mana = (self.mana + mp_heal).min(self.mana_max);
+            changed = true;
+        } else if mp_end {
+            changed = true;
+        }
+        let (sp_heal, sp_end) = self.stamina_potion.tick_frame();
+        if sp_heal > 0 && self.stamina < self.stamina_max {
+            self.stamina = (self.stamina + sp_heal).min(self.stamina_max);
+            changed = true;
+        } else if sp_end {
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn potion_count(&self, detail: u8, level: i32) -> i32 {
+        self.bag
+            .iter()
+            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail && i.level == level)
+            .map(|i| i.count as i32)
+            .sum()
+    }
+
+    pub fn quick_potion_count(&self, slot_idx: usize) -> i32 {
+        self.quick_potions
+            .get(slot_idx)
+            .and_then(|o| *o)
+            .map(|q| self.potion_count(q.detail, q.level))
+            .unwrap_or(0)
+    }
+
+    pub fn add_potion<'a>(
+        &mut self,
+        catalog: &'a ItemCatalog,
+        detail: u8,
+        level: i32,
+        qty: u16,
+        next_uid: &mut impl FnMut() -> u32,
+    ) -> Result<&'a PotionTemplate, &'static str> {
+        let tpl = catalog.potion(detail, level).ok_or("no_potion")?;
+        if qty == 0 {
+            return Err("bad_qty");
+        }
+        let existing_space: usize = self
+            .bag
+            .iter()
+            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail && i.level == level)
+            .map(|i| POTION_MAX_STACK.saturating_sub(i.count) as usize)
+            .sum();
+        let free_slots = BAG_CAPACITY.saturating_sub(self.bag.len());
+        if existing_space + free_slots * (POTION_MAX_STACK as usize) < qty as usize {
+            return Err("bag_full");
+        }
+
+        let mut rem = qty;
+        for it in &mut self.bag {
+            if rem == 0 {
+                break;
+            }
+            if it.genre == ITEM_GENRE_MEDICINE
+                && it.detail == detail
+                && it.level == level
+                && it.count < POTION_MAX_STACK
+            {
+                let add = (POTION_MAX_STACK - it.count).min(rem);
+                it.count += add;
+                rem -= add;
+            }
+        }
+        while rem > 0 {
+            let chunk = rem.min(POTION_MAX_STACK);
+            if let Some(stack) = catalog.make_potion(next_uid(), detail, level, chunk) {
+                self.bag.push(stack);
+            }
+            rem -= chunk;
+        }
+        if detail <= 2 {
+            let slot_idx = detail as usize;
+            if self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0 {
+                self.quick_potions[slot_idx] = Some(QuickPotionRef { detail, level });
+            }
+        }
+        Ok(tpl)
+    }
+
+    pub fn consume_potion(&mut self, detail: u8, level: i32) -> bool {
+        let Some((idx, _)) = self
+            .bag
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                i.genre == ITEM_GENRE_MEDICINE
+                    && i.detail == detail
+                    && i.level == level
+                    && i.count > 0
+            })
+            .min_by_key(|(_, i)| i.count)
+        else {
+            return false;
+        };
+        self.bag[idx].count -= 1;
+        if self.bag[idx].count == 0 {
+            self.bag.remove(idx);
+        }
+        true
+    }
+
+    pub fn apply_potion_template(&mut self, tpl: &PotionTemplate) -> Result<(), &'static str> {
+        if self.is_dead() {
+            return Err("player_dead");
+        }
+        for eff in &tpl.effects {
+            match eff.attr_id {
+                153 => self.life_potion.apply(eff.rate, eff.frames),
+                154 => self.mana_potion.apply(eff.rate, eff.frames),
+                95 => self.stamina_potion.apply(eff.rate, eff.frames),
+                109 => {}
+                _ => {}
+            }
+        }
+        if self.move_state == MoveState::Sit {
+            self.move_state = MoveState::Stand;
+        }
+        Ok(())
     }
 
     pub fn inv_lines(&self) -> String {
@@ -767,8 +990,14 @@ impl CharacterStats {
         } else {
             self.faction.replace(' ', "_")
         };
+        let qpot = |opt: Option<QuickPotionRef>| -> String {
+            match opt {
+                Some(q) => format!("{}:{}", q.detail, q.level),
+                None => "none".to_string(),
+            }
+        };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={}\n",
             self.series,
             self.level,
             self.exp,
@@ -805,9 +1034,14 @@ impl CharacterStats {
             self.camp,
             self.cur_camp,
             if self.horse { 1 } else { 0 },
-            self.potions[0],
-            self.potions[1],
-            self.potions[2],
+            self.quick_potion_count(0),
+            self.quick_potion_count(1),
+            self.quick_potion_count(2),
+            qpot(self.quick_potions[0]),
+            qpot(self.quick_potions[1]),
+            qpot(self.quick_potions[2]),
+            self.life_potion.remaining_frames.max(0),
+            self.mana_potion.remaining_frames.max(0),
         )
     }
 
@@ -824,6 +1058,7 @@ impl CharacterStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::item::ITEM_GENRE_EQUIP;
     use std::path::Path;
 
     fn load_tables() -> Option<PlayerTables> {
@@ -973,6 +1208,8 @@ mod tests {
         stats.bag.push(ItemInstance {
             uid: 101,
             name: "铁匕首".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 0,
             particular: 0,
             series: 3, // Hỏa (được Mộc của nhân vật kích 1 dòng ẩn!)
@@ -987,10 +1224,13 @@ mod tests {
             max_dmg: 7,
             defense: 0,
             magic: vec![MagicLine { attr_id: 85, val: 15 }],
+            magic_times: Vec::new(),
         });
         stats.bag.push(ItemInstance {
             uid: 102,
             name: "草鞋".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 5,
             particular: 0,
             series: 0,
@@ -1005,6 +1245,7 @@ mod tests {
             max_dmg: 0,
             defense: 12,
             magic: vec![MagicLine { attr_id: 111, val: 15 }], // +15% walk/run speed -> +1..+2
+            magic_times: Vec::new(),
         });
 
         stats.equip_from_bag(101, &tables).expect("equip weapon");
@@ -1043,6 +1284,8 @@ mod tests {
         stats.bag.push(ItemInstance {
             uid: 201,
             name: "测试铁甲".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 2, // armor -> slot 3
             particular: 0,
             series: 0, // Metal
@@ -1062,11 +1305,14 @@ mod tests {
                 MagicLine { attr_id: 89, val: 30 },  // idx 2: Dòng hiện -> Nội +30 (always active)
                 MagicLine { attr_id: 102, val: 18 }, // idx 3: Dòng ẩn 2 -> Kháng hỏa +18%
             ],
+            magic_times: Vec::new(),
         });
         // Belt (slot 4) of Earth (4) activates Armor's 1st hidden line (Earth -> Metal).
         stats.bag.push(ItemInstance {
             uid: 202,
             name: "测试腰带".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 6, // belt -> slot 4
             particular: 0,
             series: 4, // Earth
@@ -1081,11 +1327,14 @@ mod tests {
             max_dmg: 0,
             defense: 5,
             magic: vec![],
+            magic_times: Vec::new(),
         });
         // Ring (detail 3 -> fills slot 6 Nhẫn 1 first; second ring goes into slot 7 Nhẫn 2!) of Earth (4).
         stats.bag.push(ItemInstance {
             uid: 203,
             name: "测试绿戒1".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 3,
             particular: 0,
             series: 2,
@@ -1100,10 +1349,13 @@ mod tests {
             max_dmg: 0,
             defense: 0,
             magic: vec![],
+            magic_times: Vec::new(),
         });
         stats.bag.push(ItemInstance {
             uid: 204,
             name: "测试土戒2".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 3,
             particular: 0,
             series: 4, // Earth in slot 7 activates Armor's 2nd hidden line!
@@ -1118,6 +1370,7 @@ mod tests {
             max_dmg: 0,
             defense: 0,
             magic: vec![],
+            magic_times: Vec::new(),
         });
 
         stats.equip_from_bag(201, &tables).unwrap();
@@ -1153,6 +1406,8 @@ mod tests {
         stats.bag.push(ItemInstance {
             uid: 301,
             name: "铜项链".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 4, // amulet -> slot 1
             particular: 0,
             series: 0,
@@ -1167,10 +1422,13 @@ mod tests {
             max_dmg: 0,
             defense: 5,
             magic: vec![],
+            magic_times: Vec::new(),
         });
         stats.bag.push(ItemInstance {
             uid: 302,
             name: "沙弥服".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
             detail: 2, // armor -> slot 3
             particular: 0,
             series: 0,
@@ -1185,6 +1443,7 @@ mod tests {
             max_dmg: 0,
             defense: 10,
             magic: vec![],
+            magic_times: Vec::new(),
         });
 
         assert_eq!(stats.equip_from_bag(301, &tables), Err("req_sex"));
@@ -1218,5 +1477,74 @@ mod tests {
         assert_eq!((lost_exp, lost_money, dropped_money), (150, 1, 0));
         assert_eq!(stats.exp, 0);
         assert_eq!(stats.cash, 2);
+    }
+
+    #[test]
+    fn potion_hot_and_stacking_merge_match_original_minhphung_formula() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let catalog = ItemCatalog::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.life_max = 10_000;
+        stats.mana_max = 10_000;
+        stats.life = 100;
+        stats.mana = 50;
+
+        let mut next_uid = 1u32;
+        stats
+            .add_potion(&catalog, 0, 1, 5, &mut || {
+                let id = next_uid;
+                next_uid += 1;
+                id
+            })
+            .unwrap();
+        assert_eq!(stats.quick_potion_count(0), 5);
+        assert!(stats.consume_potion(0, 1));
+        assert_eq!(stats.quick_potion_count(0), 4);
+
+        let hp1 = catalog.potion(0, 1).unwrap();
+        stats.move_state = MoveState::Sit;
+        stats.apply_potion_template(hp1).unwrap();
+        // Sitting canceled on potion drink (KItemList.cpp:1077-1080)
+        assert_eq!(stats.move_state, MoveState::Stand);
+        // No instant heal on drink
+        assert_eq!(stats.life, 100);
+
+        // Tick 20 frames -> 2 ticks * 10 HP = +20 HP, 80 frames left
+        for _ in 0..20 {
+            stats.tick_potions();
+        }
+        assert_eq!(stats.life, 120);
+        assert_eq!(stats.life_potion.remaining_frames, 80);
+
+        // Drink 2nd Kim Sáng Tiểu at 80 frames left:
+        // nTime = max(80, 100) = 100; nRate = (10*80 + 10*100) / 100 = 18
+        stats.apply_potion_template(hp1).unwrap();
+        assert_eq!(stats.life_potion.remaining_frames, 100);
+        assert_eq!(stats.life_potion.rate, 18);
+        for _ in 0..100 {
+            stats.tick_potions();
+        }
+        assert_eq!(stats.life, 120 + 180);
+        assert_eq!(stats.life_potion.remaining_frames, 0);
+
+        // Ngũ Hoa Ngọc Lộ Hoàn heals both HP and MP over 100 frames (500 per 10 frames)
+        let y5 = catalog.potion(2, 5).unwrap();
+        stats.apply_potion_template(y5).unwrap();
+        for _ in 0..100 {
+            stats.tick_potions();
+        }
+        assert_eq!(stats.life, 300 + 5000);
+        assert_eq!(stats.mana, 50 + 5000);
+
+        // Dead player cannot drink and dying clears active HoT states
+        stats.apply_potion_template(y5).unwrap();
+        assert!(stats.life_potion.remaining_frames > 0);
+        stats.life = 0;
+        assert_eq!(stats.apply_potion_template(hp1), Err("player_dead"));
+        stats.tick_potions();
+        assert_eq!(stats.life_potion.remaining_frames, 0);
+        assert_eq!(stats.mana_potion.remaining_frames, 0);
     }
 }
