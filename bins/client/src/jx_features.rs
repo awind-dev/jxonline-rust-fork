@@ -37,22 +37,41 @@ fn nowrap() -> TextLayout {
 // 1. UiWorldMap — World Map (`G` or Minimap World-Map button)
 // ============================================================================
 
-/// Loaded maps plotted at approximate relative `(x%, y%)` coordinates from `MapList.ini`.
+/// Loaded maps plotted at approximate relative `(x%, y%)` coordinates across the Võ Lâm 1 world.
 pub const WORLD_MAP_NODES: &[(i32, &str, f32, f32)] = &[
-    (90, "Phục Ngưu Sơn Đông", 45.0, 26.0),
-    (78, "Tương Dương", 52.0, 40.0),
-    (81, "Võ Đang Phái", 36.0, 42.0),
-    (80, "Dương Châu", 76.0, 44.0),
-    (92, "Thục Cương Sơn", 80.0, 32.0),
-    (20, "Giang Tân Thôn", 16.0, 56.0),
-    (74, "Thần Nông Giá", 32.0, 58.0),
-    (70, "Vũ Lăng Sơn", 40.0, 66.0),
-    (53, "Ba Lăng Huyện", 56.0, 64.0),
-    (59, "Thiên Vương Bang", 63.0, 54.0),
-    (68, "Thanh Loa Đảo", 68.0, 68.0),
-    (54, "Nam Nhạc Trấn", 58.0, 76.0),
+    // Tây Bắc
+    (131, "Côn Lôn Phái", 10.0, 12.0),
+    (121, "Long Môn Trấn", 24.0, 12.0),
+    (1, "Phượng Tường", 28.0, 24.0),
+    (99, "Vĩnh Lạc Trấn", 16.0, 26.0),
+    (2, "Hoa Sơn", 40.0, 18.0),
+    (7, "Tần Lăng", 36.0, 30.0),
+    // Trung Nguyên
+    (37, "Biện Kinh", 60.0, 16.0),
+    (103, "Thiếu Lâm Phái", 52.0, 24.0),
+    (90, "Phục Ngưu Sơn", 44.0, 36.0),
+    (78, "Tương Dương", 54.0, 42.0),
+    (81, "Võ Đang Phái", 42.0, 46.0),
+    (115, "Cái Bang", 68.0, 32.0),
+    (80, "Dương Châu", 76.0, 40.0),
+    (92, "Thục Cương Sơn", 82.0, 26.0),
+    // Tây Nam
+    (11, "Thành Đô", 20.0, 44.0),
+    (13, "Nga Mi Phái", 12.0, 54.0),
+    (20, "Giang Tân Thôn", 26.0, 56.0),
+    (154, "Thúy Yên Môn", 12.0, 72.0),
+    (162, "Đại Lý Phủ", 22.0, 76.0),
+    (153, "Thạch Cổ Trấn", 16.0, 86.0),
+    // Lưỡng Hồ & Giang Nam
+    (74, "Thần Nông Giá", 36.0, 58.0),
+    (70, "Vũ Lăng Sơn", 42.0, 66.0),
+    (53, "Ba Lăng Huyện", 56.0, 62.0),
+    (59, "Thiên Vương Bang", 64.0, 52.0),
+    (68, "Thanh Loa Đảo", 68.0, 66.0),
+    (54, "Nam Nhạc Trấn", 56.0, 76.0),
     (56, "Hành Sơn Phái", 48.0, 84.0),
-    (55, "Đào Hoa Nguyên", 32.0, 78.0),
+    (55, "Đào Hoa Nguyên", 34.0, 80.0),
+    (176, "Lâm An Phủ", 80.0, 58.0),
 ];
 
 #[derive(Resource, Default)]
