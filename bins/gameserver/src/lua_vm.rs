@@ -25,7 +25,9 @@ strsub = string.sub
 strlen = string.len
 strlower = string.lower
 strupper = string.upper
+gsub = string.gsub
 format = string.format
+getglobal = function(k) return _G[k] end
 floor = math.floor
 ceil = math.ceil
 abs = math.abs
@@ -102,7 +104,34 @@ lvl120skill_learn = function()
 end
 NpcName2Replace = function(s) return s or "" end
 GetLastDiagNpc = function() return 0 end
+GetNpcId = function() return 0 end
 GetNpcName = function() return "" end
+CheckStoreBoxState = function() return 0 end
+CalcEquiproomItemCount = function() return 0 end
+GetMateName = function() return "" end
+GetTeamSize = function() return 0 end
+IsCaptain = function() return 0 end
+GetTeam = function() return 0 end
+GetTeamMember = function() return 0 end
+daiyitoushi_main = function()
+    Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
+end
+liqiushui = function()
+    Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
+end
+PlayMusic = function() end
+KillPlayer = function() end
+wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
+OnCancel = function() end
+PrePay = function(n)
+    n = math.floor(n or 0)
+    if n <= 0 then return 1 end
+    if GetCash() >= n then
+        Pay(n)
+        return 1
+    end
+    return 0
+end
 Skill150Dialog = function() return 0 end
 CreateTaskSay = function(tb)
     if type(tb) ~= "table" or #tb == 0 then return end
@@ -1114,12 +1143,25 @@ fn register_jx_api(st: &LuaState) {
     }
 }
 
+#[allow(dead_code)]
 pub fn run_script(
     root: &DataRoot,
     tables: &PlayerTables,
     loaded_worlds: &HashMap<i32, (i32, i32)>,
     script_vpath: &str,
     func_name: &str,
+    player: &mut ScriptPlayerView,
+) -> Result<ScriptOutcome, String> {
+    run_script_with_arg(root, tables, loaded_worlds, script_vpath, func_name, 0, player)
+}
+
+pub fn run_script_with_arg(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    arg_idx: i64,
     player: &mut ScriptPlayerView,
 ) -> Result<ScriptOutcome, String> {
     let code = root
@@ -1147,24 +1189,26 @@ pub fn run_script(
 
     let exec_res = st.exec_chunk(script_vpath, &code);
     let call_res = if exec_res.is_ok() {
-        let cfn = CString::new(func_name).map_err(|_| "invalid function name".to_string())?;
-        unsafe {
-            let ty = (st.lib.getglobal)(st.ptr, cfn.as_ptr());
-            if ty == LUA_TFUNCTION {
-                let nargs = if func_name == "main" {
-                    (st.lib.pushinteger)(st.ptr, 0);
-                    1
+        let trimmed = func_name.trim();
+        if let Some(expr) = trimmed.strip_prefix('#') {
+            st.exec_chunk("dialog_cb", expr)
+        } else if trimmed.contains('(') && trimmed.ends_with(')') {
+            st.exec_chunk("dialog_cb", trimmed)
+        } else {
+            let cfn = CString::new(trimmed).map_err(|_| "invalid function name".to_string())?;
+            unsafe {
+                let ty = (st.lib.getglobal)(st.ptr, cfn.as_ptr());
+                if ty == LUA_TFUNCTION {
+                    (st.lib.pushinteger)(st.ptr, arg_idx);
+                    if (st.lib.pcallk)(st.ptr, 1, 0, 0, 0, ptr::null()) != 0 {
+                        Err(pop_err(st.lib, st.ptr))
+                    } else {
+                        Ok(())
+                    }
                 } else {
-                    0
-                };
-                if (st.lib.pcallk)(st.ptr, nargs, 0, 0, 0, ptr::null()) != 0 {
-                    Err(pop_err(st.lib, st.ptr))
-                } else {
+                    (st.lib.settop)(st.ptr, -2);
                     Ok(())
                 }
-            } else {
-                (st.lib.settop)(st.ptr, -2);
-                Ok(())
             }
         }
     } else {
@@ -1527,5 +1571,208 @@ mod tests {
         assert!(pv.stats.have_magic(62) >= 0, "expected skill 62");
         assert!(pv.stats.have_magic(60) >= 0, "expected skill 60");
         assert!(pv.stats.have_magic(67) >= 0, "expected skill 67");
+    }
+
+    #[test]
+    fn all_117_worlds_dialog_npcs_and_callbacks_work() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let slots = crate::world::load_worlds(&root);
+        let mut loaded_worlds: HashMap<i32, (i32, i32)> = HashMap::new();
+        for s in &slots {
+            loaded_worlds.insert(s.id, (50432, 100864));
+        }
+        let mut total = 0usize;
+        let mut lua_err = Vec::new();
+        let mut empty_out = Vec::new();
+        let mut cb_err = Vec::new();
+        let mut seen_scripts: HashSet<String> = HashSet::new();
+
+        for slot in &slots {
+            let wid = slot.id;
+            let Some(map) = crate::region::load_map(&root, slot) else { continue };
+            for npc in &map.npcs {
+                if npc.kind != 3 {
+                    continue;
+                }
+                total += 1;
+                if npc.script.is_empty() || !seen_scripts.insert(npc.script.clone()) {
+                    continue;
+                }
+                let mut pv = ScriptPlayerView {
+                    world: wid,
+                    x: npc.x,
+                    y: npc.y,
+                    stats: {
+                        let mut s = CharacterStats::new_wood(&tables);
+                        s.level = 150;
+                        s.cash = 1_000_000;
+                        s
+                    },
+                };
+                match run_script(&root, &tables, &loaded_worlds, &npc.script, "main", &mut pv) {
+                    Ok(out) => {
+                        if out.dialog.is_none()
+                            && out.open_shop.is_none()
+                            && out.messages.is_empty()
+                            && out.warped.is_none()
+                        {
+                            empty_out.push(format!("[W{wid}] {:?} ({})", npc.name, npc.script));
+                            continue;
+                        }
+                        let cbs: Vec<String> = match &out.dialog {
+                            Some(LuaDialog::Select { options, .. }) => {
+                                options.iter().map(|(_, c)| c.clone()).collect()
+                            }
+                            Some(LuaDialog::Talk { callback, .. }) => vec![callback.clone()],
+                            None => Vec::new(),
+                        };
+                        for (idx, cb) in cbs.iter().enumerate() {
+                            let trimmed = cb.trim();
+                            if trimmed.is_empty()
+                                || matches!(trimmed, "no" | "OnCancel" | "Cancel" | "NoChoice")
+                            {
+                                continue;
+                            }
+                            let mut pv2 = pv.clone();
+                            match run_script_with_arg(
+                                &root,
+                                &tables,
+                                &loaded_worlds,
+                                &npc.script,
+                                trimmed,
+                                idx as i64,
+                                &mut pv2,
+                            ) {
+                                Err(e) => cb_err.push(format!(
+                                    "[W{wid}] {:?} cb={trimmed:?} ({}) -> {e}",
+                                    npc.name, npc.script
+                                )),
+                                Ok(out2) => {
+                                    if matches!(wid, 53 | 20 | 99 | 100 | 101 | 174) {
+                                        if let Some(LuaDialog::Select { options: opts2, .. }) =
+                                            out2.dialog
+                                        {
+                                            for (idx2, (_, cb2)) in opts2.iter().enumerate() {
+                                                let t2 = cb2.trim();
+                                                if t2.is_empty()
+                                                    || matches!(
+                                                        t2,
+                                                        "no" | "OnCancel" | "Cancel" | "NoChoice"
+                                                    )
+                                                {
+                                                    continue;
+                                                }
+                                                let mut pv3 = pv2.clone();
+                                                if let Err(e2) = run_script_with_arg(
+                                                    &root,
+                                                    &tables,
+                                                    &loaded_worlds,
+                                                    &npc.script,
+                                                    t2,
+                                                    idx2 as i64,
+                                                    &mut pv3,
+                                                ) {
+                                                    cb_err.push(format!(
+                                                        "[W{wid}] {:?} cb={trimmed:?}->{t2:?} ({}) -> {e2}",
+                                                        npc.name, npc.script
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        lua_err.push(format!("[W{wid}] {:?} ({}) -> {e}", npc.name, npc.script));
+                    }
+                }
+            }
+        }
+        assert!(total >= 450, "expected >=450 dialog NPCs across all maps, got {total}");
+        assert!(lua_err.is_empty(), "Lua errors in dialog NPCs: {lua_err:#?}");
+        assert!(empty_out.is_empty(), "Empty dialog NPCs: {empty_out:#?}");
+        assert!(cb_err.is_empty(), "Callback errors in dialog NPCs: {cb_err:#?}");
+
+        // End-to-end check on Ba Lăng Huyện key NPCs: Xa Phu, Chủ Tiệm Tạp Hóa, Thuyền Phu.
+        let mk_pv = || ScriptPlayerView {
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: {
+                let mut s = CharacterStats::new_wood(&tables);
+                s.level = 50;
+                s.cash = 10_000;
+                s
+            },
+        };
+
+        // 1. Xa Phu warps to Giang Tân Thôn (world 20)
+        let xaphu = r"\script\两湖区\巴陵县\npc\巴陵县_驿站车夫对话.lua";
+        let mut pv = mk_pv();
+        let o1 = run_script(&root, &tables, &loaded_worlds, xaphu, "main", &mut pv).unwrap();
+        let town_cb = match o1.dialog {
+            Some(LuaDialog::Select { options, .. }) => options
+                .into_iter()
+                .find(|(l, _)| l.contains("Thôn trấn"))
+                .expect("Xa Phu should offer Thôn trấn")
+                .1,
+            other => panic!("unexpected Xa Phu main dialog: {other:?}"),
+        };
+        let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, xaphu, &town_cb, 0, &mut pv).unwrap();
+        let giangtan_cb = match o2.dialog {
+            Some(LuaDialog::Select { options, .. }) => options
+                .into_iter()
+                .find(|(l, _)| l.contains("Giang Tân Thôn"))
+                .expect("Xa Phu should offer Giang Tân Thôn")
+                .1,
+            other => panic!("unexpected Xa Phu town list: {other:?}"),
+        };
+        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, xaphu, &giangtan_cb, 0, &mut pv).unwrap();
+        assert_eq!(o3.warped.map(|(w, _, _)| w), Some(20));
+        assert_eq!(pv.world, 20);
+        assert_eq!(pv.stats.cash, 9_800);
+
+        // 2. Chủ Tiệm Tạp Hóa opens shop 38
+        let taphoa = r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua";
+        let mut pv = mk_pv();
+        let o1 = run_script(&root, &tables, &loaded_worlds, taphoa, "main", &mut pv).unwrap();
+        let shop_cb = match o1.dialog {
+            Some(LuaDialog::Select { options, .. }) => options
+                .into_iter()
+                .find(|(l, _)| l.contains("Giao dịch"))
+                .expect("Tạp Hóa should offer Giao dịch")
+                .1,
+            other => panic!("unexpected Tạp Hóa main dialog: {other:?}"),
+        };
+        let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, taphoa, &shop_cb, 0, &mut pv).unwrap();
+        assert_eq!(o2.open_shop, Some(38));
+
+        // 3. Thuyền Phu sails to Thiên Vương Đảo (world 59)
+        let thuyenphu = r"\script\两湖区\巴陵县\npc\巴陵县_长江码头船夫对话.lua";
+        let mut pv = mk_pv();
+        let o1 = run_script(&root, &tables, &loaded_worlds, thuyenphu, "main", &mut pv).unwrap();
+        let boat_cb = match o1.dialog {
+            Some(LuaDialog::Select { options, .. }) => options
+                .into_iter()
+                .find(|(l, _)| l.contains("Ngồi thuyền"))
+                .expect("Thuyền Phu should offer Ngồi thuyền")
+                .1,
+            other => panic!("unexpected Thuyền Phu main dialog: {other:?}"),
+        };
+        let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &boat_cb, 0, &mut pv).unwrap();
+        let tvd_cb = match o2.dialog {
+            Some(LuaDialog::Select { options, .. }) => options
+                .into_iter()
+                .find(|(l, _)| l.contains("Thiên Vương Đảo"))
+                .expect("Thuyền Phu should offer Thiên Vương Đảo")
+                .1,
+            other => panic!("unexpected Thuyền Phu wharf list: {other:?}"),
+        };
+        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &tvd_cb, 0, &mut pv).unwrap();
+        assert_eq!(o3.warped.map(|(w, _, _)| w), Some(59));
+        assert_eq!(pv.world, 59);
     }
 }
