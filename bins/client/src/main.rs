@@ -594,6 +594,10 @@ fn setup(
     files: Res<Files>,
 ) {
     commands.spawn(Camera2d);
+    let (pak_n, pak_entries, pak_loose) = files.pak_summary();
+    if pak_n > 0 || pak_loose > 0 {
+        info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
+    }
     commands.insert_resource(npcres::NpcTables::load(&files));
     commands.insert_resource(PlayerRes::load(&files));
     let skill_catalog = hud_ui::SkillCatalog::load(&files);

@@ -1703,6 +1703,7 @@ dependencies = [
  "bevy",
  "icu_provider",
  "jx-data",
+ "jx-pak",
  "jx-role",
  "jx-spr",
  "libloading",

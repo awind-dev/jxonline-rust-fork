@@ -62,6 +62,18 @@ impl PakFile {
         })
     }
 
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    pub fn entry_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.index.iter().map(|e| e.id)
+    }
+
     pub fn read_id(&mut self, id: u32) -> Result<Option<Vec<u8>>, String> {
         let Some(pos) = self.index.binary_search_by_key(&id, |e| e.id).ok() else {
             return Ok(None);

@@ -56,7 +56,7 @@ pub fn map_dir(files: &Files, world: i32) -> Option<PathBuf> {
     let line = text.lines().find(|l| l.trim().starts_with(&want))?;
     let rel = line.trim()[want.len()..].trim().replace('\\', "/");
     let dir = files.root.join("maps").join(rel);
-    dir.is_dir().then_some(dir)
+    (dir.is_dir() || files.pak_count() > 0).then_some(dir)
 }
 
 fn region_file(dir: &Path, rx: i32, ry: i32) -> PathBuf {
@@ -259,7 +259,10 @@ struct Prepared {
 }
 
 fn prepare(files: &Files, path: &Path) -> Option<Prepared> {
-    let bytes = std::fs::read(path).ok()?; // holes in the bounding rect are normal
+    let bytes = std::fs::read(path).ok().or_else(|| {
+        let rel = path.strip_prefix(&files.root).ok()?;
+        files.read(&rel.to_string_lossy())
+    })?; // holes in the bounding rect are normal
     let pixels = render_region(files, &bytes)?;
     let covers = cover_objects(&bytes)
         .into_iter()

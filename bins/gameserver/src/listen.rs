@@ -1275,7 +1275,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             .iter()
             .flatten()
             .any(|i| i.quality >= 2 && i.detail != 10);
-        if is_vip && (s.level < 150 || !has_gold) {
+        if is_vip && (s.level < 150 || !has_gold || s.skills.len() < 8) {
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
@@ -1295,8 +1295,39 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             s.cash = s.cash.max(100_000_000);
             s.potions = [99, 99, 99];
             s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
-            s.learn_magic(if is_female { 80 } else { 45 }, 20);
-            s.learn_magic(210, 10);
+            let sect_skills: &[(u16, i32)] = if is_female {
+                &[
+                    (77, 20),  // Nga Mi Kiếm Pháp
+                    (79, 20),  // Nga Mi Chưởng Pháp
+                    (80, 20),  // Phiêu Tuyết Xuyên Vân
+                    (82, 20),  // Tứ Tượng Đồng Quy
+                    (85, 20),  // Nhất Diệp Tri Thu
+                    (86, 20),  // Lưu Thủy
+                    (88, 20),  // Bất Diệt Bất Tuyệt
+                    (89, 20),  // Mộng Điệp
+                    (91, 20),  // Phật Quang Phổ Chiếu
+                    (92, 20),  // Phật Tâm Từ Hựu
+                    (93, 20),  // Từ Hàng Phổ Độ
+                    (252, 20), // Phật Pháp Vô Biên
+                    (210, 10), // Khinh Công
+                ]
+            } else {
+                &[
+                    (43, 20),  // Đường Môn Ám Khí
+                    (45, 20),  // Tích Lịch Đạn
+                    (47, 20),  // Đoạt Hồn Tiêu
+                    (48, 20),  // Tâm Nhãn
+                    (50, 20),  // Truy Tâm Tiễn
+                    (54, 20),  // Mạn Thiên Hoa Vũ
+                    (55, 20),  // Tôi Độc Thuật
+                    (58, 20),  // Thiên La Địa Võng
+                    (249, 20), // Tiểu Lý Phi Đao
+                    (210, 10), // Khinh Công
+                ]
+            };
+            for &(sid, lv) in sect_skills {
+                s.learn_magic(sid, lv);
+            }
             if s.equipped[10].is_none() {
                 let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                 let horse_item = crate::item::ItemCatalog::make_horse(
