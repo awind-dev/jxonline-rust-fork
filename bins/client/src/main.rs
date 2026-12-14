@@ -1974,10 +1974,13 @@ fn walk(
                         }
                     }
                 }
-            } else if matches!(
-                sid,
-                16 | 20 | 42 | 86 | 89 | 92 | 93 | 100 | 109 | 130 | 150 | 157 | 160 | 172 | 332 | 710 | 712 | 713 | 715
-            ) {
+            } else if nav
+                .catalog
+                .0
+                .get(&sid)
+                .is_some_and(|m| m.skill_style == 2 || m.is_aura)
+                || matches!(sid, 20 | 93 | 710 | 712 | 713 | 715)
+            {
                 if let Some(Err(req_wp)) = nav
                     .catalog
                     .0
@@ -1988,6 +1991,7 @@ fn walk(
                         "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
                     ));
                 } else {
+                    actions.pending_missiles.push((sid, p.pos, p.pos));
                     let _ = net.tx.send(format!("cast {sid}"));
                     p.attack_anim_t = 0.35;
                     p.attack_anim_action = Some(PlayerAction::Magic);

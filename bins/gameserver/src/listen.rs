@@ -1315,6 +1315,25 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             "conlon" => "昆仑派",
             _ => if is_female { "峨嵋派" } else { "唐门" },
         };
+        let vip_series: u8 = match vip_faction {
+            "少林派" | "天王帮" => 0,
+            "唐门" | "五毒教" => 1,
+            "峨嵋派" | "翠烟门" => 2,
+            "丐帮" | "天忍教" => 3,
+            "武当派" | "昆仑派" => 4,
+            _ => s.series,
+        };
+        let required_weapon_codes: &[i32] = match vip_faction {
+            "唐门" => &[100, 101, 102],
+            "少林派" => &[1, 2],
+            "天王帮" => &[1, 3, 4],
+            "五毒教" => &[1],
+            "翠烟门" => &[1, 5],
+            "丐帮" => &[2],
+            "天忍教" => &[3],
+            "昆仑派" => &[0, 1],
+            _ => &[0],
+        };
         let canonical = crate::player::sect_skill_list(vip_faction);
         let has_canonical_skills = canonical.iter().all(|&sid| s.have_magic(sid) >= 1);
         let has_gold = s
@@ -1322,15 +1341,26 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             .iter()
             .flatten()
             .any(|i| i.quality >= 2 && i.detail != 10);
-        let needs_sect_weapons = vip_faction == "唐门"
-            && ![100i32, 101, 102].iter().all(|&wc| {
-                s.equipped[2].as_ref().is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
-                    || s.bag.iter().any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc)
-            });
-        if is_vip && (s.level < 150 || !has_gold || !has_canonical_skills || needs_sect_weapons) {
+        let needs_sect_weapons = !required_weapon_codes.iter().all(|&wc| {
+            s.equipped[2].as_ref().is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
+                || s.bag.iter().any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc)
+        });
+        let needs_vip_stats = s.strength < 150 || s.dexterity < 150 || s.vitality < 150 || s.energy < 100 || s.equipped[10].is_none();
+        if is_vip && (s.level < 150 || s.series != vip_series || !has_gold || !has_canonical_skills || needs_sect_weapons || needs_vip_stats) {
+            s.series = vip_series;
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
+            }
+            let needed_pts = (150 - s.strength).max(0)
+                + (150 - s.dexterity).max(0)
+                + (150 - s.vitality).max(0)
+                + (100 - s.energy).max(0);
+            if s.attr_points < needed_pts + 295 {
+                s.attr_points = needed_pts + 295;
+            }
+            if s.skill_points < 149 {
+                s.skill_points = 149;
             }
             if s.strength < 150 {
                 let _ = s.add_stat(StatKind::Strength, 150 - s.strength, &world.player_tables);

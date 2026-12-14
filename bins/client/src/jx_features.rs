@@ -1593,6 +1593,15 @@ impl MissleCatalog {
         if meta.child_skill_id == 0 {
             return None;
         }
+        // In Kingsoft VLTK 1, melee skills (SkillStyle == 1) and buffs (SkillStyle == 2)
+        // reference a sub-SkillId in ChildSkillId rather than a direct MissleId.
+        if matches!(meta.skill_style, 1 | 2) && meta.child_skill_id != skill_id {
+            if let Some(sub) = skills.0.get(&meta.child_skill_id) {
+                if sub.child_skill_id > 0 {
+                    return self.0.get(&sub.child_skill_id);
+                }
+            }
+        }
         self.0.get(&meta.child_skill_id)
     }
 }
@@ -1774,6 +1783,28 @@ fn spawn_skill_visuals(
         );
     }
 
+    // Melee (SkillStyle == 1) and buff/debuff (SkillStyle == 2) skills delegate to their
+    // sub-skill's MisslesForm & ChildSkillNum (e.g. 318->317, 1055->1083, 322->326, 1059->1087).
+    if matches!(meta.skill_style, 1 | 2)
+        && meta.child_skill_id > 0
+        && meta.child_skill_id != skill_id
+        && skills.0.contains_key(&meta.child_skill_id)
+    {
+        spawn_skill_visuals(
+            commands,
+            files,
+            skills,
+            missles,
+            audio,
+            sex,
+            meta.child_skill_id,
+            from_scene,
+            to_scene,
+            depth + 1,
+        );
+        return;
+    }
+
     let Some(def) = missles.for_skill(skills, skill_id) else {
         return;
     };
@@ -1790,7 +1821,7 @@ fn spawn_skill_visuals(
         0
     };
 
-    if def.fly_spr.is_empty() {
+    if def.fly_spr.is_empty() || files.spr(&def.fly_spr).is_none() {
         audio.play_skill_sfx(&def.fly_snd);
         // Skills with no flight sprite (e.g. 249 Tiểu Lý Phi Đao) still show their hit/vanish burst cleanly.
         if !matches!(skill_id, 1 | 2 | 53) {
@@ -2389,6 +2420,27 @@ mod tests {
                 "missing fly SPR for skill {sid}: {}",
                 m.fly_spr
             );
+        }
+
+        // Melee SkillStyle == 1 sub-skill indirection for Thiếu Lâm & Thiên Vương 90x/150x
+        for (sid, expect_mid) in [
+            (318u16, 134u16),
+            (1055, 345),
+            (322, 138),
+            (323, 139),
+            (324, 140),
+            (325, 141),
+            (1058, 320),
+            (1059, 349),
+            (1060, 350),
+        ] {
+            let m = missles
+                .for_skill(&skills, sid)
+                .unwrap_or_else(|| panic!("missing melee sub-missle for skill {sid}"));
+            assert_eq!(m.id, expect_mid, "skill {sid} should resolve to M{expect_mid}");
+            let any_spr = (!m.fly_spr.is_empty() && files.spr(&m.fly_spr).is_some())
+                || (!m.collide_spr.is_empty() && files.spr(&m.collide_spr).is_some());
+            assert!(any_spr, "skill {sid} (M{expect_mid}) has no loadable fly/collide SPR");
         }
     }
 }

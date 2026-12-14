@@ -794,6 +794,9 @@ impl ItemCatalog {
                 mk(alloc_uid(), "Thiên Quang Hoa Vũ Mạn Thiên (Nỏ)", 1, 2, 1, r"\spr\item\equip\rangeweapon\obj-adart26.spr"),
                 mk(alloc_uid(), "Băng Hàn Phi Tinh Tiêu", 1, 0, 1, r"\spr\item\equip\rangeweapon\obj-adart04.spr"),
             ],
+            "五毒教" => vec![
+                mk(alloc_uid(), "U Minh Huyết Sát Đao", 0, 1, 1, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+            ],
             "少林派" => vec![
                 mk(alloc_uid(), "Mộng Long Huyền Thiết Đao", 0, 1, 0, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
                 mk(alloc_uid(), "Phục Ma Kim Cang Côn", 0, 2, 0, r"\spr\item\equip\closeweapon\obj-staff13.spr"),

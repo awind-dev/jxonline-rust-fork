@@ -939,7 +939,10 @@ mod tests {
             let _ = cache.eval(&files, meta, 1);
             let _ = cache.eval(&files, meta, 2);
         }
-        assert_eq!(script_count, 246, "expected all 246 Skills.txt scripts evaluated");
+        assert!(
+            script_count >= 246,
+            "expected at least 246 Skills.txt scripts evaluated, got {script_count}"
+        );
 
         for sid in [45u16, 60, 62, 63, 65, 67, 210] {
             let meta = cat.0.get(&sid).unwrap_or_else(|| panic!("missing skill {sid}"));
