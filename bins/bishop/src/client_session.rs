@@ -1,0 +1,205 @@
+//! Line-oriented TCP protocol handler for Client -> Bishop login & character selection.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jx_role::{starter_role_data, ClientError, RoleSummary};
+
+use crate::state::BishopState;
+
+fn format_role_line(r: &RoleSummary) -> String {
+    let fac = if r.faction.trim().is_empty() {
+        "none".to_string()
+    } else {
+        r.faction.trim().replace(' ', "_")
+    };
+    format!(
+        "role {} {} {} {} {} {}\n",
+        r.name, r.series, r.sex, r.level, r.world, fac
+    )
+}
+
+fn map_goddess_error(err: ClientError) -> String {
+    match err {
+        ClientError::Remote { code, .. } => format!("fail {code}\n"),
+        ClientError::Transport(e) => {
+            eprintln!("bishop: goddess transport error: {e}");
+            "fail goddess_offline\n".to_string()
+        }
+    }
+}
+
+fn format_roles_block(roles: &[RoleSummary], tail: &str) -> String {
+    let mut out = String::new();
+    for r in roles {
+        out.push_str(&format_role_line(r));
+    }
+    out.push_str(tail);
+    out
+}
+
+fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState) -> String {
+    let mut parts = line.split_whitespace();
+    let Some(verb) = parts.next() else {
+        return "fail empty\n".to_string();
+    };
+
+    match verb {
+        "ping" => {
+            let servers = state.list_servers().len();
+            let online = state.total_online();
+            format!("ok pong servers={servers} online={online}\n")
+        }
+        "servers" => {
+            let list = state.list_servers();
+            let mut out = String::new();
+            for s in &list {
+                out.push_str(&format!(
+                    "server {} {} {}:{} {} {} {}\n",
+                    s.id, s.server_id, s.public_host, s.public_port, s.online, s.capacity, s.map_count
+                ));
+            }
+            out.push_str(&format!("ok servers {}\n", list.len()));
+            out
+        }
+        "login" => {
+            let (Some(raw_acct), Some(password)) = (parts.next(), parts.next()) else {
+                return "fail login <account> <password>\n".to_string();
+            };
+            let acct_key = raw_acct.trim().to_ascii_lowercase();
+            if acct_key.is_empty() {
+                return "fail invalid_account\n".to_string();
+            }
+            match state.goddess.auth_account(&acct_key, password) {
+                Ok((created, roles)) => {
+                    *account = Some(acct_key);
+                    let tag = if created { "new" } else { "existing" };
+                    format_roles_block(&roles, &format!("ok login {tag} {}\n", roles.len()))
+                }
+                Err(err) => map_goddess_error(err),
+            }
+        }
+        "roles" => {
+            let Some(acct) = account.as_deref() else {
+                return "fail login_first\n".to_string();
+            };
+            match state.goddess.get_role_list(acct) {
+                Ok(roles) => format_roles_block(&roles, &format!("ok roles {}\n", roles.len())),
+                Err(err) => map_goddess_error(err),
+            }
+        }
+        "create" => {
+            let Some(acct) = account.as_deref() else {
+                return "fail login_first\n".to_string();
+            };
+            let Some(name) = parts.next() else {
+                return "fail invalid_role\n".to_string();
+            };
+            let trimmed = name.trim();
+            let len = trimmed.chars().count();
+            if len == 0 || len > 20 || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return "fail invalid_role\n".to_string();
+            }
+            let series: u8 = match parts.next() {
+                Some(raw) => match raw.parse::<u8>() {
+                    Ok(v) if v <= 4 => v,
+                    _ => return "fail invalid_series\n".to_string(),
+                },
+                None => 1,
+            };
+            let sex: i32 = match parts.next() {
+                Some(raw) => match raw.parse::<i32>() {
+                    Ok(v) if v == 0 || v == 1 => v,
+                    _ => return "fail invalid_sex\n".to_string(),
+                },
+                None => 0,
+            };
+            let world: i32 = match parts.next() {
+                Some(raw) => match raw.parse::<i32>() {
+                    Ok(v) if v > 0 => v,
+                    _ => return "fail invalid_world\n".to_string(),
+                },
+                None => 53,
+            };
+
+            let role = starter_role_data(acct, trimmed, series, sex, world);
+            let summary = role.summary();
+            if let Err(err) = state.goddess.create_role(role) {
+                return map_goddess_error(err);
+            }
+            let roles = state
+                .goddess
+                .get_role_list(acct)
+                .unwrap_or_else(|_| vec![summary]);
+            format_roles_block(&roles, &format!("ok create {trimmed}\n"))
+        }
+        "delete" => {
+            let Some(acct) = account.as_deref() else {
+                return "fail login_first\n".to_string();
+            };
+            let Some(name) = parts.next() else {
+                return "fail not_found\n".to_string();
+            };
+            if let Err(err) = state.goddess.delete_role(acct, name) {
+                return map_goddess_error(err);
+            }
+            let roles = state.goddess.get_role_list(acct).unwrap_or_default();
+            format_roles_block(&roles, &format!("ok delete {name}\n"))
+        }
+        "select" | "enter" => {
+            let Some(acct) = account.as_deref() else {
+                return "fail login_first\n".to_string();
+            };
+            let Some(name) = parts.next() else {
+                return "fail not_found\n".to_string();
+            };
+            let roles = match state.goddess.get_role_list(acct) {
+                Ok(list) => list,
+                Err(err) => return map_goddess_error(err),
+            };
+            let Some(role) = roles.into_iter().find(|r| r.name == name) else {
+                return "fail not_found\n".to_string();
+            };
+            match state.request_handoff(acct, &role.name, role.world) {
+                Ok((gs_addr, token)) => {
+                    format!(
+                        "handoff {gs_addr} {token} {}\nok select {}\n",
+                        role.name, role.name
+                    )
+                }
+                Err(code) => format!("fail {code}\n"),
+            }
+        }
+        "quit" => "bye\n".to_string(),
+        _ => "fail unknown\n".to_string(),
+    }
+}
+
+pub fn serve_client(stream: TcpStream, state: Arc<BishopState>) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    let mut account: Option<String> = None;
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let reply = handle_command(trimmed, &mut account, &state);
+        writer.write_all(reply.as_bytes())?;
+        writer.flush()?;
+        if reply == "bye\n" {
+            break;
+        }
+    }
+    Ok(())
+}

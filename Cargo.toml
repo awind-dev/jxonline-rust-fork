@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/jx-pak", "crates/jx-data", "bins/pak-unpack", "bins/pak-export", "bins/gameserver", "crates/jx-spr", "bins/client"]
+members = ["crates/jx-pak", "crates/jx-data", "crates/jx-role", "bins/pak-unpack", "bins/pak-export", "bins/gameserver", "bins/goddess", "bins/bishop", "crates/jx-spr", "bins/client"]
 
 # Bevy is unusably slow at opt-level 0; keep our own crates debuggable.
 [profile.dev.package."*"]

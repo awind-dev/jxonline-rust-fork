@@ -334,6 +334,34 @@ impl CharacterStats {
         matches!(skill_id, 1 | 2 | 53)
     }
 
+    pub fn is_dead(&self) -> bool {
+        self.life <= 0
+    }
+
+    /// Original `KNpc::DeathPunish(enumDEATH_MODE_NPC_KILL)`:
+    /// - EXP loss: 2% of current level's `next_exp` if `level <= 10`, else 4% (clamped to `self.exp`, never de-levels).
+    /// - Money loss: loses `cash / 2`; half of the lost amount (`lost_money / 2`) drops on the ground.
+    /// Returns `(lost_exp, lost_money, dropped_money)`.
+    pub fn apply_npc_death_punish(&mut self) -> (i32, i32, i32) {
+        let lost_exp = if self.exp > 0 {
+            let pct: i64 = if self.level <= 10 { 2 } else { 4 };
+            let sub = ((self.next_exp as i64) * pct / 100) as i32;
+            let actual = self.exp.min(sub);
+            self.exp -= actual;
+            actual
+        } else {
+            0
+        };
+        let lost_money = self.cash / 2;
+        let dropped_money = if lost_money > 0 {
+            self.cash -= lost_money;
+            lost_money / 2
+        } else {
+            0
+        };
+        (lost_exp, lost_money, dropped_money)
+    }
+
     pub fn learn_magic(&mut self, skill_id: u16, level: i32) {
         let lv = level.max(0);
         if let Some(entry) = self.skills.iter_mut().find(|s| s.id == skill_id) {
@@ -565,6 +593,10 @@ impl CharacterStats {
     /// Walking recovers +1, standing/sitting recover +2.
     /// When sitting (`do_sit` in `KNpc::ProcessState`), recovers 0.3% max HP & MP (min 1) per tick.
     pub fn tick_update(&mut self) {
+        if self.is_dead() {
+            self.move_state = MoveState::Stand;
+            return;
+        }
         match self.move_state {
             MoveState::Run => {
                 if self.fight_state == 0 {
@@ -598,6 +630,9 @@ impl CharacterStats {
 
     /// Runs every 20 ticks (~1.11s): recovers mana naturally, and recovers HP only when out of combat.
     pub fn tick_regen(&mut self, in_combat: bool) -> bool {
+        if self.is_dead() {
+            return false;
+        }
         let eb = self.compute_equip_bonuses();
         let mut changed = false;
         if !in_combat && self.life > 0 && self.life < self.life_max {
@@ -1138,5 +1173,30 @@ mod tests {
 
         assert_eq!(stats.equip_from_bag(302, &tables), Ok("沙弥服".to_string()));
         assert!(stats.equipped[3].is_some());
+    }
+
+    #[test]
+    fn npc_death_punish_matches_original_minhphung_formula() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        // Level <= 10: loses 2% of next_exp, loses 50% cash, drops half of lost cash
+        stats.level = 5;
+        stats.next_exp = 1000;
+        stats.exp = 500;
+        stats.cash = 400;
+        let (lost_exp, lost_money, dropped_money) = stats.apply_npc_death_punish();
+        assert_eq!((lost_exp, lost_money, dropped_money), (20, 200, 100));
+        assert_eq!(stats.exp, 480);
+        assert_eq!(stats.cash, 200);
+
+        // Level > 10: loses 4% of next_exp, clamped at 0 exp (never de-levels)
+        stats.level = 15;
+        stats.next_exp = 10000;
+        stats.exp = 150;
+        stats.cash = 3; // lost = 1, dropped = 0
+        let (lost_exp, lost_money, dropped_money) = stats.apply_npc_death_punish();
+        assert_eq!((lost_exp, lost_money, dropped_money), (150, 1, 0));
+        assert_eq!(stats.exp, 0);
+        assert_eq!(stats.cash, 2);
     }
 }
