@@ -1190,6 +1190,33 @@ impl Audio {
     }
 
     pub fn play_player_oneshot(&self, action: PlayerAction) {
+        self.play_player_oneshot_for(action, 0, false);
+    }
+
+    pub fn play_player_oneshot_for(&self, action: PlayerAction, sex: i32, mounted: bool) {
+        let override_wav = match (sex != 0, mounted, action) {
+            (false, true, PlayerAction::Attack) => Some(r"\Sound\sound_m15.wav"),
+            (false, true, PlayerAction::Magic) => Some(r"\Sound\sound_m17.wav"),
+            (false, true, PlayerAction::Hurt) => Some(r"\Sound\sound_m18.wav"),
+            (false, true, PlayerAction::Dead) => Some(r"\Sound\sound_m19.wav"),
+            (true, true, PlayerAction::Attack) => Some(r"\Sound\sound_m34.wav"),
+            (true, true, PlayerAction::Magic) => Some(r"\Sound\sound_m36.wav"),
+            (true, true, PlayerAction::Hurt) => Some(r"\Sound\sound_m37.wav"),
+            (true, true, PlayerAction::Dead) => Some(r"\Sound\sound_m38.wav"),
+            (true, false, PlayerAction::Attack) => Some(r"\Sound\sound_m34.wav"),
+            (true, false, PlayerAction::Magic) => Some(r"\Sound\sound_m36.wav"),
+            (true, false, PlayerAction::Hurt) => Some(r"\Sound\sound_m37.wav"),
+            (true, false, PlayerAction::Dead) => Some(r"\Sound\sound_m38.wav"),
+            _ => None,
+        };
+        if let Some(vpath) = override_wav {
+            let _ = self.tx.send(AudioCmd::PlaySfx {
+                vpath: vpath.to_string(),
+                volume: 0.85,
+                tag: None,
+            });
+            return;
+        }
         if let Some(vpath) = self.tables.player_sounds.get(&action) {
             let _ = self.tx.send(AudioCmd::PlaySfx {
                 vpath: vpath.clone(),

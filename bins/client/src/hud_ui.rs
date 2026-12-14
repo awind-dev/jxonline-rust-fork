@@ -633,12 +633,17 @@ pub fn spawn_in_game_ui(
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
 
-    // 1. Original Top Vitals Bar (`顶部控制条.ini` — 552x17 `新血条面板.spr`) + compact Vietnamese readout
-    let top_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\新血条面板.spr", 0);
-    let sp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\体力条.spr", 0);
-    let hp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\生命条.spr", 0);
-    let mp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\内力条.spr", 0);
-    let exp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\经验条.spr", 0);
+    // 1. Authentic Vietnamese Top Vitals Bar (`top_hud_bar.spr` 550x27 "Cấp ... Hạng" + 4 gradient fills)
+    let top_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\top_hud_bar.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\新血条面板.spr", 0));
+    let sp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_3.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\体力条.spr", 0));
+    let hp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_0.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\生命条.spr", 0));
+    let mp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_1.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\内力条.spr", 0));
+    let exp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_2.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\经验条.spr", 0));
 
     commands
         .spawn((
@@ -649,17 +654,17 @@ pub fn spawn_in_game_ui(
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(2.0),
+                row_gap: Val::Px(0.0),
                 ..default()
             },
             GlobalZIndex(10),
         ))
         .with_children(|top_wrap| {
-            // Original 552x17 top bar sprite
+            // Authentic 550x27 Vietnamese top bar sprite with carved ornament
             let mut bar_ent = top_wrap.spawn((
                 Node {
-                    width: Val::Px(552.0),
-                    height: Val::Px(17.0),
+                    width: Val::Px(550.0),
+                    height: Val::Px(27.0),
                     position_type: PositionType::Relative,
                     ..default()
                 },
@@ -671,58 +676,13 @@ pub fn spawn_in_game_ui(
                 bar_ent.insert(BackgroundColor(BG_PANEL));
             }
             bar_ent.with_children(|tb| {
-                // Cover baked "等级" with Vietnamese "Cấp" badge
+                // Level number right after baked "Cấp"
                 tb.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(8.0),
-                        top: Val::Px(1.0),
-                        width: Val::Px(26.0),
-                        height: Val::Px(14.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.92)),
-                ))
-                .with_children(|c| {
-                    c.spawn((
-                        Text::new("Cấp"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                        TextColor(Color::WHITE),
-                    ));
-                });
-                // Cover baked "排名" with Vietnamese "Hạng" badge
-                tb.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(494.0),
-                        top: Val::Px(1.0),
-                        width: Val::Px(30.0),
-                        height: Val::Px(14.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.92)),
-                ))
-                .with_children(|c| {
-                    c.spawn((
-                        Text::new("Hạng"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                        TextColor(Color::WHITE),
-                    ));
-                });
-
-                // Level text at (35, 2)
-                tb.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(33.0),
-                        top: Val::Px(1.0),
-                        width: Val::Px(24.0),
+                        left: Val::Px(54.0),
+                        top: Val::Px(2.0),
+                        width: Val::Px(28.0),
                         height: Val::Px(14.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
@@ -733,25 +693,25 @@ pub fn spawn_in_game_ui(
                     lv.spawn((
                         Text::new("1"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
                         TextColor(Color::srgb_u8(55, 231, 63)),
                         HudTextTag(HudTextKind::Level),
                     ));
                 });
 
-                // 4 original sprite bars: Stamina(58), Life(168), Mana(278), Exp(388)
+                // 4 authentic gradient bar fills inside tracks: Stamina(87), Life(182), Mana(277), Exp(372)
                 for (left, kind, spr_h, fallback_col) in [
-                    (58.0, BarKind::Stamina, sp_img, BAR_SP),
-                    (168.0, BarKind::Life, hp_img, BAR_HP),
-                    (278.0, BarKind::Mana, mp_img, BAR_MP),
-                    (388.0, BarKind::Exp, exp_img, BAR_EXP),
+                    (87.0, BarKind::Stamina, sp_img, BAR_SP),
+                    (182.0, BarKind::Life, hp_img, BAR_HP),
+                    (277.0, BarKind::Mana, mp_img, BAR_MP),
+                    (372.0, BarKind::Exp, exp_img, BAR_EXP),
                 ] {
                     tb.spawn((
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Px(left),
-                            top: Val::Px(3.0),
-                            width: Val::Px(104.0),
+                            top: Val::Px(4.0),
+                            width: Val::Px(91.0),
                             height: Val::Px(10.0),
                             overflow: Overflow::clip(),
                             ..default()
@@ -776,24 +736,23 @@ pub fn spawn_in_game_ui(
                 }
             });
 
-            // Transparent classic JX1 numeric values directly beneath each 104px bar
+            // Clean numeric readout directly beneath each 91px bar
             top_wrap
                 .spawn((
                     Node {
-                        width: Val::Px(552.0),
+                        width: Val::Px(550.0),
                         height: Val::Px(14.0),
                         position_type: PositionType::Relative,
                         ..default()
                     },
                 ))
                 .with_children(|nums| {
-                    // Cấp label at left
                     nums.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(4.0),
+                            left: Val::Px(22.0),
                             top: Val::Px(0.0),
-                            width: Val::Px(50.0),
+                            width: Val::Px(60.0),
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
@@ -807,19 +766,18 @@ pub fn spawn_in_game_ui(
                             HudTextTag(HudTextKind::Name),
                         ));
                     });
-                    // 4 values centered directly under Stamina(58), Life(168), Mana(278), Exp(388)
                     for (left, tag, init) in [
-                        (58.0, HudTextKind::SpText, "100/100"),
-                        (168.0, HudTextKind::HpText, "41/41"),
-                        (278.0, HudTextKind::MpText, "38/38"),
-                        (388.0, HudTextKind::ExpText, "0.00%"),
+                        (87.0, HudTextKind::SpText, "100/100"),
+                        (182.0, HudTextKind::HpText, "41/41"),
+                        (277.0, HudTextKind::MpText, "38/38"),
+                        (372.0, HudTextKind::ExpText, "0.00%"),
                     ] {
                         nums.spawn((
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(left),
                                 top: Val::Px(0.0),
-                                width: Val::Px(104.0),
+                                width: Val::Px(91.0),
                                 justify_content: JustifyContent::Center,
                                 ..default()
                             },
@@ -828,19 +786,18 @@ pub fn spawn_in_game_ui(
                             cell.spawn((
                                 Text::new(init),
                                 txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
                                 TextColor(Color::WHITE),
                                 HudTextTag(tag),
                             ));
                         });
                     }
-                    // Title/faction at right
                     nums.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(494.0),
+                            left: Val::Px(468.0),
                             top: Val::Px(0.0),
-                            width: Val::Px(58.0),
+                            width: Val::Px(74.0),
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
@@ -1310,6 +1267,25 @@ fn spawn_status_panel(
     let frame_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\char_frame.spr", 0);
     let status_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\status_panel.spr", 0);
     let plus_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\btn_plus.spr", 0);
+    let portrait_face = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\portrait_bar.spr", 0, 3, 3, 22, 22);
+
+    // Iconic "Kỳ Trân Các" medallion button on top-right edge (opens Shop [B])
+    if let Some(ktc_img) = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44) {
+        commands.spawn((
+            ImageNode::new(ktc_img),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(148.0),
+                top: Val::Px(6.0),
+                width: Val::Px(42.0),
+                height: Val::Px(42.0),
+                ..default()
+            },
+            GlobalZIndex(16),
+            UiBlocker,
+            HudBtn::new(PanelKind::Always, HudBtnAction::OpenShop),
+        ));
+    }
 
     let mut root = commands.spawn((
         Node {
@@ -1402,6 +1378,20 @@ fn spawn_status_panel(
                     });
             };
 
+            // Character portrait inside top-left frame of status_panel.spr
+            if let Some(pf) = portrait_face {
+                st.spawn((
+                    ImageNode::new(pf),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(10.0),
+                        top: Val::Px(12.0),
+                        width: Val::Px(64.0),
+                        height: Val::Px(64.0),
+                        ..default()
+                    },
+                ));
+            }
             // Top identity block
             spawn_val(st, 148.0, 12.0, 138.0, role_name, TEXT_JADE, StatusField::Name);
             spawn_val(st, 148.0, 28.0, 138.0, "Tân thủ", TEXT_GOLD, StatusField::Title);
