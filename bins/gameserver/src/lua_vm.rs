@@ -924,9 +924,12 @@ lua_cb!(cb_new_world, |ctx, lib, l| {
     let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let tx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     let ty = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
-    let mps_x = tx.saturating_mul(32);
-    let mps_y = ty.saturating_mul(32);
-    if ctx.loaded_worlds.contains_key(&wid) {
+    if let Some(&(sx, sy)) = ctx.loaded_worlds.get(&wid) {
+        let (mps_x, mps_y) = if tx == 0 && ty == 0 {
+            (sx, sy)
+        } else {
+            (tx.saturating_mul(32), ty.saturating_mul(32))
+        };
         ctx.player.world = wid;
         ctx.player.x = mps_x;
         ctx.player.y = mps_y;
@@ -938,6 +941,12 @@ lua_cb!(cb_new_world, |ctx, lib, l| {
             .push(format!("Bản đồ {wid} chưa được tải, tạm ở lại bản đồ hiện tại."));
         (lib.pushinteger)(l, 0);
     }
+    1
+});
+
+lua_cb!(cb_is_world_loaded, |ctx, lib, l| {
+    let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    (lib.pushinteger)(l, if ctx.loaded_worlds.contains_key(&wid) { 1 } else { 0 });
     1
 });
 
@@ -1109,6 +1118,7 @@ fn register_jx_api(st: &LuaState) {
         ("AddGlobalNews", cb_msg2player),
         ("AddGlobalCountNews", cb_msg2player),
         ("NewWorld", cb_new_world),
+        ("IsWorldLoaded", cb_is_world_loaded),
         ("GetWorldPos", cb_get_world_pos),
         ("SetPos", cb_set_pos),
         ("SetRevPos", cb_set_rev_pos),

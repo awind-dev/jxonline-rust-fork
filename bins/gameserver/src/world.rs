@@ -63,8 +63,12 @@ pub fn load_worlds(root: &DataRoot) -> Vec<WorldSlot> {
 
 fn wor_state(root: &DataRoot, folder: &str) -> WorldState {
     let path = format!(r"\maps\{folder}.wor");
-    let Ok(text) = root.read_text(&path) else {
-        return WorldState::MissingWor;
+    let text = match root.read_text(&path) {
+        Ok(t) => t,
+        Err(_) => match crate::pak_overlay::PakOverlay::global().read_text(&path) {
+            Some(t) => t,
+            None => return WorldState::MissingWor,
+        },
     };
     let wor = IniFile::parse(&text);
     let Some((left, top, right, bottom)) = wor.get_rect("MAIN", "rect") else {

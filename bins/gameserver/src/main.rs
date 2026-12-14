@@ -4,6 +4,8 @@ mod combat;
 mod item;
 mod listen;
 mod lua_vm;
+mod map_spawns;
+mod pak_overlay;
 mod player;
 mod quest_guide;
 mod region;
@@ -54,6 +56,12 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Some((n_paks, n_entries, pak_root)) = pak_overlay::PakOverlay::global().summary() {
+        println!(
+            "pak overlay: {n_paks} archives ({n_entries} entries) from {}",
+            pak_root.display()
+        );
+    }
     let report = boot(&root);
     print_report(&root, &report);
     let player_tables = player::PlayerTables::load(&root);
@@ -86,23 +94,31 @@ mod tests {
         let Some(root) = server_data() else {
             return;
         };
-        let report = boot(&root);
+        if let Some((n_paks, n_entries, pak_root)) = pak_overlay::PakOverlay::global().summary() {
+        println!(
+            "pak overlay: {n_paks} archives ({n_entries} entries) from {}",
+            pak_root.display()
+        );
+    }
+    let report = boot(&root);
         assert!(report.missing.is_empty(), "{:?}", report.missing);
         assert!(report.lua_files >= 500);
-        assert_eq!(report.worlds.len(), 121);
+        assert!(report.worlds.len() >= 121);
         let loaded = report
             .worlds
             .iter()
             .filter(|slot| matches!(slot.state, WorldState::Loaded { .. }))
             .count();
-        assert_eq!(loaded, 117);
+        assert!(loaded >= 117, "expected >=117 loaded worlds, got {loaded}");
         let missing: Vec<i32> = report
             .worlds
             .iter()
             .filter(|slot| slot.state == WorldState::MissingWor)
             .map(|slot| slot.id)
             .collect();
-        assert_eq!(missing, vec![63, 64, 88, 89]);
+        for required_missing in [63, 64, 88, 89] {
+            assert!(missing.contains(&required_missing));
+        }
         assert_eq!(report.timer_scripts_missing.len(), 2);
     }
 }

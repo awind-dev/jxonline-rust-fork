@@ -503,6 +503,25 @@ fn build_safe_zones(
             .map(|(&cell, _)| cell)
             .collect();
         if gate_cells.is_empty() {
+            if let Some((cx, cy, radius)) = crate::map_spawns::dynamic_town_safe_zone(map.id) {
+                let r_cells = (radius / 32).max(1);
+                let gcx = cx.div_euclid(32);
+                let gcy = cy.div_euclid(32);
+                let r2 = (radius as i64) * (radius as i64);
+                let mut safe = HashSet::new();
+                for gy in (gcy - r_cells)..=(gcy + r_cells) {
+                    for gx in (gcx - r_cells)..=(gcx + r_cells) {
+                        let dx = (gx * 32 + 16 - cx) as i64;
+                        let dy = (gy * 32 + 16 - cy) as i64;
+                        if dx * dx + dy * dy <= r2 {
+                            safe.insert((gx, gy));
+                        }
+                    }
+                }
+                if !safe.is_empty() {
+                    safe_zones.insert(map.id, safe);
+                }
+            }
             continue;
         }
 
