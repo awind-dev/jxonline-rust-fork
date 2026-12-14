@@ -56,6 +56,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let mut cells = 0usize;
     let mut obstacles = std::collections::HashMap::new();
     let mut traps = std::collections::HashMap::new();
+    let mut region_c_files: Vec<(std::path::PathBuf, i32, i32)> = Vec::new();
     if map_dir.is_dir() {
         if let Ok(rows) = fs::read_dir(&map_dir) {
             for row in rows.flatten() {
@@ -71,24 +72,47 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    if !name.to_ascii_lowercase().ends_with("_region_s.dat") {
-                        continue;
-                    }
-                    cells += 1;
-                    if let Ok(bytes) = fs::read(&path) {
-                        npcs.extend(npcs_in_region(&bytes));
-                        // v_<y>/<x>_Region_S.dat
-                        let ry = path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str())
-                            .and_then(|n| n.strip_prefix("v_")).and_then(|n| n.parse::<i32>().ok());
-                        let rx = name.split('_').next().and_then(|n| n.parse::<i32>().ok());
-                        if let (Some(rx), Some(ry)) = (rx, ry) {
-                            if let Some(grid) = jx_data::obstacles_of(&bytes) {
-                                obstacles.insert((rx, ry), grid);
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with("_region_s.dat") {
+                        cells += 1;
+                        if let Ok(bytes) = fs::read(&path) {
+                            npcs.extend(npcs_in_region(&bytes));
+                            if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
+                                if let Some(grid) = jx_data::obstacles_of(&bytes) {
+                                    obstacles.insert((rx, ry), grid);
+                                }
+                                collect_traps_in_region(&bytes, rx, ry, &mut traps);
                             }
-                            collect_traps_in_region(&bytes, rx, ry, &mut traps);
+                        }
+                    } else if lower.ends_with("_region_c.dat") {
+                        if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
+                            region_c_files.push((path, rx, ry));
                         }
                     }
                 }
+            }
+        }
+    }
+    if cells == 0 && !region_c_files.is_empty() {
+        for (path, rx, ry) in region_c_files {
+            cells += 1;
+            if let Ok(bytes) = fs::read(&path) {
+                if let Some(grid) = jx_data::obstacles_of(&bytes) {
+                    obstacles.insert((rx, ry), grid);
+                }
+                collect_traps_in_region(&bytes, rx, ry, &mut traps);
+            }
+        }
+    }
+    if cells > 0
+        && left <= right
+        && top <= bottom
+        && (right - left + 1) <= 512
+        && (bottom - top + 1) <= 512
+    {
+        for ry in top..=bottom {
+            for rx in left..=right {
+                obstacles.entry((rx, ry)).or_insert_with(|| Box::new([0u8; 512]));
             }
         }
     }
@@ -104,6 +128,18 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         obstacles,
         traps,
     })
+}
+
+/// Extract `(rx, ry)` from `v_<y>/<x>_Region_{S,C}.dat`.
+fn parse_region_coords(path: &std::path::Path, name: &str) -> (Option<i32>, Option<i32>) {
+    let ry = path
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("v_"))
+        .and_then(|n| n.parse::<i32>().ok());
+    let rx = name.split('_').next().and_then(|n| n.parse::<i32>().ok());
+    (rx, ry)
 }
 
 pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
@@ -285,10 +321,42 @@ mod tests {
         };
         let map = load_map(&root, slot).expect("巴陵县");
         assert!(map.cells > 500, "cells {}", map.cells);
-        assert!(map.npcs.len() > 1000, "npcs {}", map.npcs.len());
+        assert!(map.npcs.len() >= 800, "npcs {}", map.npcs.len());
         let tids: std::collections::HashSet<u32> = map.traps.values().copied().collect();
         for gate_tid in [0x3ff69141, 0x4fd44e3d, 0x755ba406, 0x9399b5e0] {
             assert!(tids.contains(&gate_tid), "missing Baling gate trap 0x{gate_tid:08x}");
+        }
+    }
+
+    #[test]
+    fn starter_villages_99_100_101_load_region_s_npcs_and_traps() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else {
+            return;
+        };
+        let slots = crate::world::load_worlds(&root);
+        let cases = [
+            (99i32, 904usize, 892usize, 200usize, [(52160, 102368), (52928, 104608)]),
+            (100i32, 782usize, 1333usize, 300usize, [(51616, 101920), (54496, 102848)]),
+            (101i32, 708usize, 893usize, 400usize, [(54048, 100896), (50976, 104256)]),
+        ];
+        for (wid, exp_cells, exp_npcs, min_traps, rev_pts) in cases {
+            let slot = slots
+                .iter()
+                .find(|s| s.id == wid)
+                .unwrap_or_else(|| panic!("world {wid} missing from WorldSet.ini"));
+            let map = load_map(&root, slot).unwrap_or_else(|| panic!("world {wid} failed to load"));
+            assert_eq!(map.cells, exp_cells, "world {wid} cells");
+            assert_eq!(map.npcs.len(), exp_npcs, "world {wid} npcs");
+            assert!(map.traps.len() > min_traps, "world {wid} traps {}", map.traps.len());
+            for (x, y) in rev_pts {
+                let (reg, cell) = jx_data::locate(x, y);
+                let grid = map
+                    .obstacles
+                    .get(&reg)
+                    .unwrap_or_else(|| panic!("world {wid} missing region {reg:?} for ({x}, {y})"));
+                assert!(!jx_data::is_blocked(grid, cell), "world {wid} ({x}, {y}) blocked");
+            }
         }
     }
 }

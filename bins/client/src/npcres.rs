@@ -180,14 +180,161 @@ pub struct PlayerAppearance {
     pub weapon: usize,
 }
 
-#[derive(Resource)]
-pub struct PlayerRes {
+#[derive(Clone)]
+pub struct GenderRes {
     /// `part_id -> equip_idx -> action_name -> spr_vpath`
     part_tables: HashMap<u8, Vec<HashMap<String, String>>>,
     /// `action_name -> shadow spr_vpath`
     shadows: HashMap<String, String>,
-    /// `weapon_res_idx -> PlayerAction -> action_name` from `男主角未骑马关联表.txt`
+    /// `weapon_res_idx -> PlayerAction -> action_name`
     weapon_actions: Vec<HashMap<PlayerAction, String>>,
+    /// 8 directions (`Dir1`..`Dir8`), back-to-front.
+    sort_order: [Vec<u8>; 8],
+    pub stand_secs: f32,
+    pub walk_secs: f32,
+    pub run_secs: f32,
+}
+
+impl Default for GenderRes {
+    fn default() -> Self {
+        let fallback = vec![1, 4, 9, 7, 5, 6, 8, 0];
+        Self {
+            part_tables: HashMap::new(),
+            shadows: HashMap::new(),
+            weapon_actions: Vec::new(),
+            sort_order: std::array::from_fn(|_| fallback.clone()),
+            stand_secs: 25.0 / 18.0,
+            walk_secs: 12.0 / 18.0,
+            run_secs: 14.0 / 18.0,
+        }
+    }
+}
+
+impl GenderRes {
+    fn action_name(&self, weapon: usize, action: PlayerAction) -> &str {
+        if let Some(name) = self.weapon_actions.get(weapon).and_then(|m| m.get(&action)) {
+            return name.as_str();
+        }
+        match action {
+            PlayerAction::Stand => "空手站立1",
+            PlayerAction::Walk => "空手走路",
+            PlayerAction::Run => "空手跑步",
+            PlayerAction::Sit => "打坐",
+            PlayerAction::Jump => "跳跃",
+            PlayerAction::Attack => "空手攻击",
+            PlayerAction::Magic => "暗器投掷",
+            PlayerAction::Hurt => "空手受伤",
+            PlayerAction::Dead => "空手死亡",
+        }
+    }
+
+    fn lookup_part(&self, part_id: u8, equip_idx: usize, action_name: &str) -> Option<&str> {
+        self.part_tables
+            .get(&part_id)?
+            .get(equip_idx)?
+            .get(action_name)
+            .map(String::as_str)
+    }
+
+    pub fn part_path(
+        &self,
+        action: PlayerAction,
+        part_id: u8,
+        app: PlayerAppearance,
+        default_helm: usize,
+        default_armor: usize,
+        default_weapon: usize,
+    ) -> Option<&str> {
+        let (equip_idx, default_idx, allow_default_fallback) = match part_id {
+            0 | 1 => (app.helm, default_helm, true),
+            4 => (app.armor, default_armor, false),
+            5 | 6 | 7 => (app.armor, default_armor, true),
+            8 | 9 => (app.weapon, default_weapon, false),
+            _ => return None,
+        };
+
+        let primary = self.action_name(app.weapon, action);
+        if let Some(p) = self.lookup_part(part_id, equip_idx, primary) {
+            return Some(p);
+        }
+        if let Some(fb_act) = PlayerRes::fallback_action(action) {
+            let fb_name = self.action_name(app.weapon, fb_act);
+            if let Some(p) = self.lookup_part(part_id, equip_idx, fb_name) {
+                return Some(p);
+            }
+        }
+        if app.weapon != 0 && part_id < 8 {
+            let unarmed = self.action_name(0, action);
+            if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed) {
+                return Some(p);
+            }
+            if let Some(fb_act) = PlayerRes::fallback_action(action) {
+                let unarmed_fb = self.action_name(0, fb_act);
+                if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed_fb) {
+                    return Some(p);
+                }
+            }
+        }
+        if allow_default_fallback && equip_idx != default_idx {
+            if let Some(p) = self.lookup_part(part_id, default_idx, primary) {
+                return Some(p);
+            }
+            let unarmed = self.action_name(0, action);
+            if let Some(p) = self.lookup_part(part_id, default_idx, unarmed) {
+                return Some(p);
+            }
+            if let Some(fb_act) = PlayerRes::fallback_action(action) {
+                let unarmed_fb = self.action_name(0, fb_act);
+                if let Some(p) = self.lookup_part(part_id, default_idx, unarmed_fb) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn shadow_path(&self, action: PlayerAction, weapon: usize) -> Option<&str> {
+        let primary = self.action_name(weapon, action);
+        if let Some(p) = self.shadows.get(primary) {
+            return Some(p.as_str());
+        }
+        if let Some(fb_act) = PlayerRes::fallback_action(action) {
+            let fb_name = self.action_name(weapon, fb_act);
+            if let Some(p) = self.shadows.get(fb_name) {
+                return Some(p.as_str());
+            }
+        }
+        let unarmed = self.action_name(0, action);
+        self.shadows
+            .get(unarmed)
+            .or_else(|| self.shadows.get("空手站立1"))
+            .map(String::as_str)
+    }
+
+    #[allow(dead_code)]
+    pub fn cycle_secs(&self, action: PlayerAction) -> f32 {
+        match action {
+            PlayerAction::Stand => self.stand_secs,
+            PlayerAction::Walk => self.walk_secs,
+            PlayerAction::Run => self.run_secs,
+            PlayerAction::Sit => 15.0 / 18.0,
+            PlayerAction::Jump => 14.0 / 18.0,
+            PlayerAction::Attack | PlayerAction::Magic => 12.0 / 18.0,
+            PlayerAction::Hurt => 10.0 / 18.0,
+            PlayerAction::Dead => 14.0 / 18.0,
+        }
+    }
+
+    pub fn layer_rank(&self, dir8: usize, part_id: u8) -> usize {
+        let order = &self.sort_order[dir8 % 8];
+        order.iter().position(|&id| id == part_id).unwrap_or(order.len())
+    }
+}
+
+#[derive(Resource)]
+pub struct PlayerRes {
+    male: GenderRes,
+    female: GenderRes,
     /// 1-based row -> 0-based part table row index (value - 2), matching `KItemChangeRes.cpp`
     helm_res_tbl: Vec<Option<usize>>,
     armor_res_tbl: Vec<Option<usize>>,
@@ -196,20 +343,13 @@ pub struct PlayerRes {
     pub default_helm: usize,
     pub default_armor: usize,
     pub default_weapon: usize,
-    /// 8 directions (`Dir1`..`Dir8` from `男主角贴图顺序表.txt` `[DEFAULT]`), back-to-front.
-    sort_order: [Vec<u8>; 8],
-    pub stand_secs: f32,
-    pub walk_secs: f32,
-    pub run_secs: f32,
 }
 
 impl Default for PlayerRes {
     fn default() -> Self {
-        let fallback = vec![1, 4, 9, 7, 5, 6, 8, 0];
         Self {
-            part_tables: HashMap::new(),
-            shadows: HashMap::new(),
-            weapon_actions: Vec::new(),
+            male: GenderRes::default(),
+            female: GenderRes::default(),
             helm_res_tbl: Vec::new(),
             armor_res_tbl: Vec::new(),
             melee_res_tbl: Vec::new(),
@@ -217,10 +357,6 @@ impl Default for PlayerRes {
             default_helm: 18,
             default_armor: 18,
             default_weapon: 0,
-            sort_order: std::array::from_fn(|_| fallback.clone()),
-            stand_secs: 25.0 / 18.0,
-            walk_secs: 12.0 / 18.0,
-            run_secs: 14.0 / 18.0,
         }
     }
 }
@@ -279,18 +415,154 @@ fn parse_sort_dirs(text: &str) -> Option<[Vec<u8>; 8]> {
     Some(std::array::from_fn(|i| dirs[i].clone().unwrap_or_else(|| fallback.clone())))
 }
 
+fn load_gender_res(
+    files: &Files,
+    types_hdr: &[String],
+    types_rows: &[Vec<String>],
+    role_key: &str,
+    base_val_sec: &str,
+    bv_sections: &[crate::ui::Section],
+) -> (GenderRes, usize) {
+    let mut g = GenderRes::default();
+    if let Some(sec) = bv_sections.iter().find(|s| s.name.eq_ignore_ascii_case(base_val_sec)) {
+        g.stand_secs = sec.num("StandFrame").unwrap_or(25.0).max(1.0) / 18.0;
+        g.walk_secs = sec.num("WalkFrame").unwrap_or(12.0).max(1.0) / 18.0;
+        g.run_secs = sec.num("RunFrame").unwrap_or(14.0).max(1.0) / 18.0;
+    }
+
+    let Some(role_row) = types_rows
+        .iter()
+        .skip(1)
+        .find(|r| r.first().map(|s| s.as_str()) == Some(role_key))
+    else {
+        return (g, 0);
+    };
+    let res_path = role_row
+        .get(2)
+        .map(|s| s.trim_matches('\\'))
+        .unwrap_or("spr\\npcres\\man");
+
+    if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表") {
+        if let Some(sort_file) = role_row.get(sort_col).filter(|s| !s.is_empty()) {
+            if let Some(sort_txt) = files.text(&format!("settings/npcres/{sort_file}")) {
+                if let Some(parsed) = parse_sort_dirs(&sort_txt) {
+                    g.sort_order = parsed;
+                }
+            }
+        }
+    }
+
+    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1") {
+        if let Some(rel_file) = role_row.get(rel_col).filter(|s| !s.is_empty()) {
+            if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
+                let rel_rows = rows(&rel_txt);
+                if let Some(hdr) = rel_rows.first() {
+                    let col_of = |name: &str| hdr.iter().position(|h| h == name);
+                    let c_stand_fight = col_of("战斗站立");
+                    let c_stand_norm = col_of("普通站立2").or_else(|| col_of("普通站立1"));
+                    let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
+                    let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
+                    let c_sit = col_of("打坐");
+                    let c_jump = col_of("跳跃");
+                    let c_attack = col_of("攻击1");
+                    let c_magic = col_of("魔法");
+                    let c_hurt = col_of("受伤");
+                    let c_dead = col_of("死亡");
+                    for (w_idx, row) in rel_rows.iter().skip(1).enumerate() {
+                        let mut map = HashMap::new();
+                        let get_cell = |c: Option<usize>| {
+                            c.and_then(|i| row.get(i))
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        };
+                        let stand_col = if w_idx == 0 {
+                            c_stand_norm
+                        } else {
+                            c_stand_fight.or(c_stand_norm)
+                        };
+                        if let Some(v) = get_cell(stand_col) { map.insert(PlayerAction::Stand, v); }
+                        if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
+                        if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
+                        if let Some(v) = get_cell(c_sit) { map.insert(PlayerAction::Sit, v); }
+                        if let Some(v) = get_cell(c_jump) { map.insert(PlayerAction::Jump, v); }
+                        if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                        if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
+                        if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
+                        if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
+                        g.weapon_actions.push(map);
+                    }
+                }
+            }
+        }
+    }
+
+    let part_names = [
+        (0u8, "头部"),
+        (1u8, "发型"),
+        (4u8, "肩膀"),
+        (5u8, "躯体"),
+        (6u8, "左手"),
+        (7u8, "右手"),
+        (8u8, "左手武器"),
+        (9u8, "右手武器"),
+    ];
+
+    let mut total_sprites = 0usize;
+    for (part_id, col_name) in part_names {
+        let Some(col) = types_hdr.iter().position(|h| h == col_name) else { continue };
+        let Some(tbl_file) = role_row.get(col).filter(|s| !s.is_empty()) else { continue };
+        let Some(tbl_txt) = files.text(&format!("settings/npcres/{tbl_file}")) else { continue };
+        let tbl = rows(&tbl_txt);
+        let Some(hdr) = tbl.first() else { continue };
+        let mut equip_rows = Vec::with_capacity(tbl.len().saturating_sub(1));
+        for row in tbl.iter().skip(1) {
+            let mut act_map = HashMap::new();
+            for (act_col, act_name) in hdr.iter().enumerate().skip(1) {
+                if act_name.is_empty() {
+                    continue;
+                }
+                let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
+                let vpath = format!("{res_path}\\{spr_name}");
+                if files.find(&vpath).is_some() {
+                    act_map.insert(act_name.clone(), vpath);
+                    total_sprites += 1;
+                }
+            }
+            equip_rows.push(act_map);
+        }
+        g.part_tables.insert(part_id, equip_rows);
+    }
+
+    if let Some(sh_txt) = files.text("settings/npcres/主角动作阴影对应表.txt") {
+        let sh_rows = rows(&sh_txt);
+        if let (Some(hdr), Some(row)) = (
+            sh_rows.first(),
+            sh_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some(role_key)),
+        ) {
+            for (col, act_name) in hdr.iter().enumerate().skip(1) {
+                if act_name.is_empty() {
+                    continue;
+                }
+                let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
+                let vpath = format!("{res_path}\\{spr_name}");
+                if files.find(&vpath).is_some() {
+                    g.shadows.insert(act_name.clone(), vpath);
+                }
+            }
+        }
+    }
+
+    (g, total_sprites)
+}
+
 impl PlayerRes {
     pub fn load(files: &Files) -> Self {
         let mut out = Self::default();
-
-        if let Some(bv) = files.text("settings/npc/player/BaseValue.ini") {
-            let sections = crate::ui::parse_ini(&bv);
-            if let Some(male) = sections.iter().find(|s| s.name.eq_ignore_ascii_case("Male")) {
-                out.stand_secs = male.num("StandFrame").unwrap_or(25.0).max(1.0) / 18.0;
-                out.walk_secs = male.num("WalkFrame").unwrap_or(12.0).max(1.0) / 18.0;
-                out.run_secs = male.num("RunFrame").unwrap_or(14.0).max(1.0) / 18.0;
-            }
-        }
+        let bv_sections = files
+            .text("settings/npc/player/BaseValue.ini")
+            .map(|bv| crate::ui::parse_ini(&bv))
+            .unwrap_or_default();
 
         out.helm_res_tbl = load_change_res_table(files, "settings/item/HelmRes.txt");
         out.armor_res_tbl = load_change_res_table(files, "settings/item/ArmorRes.txt");
@@ -307,127 +579,32 @@ impl PlayerRes {
         let Some(types_hdr) = types_rows.first() else {
             return out;
         };
-        let Some(man_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")) else {
-            return out;
-        };
-        let res_path = man_row.get(2).map(|s| s.trim_matches('\\')).unwrap_or("spr\\npcres\\man");
 
-        if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表") {
-            if let Some(sort_file) = man_row.get(sort_col).filter(|s| !s.is_empty()) {
-                if let Some(sort_txt) = files.text(&format!("settings/npcres/{sort_file}")) {
-                    if let Some(parsed) = parse_sort_dirs(&sort_txt) {
-                        out.sort_order = parsed;
-                    }
-                }
-            }
+        let (male, male_sprites) =
+            load_gender_res(files, types_hdr, &types_rows, "男主角", "Male", &bv_sections);
+        let (mut female, female_sprites) =
+            load_gender_res(files, types_hdr, &types_rows, "女主角", "Female", &bv_sections);
+        if female.shadows.is_empty() {
+            female.shadows = male.shadows.clone();
         }
-
-        // Load unmounted weapon -> action table (`男主角未骑马关联表.txt`)
-        if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1") {
-            if let Some(rel_file) = man_row.get(rel_col).filter(|s| !s.is_empty()) {
-                if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
-                    let rel_rows = rows(&rel_txt);
-                    if let Some(hdr) = rel_rows.first() {
-                        let col_of = |name: &str| hdr.iter().position(|h| h == name);
-                        let c_stand_fight = col_of("战斗站立");
-                        let c_stand_norm = col_of("普通站立2").or_else(|| col_of("普通站立1"));
-                        let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
-                        let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
-                        let c_sit = col_of("打坐");
-                        let c_jump = col_of("跳跃");
-                        let c_attack = col_of("攻击1");
-                        let c_magic = col_of("魔法");
-                        let c_hurt = col_of("受伤");
-                        let c_dead = col_of("死亡");
-                        for (w_idx, row) in rel_rows.iter().skip(1).enumerate() {
-                            let mut map = HashMap::new();
-                            let get_cell = |c: Option<usize>| {
-                                c.and_then(|i| row.get(i))
-                                    .map(|s| s.trim())
-                                    .filter(|s| !s.is_empty())
-                                    .map(String::from)
-                            };
-                            // Unarmed uses calm novice stand; armed uses weapon-holding stand so the weapon shows clearly.
-                            let stand_col = if w_idx == 0 { c_stand_norm } else { c_stand_fight.or(c_stand_norm) };
-                            if let Some(v) = get_cell(stand_col) { map.insert(PlayerAction::Stand, v); }
-                            if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
-                            if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
-                            if let Some(v) = get_cell(c_sit) { map.insert(PlayerAction::Sit, v); }
-                            if let Some(v) = get_cell(c_jump) { map.insert(PlayerAction::Jump, v); }
-                            if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
-                            if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
-                            if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
-                            if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
-                            out.weapon_actions.push(map);
-                        }
-                    }
-                }
-            }
-        }
-
-        let part_names = [
-            (0u8, "头部"),
-            (1u8, "发型"),
-            (4u8, "肩膀"),
-            (5u8, "躯体"),
-            (6u8, "左手"),
-            (7u8, "右手"),
-            (8u8, "左手武器"),
-            (9u8, "右手武器"),
-        ];
-
-        let mut total_sprites = 0usize;
-        for (part_id, col_name) in part_names {
-            let Some(col) = types_hdr.iter().position(|h| h == col_name) else { continue };
-            let Some(tbl_file) = man_row.get(col).filter(|s| !s.is_empty()) else { continue };
-            let Some(tbl_txt) = files.text(&format!("settings/npcres/{tbl_file}")) else { continue };
-            let tbl = rows(&tbl_txt);
-            let Some(hdr) = tbl.first() else { continue };
-            let mut equip_rows = Vec::with_capacity(tbl.len().saturating_sub(1));
-            for row in tbl.iter().skip(1) {
-                let mut act_map = HashMap::new();
-                for (act_col, act_name) in hdr.iter().enumerate().skip(1) {
-                    if act_name.is_empty() {
-                        continue;
-                    }
-                    let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
-                    let vpath = format!("{res_path}\\{spr_name}");
-                    if files.find(&vpath).is_some() {
-                        act_map.insert(act_name.clone(), vpath);
-                        total_sprites += 1;
-                    }
-                }
-                equip_rows.push(act_map);
-            }
-            out.part_tables.insert(part_id, equip_rows);
-        }
-
-        if let Some(sh_txt) = files.text("settings/npcres/主角动作阴影对应表.txt") {
-            let sh_rows = rows(&sh_txt);
-            if let (Some(hdr), Some(row)) = (
-                sh_rows.first(),
-                sh_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")),
-            ) {
-                for (col, act_name) in hdr.iter().enumerate().skip(1) {
-                    if act_name.is_empty() {
-                        continue;
-                    }
-                    let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
-                    let vpath = format!("{res_path}\\{spr_name}");
-                    if files.find(&vpath).is_some() {
-                        out.shadows.insert(act_name.clone(), vpath);
-                    }
-                }
-            }
-        }
+        out.male = male;
+        out.female = female;
 
         info!(
-            "player res loaded: {} part sprites, {} shadows, {} weapon action sets",
-            total_sprites,
-            out.shadows.len(),
-            out.weapon_actions.len()
+            "player res loaded: male {} sprites / female {} sprites, {} weapon action sets",
+            male_sprites,
+            female_sprites,
+            out.male.weapon_actions.len()
         );
         out
+    }
+
+    pub fn gender(&self, sex: i32) -> &GenderRes {
+        if sex != 0 && !self.female.part_tables.is_empty() {
+            &self.female
+        } else {
+            &self.male
+        }
     }
 
     pub fn default_appearance(&self) -> PlayerAppearance {
@@ -484,27 +661,6 @@ impl PlayerRes {
         }
     }
 
-    fn action_name(&self, weapon: usize, action: PlayerAction) -> &str {
-        if let Some(name) = self
-            .weapon_actions
-            .get(weapon)
-            .and_then(|m| m.get(&action))
-        {
-            return name.as_str();
-        }
-        match action {
-            PlayerAction::Stand => "空手站立1",
-            PlayerAction::Walk => "空手走路",
-            PlayerAction::Run => "空手跑步",
-            PlayerAction::Sit => "打坐",
-            PlayerAction::Jump => "跳跃",
-            PlayerAction::Attack => "空手攻击",
-            PlayerAction::Magic => "暗器投掷",
-            PlayerAction::Hurt => "空手受伤",
-            PlayerAction::Dead => "空手死亡",
-        }
-    }
-
     fn fallback_action(action: PlayerAction) -> Option<PlayerAction> {
         match action {
             PlayerAction::Jump => Some(PlayerAction::Run),
@@ -517,97 +673,70 @@ impl PlayerRes {
         }
     }
 
-    fn lookup_part(&self, part_id: u8, equip_idx: usize, action_name: &str) -> Option<&str> {
-        self.part_tables
-            .get(&part_id)?
-            .get(equip_idx)?
-            .get(action_name)
-            .map(String::as_str)
+    pub fn part_path_for(
+        &self,
+        sex: i32,
+        action: PlayerAction,
+        part_id: u8,
+        app: PlayerAppearance,
+    ) -> Option<&str> {
+        let g = self.gender(sex);
+        g.part_path(
+            action,
+            part_id,
+            app,
+            self.default_helm,
+            self.default_armor,
+            self.default_weapon,
+        )
+        .or_else(|| {
+            if sex != 0 && part_id != 1 {
+                self.male.part_path(
+                    action,
+                    part_id,
+                    app,
+                    self.default_helm,
+                    self.default_armor,
+                    self.default_weapon,
+                )
+            } else {
+                None
+            }
+        })
     }
 
+    pub fn shadow_path_for(&self, sex: i32, action: PlayerAction, weapon: usize) -> Option<&str> {
+        self.gender(sex)
+            .shadow_path(action, weapon)
+            .or_else(|| self.male.shadow_path(action, weapon))
+    }
+
+    pub fn cycle_secs_for(&self, sex: i32, action: PlayerAction) -> f32 {
+        self.gender(sex).cycle_secs(action)
+    }
+
+    pub fn layer_rank_for(&self, sex: i32, dir8: usize, part_id: u8) -> usize {
+        self.gender(sex).layer_rank(dir8, part_id)
+    }
+
+    #[allow(dead_code)]
     pub fn part_path(&self, action: PlayerAction, part_id: u8, app: PlayerAppearance) -> Option<&str> {
-        let (equip_idx, default_idx, allow_default_fallback) = match part_id {
-            0 | 1 => (app.helm, self.default_helm, true),
-            4 => (app.armor, self.default_armor, false),
-            5 | 6 | 7 => (app.armor, self.default_armor, true),
-            8 | 9 => (app.weapon, self.default_weapon, false),
-            _ => return None,
-        };
-
-        let primary = self.action_name(app.weapon, action);
-        if let Some(p) = self.lookup_part(part_id, equip_idx, primary) {
-            return Some(p);
-        }
-        if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(app.weapon, fb_act);
-            if let Some(p) = self.lookup_part(part_id, equip_idx, fb_name) {
-                return Some(p);
-            }
-        }
-        if app.weapon != 0 && part_id < 8 {
-            let unarmed = self.action_name(0, action);
-            if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed) {
-                return Some(p);
-            }
-            if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act);
-                if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed_fb) {
-                    return Some(p);
-                }
-            }
-        }
-        if allow_default_fallback && equip_idx != default_idx {
-            if let Some(p) = self.lookup_part(part_id, default_idx, primary) {
-                return Some(p);
-            }
-            let unarmed = self.action_name(0, action);
-            if let Some(p) = self.lookup_part(part_id, default_idx, unarmed) {
-                return Some(p);
-            }
-            if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act);
-                if let Some(p) = self.lookup_part(part_id, default_idx, unarmed_fb) {
-                    return Some(p);
-                }
-            }
-        }
-        None
+        self.part_path_for(0, action, part_id, app)
     }
 
+    #[allow(dead_code)]
     pub fn shadow_path(&self, action: PlayerAction, weapon: usize) -> Option<&str> {
-        let primary = self.action_name(weapon, action);
-        if let Some(p) = self.shadows.get(primary) {
-            return Some(p.as_str());
-        }
-        if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(weapon, fb_act);
-            if let Some(p) = self.shadows.get(fb_name) {
-                return Some(p.as_str());
-            }
-        }
-        let unarmed = self.action_name(0, action);
-        self.shadows
-            .get(unarmed)
-            .or_else(|| self.shadows.get("空手站立1"))
-            .map(String::as_str)
+        self.shadow_path_for(0, action, weapon)
     }
 
+    #[allow(dead_code)]
     pub fn cycle_secs(&self, action: PlayerAction) -> f32 {
-        match action {
-            PlayerAction::Stand => self.stand_secs,
-            PlayerAction::Walk => self.walk_secs,
-            PlayerAction::Run => self.run_secs,
-            PlayerAction::Sit => 15.0 / 18.0,
-            PlayerAction::Jump => 14.0 / 18.0,
-            PlayerAction::Attack | PlayerAction::Magic => 12.0 / 18.0,
-            PlayerAction::Hurt => 10.0 / 18.0,
-            PlayerAction::Dead => 14.0 / 18.0,
-        }
+        self.cycle_secs_for(0, action)
     }
 
+    #[allow(dead_code)]
     pub fn layer_rank(&self, dir8: usize, part_id: u8) -> usize {
-        let order = &self.sort_order[dir8 % 8];
-        order.iter().position(|&id| id == part_id).unwrap_or(order.len())
+        self.layer_rank_for(0, dir8, part_id)
     }
 }
 
@@ -653,6 +782,14 @@ mod tests {
                 );
             }
             assert!(player.part_path(action, 4, novice).is_none(), "novice tunic has no shoulder sprite");
+
+            assert!(player.shadow_path_for(1, action, novice.weapon).is_some(), "missing female shadow for {action:?}");
+            for part_id in [0u8, 5, 6, 7] {
+                let p = player
+                    .part_path_for(1, action, part_id, novice)
+                    .unwrap_or_else(|| panic!("missing female part {part_id} for {action:?}"));
+                assert!(p.contains("woman"), "expected woman sprite for female part {part_id}: {p}");
+            }
         }
         // Equipping helm (particular=0, lv=1), armor (particular=0, lv=1), and melee sword (detail=0, particular=0, lv=1)
         // changes body/head sprites away from novice and adds right-hand weapon sprite.

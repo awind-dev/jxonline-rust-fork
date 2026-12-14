@@ -235,6 +235,7 @@ fn display_map_name(dir: Option<&Path>) -> String {
         "桃花源" => "Đào Hoa Nguyên".to_string(),
         "稻香村" => "Đạo Hương Thôn".to_string(),
         "江津村" => "Giang Tân Thôn".to_string(),
+        "永乐镇" => "Vĩnh Lạc Trấn".to_string(),
         "朱仙镇" => "Chu Tiên Trấn".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),

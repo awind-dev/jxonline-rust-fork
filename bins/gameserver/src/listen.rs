@@ -1039,6 +1039,51 @@ fn compute_jump_pos(
     last_valid.filter(|&(lx, ly)| scene_dist(x0, y0, lx, ly) >= 16.0)
 }
 
+fn is_walkable_pos(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    world_id: i32,
+    x: i32,
+    y: i32,
+) -> bool {
+    let ((rx, ry), cell) = jx_data::locate(x, y);
+    obstacles
+        .get(&(world_id, rx, ry))
+        .is_some_and(|g| !jx_data::is_blocked(g, cell))
+}
+
+fn resolve_starter_spawn(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    revive_positions: &HashMap<(i32, i32), (i32, i32)>,
+    default_revive: &HashMap<i32, (i32, i32)>,
+    fallback: (i32, i32, i32),
+    target_world: i32,
+) -> (i32, i32, i32) {
+    if target_world > 0 && loaded_worlds.contains_key(&target_world) {
+        if let Some(&(rx, ry)) = default_revive.get(&target_world) {
+            if is_walkable_pos(obstacles, target_world, rx, ry) {
+                return (target_world, rx, ry);
+            }
+        }
+        let mut candidates: Vec<(i32, i32, i32)> = revive_positions
+            .iter()
+            .filter_map(|(&(w, id), &(rx, ry))| (w == target_world).then_some((id, rx, ry)))
+            .collect();
+        candidates.sort_by_key(|c| c.0);
+        for (_, rx, ry) in candidates {
+            if is_walkable_pos(obstacles, target_world, rx, ry) {
+                return (target_world, rx, ry);
+            }
+        }
+        if let Some(&(wx, wy)) = loaded_worlds.get(&target_world) {
+            if is_walkable_pos(obstacles, target_world, wx, wy) {
+                return (target_world, wx, wy);
+            }
+        }
+    }
+    fallback
+}
+
 fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
     // If switching away from a different loaded role on this account, flush + unlock the old role first.
     let old_role_data = {
@@ -1099,17 +1144,14 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                 world
                     .next_uid
                     .fetch_max(data.max_item_uid().saturating_add(1), Ordering::Relaxed);
-                let default_spawn = if let Some(&(wx, wy)) = world.loaded_worlds.get(&data.world) {
-                    (data.world, wx, wy)
-                } else if let Some(&(rx, ry)) = world.default_revive.get(&data.world) {
-                    if world.loaded_worlds.contains_key(&data.world) {
-                        (data.world, rx, ry)
-                    } else {
-                        (world.spawn_world, world.spawn_x, world.spawn_y)
-                    }
-                } else {
-                    (world.spawn_world, world.spawn_x, world.spawn_y)
-                };
+                let default_spawn = resolve_starter_spawn(
+                    &world.obstacles,
+                    &world.loaded_worlds,
+                    &world.revive_positions,
+                    &world.default_revive,
+                    (world.spawn_world, world.spawn_x, world.spawn_y),
+                    data.world,
+                );
                 let mut r = Role::from_role_data(
                     &data,
                     &world.player_tables,
@@ -1379,6 +1421,34 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         }
                         hit_trap = Some(tid);
                         break;
+                    }
+                }
+                // Many indoor doorway traps (e.g. Wudu Zongzhai, Shaolin halls) sit on
+                // obstacle-blocked threshold cells; trigger them when the player walks up adjacent.
+                if hit_trap.is_none() && (x != old_x || y != old_y) {
+                    let gx = x.div_euclid(32);
+                    let gy = y.div_euclid(32);
+                    'adj: for (dx, dy) in [
+                        (-1, 0), (1, 0), (0, -1), (0, 1),
+                        (-1, -1), (1, -1), (-1, 1), (1, 1),
+                    ] {
+                        let nx = gx + dx;
+                        let ny = gy + dy;
+                        let Some(&tid) = world.traps.get(&(role.world, nx, ny)) else {
+                            continue;
+                        };
+                        if has_safe_zone && world.toggle_gate_tids.contains(&tid) {
+                            continue;
+                        }
+                        let ((nrx, nry), ncell) = jx_data::locate(nx * 32 + 16, ny * 32 + 16);
+                        let is_blocked_trap = world
+                            .obstacles
+                            .get(&(role.world, nrx, nry))
+                            .is_none_or(|g| jx_data::is_blocked(g, ncell));
+                        if is_blocked_trap {
+                            hit_trap = Some(tid);
+                            break 'adj;
+                        }
                     }
                 }
                 let vpath = if let Some(tid) = hit_trap {
@@ -2359,5 +2429,85 @@ mod tests {
         assert_eq!(restored.stats.life_max, base_hp + 25);
         assert_eq!(restored.stats.life, base_hp + 25);
         assert_eq!(restored.stats.defense(), role.stats.defense());
+    }
+
+    #[test]
+    fn starter_spawns_for_baling_and_jiangjin_are_walkable() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let mut loaded_worlds = HashMap::new();
+        let mut obstacles = HashMap::new();
+        for wid in [20i32, 53, 99, 100, 101] {
+            let Some(slot) = slots.iter().find(|s| s.id == wid) else { return };
+            let Some(map) = crate::region::load_map(&root, slot) else { return };
+            loaded_worlds.insert(wid, (map.spawn_x, map.spawn_y));
+            for (k, g) in map.obstacles {
+                obstacles.insert((wid, k.0, k.1), g);
+            }
+        }
+        let (revive_positions, default_revive) = load_revive_positions(&root);
+        let fallback = (53, loaded_worlds[&53].0, loaded_worlds[&53].1);
+
+        for wid in [53i32, 20, 99, 100, 101] {
+            let sp = resolve_starter_spawn(
+                &obstacles,
+                &loaded_worlds,
+                &revive_positions,
+                &default_revive,
+                fallback,
+                wid,
+            );
+            assert_eq!(sp.0, wid);
+            assert!(
+                is_walkable_pos(&obstacles, wid, sp.1, sp.2),
+                "world {wid} spawn {sp:?} not walkable"
+            );
+        }
+
+        // Unknown / unloaded world ID safely falls back to Ba Lăng Huyện (53)
+        let sp_unk = resolve_starter_spawn(
+            &obstacles,
+            &loaded_worlds,
+            &revive_positions,
+            &default_revive,
+            fallback,
+            999,
+        );
+        assert_eq!(sp_unk, fallback);
+    }
+
+    #[test]
+    fn starter_villages_99_100_101_have_watertight_safe_zones() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let cases = [
+            (20i32, (113472, 199232), (108000, 190000)),
+            (99i32, (52160, 102368), (48000, 95000)),
+            (100i32, (51616, 101920), (46000, 95000)),
+            (101i32, (54048, 100896), (47000, 94000)),
+        ];
+        let mut maps = Vec::new();
+        for &(wid, _, _) in &cases {
+            let slot = slots.iter().find(|s| s.id == wid).expect("starter slot");
+            maps.push(crate::region::load_map(&root, slot).expect("starter map"));
+        }
+        let scripts = index_trap_scripts(&root);
+        let (safe_zones, _) = build_safe_zones(&root, &maps, &scripts);
+        for (wid, in_pt, out_pt) in cases {
+            let safe = safe_zones
+                .get(&wid)
+                .unwrap_or_else(|| panic!("world {wid} missing safe zone"));
+            assert!(!safe.is_empty(), "world {wid} empty safe zone");
+            assert!(
+                safe.contains(&(in_pt.0 / 32, in_pt.1 / 32)),
+                "world {wid} revive {in_pt:?} outside safe zone"
+            );
+            assert!(
+                !safe.contains(&(out_pt.0 / 32, out_pt.1 / 32)),
+                "world {wid} wilds {out_pt:?} leaked into safe zone"
+            );
+        }
     }
 }

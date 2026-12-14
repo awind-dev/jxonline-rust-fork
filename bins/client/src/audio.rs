@@ -946,6 +946,19 @@ impl Audio {
         }
     }
 
+    pub fn play_select_voice(&self, vpath: &str) {
+        let _ = self.tx.send(AudioCmd::StopTag("select_voice"));
+        let _ = self.tx.send(AudioCmd::PlaySfx {
+            vpath: vpath.to_string(),
+            volume: 0.9,
+            tag: Some("select_voice"),
+        });
+    }
+
+    pub fn stop_select_voice(&self) {
+        let _ = self.tx.send(AudioCmd::StopTag("select_voice"));
+    }
+
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         let _ = self.tx.send(AudioCmd::SetVolume {

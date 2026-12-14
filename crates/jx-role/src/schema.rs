@@ -142,6 +142,20 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// Normalize Five Elements (`0..=4`) and gender (`0=Nam`, `1=Nữ`) per original `UiNewPlayer.cpp`:
+/// - `0` (Kim): Nam only (`0`)
+/// - `2` (Thủy): Nữ only (`1`)
+/// - `1, 3, 4` (Mộc, Hỏa, Thổ): either Nam (`0`) or Nữ (`1`)
+pub fn normalize_series_sex(series: u8, sex: i32) -> (u8, i32) {
+    let series = series.min(4);
+    let sex = match series {
+        0 => 0,
+        2 => 1,
+        _ => if sex != 0 { 1 } else { 0 },
+    };
+    (series, sex)
+}
+
 /// Starter attributes `(strength, dexterity, vitality, energy, life_max, mana_max)` by Five Elements (`0..=4`).
 pub fn series_starter_stats(series: u8) -> (i32, i32, i32, i32, i32, i32) {
     match series {
@@ -156,8 +170,7 @@ pub fn series_starter_stats(series: u8) -> (i32, i32, i32, i32, i32, i32) {
 
 /// Build a level-1 starter `RoleData` record ready to be created in Goddess.
 pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world: i32) -> RoleData {
-    let series = series.min(4);
-    let sex = if sex != 0 { 1 } else { 0 };
+    let (series, sex) = normalize_series_sex(series, sex);
     let world = if world > 0 { world } else { 53 };
     let (strength, dexterity, vitality, energy, life_max, mana_max) = series_starter_stats(series);
     RoleData {

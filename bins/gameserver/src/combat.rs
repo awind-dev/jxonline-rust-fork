@@ -163,8 +163,27 @@ impl NpcInstance {
     }
 }
 
+fn load_npc_names_vi(root: &DataRoot) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(txt) = root.read_text(r"\settings\npc_names_vi.txt") else {
+        return out;
+    };
+    for raw in txt.lines().skip(1) {
+        let line = raw.trim_end_matches('\r');
+        if let Some((zh, vi)) = line.split_once('\t') {
+            let zh = zh.trim();
+            let vi = vi.trim();
+            if !zh.is_empty() && !vi.is_empty() {
+                out.insert(zh.to_string(), vi.to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTable) -> Vec<NpcInstance> {
     let mut eval = NpcLevelScriptEvaluator::new(root);
+    let vi_names = load_npc_names_vi(root);
     let mut cache: HashMap<(i32, i16), NpcComputedStats> = HashMap::new();
     let mut out = Vec::new();
     let mut next_id: u32 = 1;
@@ -207,7 +226,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 id: next_id,
                 world: map.id,
                 template: s.template,
-                name: s.name.clone(),
+                name: vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone()),
                 script: s.script.clone(),
                 kind,
                 level: lv,
@@ -507,6 +526,38 @@ pub fn tick_npcs(
                 npc.y = npc.spawn_y;
                 npc.state = NpcState::Stand;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn all_starter_village_npc_names_are_translated_to_vietnamese() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let mut maps = Vec::new();
+        for wid in [53i32, 20, 99, 100, 101] {
+            let slot = slots.iter().find(|s| s.id == wid).expect("starter slot");
+            maps.push(crate::region::load_map(&root, slot).expect("starter map"));
+        }
+        let templates = NpcTemplateTable::load(&root);
+        let npcs = build_npcs(&root, &maps, &templates);
+        assert!(!npcs.is_empty());
+        for npc in &npcs {
+            assert!(
+                !npc.name.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "untranslated CJK NPC name {:?} in world {}",
+                npc.name,
+                npc.world
+            );
+        }
+        for want in ["Võ Sư", "Hươu Sao", "Đường Môn Thị Vệ", "Thiên Nhẫn Tử Sĩ"] {
+            assert!(npcs.iter().any(|n| n.name == want), "missing translated NPC {want}");
         }
     }
 }

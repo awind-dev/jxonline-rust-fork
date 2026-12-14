@@ -370,6 +370,7 @@ fn main() {
         .insert_resource(files)
         .insert_resource(form)
         .insert_resource(char_ui::CharSelectState::default())
+        .insert_resource(char_ui::CharUiAssets::default())
         .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
@@ -392,17 +393,18 @@ fn main() {
         .add_systems(
             Update,
             (
-                typing,
-                ui::buttons,
-                handle_clicks,
                 (
+                    typing,
+                    ui::buttons,
+                    handle_clicks,
+                    network,
                     char_ui::sync_char_screen_lifecycle,
                     char_ui::update_char_select_input,
+                    char_ui::animate_char_portraits,
                     char_ui::sync_char_panes,
                     char_ui::sync_char_texts,
                 )
                     .chain(),
-                network,
                 refresh,
                 enter_game,
                 (
@@ -449,6 +451,15 @@ pub(crate) fn spawn_login_screen(
     files: &Files,
     images: &mut Assets<Image>,
 ) {
+    if let Some(bg) = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg")
+    {
+        commands.spawn((
+            Sprite::from_image(bg),
+            bevy::sprite::Anchor::TOP_LEFT,
+            Transform::from_xyz(-W / 2.0, H / 2.0, -1.0),
+            LoginUi,
+        ));
+    }
     let sections = ui::spawn_ui(commands, files, images, "Ui/ui3/登陆.ini");
     let rect_of = |n: &str| {
         sections
@@ -493,6 +504,7 @@ fn setup(
     commands.insert_resource(PlayerRes::load(&files));
     commands.insert_resource(hud_ui::SkillCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
+    commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
@@ -936,6 +948,9 @@ fn network(
             char_ui.clamp_selected();
             char_ui.busy = false;
             char_ui.confirm_delete = None;
+            char_ui.input_cooldown = 3;
+            char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
+            char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
             if reauth {
                 f.phase = char_ui::LoginPhase::CharSelect;
@@ -954,7 +969,7 @@ fn network(
                 if char_ui.roles.is_empty() {
                     char_ui.set_status("Tài khoản chưa có nhân vật — hãy bấm \"Tạo nhân vật\"!", false);
                 } else {
-                    char_ui.set_status("Chọn nhân vật rồi bấm \"Vào giang hồ\" (hoặc nhấn Enter).", false);
+                    char_ui.set_status("Chọn nhân vật rồi bấm \"Vào giang hồ\" (hoặc nhấn Enter / nhấp đúp).", false);
                 }
                 f.phase = char_ui::LoginPhase::CharSelect;
             }
@@ -978,6 +993,8 @@ fn network(
                 let _ = net.tx.send(format!("select {created_name}"));
             } else {
                 char_ui.busy = false;
+                char_ui.input_cooldown = 3;
+                char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
                 char_ui.set_status(format!("Đã tạo nhân vật {created_name}!"), false);
                 f.phase = char_ui::LoginPhase::CharSelect;
             }
@@ -1207,7 +1224,7 @@ fn enter_game(
                 Text2d::new(f.role.clone()),
                 TextLayout { linebreak: LineBreak::NoWrap, ..default() },
                 TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                TextColor(Color::srgb(0.85, 1.0, 0.85)),
+                TextColor(hud_ui::camp_name_color(0)),
                 Transform::from_xyz(0.0, 82.0, 150.0),
                 PlayerNameTag,
             ));
@@ -1370,7 +1387,14 @@ fn plan_path_to(
     dialog: &mut dialog_ui::DialogState,
     notify_on_fail: bool,
 ) -> bool {
-    if let Some(pts) = path_grid.map.find_path(p.pos, goal, Some(&view.obstacles)) {
+    let dist = p.pos.distance(goal);
+    // Keep local main-map clicks/holds snappy (<1ms) even on disconnected/blocked cliffs;
+    // allow larger A* budget for long-distance minimap clicks.
+    let budget = if dist > 1200.0 { 35_000 } else { 4_000 };
+    if let Some(pts) = path_grid
+        .map
+        .find_path_with_budget(p.pos, goal, Some(&view.obstacles), budget)
+    {
         p.path = VecDeque::from(pts);
         p.path_goal = p.path.back().copied();
         p.target = p.path.pop_front();
@@ -2238,7 +2262,7 @@ fn animate_player(
         | PlayerAction::Hurt
         | PlayerAction::Dead => (1.0, 1.0),
     };
-    let cycle = (player_res.cycle_secs(action) * base_speed / cur_speed).max(0.1);
+    let cycle = (player_res.cycle_secs_for(stats.sex, action) * base_speed / cur_speed).max(0.1);
     let frac = if action == PlayerAction::Dead {
         // KNpc::OnDeath holds the final frame once fallen
         (p.anim_t / cycle).clamp(0.0, 0.999)
@@ -2288,7 +2312,7 @@ fn animate_player(
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
-            player_res.shadow_path(action, appearance.weapon),
+            player_res.shadow_path_for(stats.sex, action, appearance.weapon),
             -0.00004,
             0.0,
             &mut cache,
@@ -2300,10 +2324,10 @@ fn animate_player(
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
         sp.color = hurt_tint;
-        let rank = player_res.layer_rank(dir, part.0);
+        let rank = player_res.layer_rank_for(stats.sex, dir, part.0);
         let z = -0.00003 + rank as f32 * 0.000005;
         set_part(
-            player_res.part_path(action, part.0, appearance),
+            player_res.part_path_for(stats.sex, action, part.0, appearance),
             z,
             jump_h,
             &mut cache,
@@ -2822,7 +2846,7 @@ fn sync_player_hp_bar(
     player_q: Query<&Player>,
     mut bg_q: Query<&mut Transform, (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
     mut fill_q: Query<(&PlayerHpFill, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerHpBg>, Without<PlayerNameTag>)>,
-    mut name_q: Query<&mut Transform, (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
+    mut name_q: Query<(&mut Transform, &mut TextColor), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
 ) {
     if !f.in_game {
         return;
@@ -2831,7 +2855,7 @@ fn sync_player_hp_bar(
         .single()
         .map(|p| {
             let sit = if p.sitting && !p.moving && p.attack_anim_t <= 0.0 && p.jump.is_none() {
-                let frac = (p.anim_t / player_res.cycle_secs(PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
+                let frac = (p.anim_t / player_res.cycle_secs_for(stats.sex, PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
                 if frac >= 0.8 { 26.0 } else { 0.0 }
             } else {
                 0.0
@@ -2845,8 +2869,10 @@ fn sync_player_hp_bar(
     for mut tf in &mut bg_q {
         tf.translation.y = hp_y;
     }
-    for mut tf in &mut name_q {
+    let name_color = hud_ui::camp_name_color(stats.cur_camp);
+    for (mut tf, mut tc) in &mut name_q {
         tf.translation.y = name_y;
+        tc.0 = name_color;
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
     let color = if ratio > 0.5 {
@@ -2918,7 +2944,8 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
-            f.auto_enter = true;
+            f.auto_enter =
+                std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some();
             submit(&mut f, &net);
         }
     }

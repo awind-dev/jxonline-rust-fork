@@ -746,7 +746,7 @@ impl CharacterStats {
             self.faction.replace(' ', "_")
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={}\n",
             self.series,
             self.level,
             self.exp,
@@ -779,7 +779,9 @@ impl CharacterStats {
             self.fight_state,
             self.sex,
             faction,
-            self.cash
+            self.cash,
+            self.camp,
+            self.cur_camp
         )
     }
 

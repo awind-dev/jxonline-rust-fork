@@ -60,6 +60,23 @@ pub const TEXT_GOLD: Color = Color::srgb_u8(248, 216, 120);
 pub const TEXT_JADE: Color = Color::srgb_u8(128, 228, 142);
 pub const TEXT_RED: Color = Color::srgb_u8(240, 96, 88);
 
+/// Player name color by camp, matching original `KNpc.cpp` (`m_CurrentCamp`):
+/// - `0` (`camp_begin` / Tân thủ): White `(255, 255, 255)`
+/// - `1` (`camp_justice` / Chính phái): Warm Orange `(255, 168, 94)`
+/// - `2` (`camp_evil` / Tà phái): Pink-Purple `(255, 146, 255)`
+/// - `3` (`camp_balance` / Trung lập): Green `(85, 255, 145)`
+/// - `4` (`camp_free` / Xuất sư): Red `(255, 0, 0)`
+pub fn camp_name_color(camp: i32) -> Color {
+    match camp {
+        0 => Color::srgb_u8(255, 255, 255),
+        1 => Color::srgb_u8(255, 168, 94),
+        2 => Color::srgb_u8(255, 146, 255),
+        3 => Color::srgb_u8(85, 255, 145),
+        4 => Color::srgb_u8(255, 0, 0),
+        _ => Color::srgb_u8(255, 255, 255),
+    }
+}
+
 const BAR_HP: Color = Color::srgb_u8(212, 48, 48);
 const BAR_MP: Color = Color::srgb_u8(46, 122, 232);
 const BAR_SP: Color = Color::srgb_u8(60, 182, 98);
@@ -159,6 +176,8 @@ pub struct PlayerStats {
     pub sex: i32,
     pub synced: bool,
     pub faction: String,
+    pub camp: i32,
+    pub cur_camp: i32,
     pub cash: i32,
     pub ranged_weapon: bool,
     pub left_skill: u16,
@@ -204,6 +223,8 @@ impl Default for PlayerStats {
             sex: 0,
             synced: false,
             faction: String::new(),
+            camp: 0,
+            cur_camp: 0,
             cash: 0,
             ranged_weapon: false,
             left_skill: 53,
@@ -275,6 +296,8 @@ impl PlayerStats {
                 "fight" => self.fight_state = val,
                 "sex" => self.sex = val,
                 "cash" => self.cash = val.max(0),
+                "camp" => self.camp = val,
+                "curcamp" => self.cur_camp = val,
                 _ => {}
             }
         }
@@ -296,16 +319,16 @@ impl PlayerStats {
     pub fn title_name(&self) -> &str {
         if !self.faction.is_empty() {
             return match self.faction.as_str() {
-                "唐门" => "Đường Môn",
-                "天王帮" => "Thiên Vương Bang",
-                "少林派" => "Thiếu Lâm",
-                "五毒教" => "Ngũ Độc",
-                "峨嵋派" => "Nga Mi",
-                "翠烟门" => "Thúy Yên",
-                "丐帮" => "Cái Bang",
-                "天忍教" => "Thiên Nhẫn",
-                "武当派" => "Võ Đang",
-                "昆仑派" => "Côn Lôn",
+                "唐门" | "tangmen" => "Đường Môn",
+                "天王帮" | "tianwang" => "Thiên Vương Bang",
+                "少林派" | "shaolin" => "Thiếu Lâm",
+                "五毒教" | "wudu" => "Ngũ Độc",
+                "峨嵋派" | "emei" => "Nga Mi",
+                "翠烟门" | "cuiyan" => "Thúy Yên",
+                "丐帮" | "gaibang" => "Cái Bang",
+                "天忍教" | "tianren" => "Thiên Nhẫn",
+                "武当派" | "wudang" => "Võ Đang",
+                "昆仑派" | "kunlun" => "Côn Lôn",
                 other => other,
             };
         }
@@ -1551,7 +1574,7 @@ fn spawn_skills_panel(commands: &mut Commands, font: &Handle<Font>, open: bool) 
                 ))
                 .with_children(|ft| {
                     ft.spawn((
-                        Text::new("Đạt Lv.10 tìm NPC「唐门侍卫」ở Ba Lăng Huyện để nhập phái học võ công."),
+                        Text::new("Đạt Lv.10 tìm Sứ giả môn phái ở Tân Thủ Thôn để nhập phái học võ công."),
                         TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
                         TextColor(TEXT_JADE),
                         SkillPanelText(SkillPanelField::FooterTip),
@@ -1994,7 +2017,10 @@ pub fn sync_top_and_bars(
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
             HudTextKind::Level => t.0 = stats.level.to_string(),
-            HudTextKind::Name => t.0 = f.role.clone(),
+            HudTextKind::Name => {
+                t.0 = f.role.clone();
+                color.0 = camp_name_color(stats.cur_camp);
+            }
             HudTextKind::Title => t.0 = stats.title_name().to_string(),
             HudTextKind::HpText => t.0 = format!("Sinh lực {}/{}", stats.hp, stats.hp_max),
             HudTextKind::MpText => t.0 = format!("Nội lực {}/{}", stats.mp, stats.mp_max),

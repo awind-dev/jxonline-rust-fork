@@ -32,7 +32,8 @@ struct Catalog {
 
 impl Catalog {
     fn open() -> Result<Self, String> {
-        let root = Path::new(GAME_ROOT);
+        let root_str = env::var("JX_GAME_ROOT").unwrap_or_else(|_| GAME_ROOT.to_string());
+        let root = Path::new(&root_str);
         let list = default_list(root)?;
         let packages = read_package_list(root, &list)?;
         eprintln!("package list: {}", packages.source.display());
@@ -68,6 +69,8 @@ fn main() -> ExitCode {
         "player" => export_player(),
         "audio" => export_audio(),
         "minimap" => export_minimap(),
+        "login" => export_login(),
+        "map" => export_map(),
         _ => run(),
     };
     match result {
@@ -1532,4 +1535,158 @@ fn export_minimap() -> Result<(), String> {
     }
     eprintln!("minimaps exported {ok}, missing {}", miss.len());
     write_report(&root.join("missing-minimap.txt"), &miss)
+}
+
+/// Export login/char-select/starter-village backgrounds, portraits, and voices.
+fn export_login() -> Result<(), String> {
+    let root = PathBuf::from(OUT_ROOT);
+    let mut catalog = Catalog::open()?;
+    let mut paths: Vec<String> = vec![
+        r"\Spr\Ui3\登入界面\登入-底图.jpg".into(),
+        r"\Spr\Ui3\登入界面\登入-底图2.jpg".into(),
+        r"\Spr\Ui3\登入界面\新手村地图\巴陵县.jpg".into(),
+        r"\Spr\Ui3\登入界面\新手村地图\江津村.jpg".into(),
+        r"\Spr\Ui3\登入界面\新手村地图\永乐镇.jpg".into(),
+        r"\Spr\Ui3\登入界面\新手村地图\朱仙镇.jpg".into(),
+        r"\Spr\Ui3\登入界面\新手村地图\稻香村.jpg".into(),
+        r"\sound\select\sound_jm.wav".into(),
+        r"\sound\select\sound_mm.wav".into(),
+        r"\sound\select\sound_mf.wav".into(),
+        r"\sound\select\sound_sf.wav".into(),
+        r"\sound\select\sound_hm.wav".into(),
+        r"\sound\select\sound_hf.wav".into(),
+        r"\sound\select\sound_tm.wav".into(),
+        r"\sound\select\sound_tf.wav".into(),
+    ];
+    for (el, sex) in [
+        ("金", "男"),
+        ("木", "男"),
+        ("木", "女"),
+        ("水", "女"),
+        ("火", "男"),
+        ("火", "女"),
+        ("土", "男"),
+        ("土", "女"),
+    ] {
+        for idx in 0..=2 {
+            paths.push(format!(
+                r"\Spr\Ui3\登入界面\选存档人物\角色_{el}_{sex}_{idx}.spr"
+            ));
+        }
+    }
+
+    let (mut ok, mut miss) = (0u32, 0u32);
+    for vpath in &paths {
+        match catalog.read(vpath)? {
+            Some(bytes) => {
+                write_side(&root, "client", vpath, &bytes)?;
+                ok += 1;
+            }
+            None => {
+                miss += 1;
+                eprintln!("login asset missing: {vpath}");
+            }
+        }
+    }
+    eprintln!("login assets exported {ok}, missing {miss}");
+    Ok(())
+}
+
+/// Export one or more maps by world ID from `MapList.ini`:
+/// writes `.wor` + `*_Region_C.dat` to both `data/client` and `data/server`,
+/// ensures `*24.jpg` exists in `data/client`, and unpacks missing terrain/building sprites.
+fn export_map() -> Result<(), String> {
+    let world_ids: Vec<String> = env::args().skip(2).collect();
+    if world_ids.is_empty() {
+        return Err("usage: pak-export map <world_id> [...]".into());
+    }
+    let mut catalog = Catalog::open()?;
+    let out_root = PathBuf::from(OUT_ROOT);
+    let maplist_path = out_root.join("server/settings/MapList.ini");
+    let maplist_bytes =
+        fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?;
+    let maplist_text = decode(&maplist_bytes);
+
+    for id_str in world_ids {
+        let rel_folder = ini_get(&maplist_text, "List", &id_str)
+            .ok_or_else(|| format!("world {id_str} missing from MapList.ini"))?
+            .replace('/', "\\");
+        let v_wor = format!(r"\maps\{rel_folder}.wor");
+        let v_jpg = format!(r"\maps\{rel_folder}24.jpg");
+        let v_folder = format!(r"\maps\{rel_folder}");
+
+        let wor_bytes = catalog
+            .read(&v_wor)?
+            .ok_or_else(|| format!("{v_wor} missing from pak"))?;
+        write_side(&out_root, "client", &v_wor, &wor_bytes)?;
+        write_side(&out_root, "server", &v_wor, &wor_bytes)?;
+
+        let jpg_rel = v_jpg.trim_start_matches(['\\', '/']).replace('\\', "/");
+        if !out_root.join("client").join(&jpg_rel).is_file() {
+            if let Some(jpg_bytes) = catalog.read(&v_jpg)? {
+                write_side(&out_root, "client", &v_jpg, &jpg_bytes)?;
+            }
+        }
+
+        let wor_text = decode(&wor_bytes);
+        let rect = ini_get(&wor_text, "MAIN", "rect")
+            .ok_or_else(|| format!("{v_wor} missing [MAIN] rect"))?;
+        let nums: Vec<i32> = rect
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        if nums.len() < 4 {
+            return Err(format!("{v_wor} invalid rect: {rect}"));
+        }
+        let (left, top, right, bottom) = (nums[0], nums[1], nums[2], nums[3]);
+        let (width, height) = (right - left + 1, bottom - top + 1);
+        if width <= 0 || height <= 0 || width > 512 || height > 512 {
+            return Err(format!("{v_wor} invalid rect bounds: {width}x{height}"));
+        }
+
+        let mut sprite_names: HashSet<String> = HashSet::new();
+        let mut cells_ok = 0u32;
+        for y in top..=bottom {
+            for x in left..=right {
+                let vc = format!(r"{v_folder}\v_{y:03}\{x:03}_Region_C.dat");
+                if let Some(bytes) = catalog.read(&vc)? {
+                    write_side(&out_root, "client", &vc, &bytes)?;
+                    write_side(&out_root, "server", &vc, &bytes)?;
+                    ground_names(&bytes, &mut sprite_names);
+                    cells_ok += 1;
+                }
+            }
+        }
+
+        let mut names: Vec<String> = sprite_names.into_iter().collect();
+        names.sort();
+        let (mut spr_existing, mut spr_written, mut spr_missing) = (0u32, 0u32, Vec::new());
+        for n in names {
+            let rel = n.trim_start_matches(['\\', '/']).replace('\\', "/");
+            if out_root.join("client").join(&rel).is_file() {
+                spr_existing += 1;
+                continue;
+            }
+            match catalog.read(&n) {
+                Ok(Some(b)) => {
+                    write_side(&out_root, "client", &n, &b)?;
+                    spr_written += 1;
+                }
+                Ok(None) => spr_missing.push(n),
+                Err(e) => {
+                    eprintln!("skip {n}: {e}");
+                    spr_missing.push(n);
+                }
+            }
+        }
+
+        eprintln!(
+            "map {id_str} ({rel_folder}): {cells_ok} cells -> client & server, sprites existing={spr_existing} unpacked={spr_written} missing={}",
+            spr_missing.len()
+        );
+        for m in &spr_missing {
+            eprintln!("  missing sprite: {m}");
+        }
+    }
+    Ok(())
 }

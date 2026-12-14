@@ -259,11 +259,11 @@ impl ObstacleMap {
         fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
     ) -> bool {
         let dist = (b - a).length();
-        if dist > MAX_SEGMENT_CELLS as f32 * SCENE_CELL {
-            return false;
-        }
         let mut prev = scene_to_cell(a);
         let end = scene_to_cell(b);
+        if (end.0 - prev.0).abs().max((end.1 - prev.1).abs()) > MAX_SEGMENT_CELLS {
+            return false;
+        }
         if !self.is_walkable_cell(prev.0, prev.1, fallback)
             || !self.is_walkable_cell(end.0, end.1, fallback)
         {
@@ -297,6 +297,18 @@ impl ObstacleMap {
         start_scene: Vec2,
         goal_scene: Vec2,
         fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> Option<Vec<Vec2>> {
+        self.find_path_with_budget(start_scene, goal_scene, fallback, MAX_EXPANDED)
+    }
+
+    /// Bounded A* pathfinding: use a smaller `max_expanded` for main-map clicks/holds to avoid frame stalls
+    /// on disconnected/blocked regions, and a larger budget for long-distance minimap clicks.
+    pub fn find_path_with_budget(
+        &self,
+        start_scene: Vec2,
+        goal_scene: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+        max_expanded: usize,
     ) -> Option<Vec<Vec2>> {
         let raw_start = scene_to_cell(start_scene);
         let raw_goal = scene_to_cell(goal_scene);
@@ -360,7 +372,7 @@ impl ObstacleMap {
                 best_node = u;
             }
             expanded += 1;
-            if expanded >= MAX_EXPANDED {
+            if expanded >= max_expanded {
                 break;
             }
 
@@ -403,9 +415,38 @@ impl ObstacleMap {
         cells.reverse();
 
         // Greedy string-pull smoothing along walkable line-of-sight segments.
-        let mut smoothed = Vec::new();
+        // For the first hop, test directly from the player's exact `start_scene` so we never
+        // backtrack to `cell_center(start)` behind the player when a forward cell is clear.
+        let mut pts: Vec<Vec2> = Vec::new();
         let mut idx = 0usize;
-        smoothed.push(cells[0]);
+        if cells.len() >= 2 {
+            let mut first_clear: Option<usize> = None;
+            for cand in (1..cells.len()).rev() {
+                let target_pt = cell_center(cells[cand]);
+                if self.scene_line_clear(start_scene, target_pt, fallback) {
+                    first_clear = Some(cand);
+                    break;
+                }
+            }
+            if let Some(first_idx) = first_clear {
+                pts.push(cell_center(cells[first_idx]));
+                idx = first_idx;
+            } else {
+                // Rare corner case: player is wedged against a wall corner; step via cell center first.
+                if start_scene.distance(cell_center(start)) > 1.0 {
+                    pts.push(cell_center(start));
+                }
+                let mut next = 1usize;
+                for cand in (2..cells.len()).rev() {
+                    if self.line_clear(cells[0], cells[cand], fallback) {
+                        next = cand;
+                        break;
+                    }
+                }
+                pts.push(cell_center(cells[next]));
+                idx = next;
+            }
+        }
         while idx + 1 < cells.len() {
             let mut next = idx + 1;
             for cand in (idx + 2..cells.len()).rev() {
@@ -414,18 +455,12 @@ impl ObstacleMap {
                     break;
                 }
             }
-            smoothed.push(cells[next]);
+            pts.push(cell_center(cells[next]));
             idx = next;
         }
 
-        let mut pts: Vec<Vec2> = smoothed.into_iter().skip(1).map(cell_center).collect();
         if pts.is_empty() {
             return None;
-        }
-        if !self.scene_line_clear(start_scene, pts[0], fallback)
-            && start_scene.distance(cell_center(start)) > 1.0
-        {
-            pts.insert(0, cell_center(start));
         }
         if reached && exact_goal_walkable {
             let prev_pt = if pts.len() >= 2 {

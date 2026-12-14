@@ -9,9 +9,9 @@ pub use bishop::{
 pub use client::{ClientError, GoddessClient};
 pub use protocol::{Request, Response};
 pub use schema::{
-    crc32, role_crc32, series_starter_stats, starter_role_data, AccountRecord, ItemData,
-    MagicLineData, RoleData, RoleSummary, SkillData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT,
-    SCHEMA_VERSION,
+    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_role_data,
+    AccountRecord, ItemData, MagicLineData, RoleData, RoleSummary, SkillData, EQUIP_SLOTS,
+    MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -119,13 +119,19 @@ mod tests {
 
     #[test]
     fn starter_role_and_bishop_messages_round_trip() {
+        assert_eq!(normalize_series_sex(0, 1), (0, 0)); // Kim -> Nam only
+        assert_eq!(normalize_series_sex(2, 0), (2, 1)); // Thủy -> Nữ only
+        assert_eq!(normalize_series_sex(1, 1), (1, 1));
+        assert_eq!(normalize_series_sex(3, 0), (3, 0));
+        assert_eq!(normalize_series_sex(9, 1), (4, 1));
+
         for series in 0..=4u8 {
             let r1 = starter_role_data("Huy", "KiemKhach", series, 1, 53);
             let r2 = starter_role_data("huy", "KiemKhach", series, 1, 53);
             assert_eq!(r1, r2);
             assert_eq!(r1.account, "huy");
             assert_eq!(r1.series, series);
-            assert_eq!(r1.sex, 1);
+            assert_eq!(r1.sex, if series == 0 { 0 } else { 1 });
             assert_eq!(r1.world, 53);
             assert_eq!(r1.level, 1);
             assert_eq!(r1.life, r1.life_max);

@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jx_role::{starter_role_data, ClientError, RoleSummary};
+use jx_role::{normalize_series_sex, starter_role_data, ClientError, RoleSummary};
 
 use crate::state::BishopState;
 
@@ -74,6 +74,8 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
             }
             match state.goddess.auth_account(&acct_key, password) {
                 Ok((created, roles)) => {
+                    println!("bishop: login {acct_key} (created={created}, roles={})", roles.len());
+                    let _ = std::io::stdout().flush();
                     *account = Some(acct_key);
                     let tag = if created { "new" } else { "existing" };
                     format_roles_block(&roles, &format!("ok login {tag} {}\n", roles.len()))
@@ -102,14 +104,14 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
             if len == 0 || len > 20 || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return "fail invalid_role\n".to_string();
             }
-            let series: u8 = match parts.next() {
+            let raw_series: u8 = match parts.next() {
                 Some(raw) => match raw.parse::<u8>() {
                     Ok(v) if v <= 4 => v,
                     _ => return "fail invalid_series\n".to_string(),
                 },
                 None => 1,
             };
-            let sex: i32 = match parts.next() {
+            let raw_sex: i32 = match parts.next() {
                 Some(raw) => match raw.parse::<i32>() {
                     Ok(v) if v == 0 || v == 1 => v,
                     _ => return "fail invalid_sex\n".to_string(),
@@ -124,11 +126,14 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
                 None => 53,
             };
 
+            let (series, sex) = normalize_series_sex(raw_series, raw_sex);
             let role = starter_role_data(acct, trimmed, series, sex, world);
             let summary = role.summary();
             if let Err(err) = state.goddess.create_role(role) {
                 return map_goddess_error(err);
             }
+            println!("bishop: create {trimmed} acct={acct} series={series} sex={sex} world={world}");
+            let _ = std::io::stdout().flush();
             let roles = state
                 .goddess
                 .get_role_list(acct)
@@ -145,6 +150,8 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
             if let Err(err) = state.goddess.delete_role(acct, name) {
                 return map_goddess_error(err);
             }
+            println!("bishop: delete {name} acct={acct}");
+            let _ = std::io::stdout().flush();
             let roles = state.goddess.get_role_list(acct).unwrap_or_default();
             format_roles_block(&roles, &format!("ok delete {name}\n"))
         }
@@ -164,6 +171,8 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
             };
             match state.request_handoff(acct, &role.name, role.world) {
                 Ok((gs_addr, token)) => {
+                    println!("bishop: handoff {acct}/{} (world {}) -> {gs_addr}", role.name, role.world);
+                    let _ = std::io::stdout().flush();
                     format!(
                         "handoff {gs_addr} {token} {}\nok select {}\n",
                         role.name, role.name
