@@ -374,8 +374,8 @@ impl SkillCatalog {
         let c_fly_ev = col("FlyEvent");
         let c_fly_id = col("FlySkillId");
         let c_fly_time = col("FlyEventTime");
-        let c_colide_ev = col("ColideEvent");
-        let c_colide_id = col("ColideSkillId");
+        let c_colide_ev = col("ColideEvent").or_else(|| col("CollideEvent"));
+        let c_colide_id = col("ColideSkillId").or_else(|| col("CollidSkillId"));
         let c_vanish_ev = col("VanishedEvent");
         let c_vanish_id = col("VanishedSkillId");
         let c_man_snd = col("ManCastSnd");

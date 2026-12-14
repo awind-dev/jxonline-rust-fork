@@ -2223,7 +2223,9 @@ fn spawn_skill_visuals(
                 delay,
                 t: 0.0,
                 duration,
-                loop_play: def.loop_play || (is_stat && (fly_skill_id > 0 || meta.missles_form == 7)),
+                loop_play: def.loop_play
+                    || (is_stat
+                        && (fly_skill_id > 0 || (meta.missles_form == 7 && def.life_time >= 54))),
                 interval,
                 spr_path: def.fly_spr.clone(),
                 end_spr: end_spr.clone(),
@@ -2372,14 +2374,13 @@ pub fn tick_skill_missiles(
             let end_h = if is_sky_drop { 10 } else { m.height };
             let end_sid = m.end_skill_id;
             let next_depth = m.depth + 1;
-            let fwd = face_dir.normalize_or_zero();
             commands.entity(e).despawn();
             if !end_spr.is_empty() {
                 spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, end_h);
                 audio.play_skill_sfx(&end_snd);
             }
             if end_sid > 0 && next_depth <= 2 {
-                deferred_spawns.push((end_sid, tp, tp + fwd * 64.0, next_depth));
+                deferred_spawns.push((end_sid, tp, tp, next_depth));
             }
         }
     }
@@ -2655,5 +2656,33 @@ mod tests {
         assert_eq!(missles.for_skill(&skills, 58).expect("M67").move_kind, 5);
         assert_eq!(missles.for_skill(&skills, 357).expect("M166").move_kind, 5);
         assert_eq!(missles.for_skill(&skills, 359).expect("M168").move_kind, 5);
+
+        // CollideEvent chains (Nhiếp Hồn Nguyệt Ảnh 339 -> 340 golden falling blade, traps, Thiên La, Huyền Âm, Lôi Động)
+        for (sid, expect_colide, expect_mid) in [
+            (339u16, 340u16, 150u16),
+            (58, 227, 36),
+            (303, 304, 128),
+            (343, 344, 154),
+            (345, 346, 156),
+            (347, 348, 158),
+            (349, 350, 160),
+            (351, 352, 162),
+            (355, 383, 204),
+            (375, 387, 193),
+        ] {
+            assert_eq!(
+                skills.0[&sid].colide_skill_id, expect_colide,
+                "skill {sid} should chain CollideSkillId={expect_colide}"
+            );
+            let m = missles
+                .for_skill(&skills, expect_colide)
+                .unwrap_or_else(|| panic!("missing missle for collide skill {expect_colide}"));
+            assert_eq!(m.id, expect_mid);
+            assert!(
+                files.spr(&m.fly_spr).is_some(),
+                "missing collide sub-skill SPR for {expect_colide}: {}",
+                m.fly_spr
+            );
+        }
     }
 }
