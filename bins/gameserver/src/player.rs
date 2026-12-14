@@ -56,6 +56,7 @@ pub struct SkillDef {
     pub max_level: i32,
     pub attack_radius: i32,
     pub eqt_limit: i32,
+    pub horse_limit: i32,
     pub skill_style: i32,
     pub missles_form: i32,
     pub is_aura: bool,
@@ -88,6 +89,14 @@ impl SkillDef {
             Ok(())
         } else {
             Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí môn phái"))
+        }
+    }
+
+    pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
+        match self.horse_limit {
+            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Ok(()),
         }
     }
 
@@ -252,6 +261,7 @@ impl PlayerTables {
                 let max_level = if raw_max <= 0 { 20 } else { raw_max };
                 let attack_radius = tab.get_int(row, "AttackRadius", 75).max(50);
                 let eqt_limit = tab.get_int(row, "EqtLimit", -2);
+                let horse_limit = tab.get_int(row, "HorseLimit", 0);
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
@@ -269,6 +279,7 @@ impl PlayerTables {
                         max_level,
                         attack_radius,
                         eqt_limit,
+                        horse_limit,
                         skill_style,
                         missles_form,
                         is_aura,

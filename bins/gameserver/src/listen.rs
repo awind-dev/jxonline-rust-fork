@@ -2033,6 +2033,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
+            if let Some(d) = world.player_tables.skill_def(skill_id) {
+                if let Err(err_msg) = d.check_horse(role.stats.horse) {
+                    return format!("msg {err_msg}\nfail horse_limit\n");
+                }
+            }
             let mana_cost = match skill_id {
                 710 => 18,
                 40 => 12,
@@ -2226,6 +2231,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             }
             let sdef = world.player_tables.skill_def(skill_id);
             if let Some(d) = sdef {
+                if let Err(err_msg) = d.check_horse(role.stats.horse) {
+                    return format!("msg {err_msg}\nfail horse_limit\n");
+                }
                 if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
                     return format!(
                         "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
@@ -2320,6 +2328,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let sdef = world.player_tables.skill_def(skill_id);
                 if !CharacterStats::is_basic_attack(skill_id) {
                     if let Some(d) = sdef {
+                        if let Err(err_msg) = d.check_horse(role.stats.horse) {
+                            return format!("msg {err_msg}\nfail horse_limit\n");
+                        }
                         if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
                             return format!(
                                 "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"

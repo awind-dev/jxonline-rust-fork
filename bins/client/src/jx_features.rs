@@ -2986,5 +2986,16 @@ mod tests {
             let pc = &skills.0[&sid].pre_cast_spr;
             assert!(!pc.is_empty() && files.spr(pc).is_some(), "missing PreCastSpr for {sid}: {pc}");
         }
+
+        // Authentic VLTK 1 HorseLimit rules
+        for no_horse_sid in [210u16, 339, 342, 357, 380, 328, 336, 362, 365, 375, 713] {
+            assert_eq!(skills.0[&no_horse_sid].horse_limit, 1, "skill {no_horse_sid} requires dismounted");
+            assert!(skills.0[&no_horse_sid].check_horse(true).is_err());
+            assert!(skills.0[&no_horse_sid].check_horse(false).is_ok());
+        }
+        for horse_ok_sid in [302u16, 58, 710, 321, 322, 40, 355, 361] {
+            assert_eq!(skills.0[&horse_ok_sid].horse_limit, 0, "skill {horse_ok_sid} works on horseback");
+            assert!(skills.0[&horse_ok_sid].check_horse(true).is_ok());
+        }
     }
 }
