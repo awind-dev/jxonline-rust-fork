@@ -147,7 +147,8 @@ impl RoleStore {
     fn ensure_vip_default_role(&mut self, acct_key: &str) {
         let is_vip = matches!(
             acct_key,
-            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
+            "gm" | "vip" | "duongmon" | "thieulam" | "thienvuong" | "ngudoc" | "nu" | "ngami"
+                | "thuyyen" | "caibang" | "thiennhan" | "vodang" | "conlon" | "gm_nu" | "vip_nu"
         );
         if !is_vip {
             return;

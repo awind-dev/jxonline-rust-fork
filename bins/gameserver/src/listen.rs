@@ -1268,14 +1268,29 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         }
         let is_vip = matches!(
             lower.as_str(),
-            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
+            "gm" | "vip" | "duongmon" | "thieulam" | "thienvuong" | "ngudoc" | "nu" | "ngami"
+                | "thuyyen" | "caibang" | "thiennhan" | "vodang" | "conlon" | "gm_nu" | "vip_nu"
         );
+        let vip_faction = match lower.as_str() {
+            "thieulam" => "少林派",
+            "thienvuong" => "天王帮",
+            "ngudoc" => "五毒教",
+            "nu" | "ngami" | "gm_nu" | "vip_nu" => "峨嵋派",
+            "thuyyen" => "翠烟门",
+            "caibang" => "丐帮",
+            "thiennhan" => "天忍教",
+            "vodang" => "武当派",
+            "conlon" => "昆仑派",
+            _ => if is_female { "峨嵋派" } else { "唐门" },
+        };
+        let canonical = crate::player::sect_skill_list(vip_faction);
+        let has_canonical_skills = canonical.iter().all(|&sid| s.have_magic(sid) >= 1);
         let has_gold = s
             .equipped
             .iter()
             .flatten()
             .any(|i| i.quality >= 2 && i.detail != 10);
-        if is_vip && (s.level < 150 || !has_gold || s.skills.len() < 14) {
+        if is_vip && (s.level < 150 || !has_gold || !has_canonical_skills) {
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
@@ -1294,51 +1309,21 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             }
             s.cash = s.cash.max(100_000_000);
             s.potions = [99, 99, 99];
-            s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
-            let sect_skills: &[(u16, i32)] = if is_female {
-                &[
-                    (77, 20),   // Nga Mi Kiếm Pháp
-                    (79, 20),   // Nga Mi Chưởng Pháp
-                    (80, 20),   // Phiêu Tuyết Xuyên Vân (10x)
-                    (82, 20),   // Tứ Tượng Đồng Quy (30x)
-                    (86, 20),   // Lưu Thủy
-                    (88, 20),   // Bất Diệt Bất Tuyệt (60x)
-                    (89, 20),   // Mộng Điệp
-                    (91, 20),   // Phật Quang Phổ Chiếu (60x)
-                    (92, 20),   // Phật Tâm Từ Hựu
-                    (93, 20),   // Từ Hàng Phổ Độ
-                    (252, 20),  // Phật Pháp Vô Biên
-                    (328, 20),  // Tam Nga Tề Tuyết (90x)
-                    (332, 20),  // Phổ Độ Chúng Sinh (90x)
-                    (380, 20),  // Phong Sương Toái Ảnh (90x)
-                    (712, 20),  // Bế Nguyệt Phất Trần (120x)
-                    (1061, 20), // Kiếm Hoa Vãn Tinh (150x)
-                    (1062, 20), // Băng Vũ Lạc Tinh (150x)
-                    (210, 10),  // Khinh Công
-                ]
-            } else {
-                &[
-                    (43, 20),   // Đường Môn Ám Khí
-                    (45, 20),   // Tích Lịch Đạn (10x)
-                    (47, 20),   // Đoạt Hồn Tiêu (20x)
-                    (48, 20),   // Tâm Nhãn
-                    (50, 20),   // Truy Tâm Tiễn (30x)
-                    (54, 20),   // Mạn Thiên Hoa Vũ (50x)
-                    (55, 20),   // Tôi Độc Thuật
-                    (58, 20),   // Thiên La Địa Võng (60x)
-                    (249, 20),  // Tiểu Lý Phi Đao (60x)
-                    (302, 20),  // Bạo Vũ Lê Hoa (90x)
-                    (339, 20),  // Nhiếp Hồn Nguyệt Ảnh (90x)
-                    (342, 20),  // Cửu Cung Phi Tinh (90x)
-                    (351, 20),  // Loạn Hoàn Kích (90x)
-                    (710, 20),  // Mê Ảnh Tung (120x)
-                    (1069, 20), // Vô Ảnh Xuyên (150x)
-                    (1070, 20), // Thiết Liên Tứ Sát (150x)
-                    (210, 10),  // Khinh Công
-                ]
-            };
-            for &(sid, lv) in sect_skills {
+            s.faction = vip_faction.to_string();
+            // Place exact canonical sect skillbook first (matching VLTK 1 F5 grid order), then basic attacks
+            let basics: Vec<_> = s
+                .skills
+                .iter()
+                .filter(|sk| CharacterStats::is_basic_attack(sk.id))
+                .cloned()
+                .collect();
+            s.skills.clear();
+            for &sid in canonical {
+                let lv = if sid == 210 { 10 } else { 20 };
                 s.learn_magic(sid, lv);
+            }
+            for b in basics {
+                s.skills.push(b);
             }
             s.recalc_equip_bonuses(&world.player_tables);
             if s.equipped[10].is_none() {
