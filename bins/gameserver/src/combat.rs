@@ -129,6 +129,8 @@ pub struct NpcInstance {
     pub script: String,
     pub kind: i16,
     pub level: i16,
+    /// `0` = normal, `1` = Quái Tinh Anh (xanh), `2` = Boss Hoàng Kim / Thủ Lĩnh (vàng).
+    pub elite: u8,
     pub cur_frame: i16,
     pub spawn_x: i32,
     pub spawn_y: i32,
@@ -194,6 +196,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
     let mut next_id: u32 = 1;
 
     for map in maps {
+        let map_start = out.len();
         for s in &map.npcs {
             let tpl = templates.get(s.template);
             let kind = if s.kind != 0 {
@@ -235,6 +238,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 script: s.script.clone(),
                 kind,
                 level: lv,
+                elite: 0,
                 cur_frame: s.cur_frame,
                 spawn_x: s.x,
                 spawn_y: s.y,
@@ -262,6 +266,57 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_poison_tick: 0,
             });
             next_id += 1;
+        }
+        // Deterministically promote ~8% of wild monsters (without quest scripts) to Quái Tinh Anh (blue, elite=1)
+        // and 1-2 per combat map (lv >= 12) to Boss Hoàng Kim / Thủ Lĩnh (gold, elite=2).
+        let eligible: Vec<usize> = (map_start..out.len())
+            .filter(|&idx| {
+                let n = &out[idx];
+                n.kind == 0 && n.walk_speed > 0 && n.script.is_empty() && n.level >= 5
+            })
+            .collect();
+        if eligible.len() >= 12 {
+            let boss_candidates: Vec<usize> = eligible
+                .iter()
+                .copied()
+                .filter(|&idx| out[idx].level >= 12)
+                .collect();
+            let mut boss_indices = HashSet::new();
+            if boss_candidates.len() >= 40 {
+                let b1 = boss_candidates[boss_candidates.len() / 3];
+                boss_indices.insert(b1);
+                if boss_candidates.len() >= 140 {
+                    let b2 = boss_candidates[(boss_candidates.len() * 2) / 3];
+                    boss_indices.insert(b2);
+                }
+            }
+            for (ei, &idx) in eligible.iter().enumerate() {
+                let n = &mut out[idx];
+                if boss_indices.contains(&idx) {
+                    n.elite = 2;
+                    if !n.name.starts_with("[Boss]") {
+                        n.name = format!("[Boss] {}", n.name);
+                    }
+                    n.hp_max = n.hp_max.saturating_mul(12).max(1200);
+                    n.hp = n.hp_max;
+                    n.exp = n.exp.saturating_mul(12).max(1500);
+                    n.min_dmg = ((n.min_dmg as f32) * 1.65) as i32;
+                    n.max_dmg = ((n.max_dmg as f32) * 1.65) as i32;
+                    n.has_drops = true;
+                    n.revive_ticks = 1800;
+                } else if ei % 12 == 5 {
+                    n.elite = 1;
+                    if !n.name.starts_with("[Tinh Anh]") {
+                        n.name = format!("[Tinh Anh] {}", n.name);
+                    }
+                    n.hp_max = n.hp_max.saturating_mul(4).max(300);
+                    n.hp = n.hp_max;
+                    n.exp = n.exp.saturating_mul(4).max(300);
+                    n.min_dmg = ((n.min_dmg as f32) * 1.30) as i32;
+                    n.max_dmg = ((n.max_dmg as f32) * 1.30) as i32;
+                    n.has_drops = true;
+                }
+            }
         }
     }
     out

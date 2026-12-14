@@ -74,6 +74,10 @@ pub struct SkillData {
     pub level: i32,
 }
 
+fn default_portals() -> i32 {
+    5
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleData {
     pub version: u32,
@@ -119,6 +123,12 @@ pub struct RoleData {
     pub equipped: [Option<ItemData>; EQUIP_SLOTS],
     pub bag: Vec<ItemData>,
     #[serde(default)]
+    pub store_box: Vec<ItemData>,
+    #[serde(default)]
+    pub store_cash: i32,
+    #[serde(default = "default_portals")]
+    pub portals: i32,
+    #[serde(default)]
     pub quick_potions: [Option<QuickPotionRef>; 3],
     pub saved_at_unix: u64,
 }
@@ -141,6 +151,7 @@ impl RoleData {
             .iter()
             .flatten()
             .chain(self.bag.iter())
+            .chain(self.store_box.iter())
             .map(|i| i.uid)
             .max()
             .unwrap_or(0)
@@ -233,6 +244,9 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         notes: Vec::new(),
         equipped: [const { None }; EQUIP_SLOTS],
         bag: Vec::new(),
+        store_box: Vec::new(),
+        store_cash: 0,
+        portals: 5,
         quick_potions: [
             Some(QuickPotionRef { detail: 0, level: 1 }),
             Some(QuickPotionRef { detail: 1, level: 1 }),

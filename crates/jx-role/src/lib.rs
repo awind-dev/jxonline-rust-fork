@@ -112,6 +112,9 @@ mod tests {
                 defense: 0,
                 magic: vec![MagicLineData { attr_id: 153, val: 10 }],
             }],
+            store_box: Vec::new(),
+            store_cash: 0,
+            portals: 5,
             quick_potions: [
                 Some(QuickPotionRef { detail: 0, level: 1 }),
                 Some(QuickPotionRef { detail: 1, level: 1 }),

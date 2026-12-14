@@ -23,7 +23,7 @@ use crate::item::{
     EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE,
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
-use crate::player::{CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind};
+use crate::player::{CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind, STORE_BOX_CAPACITY};
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
 
@@ -187,6 +187,9 @@ impl Role {
             notes: self.stats.notes.clone(),
             equipped,
             bag: self.stats.bag.iter().map(item_to_data).collect(),
+            store_box: self.stats.store_box.iter().map(item_to_data).collect(),
+            store_cash: self.stats.store_cash,
+            portals: self.stats.portals,
             quick_potions: self.stats.quick_potions,
             saved_at_unix: 0,
         }
@@ -248,6 +251,9 @@ impl Role {
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
         stats.bag = data.bag.iter().map(|it| item_from_data(it, catalog)).collect();
+        stats.store_box = data.store_box.iter().map(|it| item_from_data(it, catalog)).collect();
+        stats.store_cash = data.store_cash.max(0);
+        stats.portals = data.portals.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
             for d in 0..=2u8 {
                 let lv = stats
@@ -503,6 +509,25 @@ fn build_safe_zones(
             .map(|(&cell, _)| cell)
             .collect();
         if gate_cells.is_empty() {
+            if let Some((cx, cy, radius)) = crate::map_spawns::dynamic_town_safe_zone(map.id) {
+                let r_cells = (radius / 32).max(1);
+                let gcx = cx.div_euclid(32);
+                let gcy = cy.div_euclid(32);
+                let r2 = (radius as i64) * (radius as i64);
+                let mut safe = HashSet::new();
+                for gy in (gcy - r_cells)..=(gcy + r_cells) {
+                    for gx in (gcx - r_cells)..=(gcx + r_cells) {
+                        let dx = (gx * 32 + 16 - cx) as i64;
+                        let dy = (gy * 32 + 16 - cy) as i64;
+                        if dx * dx + dy * dy <= r2 {
+                            safe.insert((gx, gy));
+                        }
+                    }
+                }
+                if !safe.is_empty() {
+                    safe_zones.insert(map.id, safe);
+                }
+            }
             continue;
         }
 
@@ -952,6 +977,71 @@ fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
     }
 }
 
+const DATAU_TASK_STREAK: i32 = 9001;
+const DATAU_TASK_KIND: i32 = 9002;
+const DATAU_TASK_TARGET: i32 = 9003;
+const DATAU_TASK_NEED: i32 = 9004;
+const DATAU_TASK_DONE: i32 = 9005;
+const DATAU_TASK_REWARD_READY: i32 = 9006;
+
+fn emit_store_box_lines(role: &Role, out: &mut String) {
+    out.push_str("box_open\n");
+    out.push_str(&format!("box_cash {}\n", role.stats.store_cash));
+    for it in &role.stats.store_box {
+        out.push_str(&format!("box_item {}\n", it.protocol_fields(0)));
+    }
+    out.push_str("box_end\n");
+}
+
+fn emit_datau_lines(role: &Role, open_ui: bool, out: &mut String) {
+    let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0);
+    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
+    let target = role.stats.tasks.get(&DATAU_TASK_TARGET).copied().unwrap_or(0);
+    let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(0);
+    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
+    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+    if open_ui {
+        out.push_str("datau_open\n");
+    }
+    out.push_str(&format!("datau {streak} {kind} {target} {need} {done} {ready}\n"));
+}
+
+fn datau_on_kill(role: &mut Role, out: &mut String) {
+    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
+    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+    if kind != 1 || ready != 0 {
+        return;
+    }
+    let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(10).max(1);
+    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
+    if done >= need {
+        return;
+    }
+    let new_done = (done + 1).min(need);
+    role.stats.tasks.insert(DATAU_TASK_DONE, new_done);
+    if new_done >= need {
+        out.push_str("msg Dã Tẩu: Đã hoàn thành nhiệm vụ diệt quái! Bấm [U] hoặc gặp Dã Tẩu để chọn thưởng.\n");
+    } else if new_done == need / 2 || new_done % 5 == 0 || new_done == 1 {
+        out.push_str(&format!("msg Dã Tẩu: Tiến độ diệt quái ({new_done}/{need}).\n"));
+    }
+    emit_datau_lines(role, false, out);
+}
+
+fn datau_on_enter_world(role: &mut Role, out: &mut String) {
+    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
+    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+    if kind != 3 || ready != 0 {
+        return;
+    }
+    let target_w = role.stats.tasks.get(&DATAU_TASK_TARGET).copied().unwrap_or(0);
+    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
+    if target_w > 0 && role.world == target_w && done == 0 {
+        role.stats.tasks.insert(DATAU_TASK_DONE, 1);
+        out.push_str("msg Dã Tẩu: Đã thăm dò thành công bản đồ chỉ định! Bấm [U] hoặc gặp Dã Tẩu để chọn thưởng.\n");
+        emit_datau_lines(role, false, out);
+    }
+}
+
 fn emit_script_outcome(
     script: String,
     outcome: ScriptOutcome,
@@ -971,9 +1061,16 @@ fn emit_script_outcome(
     }
     if let Some((w, x, y)) = outcome.warped {
         out.push_str(&format!("warp {w} {x} {y}\n"));
+        datau_on_enter_world(role, out);
     }
     if let Some(shop_id) = outcome.open_shop {
         out.push_str(&format!("shop_open {shop_id}\n"));
+    }
+    if outcome.open_box {
+        emit_store_box_lines(role, out);
+    }
+    if outcome.open_datau {
+        emit_datau_lines(role, true, out);
     }
     out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
     match outcome.dialog {
@@ -2311,6 +2408,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     hp_max: i32,
                     exp: i32,
                     npc_level: i16,
+                    npc_elite: u8,
                     npc_name: String,
                     npc_world: i32,
                     npc_x: i32,
@@ -2444,6 +2542,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 hp_max: npc.hp_max,
                                 exp: npc.exp,
                                 npc_level: npc.level,
+                                npc_elite: npc.elite,
                                 npc_name: npc.name.clone(),
                                 npc_world: npc.world,
                                 npc_x: npc.x,
@@ -2502,11 +2601,22 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             };
                             other.aggro = None;
                             let exp_gain = other.exp;
-                            if exp_gain > 0 {
-                                role.stats.add_exp(exp_gain, &world.player_tables);
-                            }
+                            let levels = if exp_gain > 0 {
+                                role.stats
+                                    .add_combat_exp(exp_gain, other.level as i32, &world.player_tables)
+                                    .1
+                            } else {
+                                0
+                            };
                             role.pending_events
-                                .push(format!("kill {} {} {}", other.id, sdmg, exp_gain));
+                                .push(format!("hit {} {} 0 {}", other.id, sdmg, other.hp_max));
+                            role.pending_events
+                                .push(format!("kill {} {} {}", other.id, exp_gain, levels));
+                            let mut dt_ev = String::new();
+                            datau_on_kill(role, &mut dt_ev);
+                            for line in dt_ev.lines() {
+                                role.pending_events.push(line.to_string());
+                            }
                         } else {
                             if !matches!(other.state, NpcState::Attack { .. }) {
                                 other.state = NpcState::Hurt { until: now + 4 };
@@ -2583,6 +2693,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         hp_max,
                         exp,
                         npc_level,
+                        npc_elite,
                         npc_name,
                         npc_world,
                         npc_x,
@@ -2610,9 +2721,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         if levels > 0 {
                             out.push_str(&format!("msg Chúc mừng bạn đã lên cấp {}!\n", role.stats.level));
                         }
-                        if has_drops {
+                        datau_on_kill(role, &mut out);
+                        if has_drops || npc_elite > 0 {
                             let seed = now ^ ((npc_id as u64) << 16) ^ (npc_x as u64);
-                            let money_amt = ItemCatalog::roll_money_drop(npc_level, seed);
+                            let money_mult = match npc_elite {
+                                2 => 10,
+                                1 => 3,
+                                _ => 1,
+                            };
+                            let money_amt = ItemCatalog::roll_money_drop(npc_level, seed).saturating_mul(money_mult);
                             let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
                             let mut drops_to_spawn = vec![GroundItem {
                                 id: money_id,
@@ -2624,7 +2741,27 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             }];
                             let mut drop_notice = format!("Rơi {money_amt} lượng bạc");
                             let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                            if let Some(item) = world.item_catalog.roll_equip_drop(npc_level, item_uid, seed ^ 0x9933) {
+                            let rolled_item = if npc_elite == 2 {
+                                Some(ItemCatalog::roll_gold_equip(item_uid, role.stats.sex as u8, seed ^ 0x7777))
+                            } else if npc_elite == 1 {
+                                world
+                                    .item_catalog
+                                    .roll_equip_drop(npc_level, item_uid, seed ^ 0x9933)
+                                    .or_else(|| {
+                                        if (seed & 1) == 0 {
+                                            Some(ItemCatalog::roll_gold_equip(
+                                                item_uid,
+                                                role.stats.sex as u8,
+                                                seed ^ 0x55AA,
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                            } else {
+                                world.item_catalog.roll_equip_drop(npc_level, item_uid, seed ^ 0x9933)
+                            };
+                            if let Some(item) = rolled_item {
                                 let ((rx, ry), cell) = jx_data::locate(npc_x + 28, npc_y + 20);
                                 let offset_ok = world
                                     .obstacles
@@ -3033,10 +3170,418 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             role.last_trap_id = 0;
             let _ = sync_zone_fight_state(&world.safe_zones, role);
             role.stat_dirty = false;
-            format!(
-                "warp {rw} {sx} {sy}\n{}ok warp {rw}\n",
+            let mut out = format!(
+                "warp {rw} {sx} {sy}\n{}",
                 role.stats.stat_line(&world.player_tables)
-            )
+            );
+            datau_on_enter_world(role, &mut out);
+            out.push_str(&format!("ok warp {rw}\n"));
+            out
+        }
+        // StoreBox (Rương Chứa Đồ 60 ô + gửi/rút tiền)
+        "box_open" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut out = String::new();
+            emit_store_box_lines(role, &mut out);
+            out.push_str("ok box_open\n");
+            out
+        }
+        "box_put" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail box_put <uid>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.store_box.len() >= STORE_BOX_CAPACITY {
+                    return "msg Rương chứa đồ đã đầy (60/60)!\nfail box_full\n".to_string();
+                }
+                let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) else {
+                    return "fail no_item\n".to_string();
+                };
+                let item = role.stats.bag.remove(pos);
+                let iname = item.name.clone();
+                role.stats.store_box.push(item);
+                let mut out = format!("msg Đã cất [{iname}] vào Rương chứa đồ.\n");
+                out.push_str(&role.stats.inv_lines());
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_store_box_lines(role, &mut out);
+                out.push_str(&format!("ok box_put {uid}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "box_take" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail box_take <uid>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.bag.len() >= BAG_CAPACITY {
+                    return "msg Hành trang đã đầy!\nfail bag_full\n".to_string();
+                }
+                let Some(pos) = role.stats.store_box.iter().position(|i| i.uid == uid) else {
+                    return "fail no_item\n".to_string();
+                };
+                let item = role.stats.store_box.remove(pos);
+                let iname = item.name.clone();
+                role.stats.bag.push(item);
+                let mut out = format!("msg Đã lấy [{iname}] về Hành trang.\n");
+                out.push_str(&role.stats.inv_lines());
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_store_box_lines(role, &mut out);
+                out.push_str(&format!("ok box_take {uid}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "box_deposit" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
+                return "fail box_deposit <amount>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let amt = req.max(0).min(role.stats.cash);
+                if amt <= 0 {
+                    return "msg Không đủ ngân lượng để gửi vào Rương.\nfail no_cash\n".to_string();
+                }
+                role.stats.cash -= amt;
+                role.stats.store_cash = role.stats.store_cash.saturating_add(amt);
+                let mut out = format!("msg Đã gửi {amt} lượng vào Rương chứa đồ.\n");
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_store_box_lines(role, &mut out);
+                out.push_str(&format!("ok box_deposit {amt}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "box_withdraw" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
+                return "fail box_withdraw <amount>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let amt = req.max(0).min(role.stats.store_cash);
+                if amt <= 0 {
+                    return "msg Không đủ ngân lượng trong Rương để rút.\nfail no_cash\n".to_string();
+                }
+                role.stats.store_cash -= amt;
+                role.stats.cash = role.stats.cash.saturating_add(amt);
+                let mut out = format!("msg Đã rút {amt} lượng từ Rương chứa đồ.\n");
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_store_box_lines(role, &mut out);
+                out.push_str(&format!("ok box_withdraw {amt}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        // Thổ Địa Phù (TownPortal)
+        "use_portal" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                if role.stats.portals <= 0 {
+                    if role.stats.cash >= 500 {
+                        role.stats.cash -= 500;
+                    } else {
+                        return "msg Hết Thổ Địa Phù! Cần 500 lượng hoặc mua thêm.\nfail no_portal\n".to_string();
+                    }
+                } else {
+                    role.stats.portals -= 1;
+                }
+                let target_town = if matches!(role.stats.rev_pos.0, 53 | 20 | 99 | 100 | 101 | 174 | 1 | 11 | 37 | 78 | 80 | 162 | 176) {
+                    role.stats.rev_pos.0
+                } else {
+                    53
+                };
+                let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                role.world = rw;
+                role.x = rx;
+                role.y = ry;
+                role.stats.fight_state = 0;
+                role.last_trap_id = 0;
+                role.stat_dirty = false;
+                {
+                    let mut npcs = world.npcs.lock().expect("npcs");
+                    for npc in npcs.iter_mut() {
+                        if npc.aggro.as_deref() == Some(name.as_str()) {
+                            npc.aggro = None;
+                        }
+                    }
+                }
+                let mut out = format!(
+                    "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {} lá)\n",
+                    role.stats.portals
+                );
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                out.push_str(&format!("ok use_portal {rw}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "buy_portal" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.cash < 2000 {
+                    return "msg Cần 2.000 lượng để mua 5 lá Thổ Địa Phù!\nfail no_cash\n".to_string();
+                }
+                role.stats.cash -= 2000;
+                role.stats.portals = (role.stats.portals + 5).min(99);
+                format!(
+                    "msg Đã mua 5 lá Thổ Địa Phù (-2.000 lượng, hiện có {} lá).\n{}ok buy_portal\n",
+                    role.stats.portals,
+                    role.stats.stat_line(&world.player_tables)
+                )
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        // Hệ thống Dã Tẩu (Nhiệm vụ chuỗi + 5 phần thưởng chuẩn VLTK 1)
+        "datau_open" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                return "fail enter first\n".to_string();
+            };
+            let mut out = String::new();
+            emit_datau_lines(role, true, &mut out);
+            out.push_str("ok datau_open\n");
+            out
+        }
+        "datau_accept" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let now = world.frames.load(Ordering::Relaxed);
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let cur_kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
+                let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+                if cur_kind != 0 || ready != 0 {
+                    let mut out = "msg Bạn đang có nhiệm vụ Dã Tẩu chưa hoàn tất hoặc chưa nhận thưởng!\n".to_string();
+                    emit_datau_lines(role, false, &mut out);
+                    out.push_str("ok datau_accept\n");
+                    return out;
+                }
+                let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0);
+                let roll = (streak as u64 + now) % 3;
+                let (kind, target, need, desc) = match roll {
+                    0 => {
+                        let count = (8 + (streak % 5) * 3).min(25);
+                        (1, role.stats.level.max(1), count, format!("Tiêu diệt {count} quái vật luyện công bất kỳ"))
+                    }
+                    1 => {
+                        let explore_candidates = [2, 7, 70, 74, 90, 92, 131, 176];
+                        let pick = explore_candidates
+                            .iter()
+                            .copied()
+                            .filter(|&w| w != role.world && world.loaded_worlds.contains_key(&w))
+                            .nth((streak as usize) % explore_candidates.len().max(1))
+                            .unwrap_or(2);
+                        (3, pick, 1, format!("Đi Xa Phu thăm dò bản đồ số {pick}"))
+                    }
+                    _ => {
+                        let silver = 3000 + (streak.min(20)) * 500;
+                        (2, silver, silver, format!("Đóng góp {silver} lượng ngân lượng cho Dã Tẩu"))
+                    }
+                };
+                role.stats.tasks.insert(DATAU_TASK_KIND, kind);
+                role.stats.tasks.insert(DATAU_TASK_TARGET, target);
+                role.stats.tasks.insert(DATAU_TASK_NEED, need);
+                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
+                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
+                let mut out = format!("msg Dã Tẩu giao nhiệm vụ #{}: {desc}!\n", streak + 1);
+                emit_datau_lines(role, false, &mut out);
+                out.push_str("ok datau_accept\n");
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "datau_complete" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
+                let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(0);
+                let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
+                if kind == 0 {
+                    return "msg Bạn chưa nhận nhiệm vụ Dã Tẩu nào.\nfail no_quest\n".to_string();
+                }
+                if kind == 2 {
+                    if role.stats.cash < need {
+                        return format!("msg Không đủ {need} lượng để hoàn thành nhiệm vụ Dã Tẩu!\nfail no_cash\n");
+                    }
+                    role.stats.cash -= need;
+                    role.stats.tasks.insert(DATAU_TASK_DONE, need);
+                } else if done < need {
+                    return format!("msg Nhiệm vụ Dã Tẩu chưa xong ({done}/{need})!\nfail incomplete\n");
+                }
+                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 1);
+                let mut out = "msg Tuyệt vời! Hãy chọn 1 trong 5 phần thưởng Dã Tẩu bên dưới!\n".to_string();
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_datau_lines(role, false, &mut out);
+                out.push_str("ok datau_complete\n");
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "datau_reward" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(choice) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
+                return "fail datau_reward <0..4>\n".to_string();
+            };
+            let now = world.frames.load(Ordering::Relaxed);
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+                if ready == 0 {
+                    return "msg Chưa hoàn thành nhiệm vụ Dã Tẩu để nhận thưởng!\nfail not_ready\n".to_string();
+                }
+                let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0) + 1;
+                role.stats.tasks.insert(DATAU_TASK_STREAK, streak);
+                role.stats.tasks.insert(DATAU_TASK_KIND, 0);
+                role.stats.tasks.insert(DATAU_TASK_TARGET, 0);
+                role.stats.tasks.insert(DATAU_TASK_NEED, 0);
+                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
+                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
+
+                let effective = if choice >= 4 { ((now + streak as u64) % 4) as u8 } else { choice };
+                let mut out = String::new();
+                match effective {
+                    0 => {
+                        let exp = (role.stats.level * 4000 + streak * 2500).max(5000);
+                        let lv_up = role.stats.add_exp(exp, &world.player_tables);
+                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +{exp} điểm Kinh nghiệm!\n"));
+                        if lv_up > 0 {
+                            out.push_str(&format!("msg Chúc mừng bạn đã lên cấp {}!\n", role.stats.level));
+                        }
+                    }
+                    1 => {
+                        let silver = 15_000 + streak * 5_000;
+                        role.stats.cash = role.stats.cash.saturating_add(silver);
+                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +{silver} lượng bạc!\n"));
+                    }
+                    2 => {
+                        if role.stats.bag.len() < BAG_CAPACITY {
+                            let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                            let seed = now ^ (streak as u64 * 0x9E37);
+                            let item = if streak % 5 == 0 || choice == 4 {
+                                ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed)
+                            } else {
+                                world
+                                    .item_catalog
+                                    .roll_equip_drop(role.stats.level as i16, uid, seed)
+                                    .unwrap_or_else(|| ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed))
+                            };
+                            let iname = item.name.clone();
+                            role.stats.bag.push(item);
+                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được trang bị [{iname}]!\n"));
+                            out.push_str(&role.stats.inv_lines());
+                        } else {
+                            role.stats.cash = role.stats.cash.saturating_add(25_000);
+                            out.push_str("msg Hành trang đầy — Dã Tẩu đổi thưởng thành +25.000 lượng!\n");
+                        }
+                    }
+                    _ => {
+                        role.stats.attr_points = role.stats.attr_points.saturating_add(2);
+                        role.stats.portals = (role.stats.portals + 3).min(99);
+                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng và +3 lá Thổ Địa Phù!\n"));
+                    }
+                }
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_datau_lines(role, false, &mut out);
+                out.push_str(&format!("ok datau_reward {choice}\n"));
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "datau_cancel" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                role.stats.tasks.insert(DATAU_TASK_KIND, 0);
+                role.stats.tasks.insert(DATAU_TASK_TARGET, 0);
+                role.stats.tasks.insert(DATAU_TASK_NEED, 0);
+                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
+                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
+                let mut out = "msg Đã hủy nhiệm vụ Dã Tẩu hiện tại.\n".to_string();
+                emit_datau_lines(role, false, &mut out);
+                out.push_str("ok datau_cancel\n");
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
         }
         "say" => {
             let Some(name) = account.clone() else {

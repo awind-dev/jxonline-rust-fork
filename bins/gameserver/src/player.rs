@@ -483,6 +483,8 @@ impl PotionState {
     }
 }
 
+pub const STORE_BOX_CAPACITY: usize = 60;
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -519,6 +521,9 @@ pub struct CharacterStats {
     pub notes: Vec<String>,
     pub equipped: [Option<ItemInstance>; EQUIP_SLOT_COUNT],
     pub bag: Vec<ItemInstance>,
+    pub store_box: Vec<ItemInstance>,
+    pub store_cash: i32,
+    pub portals: i32,
     pub equip_hp_bonus: i32,
     pub equip_mp_bonus: i32,
     pub equip_sp_bonus: i32,
@@ -601,6 +606,9 @@ impl CharacterStats {
             notes: Vec::new(),
             equipped: [const { None }; EQUIP_SLOT_COUNT],
             bag: Vec::new(),
+            store_box: Vec::new(),
+            store_cash: 0,
+            portals: 5,
             equip_hp_bonus: 0,
             equip_mp_bonus: 0,
             equip_sp_bonus: 0,
@@ -1250,7 +1258,7 @@ impl CharacterStats {
             }
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={}\n",
             self.series,
             self.level,
             self.exp,
@@ -1295,6 +1303,7 @@ impl CharacterStats {
             qpot(self.quick_potions[2]),
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
+            self.portals.max(0),
         )
     }
 

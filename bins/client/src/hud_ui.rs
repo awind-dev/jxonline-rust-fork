@@ -553,6 +553,7 @@ pub struct PlayerStats {
     pub quick_potions: [Option<(u8, i32)>; 3],
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
+    pub portals: i32,
 }
 
 impl Default for PlayerStats {
@@ -605,6 +606,7 @@ impl Default for PlayerStats {
             quick_potions: [Some((0, 1)), Some((1, 1)), Some((2, 1))],
             hp_pot_frames: 0,
             mp_pot_frames: 0,
+            portals: 5,
         }
     }
 }
@@ -696,6 +698,7 @@ impl PlayerStats {
                 "pot3" => self.potions[2] = val.max(0),
                 "hpot" => self.hp_pot_frames = val.max(0),
                 "mpot" => self.mp_pot_frames = val.max(0),
+                "portals" => self.portals = val.max(0),
                 _ => {}
             }
         }
