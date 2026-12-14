@@ -1074,8 +1074,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         }
     }
 
-    let make_starter = || {
-        let mut s = CharacterStats::new_wood(&world.player_tables);
+    let apply_vip_if_needed = |s: &mut CharacterStats| {
         let lower = acct_name.to_ascii_lowercase();
         let is_female = matches!(
             lower.as_str(),
@@ -1088,56 +1087,78 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             lower.as_str(),
             "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
         );
-        if is_vip {
+        let has_gold = s
+            .equipped
+            .iter()
+            .flatten()
+            .any(|i| i.quality >= 2 && i.detail != 10);
+        if is_vip && (s.level < 150 || !has_gold) {
             while s.level < 150 {
                 let need = s.next_exp.max(1);
                 s.add_exp(need, &world.player_tables);
             }
-            let _ = s.add_stat(StatKind::Strength, 150, &world.player_tables);
-            let _ = s.add_stat(StatKind::Dexterity, 150, &world.player_tables);
-            let _ = s.add_stat(StatKind::Vitality, 150, &world.player_tables);
-            let _ = s.add_stat(StatKind::Energy, 100, &world.player_tables);
-            s.life = s.life_max;
-            s.mana = s.mana_max;
-            s.stamina = s.stamina_max;
-            s.cash = 100_000_000;
+            if s.strength < 150 {
+                let _ = s.add_stat(StatKind::Strength, 150 - s.strength, &world.player_tables);
+            }
+            if s.dexterity < 150 {
+                let _ = s.add_stat(StatKind::Dexterity, 150 - s.dexterity, &world.player_tables);
+            }
+            if s.vitality < 150 {
+                let _ = s.add_stat(StatKind::Vitality, 150 - s.vitality, &world.player_tables);
+            }
+            if s.energy < 100 {
+                let _ = s.add_stat(StatKind::Energy, 100 - s.energy, &world.player_tables);
+            }
+            s.cash = s.cash.max(100_000_000);
             s.potions = [99, 99, 99];
             s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
             s.learn_magic(if is_female { 80 } else { 45 }, 20);
             s.learn_magic(210, 10);
-            let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-            let horse_item = crate::item::ItemCatalog::make_horse(
-                horse_uid,
-                "照夜玉狮子",
-                80,
-                r"\spr\item\equip\horse\horse012.spr",
-            );
-            s.bag.push(horse_item);
-            let _ = s.equip_from_bag(horse_uid, &world.player_tables);
-            let gold_set = crate::item::ItemCatalog::make_gold_set(s.sex as u8, &mut || {
-                world.next_uid.fetch_add(1, Ordering::Relaxed)
-            });
-            for it in gold_set {
-                let uid = it.uid;
-                s.bag.push(it);
-                let _ = s.equip_from_bag(uid, &world.player_tables);
+            if s.equipped[10].is_none() {
+                let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                let horse_item = crate::item::ItemCatalog::make_horse(
+                    horse_uid,
+                    "照夜玉狮子",
+                    80,
+                    r"\spr\item\equip\horse\horse012.spr",
+                );
+                s.bag.push(horse_item);
+                let _ = s.equip_from_bag(horse_uid, &world.player_tables);
             }
-            for i in 0..10u64 {
-                let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
-                    let slots = crate::item::equip_slots_for_detail(it.detail);
-                    if slots.iter().any(|&sl| s.equipped[sl].is_none()) {
-                        s.bag.push(it);
-                        let _ = s.equip_from_bag(uid, &world.player_tables);
-                    } else {
-                        s.bag.push(it);
+            if !has_gold {
+                let gold_set = crate::item::ItemCatalog::make_gold_set(s.sex as u8, &mut || {
+                    world.next_uid.fetch_add(1, Ordering::Relaxed)
+                });
+                for it in gold_set {
+                    let uid = it.uid;
+                    s.bag.push(it);
+                    let _ = s.equip_from_bag(uid, &world.player_tables);
+                }
+                for i in 0..10u64 {
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
+                        let slots = crate::item::equip_slots_for_detail(it.detail);
+                        if slots.iter().any(|&sl| s.equipped[sl].is_none()) {
+                            s.bag.push(it);
+                            let _ = s.equip_from_bag(uid, &world.player_tables);
+                        } else {
+                            s.bag.push(it);
+                        }
                     }
                 }
             }
             s.life = s.life_max;
             s.mana = s.mana_max;
             s.stamina = s.stamina_max;
+            true
         } else {
+            false
+        }
+    };
+
+    let make_starter = || {
+        let mut s = CharacterStats::new_wood(&world.player_tables);
+        if !apply_vip_if_needed(&mut s) {
             s.cash = 500;
         }
         let mut r = Role {
@@ -1186,6 +1207,10 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     &world.obstacles,
                     default_spawn,
                 );
+                if apply_vip_if_needed(&mut r.stats) {
+                    let upgraded = r.to_role_data(acct_name);
+                    let _ = save_role_sync(world, upgraded, false);
+                }
                 let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
                 r.stat_dirty = false;
                 r
