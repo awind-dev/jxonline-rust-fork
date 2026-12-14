@@ -661,10 +661,11 @@ pub fn build_skill_tooltip_lines(
     req_level: i32,
     hotkey: Option<&str>,
 ) -> Vec<(String, SkillTipTone)> {
-    build_skill_tooltip_lines_with_weapon(cache, files, meta, cur_level, max_level, req_level, hotkey, None)
+    build_skill_tooltip_lines_with_state(cache, files, meta, cur_level, max_level, req_level, hotkey, None, None)
 }
 
-pub fn build_skill_tooltip_lines_with_weapon(
+#[allow(clippy::too_many_arguments)]
+pub fn build_skill_tooltip_lines_with_state(
     cache: &mut SkillLevelCache,
     files: &Files,
     meta: &SkillMeta,
@@ -673,6 +674,7 @@ pub fn build_skill_tooltip_lines_with_weapon(
     req_level: i32,
     hotkey: Option<&str>,
     equipped_weapon: Option<i32>,
+    on_horse: Option<bool>,
 ) -> Vec<(String, SkillTipTone)> {
     let mut out = Vec::new();
     let title = match hotkey {
@@ -712,8 +714,22 @@ pub fn build_skill_tooltip_lines_with_weapon(
     }
 
     match meta.horse_limit {
-        1 => out.push(("Không thể thi triển khi đang cưỡi ngựa".into(), SkillTipTone::Warn)),
-        2 => out.push(("Phải cưỡi ngựa mới thi triển được".into(), SkillTipTone::Warn)),
+        1 => match on_horse {
+            Some(true) => out.push((
+                "Không thể thi triển khi đang cưỡi ngựa (bấm [M] xuống ngựa)".into(),
+                SkillTipTone::Warn,
+            )),
+            Some(false) => out.push(("Không thể thi triển khi cưỡi ngựa ✓".into(), SkillTipTone::Maxed)),
+            None => out.push(("Không thể thi triển khi đang cưỡi ngựa".into(), SkillTipTone::Warn)),
+        },
+        2 => match on_horse {
+            Some(false) => out.push((
+                "Phải cưỡi ngựa mới thi triển được (bấm [M] lên ngựa)".into(),
+                SkillTipTone::Warn,
+            )),
+            Some(true) => out.push(("Phải cưỡi ngựa mới thi triển được ✓".into(), SkillTipTone::Maxed)),
+            None => out.push(("Phải cưỡi ngựa mới thi triển được".into(), SkillTipTone::Warn)),
+        },
         _ => {}
     }
 
@@ -830,7 +846,7 @@ pub fn sync_skill_tooltip(
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
     mut cache: ResMut<SkillLevelCache>,
-    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32)>>,
+    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32, bool)>>,
     mut rows: Query<(&SkillRow, &ComputedNode, &UiGlobalTransform, &mut BorderColor), Without<SkillTooltipPanel>>,
     mut tip_panel_q: Query<&mut Node, With<SkillTooltipPanel>>,
     mut lines_q: Query<
@@ -885,13 +901,13 @@ pub fn sync_skill_tooltip(
 
     let hk = stats.hotkey_label(entry.id).map(str::to_string);
     let wp_code = inv.equipped_weapon_code();
-    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone(), wp_code);
+    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone(), wp_code, stats.horse);
     if last_key.as_ref() == Some(&key) {
         return;
     }
     *last_key = Some(key);
 
-    let lines = build_skill_tooltip_lines_with_weapon(
+    let lines = build_skill_tooltip_lines_with_state(
         &mut cache,
         &files,
         meta,
@@ -900,6 +916,7 @@ pub fn sync_skill_tooltip(
         entry.req_level,
         hk.as_deref(),
         Some(wp_code),
+        Some(stats.horse),
     );
 
     for (line_tag, mut node, mut text, mut font, mut color) in &mut lines_q {

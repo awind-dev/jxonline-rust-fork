@@ -157,6 +157,14 @@ impl SkillMeta {
         Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí phù hợp"))
     }
 
+    pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
+        match self.horse_limit {
+            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Ok(()),
+        }
+    }
+
     pub fn cast_snd(&self, sex: i32) -> &str {
         let primary = if sex != 0 {
             &self.fm_cast_snd

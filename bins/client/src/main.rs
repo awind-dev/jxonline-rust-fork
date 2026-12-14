@@ -1235,7 +1235,7 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
-                "fail wrong_weapon" => "",
+                "fail wrong_weapon" | "fail horse_limit" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
@@ -1935,7 +1935,15 @@ fn walk(
                         "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học."
                     });
                 } else if p.jump_cd <= 0.0 {
-                    if stats.mp < mana_need {
+                    if let Some(Err(horse_msg)) = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.check_horse(stats.horse))
+                    {
+                        p.jump_cd = 0.6;
+                        nav.chat.push_sys(horse_msg);
+                    } else if stats.mp < mana_need {
                         nav.chat.push_sys(if is_blink {
                             "Không đủ nội lực để thi triển Mê Ảnh Tung!"
                         } else {
@@ -2019,7 +2027,14 @@ fn walk(
                 .is_some_and(|m| m.skill_style == 2 || m.is_aura)
                 || matches!(sid, 15 | 20 | 36 | 93 | 124 | 171 | 173 | 175 | 277 | 712 | 713 | 715 | 716)
             {
-                if let Some(Err(req_wp)) = nav
+                if let Some(Err(horse_msg)) = nav
+                    .catalog
+                    .0
+                    .get(&sid)
+                    .map(|m| m.check_horse(stats.horse))
+                {
+                    nav.chat.push_sys(horse_msg);
+                } else if let Some(Err(req_wp)) = nav
                     .catalog
                     .0
                     .get(&sid)
@@ -2324,7 +2339,16 @@ fn walk(
                             p.dir = dir8_from_screen(to.x, to.y * 0.5);
                         }
                         if p.attack_cd <= 0.0 {
-                            if let Some(Err(req_wp)) = nav
+                            if let Some(Err(horse_msg)) = nav
+                                .catalog
+                                .0
+                                .get(&use_skill)
+                                .map(|m| m.check_horse(stats.horse))
+                            {
+                                p.attack_cd = 0.9;
+                                p.attack_target = None;
+                                nav.chat.push_sys(horse_msg);
+                            } else if let Some(Err(req_wp)) = nav
                                 .catalog
                                 .0
                                 .get(&use_skill)
