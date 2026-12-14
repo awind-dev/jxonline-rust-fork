@@ -353,7 +353,7 @@ fn load_gender_res(
                 }
                 let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
                 let vpath = resolve_res_vpath(res_path, spr_name);
-                if files.find(&vpath).is_some() {
+                if files.exists(&vpath) {
                     act_map.insert(act_name.clone(), vpath);
                     total_sprites += 1;
                 }
@@ -381,7 +381,7 @@ fn load_gender_res(
                 let mut act_map = HashMap::new();
                 for (act_name, code) in act_pairs {
                     let vpath = format!("spr\\npcres\\man\\{prefix}_{num:03}_{code}.spr");
-                    if files.find(&vpath).is_some() {
+                    if files.exists(&vpath) {
                         act_map.insert(act_name.to_string(), vpath);
                         total_sprites += 1;
                     }
@@ -404,7 +404,7 @@ fn load_gender_res(
                 }
                 let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
                 let vpath = resolve_res_vpath(res_path, spr_name);
-                if files.find(&vpath).is_some() {
+                if files.exists(&vpath) {
                     g.shadows.insert(act_name.clone(), vpath);
                 }
             }

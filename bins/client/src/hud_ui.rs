@@ -11,7 +11,7 @@ use crate::Form;
 use crate::Player;
 
 pub const GAME_FPS: f32 = 18.0;
-const SKILL_ROWS: usize = 8;
+const SKILL_ROWS: usize = 25;
 pub const QUICK_KEY_COUNT: usize = 7;
 
 pub const QUICK_KEY_CODES: [KeyCode; QUICK_KEY_COUNT] = [
@@ -633,6 +633,15 @@ pub struct TargetPanel;
 
 #[derive(Component)]
 pub struct StatusPanel;
+
+#[derive(Component)]
+pub struct StatusPortrait {
+    pub male: Handle<Image>,
+    pub female: Handle<Image>,
+}
+
+#[derive(Component)]
+pub struct StatusRankBadge;
 
 #[derive(Component)]
 pub struct SkillsPanel;
@@ -1317,31 +1326,47 @@ pub fn spawn_in_game_ui(
                 });
 
                 // Compact Quest Guide [F12] button right next to +EXP
-                bar.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(178.0),
-                        top: Val::Px(19.0),
-                        width: Val::Px(62.0),
-                        height: Val::Px(20.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_BTN),
-                    BorderColor::all(BORDER_DIM),
-                    HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Text::new("NV [F12]"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                        TextColor(TEXT_JADE),
+                // Authentic VLTK 1 Quest button (`quest_btn.spr` 28x26, opens Quest Guide [F12])
+                if let Some(q_img) = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\quest_btn.spr", 0) {
+                    bar.spawn((
+                        ImageNode::new(q_img),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(178.0),
+                            top: Val::Px(16.0),
+                            width: Val::Px(28.0),
+                            height: Val::Px(26.0),
+                            ..default()
+                        },
+                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
                     ));
-                });
+                } else {
+                    bar.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(178.0),
+                            top: Val::Px(19.0),
+                            width: Val::Px(62.0),
+                            height: Val::Px(20.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_BTN),
+                        BorderColor::all(BORDER_DIM),
+                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            Text::new("NV [F12]"),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                            TextColor(TEXT_JADE),
+                        ));
+                    });
+                }
 
                 // Original JX1 Tools Control Bar (`工具控制条.ini` — Left=274, Top=538 -> y=3 in 535..600 crop)
                 let mut tb_ent = bar.spawn((
@@ -1636,7 +1661,10 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
                 panel
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        max_width: Val::Px(460.0),
                         column_gap: Val::Px(6.0),
+                        row_gap: Val::Px(6.0),
                         align_items: AlignItems::Center,
                         ..default()
                     })
@@ -1699,19 +1727,25 @@ fn spawn_status_panel(
 ) {
     let frame_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\char_frame.spr", 0);
     let status_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\status_panel.spr", 0);
-    let plus_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\btn_plus.spr", 0);
-    let portrait_face = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\portrait_bar.spr", 0, 3, 3, 22, 22);
+    let plus_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\congdiem.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\btn_plus.spr", 0));
+    let face_male = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_male.spr", 0)
+        .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\portrait_bar.spr", 0, 3, 3, 22, 22));
+    let face_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_female.spr", 0);
+    let rank_badge = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\rank_daituong.spr", 0);
 
-    // Iconic "Kỳ Trân Các" medallion button on top-right edge (opens Shop [B])
-    if let Some(ktc_img) = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44) {
+    // Authentic VLTK 1 "Kỳ Trân Các" medallion button on top-right edge (opens Shop [B])
+    let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
+        .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
+    if let Some(ktc_img) = ktc_img {
         commands.spawn((
             ImageNode::new(ktc_img),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(194.0),
-                top: Val::Px(6.0),
-                width: Val::Px(42.0),
-                height: Val::Px(42.0),
+                top: Val::Px(5.0),
+                width: Val::Px(45.0),
+                height: Val::Px(43.0),
                 ..default()
             },
             GlobalZIndex(16),
@@ -1811,8 +1845,10 @@ fn spawn_status_panel(
                     });
             };
 
-            // Character portrait inside top-left frame of status_panel.spr
-            if let Some(pf) = portrait_face {
+            // Authentic 70x70 Male/Female portrait inside top-left frame of status_panel.spr
+            if let Some(pf) = face_male {
+                let male_h = pf.clone();
+                let female_h = face_female.unwrap_or_else(|| male_h.clone());
                 st.spawn((
                     ImageNode::new(pf),
                     Node {
@@ -1823,6 +1859,26 @@ fn spawn_status_panel(
                         height: Val::Px(64.0),
                         ..default()
                     },
+                    StatusPortrait {
+                        male: male_h,
+                        female: female_h,
+                    },
+                ));
+            }
+            // Authentic VLTK 1 Đại Tướng rank crest (shown for Lv.100+ characters)
+            if let Some(rb) = rank_badge {
+                st.spawn((
+                    ImageNode::new(rb),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(10.0),
+                        top: Val::Px(78.0),
+                        width: Val::Px(64.0),
+                        height: Val::Px(23.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                    StatusRankBadge,
                 ));
             }
             // Top identity block
@@ -1906,28 +1962,29 @@ fn spawn_skills_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0);
+    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0));
     let mut panel_ent = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(12.0),
             top: Val::Px(54.0),
-            width: Val::Px(376.0),
+            width: Val::Px(244.0),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(5.0),
-            padding: UiRect::all(Val::Px(7.0)),
+            row_gap: Val::Px(6.0),
+            padding: UiRect::all(Val::Px(8.0)),
             border: UiRect::all(Val::Px(2.0)),
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.11, 0.11, 0.10, 0.96)),
-        BorderColor::all(Color::srgb(0.42, 0.36, 0.24)),
+        BackgroundColor(Color::srgba(0.09, 0.09, 0.08, 0.96)),
+        BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
         GlobalZIndex(20),
         UiBlocker,
         SkillsPanel,
     ));
     if let Some(h) = skill_bg {
-        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.32, 0.31, 0.28, 0.28)));
+        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.42, 0.40, 0.36, 0.32)));
     }
     panel_ent.with_children(|panel| {
             if let Some(h) = top_scroll {
@@ -1935,17 +1992,17 @@ fn spawn_skills_panel(
                     ImageNode::new(h),
                     Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(18.0),
+                        height: Val::Px(16.0),
                         ..default()
                     },
                 ));
             }
-            // Header
+            // Authentic VLTK 1 Skills Header (UiSkillsSheet.ini)
             panel
                 .spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
                         border: UiRect::all(Val::Px(1.0)),
@@ -1956,133 +2013,127 @@ fn spawn_skills_panel(
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
-                        Text::new("Võ công kỹ năng [F5]"),
+                        Text::new("Võ công [F5]"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(13.5), ..default() },
                         TextColor(TEXT_GOLD),
                     ));
                     hdr.spawn((
-                        Text::new("Điểm kỹ năng: 0"),
+                        Text::new("Điểm: 0"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                        TextColor(TEXT_JADE),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                        TextColor(Color::srgb_u8(218, 255, 165)),
                         SkillPanelText(SkillPanelField::Points),
                     ));
                     spawn_close_btn(hdr, font, PanelKind::Skills, HudBtnAction::CloseSkills);
                 });
 
-            // Skill cards list
+            // Authentic VLTK 1 5x5 Skill Icon Grid (UiSkillsFightSub.ini: 36x36 icons + green level under)
             panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                })
-                .with_children(|list| {
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        min_height: Val::Px(232.0),
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_content: AlignContent::FlexStart,
+                        column_gap: Val::Px(6.0),
+                        row_gap: Val::Px(6.0),
+                        padding: UiRect::all(Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.05, 0.05, 0.04, 0.65)),
+                    BorderColor::all(BORDER_DIM),
+                ))
+                .with_children(|grid| {
                     for i in 0..SKILL_ROWS {
-                        list.spawn((
+                        grid.spawn((
                             Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Px(54.0),
-                                flex_direction: FlexDirection::Row,
+                                width: Val::Px(38.0),
+                                flex_direction: FlexDirection::Column,
                                 align_items: AlignItems::Center,
-                                column_gap: Val::Px(10.0),
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                row_gap: Val::Px(1.0),
                                 display: Display::None,
                                 ..default()
                             },
-                            BackgroundColor(BG_CARD),
-                            BorderColor::all(BORDER_DIM),
                             SkillRow(i),
                         ))
-                        .with_children(|row| {
-                            row.spawn((
+                        .with_children(|cell| {
+                            // 38x38 clickable skill icon tile
+                            cell.spawn((
                                 Node {
-                                    width: Val::Px(42.0),
-                                    height: Val::Px(42.0),
+                                    width: Val::Px(38.0),
+                                    height: Val::Px(38.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                                    border: UiRect::all(Val::Px(1.5)),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
                                     overflow: Overflow::clip(),
                                     ..default()
                                 },
                                 BackgroundColor(BG_TRACK),
                                 BorderColor::all(BORDER_DIM),
+                                HudBtn::new(PanelKind::Skills, HudBtnAction::SkillRowAction(i)),
                             ))
                             .with_children(|ic| {
                                 ic.spawn((
                                     ImageNode::default(),
                                     Node {
-                                        width: Val::Px(38.0),
-                                        height: Val::Px(38.0),
+                                        width: Val::Px(34.0),
+                                        height: Val::Px(34.0),
                                         ..default()
                                     },
                                     SkillRowIcon(i),
                                 ));
-                            });
-
-                            row.spawn(Node {
-                                flex_grow: 1.0,
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
-                                ..default()
-                            })
-                            .with_children(|info| {
-                                info.spawn((
+                                // Top-left L / R / L+R active slot indicator
+                                ic.spawn((
                                     Text::new(""),
                                     txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
-                                    TextColor(TEXT_MAIN),
-                                    SkillRowText(i, SkillRowField::Title),
-                                ));
-                                info.spawn((
-                                    Text::new(""),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                                    TextColor(TEXT_MUTED),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
+                                    TextColor(TEXT_GOLD),
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        left: Val::Px(2.0),
+                                        top: Val::Px(0.0),
+                                        ..default()
+                                    },
                                     SkillRowText(i, SkillRowField::Sub),
                                 ));
-                            });
-
-                            row.spawn((
-                                Node {
-                                    width: Val::Px(92.0),
-                                    height: Val::Px(34.0),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(7.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(BG_BTN),
-                                BorderColor::all(BORDER_DIM),
-                                HudBtn::new(PanelKind::Skills, HudBtnAction::SkillRowAction(i)),
-                            ))
-                            .with_children(|btn| {
-                                btn.spawn((
+                                // Bottom-right hotkey (F2-F8) or '+' upgrade indicator
+                                ic.spawn((
                                     Text::new(""),
                                     txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                                    TextColor(TEXT_MAIN),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
+                                    TextColor(TEXT_JADE),
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        right: Val::Px(2.0),
+                                        bottom: Val::Px(0.0),
+                                        ..default()
+                                    },
                                     SkillRowText(i, SkillRowField::BtnLabel),
                                 ));
                             });
+                            // Green skill level number directly beneath icon (UiSkillsFightSub.ini: Color=218,255,165)
+                            cell.spawn((
+                                Text::new(""),
+                                txt_nowrap(),
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                                TextColor(Color::srgb_u8(218, 255, 165)),
+                                SkillRowText(i, SkillRowField::Title),
+                            ));
                         });
                     }
                 });
 
-            // Footer tip
+            // Compact footer tip
             panel
                 .spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(9.0), Val::Px(7.0)),
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(7.0)),
                         ..default()
                     },
                     BackgroundColor(BG_CARD),
@@ -2090,8 +2141,8 @@ fn spawn_skills_panel(
                 ))
                 .with_children(|ft| {
                     ft.spawn((
-                        Text::new("Đạt Lv.10 tìm Sứ giả môn phái ở Tân Thủ Thôn để nhập phái học võ công."),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                        Text::new("Trái/Phải: Đặt L/R · Di chuột: Xem & F2–F8"),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
                         TextColor(TEXT_JADE),
                         SkillPanelText(SkillPanelField::FooterTip),
                     ));
@@ -2733,9 +2784,24 @@ pub fn sync_status_panel(
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
     mut texts: Query<(&StatusTextTag, &mut Text, &mut TextColor)>,
+    mut portraits: Query<(&StatusPortrait, &mut ImageNode)>,
+    mut rank_badges: Query<&mut Visibility, With<StatusRankBadge>>,
 ) {
     if !f.in_game || !ui_state.status_open {
         return;
+    }
+    for (p, mut img) in &mut portraits {
+        let want = if stats.sex == 1 { &p.female } else { &p.male };
+        if img.image != *want {
+            img.image = want.clone();
+        }
+    }
+    for mut vis in &mut rank_badges {
+        *vis = if stats.level >= 100 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
@@ -2818,17 +2884,6 @@ pub fn sync_skills_panel(
     for (rt, mut t, mut color) in &mut row_texts {
         let Some(entry) = visible.get(rt.0) else { continue };
         let is_basic = matches!(entry.id, 1 | 2 | 53);
-        let name = if entry.id == 2 {
-            "Đánh xa (Ám khí)"
-        } else if is_basic {
-            "Đánh thường"
-        } else {
-            catalog
-                .0
-                .get(&entry.id)
-                .map(|m| m.name.as_str())
-                .unwrap_or("Võ công")
-        };
         let is_left = stats.left_skill == entry.id;
         let is_right = stats.right_skill == Some(entry.id);
         let is_selected = is_left || is_right;
@@ -2843,39 +2898,37 @@ pub fn sync_skills_panel(
 
         match rt.1 {
             SkillRowField::Title => {
-                t.0 = format!("{name}  Lv.{}/{}{hk_badge}", entry.level, entry.max_level);
-                color.0 = if is_selected { TEXT_GOLD } else { TEXT_MAIN };
+                // Authentic VLTK 1 green level number beneath the 36x36 skill icon
+                t.0 = format!("{}", entry.level);
+                color.0 = if is_selected {
+                    TEXT_GOLD
+                } else if entry.level > 0 {
+                    Color::srgb_u8(218, 255, 165)
+                } else {
+                    TEXT_MUTED
+                };
             }
             SkillRowField::Sub => {
-                t.0 = if entry.id == 2 {
-                    "Đánh thường tầm xa · Tầm 320 · Không tốn nội lực".to_string()
-                } else if is_basic {
-                    "Chiêu cơ bản · Chuột trái/phải đặt ô · Di chuột + F2–F8".to_string()
-                } else if entry.id == 210 {
-                    "Khinh công · Tốn nội 1 · Đặt ô Phải (R) hoặc nhấn Space".to_string()
-                } else if entry.id == 45 {
-                    format!("Tuyệt học Đường Môn · Tốn nội 4 · Cần Lv.{}", entry.req_level)
-                } else {
-                    format!("Võ công môn phái · Cần Lv.{}", entry.req_level)
+                // Top-left L / R active slot badge
+                t.0 = match (is_left, is_right) {
+                    (true, true) => "L/R".into(),
+                    (true, false) => "L".into(),
+                    (false, true) => "R".into(),
+                    (false, false) => String::new(),
                 };
-                color.0 = TEXT_MUTED;
+                color.0 = TEXT_GOLD;
             }
             SkillRowField::BtnLabel => {
-                t.0 = if can_up {
-                    "+ Nâng cấp".into()
-                } else if entry.level >= 1 {
-                    match (is_left, is_right) {
-                        (true, true) => "Ô L + R".into(),
-                        (true, false) => "Ô Trái (L)".into(),
-                        (false, true) => "Ô Phải (R)".into(),
-                        (false, false) => if entry.id == 210 { "Đặt ô R".into() } else { "Đặt ô L".into() },
-                    }
-                } else if stats.level < entry.req_level {
-                    format!("Cần Lv.{}", entry.req_level)
+                // Bottom-right '+' upgrade indicator or bound hotkey (F2..F8)
+                if can_up {
+                    t.0 = "+".into();
+                    color.0 = Color::srgb_u8(255, 224, 64);
+                } else if !hk_badge.is_empty() {
+                    t.0 = stats.hotkey_label(entry.id).unwrap_or("").to_string();
+                    color.0 = TEXT_JADE;
                 } else {
-                    "Thiếu điểm".into()
-                };
-                color.0 = if can_up || is_selected { TEXT_GOLD } else { TEXT_MAIN };
+                    t.0.clear();
+                }
             }
         }
     }
@@ -2883,12 +2936,12 @@ pub fn sync_skills_panel(
     let has_faction = stats.skills.iter().any(|s| !matches!(s.id, 1 | 2 | 53 | 210));
     for (pt, mut t) in &mut panel_texts {
         match pt.0 {
-            SkillPanelField::Points => t.0 = format!("Điểm KN: {}", stats.skill_pts),
+            SkillPanelField::Points => t.0 = format!("Điểm: {}", stats.skill_pts),
             SkillPanelField::FooterTip => {
                 t.0 = if !has_faction {
-                    "Đạt Lv.10 tìm Sứ giả môn phái ở Tân Thủ Thôn để nhập phái học võ công.".into()
+                    "Lv.10 tìm Sứ giả môn phái để nhập phái học võ công.".into()
                 } else {
-                    "Click trái/phải vào nút để đặt ô L/R · Di chuột + F2–F8 để gán phím nhanh.".into()
+                    "Trái/Phải: Đặt ô L/R · Di chuột: Xem & F2–F8".into()
                 };
             }
         }

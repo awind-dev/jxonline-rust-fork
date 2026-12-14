@@ -36,6 +36,7 @@ Biến môi trường tùy chọn:
   JX_BISHOP_GS_PORT=5632       Cổng Bishop cho GameServer kết nối
   JX_GS_PORT=6666              Cổng GameServer cho Client vào game
   JX_PUBLIC_HOST=127.0.0.1     IP công khai GameServer gửi cho Client qua Bishop
+  JX_PAK_ROOT=/path/to/Client  (Tùy chọn) Gắn trực tiếp package.ini + .pak từ full Client VLTK 1
 EOF
 }
 

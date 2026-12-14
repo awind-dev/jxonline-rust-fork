@@ -1110,7 +1110,7 @@ impl Audio {
         let count = self.tables.title_music.len();
         let chosen = (0..count)
             .map(|off| &self.tables.title_music[(nanos + off) % count])
-            .find(|p| self.files.find(p).is_some())
+            .find(|p| self.files.exists(p))
             .cloned();
         if let Some(vpath) = chosen {
             self.current_music = Some(key(&vpath));
@@ -1241,7 +1241,7 @@ impl Audio {
         if vpath.is_empty() || vpath == "0" {
             return;
         }
-        if self.files.find(vpath).is_some() {
+        if self.files.exists(vpath) {
             let _ = self.tx.send(AudioCmd::PlaySfx {
                 vpath: vpath.to_string(),
                 volume: 0.78,
