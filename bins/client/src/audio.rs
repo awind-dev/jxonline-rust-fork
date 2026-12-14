@@ -1236,6 +1236,20 @@ impl Audio {
         }
     }
 
+    pub fn play_skill_sfx(&self, vpath: &str) {
+        let vpath = vpath.trim();
+        if vpath.is_empty() || vpath == "0" {
+            return;
+        }
+        if self.files.find(vpath).is_some() {
+            let _ = self.tx.send(AudioCmd::PlaySfx {
+                vpath: vpath.to_string(),
+                volume: 0.78,
+                tag: None,
+            });
+        }
+    }
+
     pub fn play_select_voice(&self, vpath: &str) {
         let _ = self.tx.send(AudioCmd::StopTag("select_voice"));
         let _ = self.tx.send(AudioCmd::PlaySfx {

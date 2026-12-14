@@ -5,13 +5,15 @@
 //! 4. Horse Riding visual aura & `H` / toolbar toggle (`horse` command).
 //! 5. `KMissle` flying skill projectiles & impact burst visual effects.
 
+use std::collections::HashMap;
+
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
-use crate::hud_ui::{HudActions, HudBtnAction, PlayerStats, UiBlocker};
+use crate::hud_ui::{clean_asset_path, HudActions, HudBtnAction, PlayerStats, SkillCatalog, UiBlocker, GAME_FPS};
 use crate::{Form, Net, Player};
 
 const BG_MODAL: Color = Color::srgba(0.09, 0.07, 0.05, 0.94);
@@ -912,88 +914,251 @@ pub fn handle_horse_and_potions(
 }
 
 // ============================================================================
-// 5. KMissle — Flying Skill Projectiles & Impact Burst Visuals
+// 5. KMissle — Data-Driven Skill Projectiles & Impact Burst Visuals
 // ============================================================================
+
+/// Map screen-space vector `(vx, vy_screen)` (down positive) to `dirs` evenly spaced directions
+/// clockwise starting from South (matching `KMissleRes` and `npcres::dir8_from_screen`).
+pub fn dir_from_screen(vx: f32, vy_screen: f32, dirs: usize) -> usize {
+    if dirs <= 1 {
+        return 0;
+    }
+    let angle = (-vx).atan2(vy_screen).rem_euclid(std::f32::consts::TAU);
+    ((angle / std::f32::consts::TAU) * dirs as f32).round() as usize % dirs
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnimInfo {
+    pub total_frames: usize,
+    pub dirs: usize,
+    pub interval: u32,
+}
+
+impl AnimInfo {
+    pub fn parse(cell: &str) -> Self {
+        let mut parts = cell.split(',').filter_map(|s| s.trim().parse::<u32>().ok());
+        let total_frames = parts.next().unwrap_or(0) as usize;
+        let dirs = parts.next().unwrap_or(1).max(1) as usize;
+        let interval = parts.next().unwrap_or(1).max(1);
+        Self {
+            total_frames,
+            dirs,
+            interval,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MissleDef {
+    #[allow(dead_code)]
+    pub id: u16,
+    pub move_kind: i32,
+    pub height: i32,
+    pub speed: i32,
+    pub life_time: i32,
+    pub loop_play: bool,
+    pub fly_spr: String,
+    pub fly_info: AnimInfo,
+    pub fly_snd: String,
+    pub vanish_spr: String,
+    pub vanish_info: AnimInfo,
+    pub vanish_snd: String,
+    pub collide_spr: String,
+    pub collide_info: AnimInfo,
+    pub collide_snd: String,
+}
+
+#[derive(Resource, Default)]
+pub struct MissleCatalog(pub HashMap<u16, MissleDef>);
+
+impl MissleCatalog {
+    pub fn load(files: &Files) -> Self {
+        let mut map = HashMap::new();
+        let Some(txt) = files.text("settings/Missles.txt") else {
+            warn!("missing settings/Missles.txt");
+            return Self(map);
+        };
+        let mut lines = txt.lines();
+        let Some(hdr_line) = lines.next() else {
+            return Self(map);
+        };
+        let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+        let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+        let Some(c_id) = col("MissleId") else {
+            return Self(map);
+        };
+        let c_mk = col("MoveKind");
+        let c_h = col("MissleHeight");
+        let c_spd = col("Speed");
+        let c_lt = col("LifeTime");
+        let c_loop = col("LoopPlay");
+        let c_a2 = col("AnimFile2");
+        let c_i2 = col("AnimFileInfo2");
+        let c_s2 = col("SndFile2");
+        let c_a3 = col("AnimFile3");
+        let c_i3 = col("AnimFileInfo3");
+        let c_s3 = col("SndFile3");
+        let c_a4 = col("AnimFile4");
+        let c_i4 = col("AnimFileInfo4");
+        let c_s4 = col("SndFile4");
+
+        let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
+            idx.and_then(|i| cells.get(i))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let cell_i32 = |cells: &[&str], idx: Option<usize>| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+
+        for line in lines {
+            let cells: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+            let Ok(id) = cells.get(c_id).map(|s| s.trim()).unwrap_or("").parse::<u16>() else {
+                continue;
+            };
+            map.insert(
+                id,
+                MissleDef {
+                    id,
+                    move_kind: cell_i32(&cells, c_mk),
+                    height: cell_i32(&cells, c_h),
+                    speed: cell_i32(&cells, c_spd),
+                    life_time: cell_i32(&cells, c_lt),
+                    loop_play: cell_i32(&cells, c_loop) != 0,
+                    fly_spr: clean_asset_path(&cell_str(&cells, c_a2)),
+                    fly_info: AnimInfo::parse(&cell_str(&cells, c_i2)),
+                    fly_snd: clean_asset_path(&cell_str(&cells, c_s2)),
+                    vanish_spr: clean_asset_path(&cell_str(&cells, c_a3)),
+                    vanish_info: AnimInfo::parse(&cell_str(&cells, c_i3)),
+                    vanish_snd: clean_asset_path(&cell_str(&cells, c_s3)),
+                    collide_spr: clean_asset_path(&cell_str(&cells, c_a4)),
+                    collide_info: AnimInfo::parse(&cell_str(&cells, c_i4)),
+                    collide_snd: clean_asset_path(&cell_str(&cells, c_s4)),
+                },
+            );
+        }
+        info!("loaded {} client missle definitions", map.len());
+        Self(map)
+    }
+
+    pub fn for_skill<'a>(&'a self, skills: &SkillCatalog, skill_id: u16) -> Option<&'a MissleDef> {
+        let meta = skills.0.get(&skill_id)?;
+        if meta.child_skill_id == 0 {
+            return None;
+        }
+        self.0.get(&meta.child_skill_id)
+    }
+}
 
 #[derive(Component)]
 pub struct SkillMissile {
-    pub start: Vec2,
-    pub target: Vec2,
+    pub start_scene: Vec2,
+    pub target_scene: Vec2,
+    pub dir_vec: Vec2,
+    pub height: i32,
     pub t: f32,
     pub duration: f32,
-    pub dir: usize,
-    pub spr_path: &'static str,
-    pub impact_spr: &'static str,
-    pub impact_color: Color,
+    pub stationary: bool,
+    pub loop_play: bool,
+    pub interval: u32,
+    pub spr_path: String,
+    pub end_spr: String,
+    pub end_info: AnimInfo,
+    pub end_snd: String,
 }
 
 #[derive(Component)]
 pub struct ImpactBurst {
+    pub scene_pos: Vec2,
+    pub height: i32,
     pub t: f32,
     pub duration: f32,
-    pub spr_path: &'static str,
+    pub spr_path: String,
 }
 
-fn skill_spr_pair(skill_id: u16) -> (&'static str, &'static str, Color) {
-    match skill_id {
-        // Phích Lịch Đạn (Đường Môn)
-        45 => (
-            r"\Spr\skill\唐门\tm_03_霹雳弹.spr",
-            r"\Spr\skill\天忍\mag_bz_huo1_爆炸效果.spr",
-            Color::srgb(1.0, 0.55, 0.2),
-        ),
-        // Phiêu Tuyết Xuyên Vân (Nga Mi / Băng)
-        80 => (
-            r"\Spr\skill\翠烟\mag_cy_03_雨打梨花.spr",
-            r"\Spr\skill\峨嵋\mag_bz_bin1_爆炸效果.spr",
-            Color::srgb(0.45, 0.85, 1.0),
-        ),
-        // Nộ Lôi Chỉ (Côn Lôn / Lôi)
-        153 => (
-            r"\Spr\skill\昆仑\kl_02_疾电法a.spr",
-            r"\Spr\skill\武当\Bz_dian1_爆炸.spr",
-            Color::srgb(0.95, 0.90, 0.35),
-        ),
-        // Tàn Dương Như Huyết (Thiên Nhẫn / Hỏa)
-        135 => (
-            r"\Spr\skill\天忍\mag_bz_huo3_爆炸效果.spr",
-            r"\Spr\skill\天忍\mag_bz_huo4_爆炸效果.spr",
-            Color::srgb(1.0, 0.30, 0.18),
-        ),
-        // Mặc định: Tiểu Lý Phi Đao / Độc bạo
-        _ => (
-            r"\Spr\skill\唐门\tm_07_小李飞刀.spr",
-            r"\Spr\skill\补充\刀剑爆炸.spr",
-            Color::srgb(0.65, 1.0, 0.72),
-        ),
+fn position_spr_effect(
+    files: &Files,
+    cache: &mut crate::AnimCache,
+    images: &mut Assets<Image>,
+    spr_path: &str,
+    frame_idx: usize,
+    scene_pos: Vec2,
+    height: i32,
+    z_bias: f32,
+    tf: &mut Transform,
+    sp: &mut Sprite,
+    vis: &mut Visibility,
+) -> Option<(usize, usize)> {
+    let spr = files.spr(spr_path)?;
+    let dirs = (spr.directions as usize).max(1);
+    let fpd = (spr.frames.len() / dirs).max(1);
+    let clamped_frame = frame_idx.min(spr.frames.len().saturating_sub(1));
+    if let (Some(f), Some(img)) = (
+        spr.frame(clamped_frame),
+        cache.get_or_insert(images, spr_path, &spr, clamped_frame),
+    ) {
+        if sp.image != img {
+            sp.image = img;
+        }
+        let (cx, cy) = spr.ref_spot();
+        let base_x = scene_pos.x;
+        let base_y = -scene_pos.y * 0.5 + (height as f32) * 0.866;
+        let z = crate::world::depth(scene_pos.y * 0.5) + z_bias;
+        tf.translation = Vec3::new(
+            base_x + (f.offset_x as i32 - cx) as f32,
+            base_y - (f.offset_y as i32 - cy) as f32,
+            z,
+        );
+        *vis = Visibility::Visible;
+        Some((dirs, fpd))
+    } else {
+        None
     }
 }
 
-pub fn spawn_skill_missile(
+fn burst_duration(files: &Files, spr_path: &str, info: AnimInfo) -> f32 {
+    let fpd = if info.total_frames > 0 {
+        (info.total_frames / info.dirs.max(1)).max(1)
+    } else if let Some(spr) = files.spr(spr_path) {
+        let dirs = (spr.directions as usize).max(1);
+        (spr.frames.len() / dirs).max(1)
+    } else {
+        6
+    };
+    let interval = info.interval.clamp(1, 3);
+    let ticks = (fpd as u32 * interval).max(3);
+    (ticks as f32 / GAME_FPS).clamp(0.18, 1.2)
+}
+
+fn spawn_impact_burst(
     commands: &mut Commands,
-    skill_id: u16,
-    from_scene: Vec2,
-    to_scene: Vec2,
+    files: &Files,
+    spr_path: &str,
+    info: AnimInfo,
+    scene_pos: Vec2,
+    height: i32,
 ) {
-    let from = Vec2::new(from_scene.x, -from_scene.y / 2.0 + 28.0);
-    let to = Vec2::new(to_scene.x, -to_scene.y / 2.0 + 24.0);
-    let dist = from.distance(to).max(1.0);
-    let duration = (dist / 540.0).clamp(0.16, 0.48);
-    let delta = to_scene - from_scene;
-    let dir = crate::npcres::dir8_from_screen(delta.x, delta.y * 0.5);
-    let (spr_path, impact_spr, core_color) = skill_spr_pair(skill_id);
+    if spr_path.is_empty() {
+        return;
+    }
+    let duration = burst_duration(files, spr_path, info);
     commands.spawn((
         Sprite::default(),
-        Transform::from_xyz(from.x, from.y, 0.92),
-        SkillMissile {
-            start: from,
-            target: to,
+        bevy::sprite::Anchor::TOP_LEFT,
+        Transform::from_xyz(
+            scene_pos.x,
+            -scene_pos.y * 0.5 + (height as f32) * 0.866,
+            crate::world::depth(scene_pos.y * 0.5) + 0.06,
+        ),
+        Visibility::Hidden,
+        ImpactBurst {
+            scene_pos,
+            height,
             t: 0.0,
             duration,
-            dir,
-            spr_path,
-            impact_spr,
-            impact_color: core_color,
+            spr_path: spr_path.to_string(),
         },
     ));
 }
@@ -1002,69 +1167,195 @@ pub fn tick_skill_missiles(
     mut commands: Commands,
     time: Res<Time>,
     files: Res<Files>,
+    skills: Res<SkillCatalog>,
+    missles: Res<MissleCatalog>,
+    stats: Res<PlayerStats>,
+    audio: Res<Audio>,
     mut cache: ResMut<crate::AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut actions: ResMut<HudActions>,
-    mut missiles: Query<(Entity, &mut Transform, &mut Sprite, &mut SkillMissile)>,
-    mut bursts: Query<(Entity, &mut Transform, &mut Sprite, &mut ImpactBurst), Without<SkillMissile>>,
+    mut missiles: Query<(Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut SkillMissile)>,
+    mut bursts: Query<
+        (Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut ImpactBurst),
+        Without<SkillMissile>,
+    >,
 ) {
     for (skill_id, from_scene, to_scene) in actions.pending_missiles.drain(..) {
-        spawn_skill_missile(&mut commands, skill_id, from_scene, to_scene);
-    }
-    let dt = time.delta_secs();
-    for (e, mut tf, mut sp, mut m) in &mut missiles {
-        m.t += dt;
-        let u = (m.t / m.duration).clamp(0.0, 1.0);
-        let pos = m.start.lerp(m.target, u);
-        let arc = (u * std::f32::consts::PI).sin() * 12.0;
-        tf.translation = Vec3::new(pos.x, pos.y + arc, 0.92);
-
-        if let Some(spr) = files.spr(m.spr_path) {
-            let dirs = (spr.directions as usize).max(1);
-            let fpd = (spr.frames.len() / dirs).max(1);
-            let frame_idx = (m.dir % dirs) * fpd + (((u * fpd as f32 * 1.5) as usize) % fpd);
-            if let Some(img) = cache.get_or_insert(&mut images, m.spr_path, &spr, frame_idx) {
-                if sp.image != img {
-                    sp.image = img;
-                }
-                sp.color = Color::WHITE;
-            }
-        } else {
-            sp.color = m.impact_color;
-            sp.custom_size = Some(Vec2::new(16.0, 16.0));
+        if let Some(meta) = skills.0.get(&skill_id) {
+            audio.play_skill_sfx(meta.cast_snd(stats.sex));
         }
-
-        if u >= 1.0 {
-            let imp_spr = m.impact_spr;
-            let tp = m.target;
-            commands.entity(e).despawn();
+        let Some(def) = missles.for_skill(&skills, skill_id) else {
+            continue;
+        };
+        if def.fly_spr.is_empty() {
+            audio.play_skill_sfx(&def.fly_snd);
+            continue;
+        }
+        audio.play_skill_sfx(&def.fly_snd);
+        let dir_vec = to_scene - from_scene;
+        if def.move_kind == 0 {
+            let fpd = if def.fly_info.total_frames > 0 {
+                (def.fly_info.total_frames / def.fly_info.dirs.max(1)).max(1)
+            } else {
+                8
+            };
+            let interval = def.fly_info.interval.max(1);
+            let ticks = (fpd as u32 * interval).max(def.life_time.max(0) as u32).max(4);
+            let duration = (ticks as f32 / GAME_FPS).clamp(0.25, 1.8);
+            let (end_spr, end_info, end_snd) = if !def.vanish_spr.is_empty() {
+                (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
+            } else {
+                (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
+            };
             commands.spawn((
                 Sprite::default(),
-                Transform::from_xyz(tp.x, tp.y, 0.93),
-                ImpactBurst {
+                bevy::sprite::Anchor::TOP_LEFT,
+                Transform::from_xyz(
+                    to_scene.x,
+                    -to_scene.y * 0.5 + (def.height as f32) * 0.866,
+                    crate::world::depth(to_scene.y * 0.5) + 0.05,
+                ),
+                Visibility::Hidden,
+                SkillMissile {
+                    start_scene: to_scene,
+                    target_scene: to_scene,
+                    dir_vec,
+                    height: def.height,
                     t: 0.0,
-                    duration: 0.36,
-                    spr_path: imp_spr,
+                    duration,
+                    stationary: true,
+                    loop_play: def.loop_play,
+                    interval,
+                    spr_path: def.fly_spr.clone(),
+                    end_spr,
+                    end_info,
+                    end_snd,
+                },
+            ));
+        } else {
+            let speed_per_sec = (def.speed.max(8) as f32) * GAME_FPS;
+            let dist = from_scene.distance(to_scene).max(1.0);
+            let duration = (dist / speed_per_sec).clamp(0.10, 0.75);
+            let (end_spr, end_info, end_snd) = if !def.collide_spr.is_empty() {
+                (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
+            } else {
+                (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
+            };
+            commands.spawn((
+                Sprite::default(),
+                bevy::sprite::Anchor::TOP_LEFT,
+                Transform::from_xyz(
+                    from_scene.x,
+                    -from_scene.y * 0.5 + (def.height as f32) * 0.866,
+                    crate::world::depth(from_scene.y * 0.5) + 0.05,
+                ),
+                Visibility::Hidden,
+                SkillMissile {
+                    start_scene: from_scene,
+                    target_scene: to_scene,
+                    dir_vec,
+                    height: def.height,
+                    t: 0.0,
+                    duration,
+                    stationary: false,
+                    loop_play: def.loop_play,
+                    interval: def.fly_info.interval.max(1),
+                    spr_path: def.fly_spr.clone(),
+                    end_spr,
+                    end_info,
+                    end_snd,
                 },
             ));
         }
     }
 
-    for (e, mut tf, mut sp, mut b) in &mut bursts {
+    for (skill_id, target_scene) in actions.pending_hit_impacts.drain(..) {
+        let Some(def) = missles.for_skill(&skills, skill_id) else {
+            continue;
+        };
+        if def.fly_spr.is_empty() && !def.collide_spr.is_empty() {
+            spawn_impact_burst(
+                &mut commands,
+                &files,
+                &def.collide_spr,
+                def.collide_info,
+                target_scene,
+                def.height,
+            );
+            audio.play_skill_sfx(&def.collide_snd);
+        }
+    }
+
+    let dt = time.delta_secs();
+    for (e, mut tf, mut sp, mut vis, mut m) in &mut missiles {
+        m.t += dt;
+        let u = (m.t / m.duration).clamp(0.0, 1.0);
+        let scene_pos = if m.stationary {
+            m.target_scene
+        } else {
+            m.start_scene.lerp(m.target_scene, u)
+        };
+        if let Some(spr) = files.spr(&m.spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
+            let dir = dir_from_screen(m.dir_vec.x, m.dir_vec.y * 0.5, dirs);
+            let frame_in_dir = if m.loop_play {
+                ((m.t * GAME_FPS / m.interval.max(1) as f32) as usize) % fpd
+            } else {
+                ((u * fpd as f32) as usize).min(fpd - 1)
+            };
+            let frame_idx = dir * fpd + frame_in_dir;
+            position_spr_effect(
+                &files,
+                &mut cache,
+                &mut images,
+                &m.spr_path,
+                frame_idx,
+                scene_pos,
+                m.height,
+                0.05,
+                &mut tf,
+                &mut sp,
+                &mut vis,
+            );
+            sp.color = Color::WHITE;
+        }
+
+        if u >= 1.0 {
+            let end_spr = m.end_spr.clone();
+            let end_info = m.end_info;
+            let end_snd = m.end_snd.clone();
+            let tp = m.target_scene;
+            let h = m.height;
+            commands.entity(e).despawn();
+            if !end_spr.is_empty() {
+                spawn_impact_burst(&mut commands, &files, &end_spr, end_info, tp, h);
+                audio.play_skill_sfx(&end_snd);
+            }
+        }
+    }
+
+    for (e, mut tf, mut sp, mut vis, mut b) in &mut bursts {
         b.t += dt;
         let u = (b.t / b.duration).clamp(0.0, 1.0);
-        if let Some(spr) = files.spr(b.spr_path) {
-            let fpd = spr.frames.len().max(1);
+        if let Some(spr) = files.spr(&b.spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
             let frame_idx = ((u * fpd as f32) as usize).min(fpd - 1);
-            if let Some(img) = cache.get_or_insert(&mut images, b.spr_path, &spr, frame_idx) {
-                if sp.image != img {
-                    sp.image = img;
-                }
-                sp.color = Color::srgba(1.0, 1.0, 1.0, (1.0 - u * 0.25).clamp(0.0, 1.0));
-            }
-        } else {
-            tf.scale = Vec3::splat(1.0 + u * 1.4);
-            sp.color = Color::srgba(1.0, 0.65, 0.25, 1.0 - u);
+            position_spr_effect(
+                &files,
+                &mut cache,
+                &mut images,
+                &b.spr_path,
+                frame_idx,
+                b.scene_pos,
+                b.height,
+                0.06,
+                &mut tf,
+                &mut sp,
+                &mut vis,
+            );
+            sp.color = Color::srgba(1.0, 1.0, 1.0, (1.0 - u * 0.2).clamp(0.0, 1.0));
         }
         if u >= 1.0 {
             commands.entity(e).despawn();
@@ -1074,3 +1365,104 @@ pub fn tick_skill_missiles(
 
 #[allow(dead_code)]
 pub fn _keep_hud_action_import(_: HudBtnAction) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn dir_from_screen_maps_1_8_16_directions() {
+        assert_eq!(dir_from_screen(1.0, -1.0, 1), 0);
+        assert_eq!(dir_from_screen(0.0, 1.0, 8), 0);   // S
+        assert_eq!(dir_from_screen(-1.0, 1.0, 8), 1);  // SW
+        assert_eq!(dir_from_screen(-1.0, 0.0, 8), 2);  // W
+        assert_eq!(dir_from_screen(-1.0, -1.0, 8), 3); // NW
+        assert_eq!(dir_from_screen(0.0, -1.0, 8), 4);  // N
+        assert_eq!(dir_from_screen(1.0, -1.0, 8), 5);  // NE
+        assert_eq!(dir_from_screen(1.0, 0.0, 8), 6);   // E
+        assert_eq!(dir_from_screen(1.0, 1.0, 8), 7);   // SE
+
+        assert_eq!(dir_from_screen(0.0, 1.0, 16), 0);   // S
+        assert_eq!(dir_from_screen(-1.0, 0.0, 16), 4);  // W
+        assert_eq!(dir_from_screen(0.0, -1.0, 16), 8);  // N
+        assert_eq!(dir_from_screen(1.0, 0.0, 16), 12);  // E
+    }
+
+    #[test]
+    fn loads_skills_and_missles_from_client_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let skills = SkillCatalog::load(&files);
+        let missles = MissleCatalog::load(&files);
+
+        // 53 (Đoản binh vật lý / đánh thường cận chiến) -> M63, không có fly_spr, hit ra 刀剑爆炸.spr
+        let m53 = missles.for_skill(&skills, 53).expect("skill 53 missle");
+        assert_eq!(m53.id, 63);
+        assert!(m53.fly_spr.is_empty());
+        assert!(m53.collide_spr.ends_with("刀剑爆炸.spr"), "got {}", m53.collide_spr);
+        assert!(files.spr(&m53.collide_spr).is_some(), "missing {}", m53.collide_spr);
+        assert!(skills.0[&53].cast_snd(0).is_empty(), "0 in ManCastSnd should clean to empty");
+
+        // 2 (Đánh xa cơ bản) -> M65, 远程攻击.spr (16 hướng)
+        let m2 = missles.for_skill(&skills, 2).expect("skill 2 missle");
+        assert_eq!(m2.id, 65);
+        assert!(m2.fly_spr.ends_with("远程攻击.spr"));
+        assert_eq!(m2.fly_info.dirs, 16);
+        assert!(files.spr(&m2.fly_spr).is_some());
+
+        // 63 (Độc Sa Chưởng) -> M30, không fly_spr, trúng đòn nổ bz_du1_爆炸.spr
+        let m63 = missles.for_skill(&skills, 63).expect("skill 63 missle");
+        assert_eq!(m63.id, 30);
+        assert!(m63.fly_spr.is_empty());
+        assert!(m63.collide_spr.ends_with("bz_du1_爆炸.spr"));
+        assert!(files.spr(&m63.collide_spr).is_some());
+
+        // 65 (Huyết Đao Độc Sát) -> M31, wdu_02_大手印.spr + bz_du1_爆炸.spr
+        let m65 = missles.for_skill(&skills, 65).expect("skill 65 missle");
+        assert_eq!(m65.id, 31);
+        assert!(m65.fly_spr.ends_with("wdu_02_大手印.spr"));
+        assert!(m65.collide_spr.ends_with("bz_du1_爆炸.spr"));
+        assert!(files.spr(&m65.fly_spr).is_some());
+        assert!(files.spr(&m65.collide_spr).is_some());
+
+        // 68 (U Minh Khô Lâu) -> M32, wdu_03_骷髅炸弹.spr (16 hướng) + bz_du2_爆炸.spr
+        let m68 = missles.for_skill(&skills, 68).expect("skill 68 missle");
+        assert_eq!(m68.id, 32);
+        assert!(m68.fly_spr.ends_with("wdu_03_骷髅炸弹.spr"));
+        assert_eq!(m68.fly_info.dirs, 16);
+        assert!(m68.collide_spr.ends_with("bz_du2_爆炸.spr"));
+        assert!(files.spr(&m68.fly_spr).is_some());
+        assert!(files.spr(&m68.collide_spr).is_some());
+
+        // 71 (Thiên Cương Địa Sát) -> M33, MoveKind=0 (tại chỗ), wdu_04_九阴白骨抓.spr + vanish wdu_04_九阴白骨抓消亡.spr
+        let m71 = missles.for_skill(&skills, 71).expect("skill 71 missle");
+        assert_eq!(m71.id, 33);
+        assert_eq!(m71.move_kind, 0);
+        assert!(m71.fly_spr.ends_with("wdu_04_九阴白骨抓.spr"));
+        assert!(m71.vanish_spr.ends_with("wdu_04_九阴白骨抓消亡.spr"));
+        assert!(files.spr(&m71.fly_spr).is_some());
+        assert!(files.spr(&m71.vanish_spr).is_some());
+
+        // 45, 80, 128, 135, 153
+        let expected = [
+            (45u16, "tm_03_霹雳弹.spr"),
+            (80u16, "mag_em_01_飘雪穿云.spr"),
+            (128u16, "mag_gb_05_亢龙有悔.spr"),
+            (135u16, "mag_tr_01_残阳如雪.spr"),
+            (153u16, "wd_01_怒雷指.spr"),
+        ];
+        for (sid, spr_tail) in expected {
+            let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
+            assert!(
+                m.fly_spr.ends_with(spr_tail),
+                "skill {sid}: expected *{spr_tail}, got {}",
+                m.fly_spr
+            );
+            assert!(files.spr(&m.fly_spr).is_some(), "missing SPR {}", m.fly_spr);
+        }
+    }
+}

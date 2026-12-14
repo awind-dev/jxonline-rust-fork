@@ -114,6 +114,7 @@ struct Player {
     prev_action: Option<PlayerAction>,
     attack_target: Option<u32>,
     attack_skill: u16,
+    last_attack_skill: u16,
     talk_target: Option<u32>,
     pickup_target: Option<u32>,
     attack_cd: f32,
@@ -441,6 +442,7 @@ fn main() {
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
+        .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
@@ -594,7 +596,9 @@ fn setup(
     commands.spawn(Camera2d);
     commands.insert_resource(npcres::NpcTables::load(&files));
     commands.insert_resource(PlayerRes::load(&files));
-    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
+    let skill_catalog = hud_ui::SkillCatalog::load(&files);
+    commands.insert_resource(skill_catalog);
+    commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
@@ -1365,6 +1369,7 @@ fn enter_game(
                 prev_action: None,
                 attack_target: None,
                 attack_skill: 53,
+                last_attack_skill: 53,
                 talk_target: None,
                 pickup_target: None,
                 attack_cd: 0.0,
@@ -1574,6 +1579,7 @@ struct NavParams<'w> {
     dialog: ResMut<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
     chat: Res<'w, jx_features::ChatState>,
+    catalog: Res<'w, hud_ui::SkillCatalog>,
 }
 
 fn resolve_hud_coord_target(
@@ -2196,11 +2202,12 @@ fn walk(
                 } else {
                     basic
                 };
-                let range = match use_skill {
-                    45 => 360.0,
-                    2 => 320.0,
-                    _ => 88.0,
-                };
+                let range = nav
+                    .catalog
+                    .0
+                    .get(&use_skill)
+                    .map(|m| m.attack_radius.max(84) as f32)
+                    .unwrap_or(88.0);
                 if to.length() <= range {
                     p.target = None;
                     p.path.clear();
@@ -2223,10 +2230,18 @@ fn walk(
                             } else {
                                 PlayerAction::Magic
                             };
+                            p.last_attack_skill = use_skill;
                             p.attack_anim_action = Some(act);
                             p.attack_anim_t = 12.0 / 18.0;
                             p.anim_t = 0.0;
-                            p.pending_oneshot_sfx = Some(act);
+                            let has_cast_snd = nav
+                                .catalog
+                                .0
+                                .get(&use_skill)
+                                .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
+                            if act == PlayerAction::Attack || !has_cast_snd {
+                                p.pending_oneshot_sfx = Some(act);
+                            }
                             actions.pending_missiles.push((use_skill, p.pos, goal));
                             let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                         }
@@ -2693,6 +2708,7 @@ fn show_npcs(
     tables: Res<npcres::NpcTables>,
     audio: Res<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
+    mut actions: ResMut<hud_ui::HudActions>,
     mut player_q: Query<&mut Player>,
     mut root_q: Query<
         (&mut NpcMark, &mut Transform),
@@ -2715,9 +2731,9 @@ fn show_npcs(
         (Without<NpcMark>, Without<NpcAnim>, Without<NpcLabel>, Without<NpcHpBg>, Without<Player>),
     >,
 ) {
-    let (hovered_id, targeted_id, player_pos) = match player_q.single() {
-        Ok(p) => (p.hovered_npc, p.attack_target.or(p.talk_target), p.pos),
-        Err(_) => (None, None, Vec2::ZERO),
+    let (hovered_id, targeted_id, player_pos, last_attack_skill) = match player_q.single() {
+        Ok(p) => (p.hovered_npc, p.attack_target.or(p.talk_target), p.pos, p.last_attack_skill),
+        Err(_) => (None, None, Vec2::ZERO, 53),
     };
 
     if let Some(list) = sync.fresh.take() {
@@ -2963,6 +2979,9 @@ fn show_npcs(
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
+                    actions
+                        .pending_hit_impacts
+                        .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, format!("-{dmg}"), Color::srgb(1.0, 0.92, 0.25));
                 }
             }

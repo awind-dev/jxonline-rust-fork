@@ -101,8 +101,13 @@ pub struct SkillMeta {
     pub desc: String,
     pub skill_style: i32,
     pub is_physical: bool,
+    #[allow(dead_code)]
+    pub is_melee: bool,
     pub is_aura: bool,
     pub attack_radius: i32,
+    #[allow(dead_code)]
+    pub missles_form: i32,
+    pub child_skill_id: u16,
     pub cost_type: i32,
     pub base_cost: i32,
     pub time_per_cast: i32,
@@ -110,8 +115,36 @@ pub struct SkillMeta {
     pub req_level: i32,
     pub max_level: i32,
     pub horse_limit: i32,
+    pub man_cast_snd: String,
+    pub fm_cast_snd: String,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
+}
+
+impl SkillMeta {
+    pub fn cast_snd(&self, sex: i32) -> &str {
+        let primary = if sex != 0 {
+            &self.fm_cast_snd
+        } else {
+            &self.man_cast_snd
+        };
+        if !primary.is_empty() {
+            primary
+        } else if sex != 0 {
+            &self.man_cast_snd
+        } else {
+            &self.fm_cast_snd
+        }
+    }
+}
+
+pub fn clean_asset_path(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[derive(Resource, Default)]
@@ -153,8 +186,11 @@ impl SkillCatalog {
         let c_desc = col("SkillDesc");
         let c_style = col("SkillStyle");
         let c_phys = col("IsPhysical");
+        let c_melee = col("IsMelee");
         let c_aura = col("IsAura");
         let c_radius = col("AttackRadius");
+        let c_mform = col("MisslesForm");
+        let c_child_id = col("ChildSkillId");
         let c_cost_type = col("SkillCostType");
         let c_cost_val = col("CostValue");
         let c_cast_time = col("TimePerCast");
@@ -162,6 +198,8 @@ impl SkillCatalog {
         let c_req_lv = col("ReqLevel");
         let c_max_lv = col("MaxLevel");
         let c_horse = col("HorseLimit");
+        let c_man_snd = col("ManCastSnd");
+        let c_fm_snd = col("FMCastSnd");
         let c_script = col("LvlSetScript");
         let lvl_cols: Vec<(Option<usize>, Option<usize>)> = (1..=10)
             .map(|k| (col(&format!("LvlSetting{k}")), col(&format!("LvlData{k}"))))
@@ -215,8 +253,11 @@ impl SkillCatalog {
                     desc,
                     skill_style: cell_i32(&cells, c_style),
                     is_physical: cell_i32(&cells, c_phys) != 0,
+                    is_melee: cell_i32(&cells, c_melee) != 0,
                     is_aura: cell_i32(&cells, c_aura) != 0,
                     attack_radius: cell_i32(&cells, c_radius),
+                    missles_form: cell_i32(&cells, c_mform),
+                    child_skill_id: cell_i32(&cells, c_child_id).max(0) as u16,
                     cost_type: cell_i32(&cells, c_cost_type),
                     base_cost: cell_i32(&cells, c_cost_val),
                     time_per_cast: cell_i32(&cells, c_cast_time),
@@ -224,6 +265,8 @@ impl SkillCatalog {
                     req_level: cell_i32(&cells, c_req_lv),
                     max_level: cell_i32(&cells, c_max_lv),
                     horse_limit: cell_i32(&cells, c_horse),
+                    man_cast_snd: clean_asset_path(&cell_str(&cells, c_man_snd)),
+                    fm_cast_snd: clean_asset_path(&cell_str(&cells, c_fm_snd)),
                     lvl_set_script: cell_str(&cells, c_script),
                     lvl_settings,
                 },
@@ -573,6 +616,7 @@ pub struct HudActions {
     pub open_shop: bool,
     pub use_potion: Option<u8>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
+    pub pending_hit_impacts: Vec<(u16, Vec2)>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,
