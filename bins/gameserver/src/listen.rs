@@ -641,7 +641,19 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     y: world.spawn_y,
                     stats: {
                         let mut s = CharacterStats::new_wood(&world.player_tables);
-                        if name.eq_ignore_ascii_case("gm") || name.eq_ignore_ascii_case("vip") {
+                        let lower = name.to_ascii_lowercase();
+                        let is_female = matches!(
+                            lower.as_str(),
+                            "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu" | "girl" | "female"
+                        ) || lower.ends_with("_nu") || lower.ends_with("_f");
+                        if is_female {
+                            s.sex = 1;
+                        }
+                        let is_vip = matches!(
+                            lower.as_str(),
+                            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
+                        );
+                        if is_vip {
                             while s.level < 150 {
                                 let need = s.next_exp.max(1);
                                 s.add_exp(need, &world.player_tables);
@@ -655,8 +667,8 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                             s.stamina = s.stamina_max;
                             s.cash = 100_000_000;
                             s.potions = [99, 99, 99];
-                            s.faction = "唐门".to_string();
-                            s.learn_magic(45, 20);
+                            s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
+                            s.learn_magic(if is_female { 80 } else { 45 }, 20);
                             s.learn_magic(210, 10);
                             let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                             let horse_item = crate::item::ItemCatalog::make_horse(
@@ -667,7 +679,7 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                             );
                             s.bag.push(horse_item);
                             let _ = s.equip_from_bag(horse_uid, &world.player_tables);
-                            for i in 0..12u64 {
+                            for i in 0..16u64 {
                                 let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                                 if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
                                     s.bag.push(it);
@@ -1410,7 +1422,7 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     .unwrap_or((-1, -1, 0));
                 let eff_rs = other.stats.run_speed + if other.stats.horse { 6 } else { 0 };
                 out.push_str(&format!(
-                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                     hash,
                     other.x,
                     other.y,
@@ -1427,7 +1439,8 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     wp_d,
                     wp_p,
                     wp_lv,
-                    other.name.replace(' ', "_")
+                    other.name.replace(' ', "_"),
+                    other.stats.sex
                 ));
             }
             out.push_str("players_end\n");

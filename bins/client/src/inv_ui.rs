@@ -291,6 +291,13 @@ pub struct InvCloseBtn;
 pub struct InvDropBtn;
 
 #[derive(Component)]
+pub struct InvEquipSilhouette {
+    pub male: Option<Handle<Image>>,
+    pub female: Option<Handle<Image>>,
+    pub last_sex: i32,
+}
+
+#[derive(Component)]
 pub struct InvEquipSlotBtn(pub usize);
 
 #[derive(Component)]
@@ -339,7 +346,8 @@ pub fn spawn_inventory_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let equip_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_male.spr", 0);
+    let equip_bg_male = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_male.spr", 0);
+    let equip_bg_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_female.spr", 0);
 
     commands.spawn((
         Node {
@@ -434,10 +442,15 @@ pub fn spawn_inventory_panel(
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(if equip_bg.is_some() { Color::NONE } else { BG_CARD }),
+                        BackgroundColor(if equip_bg_male.is_some() { Color::NONE } else { BG_CARD }),
                         BorderColor::all(BORDER_DIM),
+                        InvEquipSilhouette {
+                            male: equip_bg_male.clone(),
+                            female: equip_bg_female,
+                            last_sex: 0,
+                        },
                     ));
-                    if let Some(h) = equip_bg {
+                    if let Some(h) = equip_bg_male {
                         eq_panel.insert(ImageNode::new(h));
                     }
                     eq_panel.with_children(|eq| {
@@ -1078,6 +1091,22 @@ pub fn sync_inventory_ui(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+pub fn sync_equip_silhouette(
+    stats: Res<PlayerStats>,
+    mut q: Query<(&mut InvEquipSilhouette, &mut ImageNode)>,
+) {
+    for (mut sil, mut img) in &mut q {
+        if sil.last_sex == stats.sex {
+            continue;
+        }
+        sil.last_sex = stats.sex;
+        let target = if stats.sex != 0 { &sil.female } else { &sil.male };
+        if let Some(h) = target {
+            img.image = h.clone();
+        }
     }
 }
 

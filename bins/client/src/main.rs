@@ -266,6 +266,7 @@ struct NetRemotePlayer {
     armor: Option<(u8, i32)>,
     weapon: Option<(u8, u8, i32)>,
     name: String,
+    sex: i32,
 }
 
 #[derive(Resource, Default)]
@@ -286,6 +287,7 @@ struct RemotePlayerMark {
     helm: Option<(u8, i32)>,
     armor: Option<(u8, i32)>,
     weapon: Option<(u8, u8, i32)>,
+    sex: i32,
     dir: usize,
     anim_t: f32,
     move_grace: f32,
@@ -461,6 +463,7 @@ fn main() {
                     dialog_ui::sync_dialog_ui,
                 )
                     .chain(),
+                inv_ui::sync_equip_silhouette,
                 (
                     minimap::sync_minimap_pois,
                     jx_features::update_world_map,
@@ -734,7 +737,8 @@ fn network(
                 helm,
                 armor,
                 weapon,
-                name: parts[17..].join(" ").replace('_', " "),
+                name: parts[17].replace('_', " "),
+                sex: if parts.len() >= 19 { n(18) } else { 0 },
             });
             continue;
         }
@@ -2092,7 +2096,7 @@ fn animate_player(
     };
     if p.jump.is_none() && p.moving && matches!(action, PlayerAction::Walk | PlayerAction::Run) && frac < 0.25 {
         if stats.horse {
-            audio.play_horse_action(action == PlayerAction::Run);
+            audio.play_horse_action(action == PlayerAction::Run, stats.sex);
         } else {
             audio.play_player_action(action);
         }
@@ -2137,11 +2141,12 @@ fn animate_player(
         inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
         inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
         horse_idx,
+        stats.sex,
     );
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
-            player_res.shadow_path(action, appearance.weapon, stats.horse),
+            player_res.shadow_path(action, appearance.weapon, stats.horse, stats.sex),
             -0.00004,
             0.0,
             &mut cache,
@@ -2157,7 +2162,7 @@ fn animate_player(
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
         sp.color = hurt_tint;
-        let rank = player_res.layer_rank(dir, part.0);
+        let rank = player_res.layer_rank_for(stats.sex, dir, part.0);
         let z = -0.00003 + rank as f32 * 0.000005;
         set_part(
             player_res.part_path(action, part.0, appearance),
@@ -2838,6 +2843,7 @@ fn sync_remote_players(
                 m.helm = rp.helm;
                 m.armor = rp.armor;
                 m.weapon = rp.weapon;
+                m.sex = rp.sex;
             }
             continue;
         }
@@ -2855,6 +2861,7 @@ fn sync_remote_players(
                     helm: rp.helm,
                     armor: rp.armor,
                     weapon: rp.weapon,
+                    sex: rp.sex,
                     dir: 0,
                     anim_t: 0.0,
                     move_grace: 0.0,
@@ -2995,7 +3002,7 @@ fn animate_remote_players(
             (m.anim_t / cycle).rem_euclid(1.0)
         };
         let horse_idx = if m.horse { Some(1) } else { None };
-        let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon, horse_idx);
+        let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon, horse_idx, m.sex);
         state_map.insert(m.id, (action, m.dir, frac, m.horse, appearance));
     }
 
@@ -3007,7 +3014,7 @@ fn animate_remote_players(
         let Some(&(action, dir, frac, horse, appearance)) = state_map.get(&sh.0) else {
             continue;
         };
-        let Some(path) = player_res.shadow_path(action, appearance.weapon, horse) else {
+        let Some(path) = player_res.shadow_path(action, appearance.weapon, horse, appearance.sex) else {
             *vis = Visibility::Hidden;
             continue;
         };
@@ -3025,7 +3032,7 @@ fn animate_remote_players(
         let Some(&(action, dir, frac, _horse, appearance)) = state_map.get(&part.0) else {
             continue;
         };
-        let rank = player_res.layer_rank(dir, part.1);
+        let rank = player_res.layer_rank_for(appearance.sex, dir, part.1);
         let z = -0.00003 + rank as f32 * 0.000005;
         let Some(path) = player_res.part_path(action, part.1, appearance) else {
             *vis = Visibility::Hidden;

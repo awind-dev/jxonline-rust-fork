@@ -1171,11 +1171,12 @@ impl Audio {
         }
     }
 
-    pub fn play_horse_action(&self, running: bool) {
-        let vpath = if running {
-            r"\Sound\sound_m14.wav"
-        } else {
-            r"\Sound\sound_m13.wav"
+    pub fn play_horse_action(&self, running: bool, sex: i32) {
+        let vpath = match (sex != 0, running) {
+            (false, true) => r"\Sound\sound_m14.wav",
+            (false, false) => r"\Sound\sound_m13.wav",
+            (true, true) => r"\Sound\sound_m33.wav",
+            (true, false) => r"\Sound\sound_m32.wav",
         };
         let _ = self.tx.send(AudioCmd::PlaySfx {
             vpath: vpath.to_string(),
