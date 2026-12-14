@@ -679,11 +679,26 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                             );
                             s.bag.push(horse_item);
                             let _ = s.equip_from_bag(horse_uid, &world.player_tables);
-                            for i in 0..16u64 {
+                            // Equip authentic Hoàng Kim set (Định Quốc + An Bang + Hoàng Kim Vũ Khí)
+                            let gold_set = crate::item::ItemCatalog::make_gold_set(s.sex as u8, &mut || {
+                                world.next_uid.fetch_add(1, Ordering::Relaxed)
+                            });
+                            for it in gold_set {
+                                let uid = it.uid;
+                                s.bag.push(it);
+                                let _ = s.equip_from_bag(uid, &world.player_tables);
+                            }
+                            for i in 0..10u64 {
                                 let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                                 if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
-                                    s.bag.push(it);
-                                    let _ = s.equip_from_bag(uid, &world.player_tables);
+                                    // Only auto-equip into still-empty slots so we never overwrite Hoàng Kim gear
+                                    let slots = crate::item::equip_slots_for_detail(it.detail);
+                                    if slots.iter().any(|&sl| s.equipped[sl].is_none()) {
+                                        s.bag.push(it);
+                                        let _ = s.equip_from_bag(uid, &world.player_tables);
+                                    } else {
+                                        s.bag.push(it);
+                                    }
                                 }
                             }
                             s.life = s.life_max;
@@ -1421,8 +1436,14 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     .map(|i| (i.detail as i32, i.particular as i32, i.level))
                     .unwrap_or((-1, -1, 0));
                 let eff_rs = other.stats.run_speed + if other.stats.horse { 6 } else { 0 };
+                let has_gold = other
+                    .stats
+                    .equipped
+                    .iter()
+                    .flatten()
+                    .any(|i| i.quality >= 2 && i.detail != 10);
                 out.push_str(&format!(
-                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                     hash,
                     other.x,
                     other.y,
@@ -1440,7 +1461,8 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     wp_p,
                     wp_lv,
                     other.name.replace(' ', "_"),
-                    other.stats.sex
+                    other.stats.sex,
+                    if has_gold { 1 } else { 0 }
                 ));
             }
             out.push_str("players_end\n");
@@ -1768,6 +1790,25 @@ fn command(line: &str, account: &mut Option<String>, world: &World) -> String {
                     role.stats.bag.push(horse_item);
                     format!(
                         "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [F4] để trang bị.\n{}{}ok buy horse\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                }
+                "gold_set" => {
+                    if role.stats.cash < 10_000 {
+                        return "msg Không đủ 10.000 lượng bạc để mua Rương Hoàng Kim!\nok buy fail\n".to_string();
+                    }
+                    if role.stats.bag.len() >= 30 {
+                        return "fail bag_full\n".to_string();
+                    }
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    let seed = world.frames.load(Ordering::Relaxed).wrapping_add(uid as u64 * 97);
+                    let gold_item = crate::item::ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed);
+                    let gname = gold_item.name.clone();
+                    role.stats.cash -= 10_000;
+                    role.stats.bag.push(gold_item);
+                    format!(
+                        "msg Chúc mừng! Nhận được Trang bị Hoàng Kim [{gname}] (-10.000 lượng)!\n{}{}ok buy gold_set\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
                     )

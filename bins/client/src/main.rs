@@ -120,6 +120,9 @@ struct GroundTargetMarker;
 #[derive(Component)]
 struct PlayerShadow;
 
+/// Authentic VLTK 1 foot-level golden halo sprite (La Hán Trận — Vòng sáng Hoàng Kim).
+const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
+
 #[derive(Component)]
 struct PlayerHorse;
 
@@ -267,6 +270,7 @@ struct NetRemotePlayer {
     weapon: Option<(u8, u8, i32)>,
     name: String,
     sex: i32,
+    gold: bool,
 }
 
 #[derive(Resource, Default)]
@@ -288,6 +292,7 @@ struct RemotePlayerMark {
     armor: Option<(u8, i32)>,
     weapon: Option<(u8, u8, i32)>,
     sex: i32,
+    gold: bool,
     dir: usize,
     anim_t: f32,
     move_grace: f32,
@@ -739,6 +744,7 @@ fn network(
                 weapon,
                 name: parts[17].replace('_', " "),
                 sex: if parts.len() >= 19 { n(18) } else { 0 },
+                gold: if parts.len() >= 20 { n(19) != 0 } else { false },
             });
             continue;
         }
@@ -2156,8 +2162,32 @@ fn animate_player(
             &mut vis,
         );
     }
-    // Authentic 3-layer horse sprites (parts 12/13/14) are now rendered in part_q with exact per-direction Z-order
-    for (_sp, _tf, mut vis) in &mut horse_q {
+    // Render animated Vòng sáng Hoàng Kim beneath the player when wearing Hoàng Kim gear
+    let has_gold = inv
+        .equipped
+        .iter()
+        .flatten()
+        .any(|i| i.quality >= 2 && i.detail != 10);
+    for (mut sp, mut tf, mut vis) in &mut horse_q {
+        if has_gold {
+            if let Some(spr) = files.spr(GOLDEN_HALO_SPR) {
+                let n = spr.frames.len().max(1);
+                let fi = ((time.elapsed_secs() * 10.0) as usize) % n;
+                sp.color = Color::srgba(1.35, 1.15, 0.42, 0.92);
+                apply_spr_frame(
+                    &spr,
+                    GOLDEN_HALO_SPR,
+                    fi,
+                    -0.000038,
+                    &mut cache,
+                    &mut images,
+                    &mut sp,
+                    &mut tf,
+                    &mut vis,
+                );
+                continue;
+            }
+        }
         *vis = Visibility::Hidden;
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
@@ -2844,6 +2874,7 @@ fn sync_remote_players(
                 m.armor = rp.armor;
                 m.weapon = rp.weapon;
                 m.sex = rp.sex;
+                m.gold = rp.gold;
             }
             continue;
         }
@@ -2862,6 +2893,7 @@ fn sync_remote_players(
                     armor: rp.armor,
                     weapon: rp.weapon,
                     sex: rp.sex,
+                    gold: rp.gold,
                     dir: 0,
                     anim_t: 0.0,
                     move_grace: 0.0,
@@ -2948,7 +2980,7 @@ fn animate_remote_players(
         return;
     }
     let dt = time.delta_secs().min(0.05);
-    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, npcres::PlayerAppearance)> =
+    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, bool, npcres::PlayerAppearance)> =
         HashMap::new();
 
     for (mut m, mut tf) in &mut marks {
@@ -3003,15 +3035,35 @@ fn animate_remote_players(
         };
         let horse_idx = if m.horse { Some(1) } else { None };
         let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon, horse_idx, m.sex);
-        state_map.insert(m.id, (action, m.dir, frac, m.horse, appearance));
+        state_map.insert(m.id, (action, m.dir, frac, m.horse, m.gold, appearance));
     }
 
-    for (_aura, _sp, _tf, mut vis) in &mut auras {
+    for (aura, mut sp, mut tf, mut vis) in &mut auras {
+        let has_gold = state_map.get(&aura.0).is_some_and(|s| s.4);
+        if has_gold {
+            if let Some(spr) = files.spr(GOLDEN_HALO_SPR) {
+                let n = spr.frames.len().max(1);
+                let fi = ((time.elapsed_secs() * 10.0) as usize) % n;
+                sp.color = Color::srgba(1.35, 1.15, 0.42, 0.92);
+                apply_spr_frame(
+                    &spr,
+                    GOLDEN_HALO_SPR,
+                    fi,
+                    -0.000038,
+                    &mut cache,
+                    &mut images,
+                    &mut sp,
+                    &mut tf,
+                    &mut vis,
+                );
+                continue;
+            }
+        }
         *vis = Visibility::Hidden;
     }
 
     for (sh, mut sp, mut tf, mut vis) in &mut shadows {
-        let Some(&(action, dir, frac, horse, appearance)) = state_map.get(&sh.0) else {
+        let Some(&(action, dir, frac, horse, _gold, appearance)) = state_map.get(&sh.0) else {
             continue;
         };
         let Some(path) = player_res.shadow_path(action, appearance.weapon, horse, appearance.sex) else {
@@ -3029,7 +3081,7 @@ fn animate_remote_players(
     }
 
     for (part, mut sp, mut tf, mut vis) in &mut parts {
-        let Some(&(action, dir, frac, _horse, appearance)) = state_map.get(&part.0) else {
+        let Some(&(action, dir, frac, _horse, _gold, appearance)) = state_map.get(&part.0) else {
             continue;
         };
         let rank = player_res.layer_rank_for(appearance.sex, dir, part.1);
