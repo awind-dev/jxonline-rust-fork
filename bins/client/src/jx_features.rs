@@ -39,67 +39,118 @@ fn nowrap() -> TextLayout {
 }
 
 // ============================================================================
-// 1. UiWorldMap — World Map (`G` or Minimap World-Map button)
+// 1. UiWorldMap — Authentic VLTK 1 World Map (`G` or Minimap World-Map button)
 // ============================================================================
 
-/// Loaded maps plotted at approximate relative `(x%, y%)` coordinates across the Võ Lâm 1 world.
+const WORLD_MAP_W: f32 = 752.0;
+const WORLD_MAP_H: f32 = 576.0;
+const WORLD_MAP_CLOSE_W: f32 = 205.0;
+const WORLD_MAP_CLOSE_H: f32 = 19.0;
+const WORLD_MAP_SPR: &str = r"\Spr\Ui3\小地图\剑侠大地图2.spr";
+const WORLD_MAP_ARROW_SPR: &str = r"\Spr\Ui3\小地图\arrow.spr";
+const WORLD_MAP_CLOSE_SPR: &str = r"\Spr\Ui3\任务记事\任务记事－关闭.spr";
+
+/// Loaded maps plotted at exact `(x, y)` landmark centers on `剑侠大地图2.spr` (`752x576`),
+/// matching `data/server/settings/MapList.ini` (`*_MapPos`).
 pub const WORLD_MAP_NODES: &[(i32, &str, f32, f32)] = &[
     // Tây Bắc
-    (131, "Côn Lôn Phái", 10.0, 12.0),
-    (121, "Long Môn Trấn", 24.0, 12.0),
-    (1, "Phượng Tường", 28.0, 24.0),
-    (99, "Vĩnh Lạc Trấn", 16.0, 26.0),
-    (2, "Hoa Sơn", 40.0, 18.0),
-    (7, "Tần Lăng", 36.0, 30.0),
+    (131, "Côn Lôn Phái", 72.0, 185.0),
+    (121, "Long Môn Trấn", 174.0, 254.0),
+    (1, "Phượng Tường", 198.0, 309.0),
+    (99, "Vĩnh Lạc Trấn", 222.0, 343.0),
+    (2, "Hoa Sơn", 263.0, 310.0),
+    (7, "Tần Lăng", 253.0, 268.0),
     // Trung Nguyên
-    (49, "Thiên Nhẫn Giáo", 70.0, 14.0),
-    (37, "Biện Kinh", 60.0, 16.0),
-    (100, "Chu Tiên Trấn", 66.0, 23.0),
-    (103, "Thiếu Lâm Phái", 52.0, 24.0),
-    (90, "Phục Ngưu Sơn", 44.0, 36.0),
-    (78, "Tương Dương", 54.0, 42.0),
-    (81, "Võ Đang Phái", 42.0, 46.0),
-    (115, "Cái Bang", 68.0, 32.0),
-    (80, "Dương Châu", 76.0, 40.0),
-    (92, "Thục Cương Sơn", 82.0, 26.0),
-    (101, "Đạo Hương Thôn", 84.0, 48.0),
+    (49, "Thiên Nhẫn Giáo", 523.0, 236.0),
+    (37, "Biện Kinh", 454.0, 274.0),
+    (100, "Chu Tiên Trấn", 465.0, 306.0),
+    (103, "Thiếu Lâm Phái", 393.0, 280.0),
+    (90, "Phục Ngưu Sơn", 323.0, 307.0),
+    (78, "Tương Dương", 450.0, 362.0),
+    (81, "Võ Đang Phái", 396.0, 357.0),
+    (115, "Cái Bang", 550.0, 284.0),
+    (80, "Dương Châu", 585.0, 313.0),
+    (92, "Thục Cương Sơn", 516.0, 302.0),
+    (101, "Đạo Hương Thôn", 531.0, 349.0),
     // Tây Nam
-    (25, "Đường Môn", 8.0, 40.0),
-    (11, "Thành Đô", 20.0, 44.0),
-    (13, "Nga Mi Phái", 12.0, 54.0),
-    (20, "Giang Tân Thôn", 26.0, 56.0),
-    (154, "Thúy Yên Môn", 12.0, 72.0),
-    (162, "Đại Lý Phủ", 22.0, 76.0),
-    (153, "Thạch Cổ Trấn", 16.0, 86.0),
+    (25, "Đường Môn", 178.0, 471.0),
+    (11, "Thành Đô", 175.0, 407.0),
+    (13, "Nga Mi Phái", 58.0, 431.0),
+    (20, "Giang Tân Thôn", 220.0, 435.0),
+    (154, "Thúy Yên Môn", 282.0, 528.0),
+    (162, "Đại Lý Phủ", 219.0, 497.0),
+    (153, "Thạch Cổ Trấn", 227.0, 534.0),
     // Lưỡng Hồ & Giang Nam
-    (74, "Thần Nông Giá", 36.0, 58.0),
-    (70, "Vũ Lăng Sơn", 42.0, 66.0),
-    (53, "Ba Lăng Huyện", 56.0, 62.0),
-    (59, "Thiên Vương Bang", 64.0, 52.0),
-    (68, "Thanh Loa Đảo", 68.0, 66.0),
-    (183, "Ngũ Độc Giáo", 30.0, 72.0),
-    (54, "Nam Nhạc Trấn", 56.0, 76.0),
-    (56, "Hành Sơn Phái", 48.0, 84.0),
-    (55, "Đào Hoa Nguyên", 34.0, 80.0),
-    (176, "Lâm An Phủ", 80.0, 58.0),
+    (74, "Thần Nông Giá", 364.0, 519.0),
+    (70, "Vũ Lăng Sơn", 343.0, 449.0),
+    (53, "Ba Lăng Huyện", 381.0, 411.0),
+    (59, "Thiên Vương Bang", 446.0, 418.0),
+    (68, "Thanh Loa Đảo", 422.0, 425.0),
+    (54, "Nam Nhạc Trấn", 428.0, 506.0),
+    (56, "Hành Sơn Phái", 448.0, 466.0),
+    (55, "Đào Hoa Nguyên", 290.0, 466.0),
+    (176, "Lâm An Phủ", 574.0, 363.0),
+    (174, "Long Tuyền Thôn", 518.0, 452.0),
+    (183, "Ngũ Độc Giáo", 575.0, 484.0),
 ];
 
 #[derive(Resource, Default)]
 pub struct WorldMapState {
     pub open: bool,
     pub current_world: i32,
+    pub arrow_frames: Vec<Handle<Image>>,
+    pub close_frames: Vec<Handle<Image>>,
 }
 
 #[derive(Component)]
 pub struct WorldMapOverlay;
 
 #[derive(Component)]
-pub struct WorldMapBtn(pub i32);
+pub struct WorldMapCanvas;
+
+#[derive(Component)]
+pub struct WorldMapBtn {
+    pub world_id: i32,
+    pub name: &'static str,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Component)]
+pub struct WorldMapArrow;
+
+#[derive(Component)]
+pub struct WorldMapHoverDot;
+
+#[derive(Component)]
+pub struct WorldMapHoverTip;
+
+#[derive(Component)]
+pub struct WorldMapHoverText;
 
 #[derive(Component)]
 pub struct WorldMapCloseBtn;
 
-pub fn spawn_world_map_ui(commands: &mut Commands, font: Handle<Font>) {
+pub fn spawn_world_map_ui(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: Handle<Font>,
+    wm: &mut WorldMapState,
+) {
+    let map_bg = crate::ui::load_spr_frame(files, images, WORLD_MAP_SPR, 0);
+    let arrow_frames: Vec<Handle<Image>> = (0..6)
+        .filter_map(|f| crate::ui::load_spr_frame(files, images, WORLD_MAP_ARROW_SPR, f))
+        .collect();
+    let close_frames: Vec<Handle<Image>> = (0..3)
+        .filter_map(|f| crate::ui::load_spr_frame(files, images, WORLD_MAP_CLOSE_SPR, f))
+        .collect();
+    let first_arrow = arrow_frames.first().cloned();
+    let first_close = close_frames.first().cloned();
+
+    wm.arrow_frames = arrow_frames;
+    wm.close_frames = close_frames;
+
     commands
         .spawn((
             Node {
@@ -113,132 +164,185 @@ pub fn spawn_world_map_ui(commands: &mut Commands, font: Handle<Font>) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.52)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
             GlobalZIndex(28),
             WorldMapOverlay,
         ))
         .with_children(|root| {
+            // Outer antique gold frame so the inner 752x576 map stays pixel-exact
             root.spawn((
                 Node {
-                    width: Val::Px(640.0),
-                    height: Val::Px(460.0),
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Px(12.0)),
-                    row_gap: Val::Px(8.0),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    padding: UiRect::all(Val::Px(2.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
                     ..default()
                 },
-                BackgroundColor(BG_MODAL),
+                BackgroundColor(Color::srgb(0.10, 0.08, 0.05)),
                 BorderColor::all(BORDER_GOLD),
                 UiBlocker,
             ))
-            .with_children(|panel| {
-                // Header
-                panel
+            .with_children(|frame| {
+                frame
                     .spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_HEADER),
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            Text::new("Bản Đồ Thế Giới Võ Lâm [G] — Click địa danh để dịch chuyển"),
-                            nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
-                            TextColor(TEXT_GOLD),
-                        ));
-                        hdr.spawn((
-                            Node {
-                                width: Val::Px(28.0),
-                                height: Val::Px(24.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.45, 0.14, 0.12)),
-                            BorderColor::all(BORDER_GOLD),
-                            WorldMapCloseBtn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                Text::new("×"),
-                                nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
-                                TextColor(Color::WHITE),
-                            ));
-                        });
-                    });
-
-                // Parchment map canvas
-                panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_grow: 1.0,
+                            width: Val::Px(WORLD_MAP_W),
+                            height: Val::Px(WORLD_MAP_H),
                             position_type: PositionType::Relative,
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.18, 0.15, 0.10)),
-                        BorderColor::all(BORDER_DIM),
+                        BackgroundColor(if map_bg.is_some() {
+                            Color::NONE
+                        } else {
+                            BG_MODAL
+                        }),
+                        WorldMapCanvas,
                     ))
                     .with_children(|canvas| {
-                        // Subtle region labels
-                        for (lx, ly, region_name) in [
-                            (14.0, 12.0, "Tây Bắc"),
-                            (50.0, 10.0, "Trung Nguyên Bắc"),
-                            (12.0, 44.0, "Tây Nam"),
-                            (50.0, 50.0, "Lưỡng Hồ · Động Đình"),
-                            (74.0, 26.0, "Giang Nam"),
-                        ] {
+                        // Authentic 752x576 Vietnamese VLTK world map artwork
+                        if let Some(bg) = map_bg {
                             canvas.spawn((
-                                Text::new(region_name),
-                                nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                                TextColor(Color::srgba(0.85, 0.75, 0.52, 0.35)),
+                                ImageNode::new(bg),
                                 Node {
                                     position_type: PositionType::Absolute,
-                                    left: Val::Percent(lx),
-                                    top: Val::Percent(ly),
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(WORLD_MAP_W),
+                                    height: Val::Px(WORLD_MAP_H),
                                     ..default()
                                 },
                             ));
                         }
 
-                        // Clickable map nodes
+                        // Invisible clickable hotspots centered on each map dot (no boxes over text)
                         for &(wid, name, px, py) in WORLD_MAP_NODES {
+                            canvas.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px((px - 16.0).clamp(2.0, WORLD_MAP_W - 34.0)),
+                                    top: Val::Px((py - 16.0).clamp(2.0, WORLD_MAP_H - 34.0)),
+                                    width: Val::Px(32.0),
+                                    height: Val::Px(32.0),
+                                    ..default()
+                                },
+                                WorldMapBtn {
+                                    world_id: wid,
+                                    name,
+                                    x: px,
+                                    y: py,
+                                },
+                            ));
+                        }
+
+                        // Subtle circular highlight dot on hovered node (never covers map labels)
+                        canvas.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(10.0),
+                                height: Val::Px(10.0),
+                                border: UiRect::all(Val::Px(1.5)),
+                                border_radius: BorderRadius::all(Val::Px(5.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(1.0, 0.88, 0.34, 0.95)),
+                            BorderColor::all(Color::srgb(0.18, 0.10, 0.04)),
+                            Visibility::Hidden,
+                            WorldMapHoverDot,
+                        ));
+
+                        // Current-location animated arrow (`arrow.spr`, 13x26)
+                        if let Some(ah) = first_arrow {
+                            canvas.spawn((
+                                ImageNode::new(ah),
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(13.0),
+                                    height: Val::Px(26.0),
+                                    ..default()
+                                },
+                                Visibility::Hidden,
+                                WorldMapArrow,
+                            ));
+                        }
+
+                        // Compact floating tooltip showing destination name + action hint
+                        canvas
+                            .spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    padding: UiRect::axes(Val::Px(9.0), Val::Px(3.5)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    display: Display::None,
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.07, 0.05, 0.03, 0.93)),
+                                BorderColor::all(BORDER_GOLD),
+                                WorldMapHoverTip,
+                            ))
+                            .with_children(|tip| {
+                                tip.spawn((
+                                    Text::new(""),
+                                    nowrap(),
+                                    TextFont {
+                                        font: font.clone().into(),
+                                        font_size: FontSize::Px(12.5),
+                                        ..default()
+                                    },
+                                    TextColor(TEXT_GOLD),
+                                    WorldMapHoverText,
+                                ));
+                            });
+
+                        // Authentic Vietnamese UI3 bottom close button (`205x19`, centered at bottom)
+                        let close_left = (WORLD_MAP_W - WORLD_MAP_CLOSE_W) * 0.5;
+                        if let Some(ch) = first_close {
+                            canvas.spawn((
+                                ImageNode::new(ch),
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(close_left),
+                                    top: Val::Px(553.0),
+                                    width: Val::Px(WORLD_MAP_CLOSE_W),
+                                    height: Val::Px(WORLD_MAP_CLOSE_H),
+                                    ..default()
+                                },
+                                WorldMapCloseBtn,
+                            ));
+                        } else {
                             canvas
                                 .spawn((
                                     Node {
                                         position_type: PositionType::Absolute,
-                                        left: Val::Percent((px - 7.0).clamp(1.0, 82.0)),
-                                        top: Val::Percent((py - 3.0).clamp(2.0, 90.0)),
-                                        padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                                        left: Val::Px(close_left),
+                                        top: Val::Px(553.0),
+                                        width: Val::Px(WORLD_MAP_CLOSE_W),
+                                        height: Val::Px(WORLD_MAP_CLOSE_H),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
                                         border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(5.0)),
                                         ..default()
                                     },
-                                    BackgroundColor(BG_BTN),
+                                    BackgroundColor(Color::srgb(0.38, 0.14, 0.10)),
                                     BorderColor::all(BORDER_GOLD),
-                                    WorldMapBtn(wid),
+                                    WorldMapCloseBtn,
                                 ))
                                 .with_children(|b| {
                                     b.spawn((
-                                        Text::new(name),
+                                        Text::new("Đóng [G / Esc]"),
                                         nowrap(),
-                                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
-                                        TextColor(TEXT_MAIN),
+                                        TextFont {
+                                            font: font.clone().into(),
+                                            font_size: FontSize::Px(12.0),
+                                            ..default()
+                                        },
+                                        TextColor(TEXT_GOLD),
                                     ));
                                 });
                         }
@@ -247,8 +351,90 @@ pub fn spawn_world_map_ui(commands: &mut Commands, font: Handle<Font>) {
         });
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct WorldMapQueries<'w, 's> {
+    overlay_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<WorldMapOverlay>,
+            Without<WorldMapArrow>,
+            Without<WorldMapHoverDot>,
+            Without<WorldMapHoverTip>,
+        ),
+    >,
+    canvas_q: Query<
+        'w,
+        's,
+        (&'static ComputedNode, &'static UiGlobalTransform),
+        (With<WorldMapCanvas>, Without<WorldMapCloseBtn>),
+    >,
+    close_q: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            Option<&'static mut ImageNode>,
+        ),
+        (With<WorldMapCloseBtn>, Without<WorldMapArrow>),
+    >,
+    btns_q: Query<
+        'w,
+        's,
+        (
+            &'static WorldMapBtn,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+    hover_dot_q: Query<
+        'w,
+        's,
+        (&'static mut Node, &'static mut Visibility),
+        (
+            With<WorldMapHoverDot>,
+            Without<WorldMapOverlay>,
+            Without<WorldMapArrow>,
+            Without<WorldMapHoverTip>,
+            Without<WorldMapCloseBtn>,
+        ),
+    >,
+    arrow_q: Query<
+        'w,
+        's,
+        (
+            &'static mut Node,
+            &'static mut Visibility,
+            &'static mut ImageNode,
+        ),
+        (
+            With<WorldMapArrow>,
+            Without<WorldMapOverlay>,
+            Without<WorldMapHoverDot>,
+            Without<WorldMapHoverTip>,
+            Without<WorldMapCloseBtn>,
+        ),
+    >,
+    tip_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<WorldMapHoverTip>,
+            Without<WorldMapOverlay>,
+            Without<WorldMapHoverDot>,
+            Without<WorldMapArrow>,
+        ),
+    >,
+    tip_txt_q: Query<'w, 's, (&'static mut Text, &'static mut TextColor), With<WorldMapHoverText>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn update_world_map(
     f: Res<Form>,
+    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
@@ -258,9 +444,7 @@ pub fn update_world_map(
     net: Res<Net>,
     audio: Res<Audio>,
     mut wm: ResMut<WorldMapState>,
-    mut overlay_q: Query<&mut Node, With<WorldMapOverlay>>,
-    close_q: Query<(&ComputedNode, &UiGlobalTransform), With<WorldMapCloseBtn>>,
-    mut btns_q: Query<(&WorldMapBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>,
+    mut q: WorldMapQueries,
 ) {
     if !f.in_game {
         return;
@@ -278,7 +462,7 @@ pub fn update_world_map(
         }
     }
 
-    for mut n in &mut overlay_q {
+    for mut n in &mut q.overlay_q {
         n.display = if wm.open { Display::Flex } else { Display::None };
     }
     if !wm.open {
@@ -286,11 +470,17 @@ pub fn update_world_map(
     }
 
     let cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let pressed = mouse.pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
 
+    // Close if user clicks outside the 752x576 world map canvas
     if released {
         if let Some(pt) = cursor {
-            if close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
+            let in_canvas = q
+                .canvas_q
+                .iter()
+                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+            if !in_canvas {
                 wm.open = false;
                 audio.play_ui(UiSound::WndOpenClose);
                 return;
@@ -298,21 +488,98 @@ pub fn update_world_map(
         }
     }
 
-    for (btn, cn, tf, mut bg, mut border) in &mut btns_q {
+    // Authentic UI3 close button states (Up=0, Down=1, Over=2)
+    for (cn, tf, img_opt) in &mut q.close_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        let is_cur = btn.0 == wm.current_world;
-        bg.0 = if hot {
-            BG_BTN_HI
-        } else if is_cur {
-            Color::srgba(0.14, 0.36, 0.20, 0.95)
-        } else {
-            BG_BTN
-        };
-        *border = BorderColor::all(if is_cur || hot { TEXT_JADE } else { BORDER_GOLD });
+        if let Some(mut img) = img_opt {
+            let fidx = if hot && pressed {
+                1
+            } else if hot {
+                2
+            } else {
+                0
+            };
+            if let Some(h) = wm.close_frames.get(fidx).or_else(|| wm.close_frames.first()) {
+                if img.image != *h {
+                    img.image = h.clone();
+                }
+            }
+        }
         if hot && released {
-            let _ = net.tx.send(format!("warp {}", btn.0));
             wm.open = false;
             audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
+
+    // Update animated current-location arrow (`arrow.spr`) with a subtle vertical bob
+    let cur_node = WORLD_MAP_NODES.iter().find(|&&(wid, _, _, _)| wid == wm.current_world);
+    let bob = (time.elapsed_secs() * 5.0).sin() * 2.0;
+    for (mut node, mut vis, mut img) in &mut q.arrow_q {
+        if let Some(&(_, _, px, py)) = cur_node {
+            node.left = Val::Px((px - 6.5).clamp(2.0, WORLD_MAP_W - 15.0));
+            node.top = Val::Px((py - 27.0 + bob).clamp(2.0, WORLD_MAP_H - 28.0));
+            if !wm.arrow_frames.is_empty() {
+                let fi = ((time.elapsed_secs() * 8.0) as usize) % wm.arrow_frames.len();
+                let h = &wm.arrow_frames[fi];
+                if img.image != *h {
+                    img.image = h.clone();
+                }
+            }
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+
+    // Invisible hotspot hover + click-to-warp (pick closest node if hotspots overlap)
+    let mut hovered_node: Option<(&'static str, f32, f32, bool, f32)> = None;
+    for (btn, cn, tf) in &q.btns_q {
+        let Some(pt) = cursor else { continue };
+        if cn.size.x <= 0.0 || !cn.contains_point(*tf, pt) {
+            continue;
+        }
+        let d2 = (pt - tf.translation).length_squared();
+        if hovered_node.is_none_or(|(_, _, _, _, best_d2)| d2 < best_d2) {
+            hovered_node = Some((btn.name, btn.x, btn.y, btn.world_id == wm.current_world, d2));
+        }
+        if released {
+            let _ = net.tx.send(format!("warp {}", btn.world_id));
+            wm.open = false;
+            audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+    }
+
+    for (mut dot_node, mut dot_vis) in &mut q.hover_dot_q {
+        if let Some((_, px, py, _, _)) = hovered_node {
+            dot_node.left = Val::Px((px - 5.0).clamp(1.0, WORLD_MAP_W - 11.0));
+            dot_node.top = Val::Px((py - 5.0).clamp(1.0, WORLD_MAP_H - 11.0));
+            *dot_vis = Visibility::Inherited;
+        } else {
+            *dot_vis = Visibility::Hidden;
+        }
+    }
+
+    for mut tip_node in &mut q.tip_q {
+        if let Some((name, px, py, is_cur, _)) = hovered_node {
+            let (label, col) = if is_cur {
+                (format!("{name} · Vị trí hiện tại"), TEXT_JADE)
+            } else {
+                (format!("{name} · Nhấp để dịch chuyển"), TEXT_GOLD)
+            };
+            let est_w = (label.chars().count() as f32 * 6.4 + 20.0).min(250.0);
+            tip_node.display = Display::Flex;
+            tip_node.left = Val::Px((px - est_w * 0.5).clamp(8.0, WORLD_MAP_W - est_w - 8.0));
+            tip_node.top = Val::Px(if py > 56.0 { py - 44.0 } else { py + 16.0 });
+            for (mut t, mut tc) in &mut q.tip_txt_q {
+                if t.0 != label {
+                    t.0 = label.clone();
+                }
+                tc.0 = col;
+            }
+        } else {
+            tip_node.display = Display::None;
         }
     }
 }
@@ -1720,5 +1987,34 @@ mod tests {
             );
             assert!(files.spr(&m.fly_spr).is_some(), "missing SPR {}", m.fly_spr);
         }
+    }
+
+    #[test]
+    fn authentic_world_map_assets_and_long_tuyen_thon_node_load() {
+        assert!(
+            WORLD_MAP_NODES
+                .iter()
+                .any(|&(wid, name, x, y)| wid == 174 && name == "Long Tuyền Thôn" && x > 0.0 && y > 0.0),
+            "Long Tuyền Thôn (174) missing from WORLD_MAP_NODES"
+        );
+        for &(wid, _, x, y) in WORLD_MAP_NODES {
+            assert!(
+                (0.0..=WORLD_MAP_W).contains(&x) && (0.0..=WORLD_MAP_H).contains(&y),
+                "world {wid} MapPos ({x}, {y}) outside {WORLD_MAP_W}x{WORLD_MAP_H}"
+            );
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let mut images = Assets::<Image>::default();
+        let bg = crate::ui::load_spr_frame(&files, &mut images, WORLD_MAP_SPR, 0)
+            .expect("authentic Vietnamese VLTK world map SPR missing");
+        let img = images.get(&bg).expect("world map image");
+        assert_eq!((img.width(), img.height()), (WORLD_MAP_W as u32, WORLD_MAP_H as u32));
+        assert!(files.spr(WORLD_MAP_ARROW_SPR).is_some(), "arrow.spr missing");
+        let close_spr = files.spr(WORLD_MAP_CLOSE_SPR).expect("close spr missing");
+        assert_eq!((close_spr.width as f32, close_spr.height as f32), (WORLD_MAP_CLOSE_W, WORLD_MAP_CLOSE_H));
     }
 }

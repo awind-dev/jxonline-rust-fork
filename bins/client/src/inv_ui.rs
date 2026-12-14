@@ -587,13 +587,33 @@ pub fn spawn_inventory_panel(
                         ..default()
                     })
                     .with_children(|right| {
-                        right.spawn((
-                            Text::new("Hành trang (0/30) · 0 lượng"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                            TextColor(TEXT_GOLD),
-                            InvTextTag(InvTextKind::BagHeader),
-                        ));
+                        let xu_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\xu_icon.spr", 0);
+                        right
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|hdr| {
+                                if let Some(xh) = xu_img {
+                                    hdr.spawn((
+                                        ImageNode::new(xh),
+                                        Node {
+                                            width: Val::Px(15.0),
+                                            height: Val::Px(13.0),
+                                            ..default()
+                                        },
+                                    ));
+                                }
+                                hdr.spawn((
+                                    Text::new("Hành trang (0/30) · 0 lượng"),
+                                    txt_nowrap(),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                                    TextColor(TEXT_GOLD),
+                                    InvTextTag(InvTextKind::BagHeader),
+                                ));
+                            });
 
                         // 30 bag slots: 5 rows x 6 cols (30x30 classic square cells)
                         right

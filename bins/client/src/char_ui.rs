@@ -287,13 +287,13 @@ impl CharUiAssets {
                 };
                 if let Some(m) = sec.str("SelSound_m") {
                     let vp = m.trim().to_string();
-                    if files.find(&vp).is_some() {
+                    if files.exists(&vp) {
                         out.voices[i][0] = Some(vp);
                     }
                 }
                 if let Some(f) = sec.str("SelSound_f") {
                     let vp = f.trim().to_string();
-                    if files.find(&vp).is_some() {
+                    if files.exists(&vp) {
                         out.voices[i][1] = Some(vp);
                     }
                 }

@@ -281,14 +281,26 @@ fn parse_wor_lt_region(wor_text: &str) -> Option<(i32, i32)> {
     lt.or(rect_lt)
 }
 
-fn load_map_jpg(dir: &Path, images: &mut Assets<Image>) -> Option<(Handle<Image>, f32, f32, f32, f32)> {
+fn read_map_file(files: Option<&crate::files::Files>, path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().or_else(|| {
+        let f = files?;
+        let rel = path.strip_prefix(&f.root).ok()?;
+        f.read(&rel.to_string_lossy())
+    })
+}
+
+fn load_map_jpg(
+    dir: &Path,
+    files: Option<&crate::files::Files>,
+    images: &mut Assets<Image>,
+) -> Option<(Handle<Image>, f32, f32, f32, f32)> {
     let name = dir.file_name()?.to_string_lossy();
     let parent = dir.parent()?;
     let jpg_path = parent.join(format!("{name}24.jpg"));
     let wor_path = parent.join(format!("{name}.wor"));
 
-    let jpg_bytes = std::fs::read(&jpg_path).ok()?;
-    let wor_bytes = std::fs::read(&wor_path).ok()?;
+    let jpg_bytes = read_map_file(files, &jpg_path)?;
+    let wor_bytes = read_map_file(files, &wor_path)?;
     let wor_text = jx_data::decode_gbk(&wor_bytes);
     let (lt_rx, lt_ry) = parse_wor_lt_region(&wor_text)?;
 
@@ -320,6 +332,7 @@ pub fn display_map_name_str(raw: &str) -> String {
         "江津村" => "Giang Tân Thôn".to_string(),
         "永乐镇" => "Vĩnh Lạc Trấn".to_string(),
         "朱仙镇" => "Chu Tiên Trấn".to_string(),
+        "龙泉村" => "Long Tuyền Thôn".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),
         // 10 sect outdoor maps
@@ -707,6 +720,7 @@ pub fn spawn_minimap_ui(
 pub fn sync_minimap_asset(
     f: Res<Form>,
     view: Res<MapView>,
+    files: Res<crate::files::Files>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<MinimapState>,
 ) {
@@ -724,12 +738,12 @@ pub fn sync_minimap_asset(
     if let Some(ref dir) = view.dir {
         if let (Some(name), Some(parent)) = (dir.file_name().map(|n| n.to_string_lossy()), dir.parent()) {
             let wor_path = parent.join(format!("{name}.wor"));
-            if let Ok(wor_bytes) = std::fs::read(&wor_path) {
+            if let Some(wor_bytes) = read_map_file(Some(&files), &wor_path) {
                 let wor_text = jx_data::decode_gbk(&wor_bytes);
                 state.world_bounds = parse_wor_bounds(&wor_text);
             }
         }
-        if let Some((handle, w, h, lt_x, lt_y)) = load_map_jpg(dir, &mut images) {
+        if let Some((handle, w, h, lt_x, lt_y)) = load_map_jpg(dir, Some(&files), &mut images) {
             state.image_handle = handle;
             state.img_w = w;
             state.img_h = h;
@@ -1421,7 +1435,7 @@ mod tests {
             return;
         }
         let mut images = Assets::<Image>::default();
-        let (_, w, h, lt_x, lt_y) = load_map_jpg(&dir, &mut images).expect("baling 24.jpg");
+        let (_, w, h, lt_x, lt_y) = load_map_jpg(&dir, None, &mut images).expect("baling 24.jpg");
         assert_eq!((w as i32, h as i32), (1056, 704));
         assert_eq!((lt_x as i32, lt_y as i32), (82 * 512, 89 * 1024));
     }
