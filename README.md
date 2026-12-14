@@ -14,9 +14,18 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 - **`goddess`** — Standalone RoleDB server (default TCP port `5001`) storing accounts and characters as atomic JSON files under `data/roledb/` (max 3 roles/account, CRC32 check, TTL session locking, periodic snapshots).
 - **`bishop`** — Standalone Login Gateway & GameServer router (default TCP port `5622` for clients, `5632` for GameServer links). Authenticates accounts and manages up to 3 characters per account (create/select/delete) via `goddess`, routes players by map ID and load to a registered `gameserver`, and issues single-use login handoff tokens.
 - **`gameserver`** — 18 Hz tick TCP game server loading world/region data, obstacle grids, town safe zones, player tables, NPC patrol & combat, death/revive, ground loot drops with Five-Elements visible/hidden affixes, NPC dialog/quest/formula scripts via Lua 5.4 (with a Lua 4 compatibility prelude), `bishop` registration + token handoff, and `goddess` persistence (autosave + save-on-disconnect, falling back gracefully to RAM if offline).
-- **`client`** — Bevy 0.20 client connecting through `bishop` by default with an INI-driven login screen, Wuxia Character Select / Create / Delete UI, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered player & NPC sprite animations, Wuxia HUD (`[C]` Attributes, `[I]` Equipment & Bag with Five-Elements tooltips, `[S]` Skills, `[Tab]` Minimap, `[F2..F8]` Skill bar, `[M]` Mute), and BGM/SFX audio playback.
+- **`client`** — Bevy 0.20 client connecting through `bishop` by default with an INI-driven login screen, Wuxia Character Select / Create / Delete UI, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered Male (`MA_*`) & Female (`FM_*`) player & 3-layer mounted horse sprite animations, animated **Vòng sáng Hoàng Kim** foot halo, authentic Vietnamese VLTK 1 UI3 panels (`[F3]` Status, `[F4]` Silhouette Equipment & Bag with Five-Elements & Hoàng Kim styling, `[F5]` Skills, `[G]` 29-node World Map, `[B]` Kỳ Trân Các Shop, `[H]` Mount/Dismount, `[Q/E/C]` Potions, `[Tab]` Minimap, `[Enter]` Chat, `[F2..F8]` Skill hotkeys, `[M]` Mute), and BGM/SFX audio playback (CoreAudio on macOS, PulseAudio/ALSA on Linux).
 - **`pak-unpack`** — Extracts a single virtual path from JX `.pak` archives.
 - **`pak-export`** — Bulk-exports required server/client tables, maps, sprites, ground tiles, NPC/player assets, and audio into `data/`.
+
+## Key Features
+
+- **100% Vietnamese Localization**: Authentic VLTK 1 Vietnamese UI3 art (`data/client/Spr/Ui3/vltk_vi/`) and official dictionary (`data/client/settings/vi_dict.tsv`: 1,973 translated skills, NPCs, items, and maps).
+- **56 Loaded World Maps**: Iconic cities, sects, and legendary zones (Ba Lăng Huyện, Biện Kinh, Lâm An, Thành Đô, Phượng Tường, Đại Lý, Thiếu Lâm, Nga Mi, Cái Bang, Côn Lôn, Thúy Yên, Hoa Sơn, Tần Lăng, Vĩnh Lạc, Long Môn, Thạch Cổ, etc.) with interactive 29-node World Map (`[G]`).
+- **Male & Female Characters (`MA_*` & `FM_*`)**: Full multi-part layered animations, gender-specific equipment silhouettes, and gender/mounted combat & hoofbeat SFX.
+- **3-Layer Horse Riding**: Authentic `MA_HH/HB/HT` horse sprites with per-direction Z-ordering and speed boost (`[H]`).
+- **Trang bị Hoàng Kim + Vòng sáng Hoàng Kim**: Iconic An Bang / Định Quốc / Hoàng Kim weapons (`quality = 2`) with golden inventory borders, Kỳ Trân Các (`[B]`) Hoàng Kim chest (`10,000 lượng`), and animated foot-level golden halo (`sl_07_罗汉阵.spr`) synced across multiplayer.
+- **Persistent Accounts & Multiplayer**: Full `goddess` RoleDB + `bishop` Gateway + `gameserver` cluster with live multiplayer rendering, equipment/gender/halo sync, and chat (`[Enter]`).
 
 ## Prerequisites
 
@@ -47,6 +56,32 @@ Start the full server cluster (`goddess` → `bishop` → `gameserver`) in a sin
 ```
 
 Optional environment variables: `JX_RELEASE=1` (release build), `JX_PUBLIC_HOST=127.0.0.1`, `JX_GODDESS_PORT=5001`, `JX_BISHOP_CLIENT_PORT=5622`, `JX_BISHOP_GS_PORT=5632`, `JX_GS_PORT=6666`.
+Works out-of-the-box on both Linux and macOS (Bash 3.2+ compatible).
+
+### VIP Test Accounts (Lv.150 + Hoàng Kim)
+
+Log in with any password (e.g. `1234`) on these accounts to auto-provision a **Lv.150** character equipped with the full **Trang bị Hoàng Kim** set, **Vòng sáng Hoàng Kim**, **Chiếu Dạ Ngọc Sư Tử**, 99× potions, and **100,000,000 lượng**:
+- **Male**: `gm`, `vip`
+- **Female**: `nu`, `ngami`, `thuyyen`, `gm_nu`, `vip_nu`
+
+Any other account name (e.g. `test`) starts as a standard Lv.1 character with 500 lượng.
+
+### In-Game Controls & Hotkeys
+
+| Key | Action |
+|---|---|
+| `F3` / `C` | Character Attributes (Thuộc tính nhân vật) |
+| `F4` / `I` | Equipment & Inventory (Trang bị & Hành trang) |
+| `F5` / `S` | Martial Arts & Skills (Võ công kỹ năng) |
+| `G` | World Map & Fast Travel (Bản đồ thế giới) |
+| `B` | Kỳ Trân Các Shop (Thuốc, Chiến Mã, Rương Hoàng Kim) |
+| `H` | Mount / Dismount Horse (Lên / Xuống ngựa) |
+| `Q` / `E` / `C` | Quick-use HP / MP / Full Potions |
+| `R` / `V` | Toggle Run/Walk · Meditate (Thiền) |
+| `Tab` | Toggle Minimap |
+| `Enter` | Open / Send Chat |
+| `F2–F8` | Bind / Switch Quick Skill Hotkeys |
+| `M` | Mute / Unmute Audio |
 
 ### Manual Launch (Per Service)
 
@@ -82,6 +117,7 @@ cargo run -p client -- [data/client] [host:port]
 
 Connects to Bishop at `127.0.0.1:5622` by default (env: `JX_SERVER_ADDR`). Optional environment variables:
 - `JX_AUTOLOGIN=acct:pass` — Automatically log in, pick/create a starter role, and enter game.
+- `JX_MOUNT=1` — Automatically mount horse after entering game.
 - `JX_OPEN_PANELS=1` / `JX_OPEN_INV=1` / `JX_SHOW_TIP=1` — Auto-open HUD/Inventory/Tooltip panels on enter.
 - `JX_SHOT=file.png` — Capture a screenshot and exit.
 
