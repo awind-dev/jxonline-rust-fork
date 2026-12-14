@@ -560,6 +560,8 @@ pub struct ScriptOutcome {
     pub notes_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
     pub open_shop: Option<i32>,
+    pub open_box: bool,
+    pub open_datau: bool,
 }
 
 struct ScriptCtx<'a> {
@@ -1027,7 +1029,12 @@ lua_cb!(cb_sale, |ctx, lib, l| {
 });
 
 lua_cb!(cb_open_box, |ctx, _lib, _l| {
-    ctx.outcome.messages.push("Tính năng rương chứa đồ chưa mở.".into());
+    ctx.outcome.open_box = true;
+    0
+});
+
+lua_cb!(cb_open_datau, |ctx, _lib, _l| {
+    ctx.outcome.open_datau = true;
     0
 });
 
@@ -1133,6 +1140,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetItemCount", cb_have_item),
         ("Sale", cb_sale),
         ("OpenBox", cb_open_box),
+        ("OpenDaTau", cb_open_datau),
         ("SetTimer", cb_noop_zero),
         ("StopTimer", cb_noop_zero),
         ("GetRestTime", cb_noop_zero),
@@ -1624,6 +1632,8 @@ mod tests {
                     Ok(out) => {
                         if out.dialog.is_none()
                             && out.open_shop.is_none()
+                            && !out.open_box
+                            && !out.open_datau
                             && out.messages.is_empty()
                             && out.warped.is_none()
                         {

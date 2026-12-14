@@ -11,6 +11,7 @@ mod inv_ui;
 mod jx_features;
 mod minimap;
 mod npcres;
+mod p0_ui;
 mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
@@ -40,8 +41,8 @@ struct Layout {
 }
 
 #[derive(Resource)]
-struct Net {
-    tx: Sender<String>,
+pub(crate) struct Net {
+    pub(crate) tx: Sender<String>,
     rx: Mutex<Receiver<String>>,
 }
 
@@ -69,7 +70,7 @@ struct Form {
 }
 
 #[derive(Resource)]
-struct CjkFont(Handle<Font>);
+pub(crate) struct CjkFont(pub(crate) Handle<Font>);
 
 #[derive(Component)]
 enum Label {
@@ -79,7 +80,7 @@ enum Label {
 }
 
 #[derive(Clone, Debug)]
-struct JumpMotion {
+pub(crate) struct JumpMotion {
     start: Vec2,
     end: Vec2,
     elapsed: f32,
@@ -98,25 +99,25 @@ impl JumpMotion {
 #[derive(Component)]
 pub(crate) struct Player {
     pub(crate) pos: Vec2,
-    target: Option<Vec2>,
+    pub(crate) target: Option<Vec2>,
     path: VecDeque<Vec2>,
     path_goal: Option<Vec2>,
     path_retries: u8,
     hold_replan_cd: f32,
     last_click_cell: Option<(i32, i32)>,
-    jump: Option<JumpMotion>,
+    pub(crate) jump: Option<JumpMotion>,
     jump_cd: f32,
     dir: usize,
     moving: bool,
     running: bool,
-    sitting: bool,
+    pub(crate) sitting: bool,
     anim_t: f32,
     prev_action: Option<PlayerAction>,
-    attack_target: Option<u32>,
-    attack_skill: u16,
+    pub(crate) attack_target: Option<u32>,
+    pub(crate) attack_skill: u16,
     last_attack_skill: u16,
-    talk_target: Option<u32>,
-    pickup_target: Option<u32>,
+    pub(crate) talk_target: Option<u32>,
+    pub(crate) pickup_target: Option<u32>,
     attack_cd: f32,
     attack_anim_t: f32,
     attack_anim_action: Option<PlayerAction>,
@@ -133,7 +134,7 @@ struct GroundTargetMarker;
 struct PlayerShadow;
 
 /// Authentic VLTK 1 foot-level golden halo sprite (La Hán Trận — Vòng sáng Hoàng Kim).
-const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
+pub(crate) const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
 
 #[derive(Component)]
 struct PlayerHorse;
@@ -153,17 +154,18 @@ struct PlayerHpFill {
 struct PlayerNameTag;
 
 #[derive(Component)]
-struct NpcMark {
-    id: u32,
+pub(crate) struct NpcMark {
+    pub(crate) id: u32,
     template: usize,
-    kind: i16,
+    pub(crate) kind: i16,
     level: i16,
-    hp: i32,
-    hp_max: i32,
-    action: NpcAction,
+    pub(crate) elite: u8,
+    pub(crate) hp: i32,
+    pub(crate) hp_max: i32,
+    pub(crate) action: NpcAction,
     x: i32,
     y: i32,
-    render_pos: Vec2,
+    pub(crate) render_pos: Vec2,
     name: String,
 }
 
@@ -221,11 +223,12 @@ impl ObjCatalog {
 }
 
 #[derive(Resource, Default)]
-struct GroundLoot {
+pub(crate) struct GroundLoot {
     incoming: Vec<NetDrop>,
     fresh: Option<Vec<NetDrop>>,
     active: HashMap<u32, Entity>,
-    positions: HashMap<u32, Vec2>,
+    pub(crate) positions: HashMap<u32, Vec2>,
+    pub(crate) meta: HashMap<u32, (bool, u8)>,
     hovered_drop: Option<u32>,
 }
 
@@ -461,6 +464,8 @@ fn main() {
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
         .insert_resource(jx_features::ChatState::default())
+        .insert_resource(p0_ui::P0State::default())
+        .insert_resource(p0_ui::EliteAuraAssets::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -495,12 +500,19 @@ fn main() {
                     (
                         inv_ui::update_inventory_ui,
                         quest_ui::update_quest_input,
+                        p0_ui::handle_p0_buttons_and_keys,
+                        p0_ui::tick_auto_play,
                         walk,
                         sync_ground_target_marker,
                         send_actions,
                         audio_hotkeys,
                     )
                         .chain(),
+                    (
+                        p0_ui::rebuild_p0_bar,
+                        p0_ui::rebuild_p0_panels,
+                        p0_ui::animate_elite_auras,
+                    ),
                     (
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_skill_picker,
@@ -766,6 +778,12 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l == "dlg_close"
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
+                        || l == "box_open"
+                        || l.starts_with("box_cash ")
+                        || l.starts_with("box_item ")
+                        || l == "box_end"
+                        || l == "datau_open"
+                        || l.starts_with("datau ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
@@ -801,11 +819,15 @@ fn network(
     mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<jx_features::ChatState>,
+    mut p0: ResMut<p0_ui::P0State>,
     mut remote_players: ResMut<RemotePlayers>,
     audio: Res<audio::Audio>,
 ) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if p0.handle_server_line(&msg) {
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("quest ") {
             quests.push_incoming_quest(rest);
             continue;
@@ -972,6 +994,9 @@ fn network(
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.pending_warp = Some((n(1), n(2), n(3)));
+            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
+            p0.auto.blacklist.clear();
+            p0.auto.stuck_target = None;
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
@@ -1066,6 +1091,10 @@ fn network(
             && !msg.starts_with("ok usepotion ")
             && !msg.starts_with("ok useitem ")
             && !msg.starts_with("ok bindpotion ")
+            && !msg.starts_with("ok box_")
+            && !msg.starts_with("ok datau_")
+            && !msg.starts_with("ok use_portal")
+            && !msg.starts_with("ok buy_portal")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -2987,13 +3016,18 @@ fn show_npcs(
                 })
                 .unwrap_or(75.0);
             let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
+            let elite = p0_ui::elite_rank_of(&n.name);
             let label_str = if n.kind == 0 {
                 format!("{} Lv.{}", n.name, n.level)
             } else {
                 n.name.clone()
             };
             let base_color = if n.kind == 0 {
-                Color::srgb(1.0, 0.72, 0.72)
+                match elite {
+                    2 => Color::srgb(1.0, 0.86, 0.22),
+                    1 => Color::srgb(0.35, 0.80, 1.0),
+                    _ => Color::srgb(1.0, 0.72, 0.72),
+                }
             } else {
                 Color::srgb(1.0, 1.0, 0.6)
             };
@@ -3007,6 +3041,7 @@ fn show_npcs(
                         template: n.template,
                         kind: n.kind,
                         level: n.level,
+                        elite,
                         hp: n.hp,
                         hp_max: n.hp_max,
                         action: n.action,
@@ -3017,6 +3052,19 @@ fn show_npcs(
                     },
                 ))
                 .with_children(|parent| {
+                    if n.kind == 0 && elite > 0 {
+                        parent.spawn((
+                            Sprite::default(),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, -4.0, -0.000038),
+                            Visibility::Hidden,
+                            p0_ui::NpcEliteAura {
+                                npc_id: n.id,
+                                elite,
+                                t: phase,
+                            },
+                        ));
+                    }
                     if let Some(a) = anim {
                         parent.spawn((
                             Sprite::default(),
@@ -3048,9 +3096,14 @@ fn show_npcs(
                         } else {
                             Visibility::Hidden
                         };
+                        let (bar_w, bar_color) = match elite {
+                            2 => (62.0, Color::srgb(1.0, 0.74, 0.12)),
+                            1 => (50.0, Color::srgb(0.24, 0.68, 1.0)),
+                            _ => (42.0, Color::srgb(0.88, 0.16, 0.16)),
+                        };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
-                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(bar_w + 2.0, 5.0)),
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, label_y - 11.0, 148.0),
                             hp_vis,
@@ -3058,17 +3111,17 @@ fn show_npcs(
                         ));
                         parent.spawn((
                             Sprite::from_color(
-                                Color::srgb(0.88, 0.16, 0.16),
-                                Vec2::new((42.0 * init_ratio).max(1.0), 3.0),
+                                bar_color,
+                                Vec2::new((bar_w * init_ratio).max(1.0), 3.0),
                             ),
                             bevy::sprite::Anchor::CENTER_LEFT,
-                            Transform::from_xyz(-21.0, label_y - 11.0, 149.0),
+                            Transform::from_xyz(-bar_w * 0.5, label_y - 11.0, 149.0),
                             if n.action != NpcAction::Dead && n.hp > 0 {
                                 Visibility::Inherited
                             } else {
                                 Visibility::Hidden
                             },
-                            NpcHpFill { id: n.id, max_w: 42.0 },
+                            NpcHpFill { id: n.id, max_w: bar_w },
                         ));
                     }
                     parent.spawn((
@@ -3085,9 +3138,9 @@ fn show_npcs(
         }
     }
 
-    let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize)> = root_q
+    let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize, u8)> = root_q
         .iter()
-        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.render_pos.x as i32, m.render_pos.y as i32, m.template)))
+        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.render_pos.x as i32, m.render_pos.y as i32, m.template, m.elite)))
         .collect();
 
     ui_state.target = targeted_id.or(hovered_id).and_then(|tid| {
@@ -3103,7 +3156,7 @@ fn show_npcs(
     });
 
     for (lbl, _t, mut color) in &mut label_q {
-        let Some(&(_, _, action, kind, _, _, _)) = state_by_id.get(&lbl.id) else { continue };
+        let Some(&(_, _, action, kind, _, _, _, elite)) = state_by_id.get(&lbl.id) else { continue };
         color.0 = if action == NpcAction::Dead {
             Color::srgba(0.65, 0.65, 0.65, 0.7)
         } else if targeted_id == Some(lbl.id) || hovered_id == Some(lbl.id) {
@@ -3113,20 +3166,24 @@ fn show_npcs(
                 Color::srgb(0.55, 1.0, 0.55)
             }
         } else if kind == 0 {
-            Color::srgb(1.0, 0.72, 0.72)
+            match elite {
+                2 => Color::srgb(1.0, 0.86, 0.22),
+                1 => Color::srgb(0.35, 0.80, 1.0),
+                _ => Color::srgb(1.0, 0.72, 0.72),
+            }
         } else {
             Color::srgb(1.0, 1.0, 0.6)
         };
     }
 
     for (bg, mut vis) in &mut hp_bg_q {
-        if let Some(&(_, _, action, _, _, _, _)) = state_by_id.get(&bg.0) {
+        if let Some(&(_, _, action, _, _, _, _, _)) = state_by_id.get(&bg.0) {
             let show = action != NpcAction::Dead;
             *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
         }
     }
     for (fill, mut sp, mut vis) in &mut hp_fill_q {
-        if let Some(&(hp, hp_max, action, _, _, _, _)) = state_by_id.get(&fill.id) {
+        if let Some(&(hp, hp_max, action, _, _, _, _, _)) = state_by_id.get(&fill.id) {
             let show = action != NpcAction::Dead;
             *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
             let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
@@ -3134,46 +3191,61 @@ fn show_npcs(
         }
     }
 
-    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color| {
+    // Authentic `vt_blood.ini` floating damage/Miss popups (bold shadowed text, rises ~80px over 1.6s).
+    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color, px: f32| {
+        // Drop shadow for crisp legibility over bright skill VFX
+        commands.spawn((
+            Text2d::new(msg.clone()),
+            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
+            TextColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            Transform::from_xyz(wx + 1.5, wy - 1.5, 209.5),
+            FloatingText { ttl: 1.6, max_ttl: 1.6 },
+        ));
         commands.spawn((
             Text2d::new(msg),
             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(15.0), ..default() },
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
             TextColor(color),
             Transform::from_xyz(wx, wy, 210.0),
-            FloatingText { ttl: 1.1, max_ttl: 1.1 },
+            FloatingText { ttl: 1.6, max_ttl: 1.6 },
         ));
     };
 
     for ev in sync.combat_events.drain(..) {
         match ev {
             CombatEvent::Hit { id, dmg } => {
-                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
                     actions
                         .pending_hit_impacts
                         .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, format!("-{dmg}"), Color::srgb(1.0, 0.92, 0.25));
+                    let (col, px) = if dmg >= 400 {
+                        (Color::srgb(1.0, 0.42, 0.12), 21.0)
+                    } else {
+                        (Color::srgb(1.0, 0.92, 0.25), 18.0)
+                    };
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 }
             }
             CombatEvent::Miss { id } => {
-                if let Some(&(_, _, _, _, nx, ny, _)) = state_by_id.get(&id) {
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, "MISS".into(), Color::srgb(0.85, 0.85, 0.85));
+                if let Some(&(_, _, _, _, nx, ny, _, _)) = state_by_id.get(&id) {
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, "Miss".into(), Color::srgb(0.92, 0.92, 0.92), 16.0);
                 }
             }
             CombatEvent::Kill { id, exp, levels } => {
-                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Dead);
                     }
                     if exp > 0 {
-                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 84.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45));
+                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 15.5);
                     }
                 }
                 if levels > 0 {
-                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 100.0, "LEVEL UP!".into(), Color::srgb(1.0, 0.88, 0.2));
+                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 104.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 22.0);
                 }
             }
             CombatEvent::PlayerHit { npc_id, dmg } => {
@@ -3182,20 +3254,20 @@ fn show_npcs(
                     p.sitting = false;
                 }
                 audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, format!("-{dmg}"), Color::srgb(1.0, 0.25, 0.25));
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18.0);
             }
             CombatEvent::PlayerMiss { npc_id } => {
-                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, "MISS".into(), Color::srgb(0.75, 0.85, 0.95));
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16.0);
             }
         }
     }
@@ -3223,8 +3295,8 @@ fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)
 fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
     if hovered {
         Color::srgb(1.0, 1.0, 0.35)
-    } else if is_money {
-        Color::srgb(1.0, 0.84, 0.25)
+    } else if is_money || quality >= 2 {
+        Color::srgb(1.0, 0.86, 0.22)
     } else if quality > 0 {
         Color::srgb(0.45, 0.82, 1.0)
     } else {
@@ -3253,8 +3325,10 @@ fn sync_ground_drops(
             }
         });
         loot.positions.clear();
+        loot.meta.clear();
         for d in &list {
             loot.positions.insert(d.id, Vec2::new(d.x as f32, d.y as f32));
+            loot.meta.insert(d.id, (d.is_money, d.quality));
         }
 
         for d in &list {
@@ -3406,8 +3480,9 @@ fn animate_floating_text(
         if ft.ttl <= 0.0 {
             commands.entity(e).despawn();
         } else {
-            tf.translation.y += 28.0 * dt;
-            let a = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
+            tf.translation.y += 50.0 * dt;
+            let u = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
+            let a = (u * 2.2).min(1.0);
             color.0 = color.0.with_alpha(a);
         }
     }

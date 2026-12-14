@@ -545,6 +545,9 @@ mod tests {
             notes: vec![],
             equipped: [const { None }; EQUIP_SLOTS],
             bag: vec![],
+            store_box: vec![],
+            store_cash: 0,
+            portals: 5,
             quick_potions: [None; 3],
             saved_at_unix: 0,
         }
