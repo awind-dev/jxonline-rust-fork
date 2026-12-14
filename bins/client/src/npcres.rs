@@ -164,6 +164,7 @@ pub enum PlayerAction {
     Sit,
     Jump,
     Attack,
+    Attack2,
     Magic,
     Hurt,
     Dead,
@@ -259,6 +260,7 @@ fn load_gender_res(
                     let c_sit = col_of("打坐");
                     let c_jump = col_of("跳跃");
                     let c_attack = col_of("攻击1");
+                    let c_attack2 = col_of("攻击2");
                     let c_magic = col_of("魔法");
                     let c_hurt = col_of("受伤");
                     let c_dead = col_of("死亡");
@@ -277,6 +279,7 @@ fn load_gender_res(
                         if let Some(v) = get_cell(c_sit) { map.insert(PlayerAction::Sit, v); }
                         if let Some(v) = get_cell(c_jump) { map.insert(PlayerAction::Jump, v); }
                         if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                        if let Some(v) = get_cell(c_attack2) { map.insert(PlayerAction::Attack2, v); }
                         if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
                         if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
                         if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
@@ -298,6 +301,7 @@ fn load_gender_res(
                     let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
                     let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
                     let c_attack = col_of("攻击1");
+                    let c_attack2 = col_of("攻击2");
                     let c_magic = col_of("魔法");
                     let c_hurt = col_of("受伤");
                     let c_dead = col_of("死亡");
@@ -313,6 +317,7 @@ fn load_gender_res(
                         if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
                         if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
                         if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                        if let Some(v) = get_cell(c_attack2) { map.insert(PlayerAction::Attack2, v); }
                         if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
                         if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
                         if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
@@ -660,6 +665,7 @@ impl PlayerRes {
                 PlayerAction::Walk => "骑马走动",
                 PlayerAction::Run => "骑马跑步",
                 PlayerAction::Attack => "骑马攻击劈",
+                PlayerAction::Attack2 => "骑马攻击刺",
                 PlayerAction::Magic => "骑马魔法",
                 PlayerAction::Hurt => "骑马受伤",
                 PlayerAction::Dead => "骑马死亡",
@@ -678,8 +684,8 @@ impl PlayerRes {
             PlayerAction::Run => "空手跑步",
             PlayerAction::Sit => "打坐",
             PlayerAction::Jump => "跳跃",
-            PlayerAction::Attack => "空手攻击",
-            PlayerAction::Magic => "暗器投掷",
+            PlayerAction::Attack | PlayerAction::Attack2 => "空手攻击",
+            PlayerAction::Magic => "空手魔法",
             PlayerAction::Hurt => "空手受伤",
             PlayerAction::Dead => "空手死亡",
         }
@@ -688,12 +694,32 @@ impl PlayerRes {
     fn fallback_action(action: PlayerAction) -> Option<PlayerAction> {
         match action {
             PlayerAction::Jump => Some(PlayerAction::Run),
+            PlayerAction::Attack2 => Some(PlayerAction::Attack),
             PlayerAction::Sit
             | PlayerAction::Attack
             | PlayerAction::Magic
             | PlayerAction::Hurt
             | PlayerAction::Dead => Some(PlayerAction::Stand),
             _ => None,
+        }
+    }
+
+    /// Similar combat poses to try on the SAME `equip_idx` before ever falling back to `Stand`
+    /// (prevents female armors lacking `AT04..07` / `MG04..05` loose SPRs from freezing in stand).
+    fn combat_action_fallbacks(action_name: &str) -> &'static [&'static str] {
+        match action_name {
+            "长武器戳" => &["短武器刺", "空手攻击"],
+            "长武器劈" => &["短武器砍", "空手攻击"],
+            "双武器划" => &["短武器砍", "空手攻击"],
+            "双武器砸" => &["短武器刺", "空手攻击"],
+            "长武器魔法" | "双武器魔法" => &["短武器魔法", "空手魔法"],
+            "骑马攻击刺" => &["骑马攻击劈"],
+            "骑马攻击劈" => &["骑马攻击刺"],
+            "暗器投掷" => &["空手魔法", "空手攻击"],
+            "短武器砍" => &["短武器刺", "空手攻击"],
+            "短武器刺" => &["短武器砍", "空手攻击"],
+            "短武器魔法" => &["空手魔法"],
+            _ => &[],
         }
     }
 
@@ -722,10 +748,23 @@ impl PlayerRes {
         if let Some(p) = self.lookup_part(sex, part_id, equip_idx, primary) {
             return Some(p);
         }
+        // Keep the player's exact equipped armor/weapon animating with a closely related combat pose
+        // (e.g. female armor missing AT04..07 loose SPRs uses AT02/AT03 on the same dress) before Stand.
+        for &alt in Self::combat_action_fallbacks(primary) {
+            if let Some(p) = self.lookup_part(sex, part_id, equip_idx, alt) {
+                return Some(p);
+            }
+        }
         if let Some(fb_act) = Self::fallback_action(action) {
             let fb_name = self.action_name(sex, app.weapon, fb_act, mounted);
             if let Some(p) = self.lookup_part(sex, part_id, equip_idx, fb_name) {
                 return Some(p);
+            }
+            if let Some(fb2) = Self::fallback_action(fb_act) {
+                let fb2_name = self.action_name(sex, app.weapon, fb2, mounted);
+                if let Some(p) = self.lookup_part(sex, part_id, equip_idx, fb2_name) {
+                    return Some(p);
+                }
             }
         }
         if app.weapon != 0 && part_id < 8 {
@@ -791,10 +830,25 @@ impl PlayerRes {
             PlayerAction::Run => self.run_secs,
             PlayerAction::Sit => 15.0 / 18.0,
             PlayerAction::Jump => 14.0 / 18.0,
-            PlayerAction::Attack | PlayerAction::Magic => 12.0 / 18.0,
+            PlayerAction::Attack | PlayerAction::Attack2 | PlayerAction::Magic => 12.0 / 18.0,
             PlayerAction::Hurt => 10.0 / 18.0,
             PlayerAction::Dead => 14.0 / 18.0,
         }
+    }
+
+    /// True SPR-derived duration (at authentic 18 FPS) for combat/cast animations so every swing
+    /// or spell pose plays smoothly from frame 0 to its final frame.
+    pub fn action_cycle_secs(&self, action: PlayerAction, app: PlayerAppearance, files: &Files) -> f32 {
+        if matches!(action, PlayerAction::Attack | PlayerAction::Attack2 | PlayerAction::Magic) {
+            if let Some(path) = self.part_path(action, 5, app) {
+                if let Some(spr) = files.spr(path) {
+                    let dirs = (spr.directions as usize).max(1);
+                    let fpd = (spr.frames.len() / dirs).max(1);
+                    return (fpd as f32 / 18.0).clamp(0.42, 0.85);
+                }
+            }
+        }
+        self.cycle_secs(action)
     }
 
     pub fn layer_rank_for(&self, sex: i32, dir8: usize, part_id: u8) -> usize {
@@ -896,5 +950,92 @@ mod tests {
         assert_eq!(smith.dirs, 1);
         let child = npcs.stand_anim(360).expect("child template 360");
         assert_eq!(child.dirs, 8);
+    }
+
+    #[test]
+    fn combat_cast_animations_are_distinct_across_weapons_and_sects() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let player = PlayerRes::load(&files);
+        let catalog = crate::hud_ui::SkillCatalog::load(&files);
+
+        // Helper: resolve body SPR for a weapon (detail, particular, lv), sex, mount, and action.
+        let body_spr = |weapon: Option<(u8, u8, i32)>, horse: Option<usize>, sex: i32, act: PlayerAction| -> String {
+            let app = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), weapon, horse, sex);
+            player
+                .part_path(act, 5, app)
+                .unwrap_or_else(|| panic!("missing body spr for weapon={weapon:?} horse={horse:?} sex={sex} act={act:?}"))
+                .to_string()
+        };
+
+        // 1) Distinct weapon classes produce distinct authentic Attack (AT01..AT07/MG01) & Attack2 & Magic SPRs
+        let sword_at1 = body_spr(Some((0, 0, 1)), None, 0, PlayerAction::Attack);   // AT02 (短武器刺)
+        let sword_at2 = body_spr(Some((0, 0, 1)), None, 0, PlayerAction::Attack2);  // AT03 (短武器砍)
+        let sword_mg = body_spr(Some((0, 0, 1)), None, 0, PlayerAction::Magic);     // MG03 (短武器魔法)
+        let blade_at1 = body_spr(Some((0, 1, 1)), None, 0, PlayerAction::Attack);   // AT03 (短武器砍)
+        let staff_at1 = body_spr(Some((0, 2, 1)), None, 0, PlayerAction::Attack);   // AT05 (长武器劈)
+        let spear_at1 = body_spr(Some((0, 3, 1)), None, 0, PlayerAction::Attack);   // AT04 (长武器戳)
+        let hammer_at1 = body_spr(Some((0, 4, 1)), None, 0, PlayerAction::Attack);  // AT07 (双武器砸)
+        let dual_at1 = body_spr(Some((0, 5, 1)), None, 0, PlayerAction::Attack);    // AT06 (双武器划)
+        let dart_at1 = body_spr(Some((1, 0, 1)), None, 0, PlayerAction::Attack);    // MG01 (暗器投掷)
+        let unarmed_mg = body_spr(None, None, 0, PlayerAction::Magic);              // MG02 (空手魔法)
+
+        assert!(sword_at1.contains("AT02"), "sword Attack1 should be AT02, got {sword_at1}");
+        assert!(sword_at2.contains("AT03"), "sword Attack2 should be AT03, got {sword_at2}");
+        assert!(sword_mg.contains("MG03"), "sword Magic should be MG03, got {sword_mg}");
+        assert!(blade_at1.contains("AT03"), "blade Attack1 should be AT03, got {blade_at1}");
+        assert!(staff_at1.contains("AT05"), "staff Attack1 should be AT05, got {staff_at1}");
+        assert!(spear_at1.contains("AT04"), "spear Attack1 should be AT04, got {spear_at1}");
+        assert!(hammer_at1.contains("AT07"), "hammer Attack1 should be AT07, got {hammer_at1}");
+        assert!(dual_at1.contains("AT06"), "dual-blade Attack1 should be AT06, got {dual_at1}");
+        assert!(dart_at1.contains("MG01"), "Tangmen ranged Attack1 should be MG01, got {dart_at1}");
+        assert!(unarmed_mg.contains("MG02"), "unarmed Magic should be MG02, got {unarmed_mg}");
+
+        // 2) Mounted combat distinguishes Attack (HA01 cleave), Attack2 (HA02 thrust), and Magic (HM01)
+        let h_at1 = body_spr(Some((0, 1, 1)), Some(1), 0, PlayerAction::Attack);
+        let h_at2 = body_spr(Some((0, 1, 1)), Some(1), 0, PlayerAction::Attack2);
+        let h_mg = body_spr(Some((0, 1, 1)), Some(1), 0, PlayerAction::Magic);
+        assert!(h_at1.contains("HA01"), "mounted Attack1 should be HA01, got {h_at1}");
+        assert!(h_at2.contains("HA02"), "mounted Attack2 should be HA02, got {h_at2}");
+        assert!(h_mg.contains("HM01"), "mounted Magic should be HM01, got {h_mg}");
+
+        // 3) Female armor (even higher rows lacking loose AT04..07) must NEVER freeze in Stand pose
+        let fm_dual_app = PlayerAppearance { helm: 10, armor: 10, weapon: 15, horse: None, sex: 1 };
+        for act in [PlayerAction::Attack, PlayerAction::Attack2, PlayerAction::Magic] {
+            let p = player.part_path(act, 5, fm_dual_app).expect("female combat body");
+            assert!(
+                !p.contains("_ST"),
+                "female armor 10 should animate (not freeze in Stand) for {act:?}, got {p}"
+            );
+        }
+
+        // 4) 10-sect signature skills map to distinct authentic actions
+        let act_of = |sid: u16, ranged: bool| -> PlayerAction {
+            catalog.0.get(&sid).unwrap_or_else(|| panic!("missing skill {sid}")).cast_action(ranged, 0)
+        };
+        assert_eq!(act_of(318, false), PlayerAction::Attack2, "Đạt Ma Độ Giang (318)");
+        assert_eq!(act_of(319, false), PlayerAction::Attack, "Hoành Tảo Thiên Quân (319)");
+        assert_eq!(act_of(321, false), PlayerAction::Attack, "Vô Tướng Trảm (321)");
+        assert_eq!(act_of(322, false), PlayerAction::Attack, "Phá Thiên Trảm (322)");
+        assert_eq!(act_of(323, false), PlayerAction::Attack, "Truy Tinh Trục Nguyệt (323)");
+        assert_eq!(act_of(325, false), PlayerAction::Attack, "Truy Phong Quyết (325)");
+        assert_eq!(act_of(339, true), PlayerAction::Attack, "Nhiếp Hồn Nguyệt Ảnh (339)");
+        assert_eq!(act_of(342, true), PlayerAction::Attack, "Cửu Cung Phi Tinh (342)");
+        assert_eq!(act_of(353, false), PlayerAction::Magic, "Âm Phong Thực Cốt (353)");
+        assert_eq!(act_of(355, false), PlayerAction::Attack, "Huyền Âm Trảm (355)");
+        assert_eq!(act_of(328, false), PlayerAction::Attack2, "Tam Nga Tề Tuyết (328)");
+        assert_eq!(act_of(380, false), PlayerAction::Magic, "Phong Sương Toái Ảnh (380)");
+        assert_eq!(act_of(336, false), PlayerAction::Attack2, "Băng Tung Vô Ảnh (336)");
+        assert_eq!(act_of(357, false), PlayerAction::Magic, "Phi Long Tại Thiên (357)");
+        assert_eq!(act_of(359, false), PlayerAction::Attack, "Thiên Hạ Vô Cẩu (359)");
+        assert_eq!(act_of(361, false), PlayerAction::Attack2, "Vân Long Kích (361)");
+        assert_eq!(act_of(362, false), PlayerAction::Magic, "Thiên Ngoại Lưu Tinh (362)");
+        assert_eq!(act_of(365, false), PlayerAction::Magic, "Thiên Địa Vô Cực (365)");
+        assert_eq!(act_of(368, false), PlayerAction::Attack2, "Nhân Kiếm Hợp Nhất (368)");
+        assert_eq!(act_of(372, false), PlayerAction::Attack, "Ngạo Tuyết Tiêu Phong (372)");
+        assert_eq!(act_of(375, false), PlayerAction::Magic, "Lôi Động Cửu Thiên (375)");
     }
 }

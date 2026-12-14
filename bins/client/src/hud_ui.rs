@@ -116,6 +116,7 @@ pub struct SkillMeta {
     pub max_level: i32,
     pub horse_limit: i32,
     pub eqt_limit: i32,
+    pub char_anim_id: i32,
     pub state_special_id: u16,
     pub pre_cast_spr: String,
     pub start_skill_id: u16,
@@ -177,6 +178,64 @@ impl SkillMeta {
             &self.man_cast_snd
         } else {
             &self.fm_cast_snd
+        }
+    }
+
+    /// Authentic VLTK 1 cast/attack pose matching Kingsoft `KNpc::CastSkill` (`KNpc.cpp:1754-1797`)
+    /// and `Skills.txt` `CharAnimId` (`9` = `cdo_attack` / `攻击1`, `10` = `cdo_attack1` / `攻击2`,
+    /// `11` = `cdo_magic` / `魔法`).
+    pub fn cast_action(&self, equipped_ranged: bool, swing_seq: u32) -> crate::npcres::PlayerAction {
+        use crate::npcres::PlayerAction;
+        if self.is_aura || matches!(self.skill_style, 2 | 3) {
+            return PlayerAction::Magic;
+        }
+        // Đường Môn hidden-weapon skills (Phi Tiêu / Phi Đao / Tụ Tiễn) use `攻击1`/`攻击2` -> `暗器投掷` (MG01)
+        let is_ranged_throw = matches!(self.eqt_limit, 100..=102)
+            || (equipped_ranged
+                && self.skill_style == 0
+                && self.char_anim_id != 14
+                && (self.is_physical || matches!(self.id, 1 | 2 | 53 | 45 | 54 | 249 | 250)));
+        if is_ranged_throw {
+            return if swing_seq % 3 == 2 {
+                PlayerAction::Attack2
+            } else {
+                PlayerAction::Attack
+            };
+        }
+        match self.char_anim_id {
+            9 => {
+                if swing_seq % 3 == 2 {
+                    PlayerAction::Attack2
+                } else {
+                    PlayerAction::Attack
+                }
+            }
+            10 => {
+                if swing_seq % 3 == 2 {
+                    PlayerAction::Attack
+                } else {
+                    PlayerAction::Attack2
+                }
+            }
+            _ => {
+                // Weapon-bound ngoại công martial skills (e.g. Vô Tướng Trảm, Huyền Âm Trảm,
+                // Thiên Hạ Vô Cẩu, Ngạo Tuyết Tiêu Phong, Bổng Đả Ác Cẩu, Phong Hoa Tuyết Nguyệt)
+                // execute `cdo_attack`/`cdo_attack1` per `KNpc.cpp:1775` (`IsPhysical` in VoLam_Client).
+                let weapon_strike = self.eqt_limit >= 0
+                    && matches!(self.skill_style, 0 | 1)
+                    && (self.is_physical
+                        || matches!(self.eqt_limit, 1..=5 | 100..=102)
+                        || matches!(self.id, 85 | 155));
+                if weapon_strike {
+                    if swing_seq % 3 == 2 {
+                        PlayerAction::Attack2
+                    } else {
+                        PlayerAction::Attack
+                    }
+                } else {
+                    PlayerAction::Magic
+                }
+            }
         }
     }
 }
@@ -377,6 +436,7 @@ impl SkillCatalog {
         let c_max_lv = col("MaxLevel");
         let c_horse = col("HorseLimit");
         let c_eqt = col("EqtLimit");
+        let c_char_anim = col("CharAnimId");
         let c_state_id = col("StateSpecialId");
         let c_pre_cast = col("PreCastSpr");
         let c_start_ev = col("StartEvent");
@@ -461,6 +521,7 @@ impl SkillCatalog {
                     max_level: cell_i32(&cells, c_max_lv),
                     horse_limit: cell_i32(&cells, c_horse),
                     eqt_limit: cell_i32_or(&cells, c_eqt, -2),
+                    char_anim_id: cell_i32_or(&cells, c_char_anim, 11),
                     state_special_id: cell_i32(&cells, c_state_id).max(0) as u16,
                     pre_cast_spr: clean_asset_path(&cell_str(&cells, c_pre_cast)),
                     start_skill_id: if cell_i32(&cells, c_start_ev) != 0 {
