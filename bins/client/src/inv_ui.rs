@@ -8,7 +8,7 @@ use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BG_BTN, BG_BTN_HOVER, BG_CARD,
+    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BG_BTN_HOVER, BG_CARD,
     BG_CLOSE, BG_HEADER, BG_PANEL, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
     TEXT_MUTED,
 };
@@ -18,9 +18,13 @@ pub const EQUIP_SLOT_COUNT: usize = 10;
 pub const BAG_CAPACITY: usize = 30;
 
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
+const BORDER_WHITE: Color = Color::srgb_u8(230, 230, 230);
 const BG_MAGIC: Color = Color::srgba(0.11, 0.16, 0.25, 0.96);
+const BG_WHITE_ITEM: Color = Color::srgba(0.92, 0.92, 0.92, 0.96);
+const BG_WHITE_ITEM_HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.98);
 const BG_TOOLTIP: Color = Color::srgba(0.05, 0.04, 0.04, 0.96);
 const TEXT_BLUE: Color = Color::srgb_u8(116, 199, 255);
+const TEXT_DARK: Color = Color::srgb_u8(24, 24, 24);
 const TEXT_HIDDEN_OFF: Color = Color::srgb_u8(105, 120, 145);
 const TEXT_RED: Color = Color::srgb_u8(245, 92, 92);
 const TEXT_JADE: Color = Color::srgb_u8(140, 224, 165);
@@ -367,7 +371,7 @@ pub fn spawn_inventory_panel(commands: &mut Commands, font: Handle<Font>, open: 
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
-                        Text::new("Trang bị & Hành trang [F4]"),
+                        Text::new("Trang bị & Hành trang [I]"),
                         txt_nowrap(),
                         TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
                         TextColor(TEXT_GOLD),
@@ -790,12 +794,12 @@ pub fn sync_inventory_ui(
         let hot = inv.hovered == Some(InvSlotRef::Equip(btn.0));
         let item = inv.equipped.get(btn.0).and_then(Option::as_ref);
         bg.0 = if let Some(it) = item {
-            if hot {
-                BG_BTN_HOVER
-            } else if it.quality > 0 {
-                BG_MAGIC
+            if it.quality > 0 {
+                if hot { BG_BTN_HOVER } else { BG_MAGIC }
+            } else if hot {
+                BG_WHITE_ITEM_HOVER
             } else {
-                BG_BTN
+                BG_WHITE_ITEM
             }
         } else if hot {
             BG_BTN_HOVER
@@ -805,7 +809,7 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(if hot {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality > 0 { BORDER_BLUE } else { BORDER_GOLD }
+            if it.quality > 0 { BORDER_BLUE } else { BORDER_WHITE }
         } else {
             BORDER_DIM
         });
@@ -815,17 +819,23 @@ pub fn sync_inventory_ui(
         let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
         let item = inv.bag.get(btn.0);
         let selected = item.is_some_and(|it| Some(it.uid) == inv.selected_bag_uid);
-        bg.0 = if hot {
+        bg.0 = if let Some(it) = item {
+            if it.quality > 0 {
+                if hot { BG_BTN_HOVER } else { BG_MAGIC }
+            } else if hot {
+                BG_WHITE_ITEM_HOVER
+            } else {
+                BG_WHITE_ITEM
+            }
+        } else if hot {
             BG_BTN_HOVER
-        } else if let Some(it) = item {
-            if it.quality > 0 { BG_MAGIC } else { BG_BTN }
         } else {
             BG_CARD
         };
         *border = BorderColor::all(if hot || selected {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality > 0 { BORDER_BLUE } else { BORDER_GOLD }
+            if it.quality > 0 { BORDER_BLUE } else { BORDER_WHITE }
         } else {
             BORDER_DIM
         });
@@ -862,7 +872,7 @@ pub fn sync_inventory_ui(
                 text.0.clear();
             } else {
                 text.0 = it.name.clone();
-                color.0 = if it.quality > 0 { TEXT_BLUE } else { TEXT_MAIN };
+                color.0 = if it.quality > 0 { TEXT_BLUE } else { TEXT_DARK };
             }
         } else {
             text.0 = EQUIP_SLOT_LABELS[lbl.0].to_string();

@@ -1,0 +1,68 @@
+//! Line-delimited JSON RPC protocol between GameServer/Bishop and Goddess.
+
+use serde::{Deserialize, Serialize};
+
+use crate::schema::{RoleData, RoleSummary};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", content = "data", rename_all = "snake_case")]
+pub enum Request {
+    Ping,
+    AuthAccount {
+        account: String,
+        password: String,
+    },
+    GetRoleList {
+        account: String,
+    },
+    CreateRole {
+        role: Box<RoleData>,
+        crc32: u32,
+    },
+    LoadRole {
+        name: String,
+        lock_owner: String,
+    },
+    SaveRole {
+        role: Box<RoleData>,
+        crc32: u32,
+        lock_owner: String,
+        unlock: bool,
+    },
+    DeleteRole {
+        account: String,
+        name: String,
+    },
+    UnlockRole {
+        name: String,
+        lock_owner: String,
+    },
+    UnlockAll {
+        lock_owner: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "status", content = "data", rename_all = "snake_case")]
+pub enum Response {
+    Ok,
+    Pong {
+        role_count: usize,
+        account_count: usize,
+        locked_count: usize,
+    },
+    Auth {
+        created: bool,
+        roles: Vec<RoleSummary>,
+    },
+    RoleList {
+        roles: Vec<RoleSummary>,
+    },
+    Role {
+        role: Box<RoleData>,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}

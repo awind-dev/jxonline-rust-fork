@@ -23,6 +23,15 @@ fn main() -> ExitCode {
         .next()
         .and_then(|text| text.parse().ok())
         .unwrap_or(6666);
+    let goddess_raw = args
+        .next()
+        .or_else(|| env::var("JX_GODDESS_ADDR").ok())
+        .unwrap_or_else(|| "127.0.0.1:5001".to_string());
+    let goddess_addr = (!matches!(
+        goddess_raw.trim().to_ascii_lowercase().as_str(),
+        "" | "none" | "off"
+    ))
+    .then_some(goddess_raw);
     let root = match DataRoot::open(&data) {
         Ok(root) => root,
         Err(err) => {
@@ -40,7 +49,7 @@ fn main() -> ExitCode {
     let npcs: usize = maps.iter().map(|map| map.npcs.len()).sum();
     println!("loaded {} maps, {cells} cells, {npcs} npcs", maps.len());
     let _ = std::io::stdout().flush();
-    if let Err(err) = listen::serve(port, root, &maps, player_tables) {
+    if let Err(err) = listen::serve(port, root, &maps, player_tables, goddess_addr) {
         eprintln!("gameserver: {err}");
         return ExitCode::from(1);
     }

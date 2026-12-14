@@ -1,17 +1,19 @@
 # jxonline-rust
 
-A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền Kỳ)** — including archive/asset decoders, a TCP game server with embedded Lua scripting, and a Bevy-based client.
+A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền Kỳ)** — including archive/asset decoders, a standalone RoleDB service (`goddess`), a TCP game server with embedded Lua scripting, and a Bevy-based client.
 
 ## Workspace Layout
 
 ### Libraries (`crates/`)
 - **`jx-pak`** — Reads Kingsoft XPack (`.pak`) archives, virtual path ID hashing, and UCL decompression.
-- **`jx-data`** — Loads loose-disk JX data trees (INI, TAB tables, GBK text decoding, region obstacles, and VFS lookups).
+- **`jx-data`** — Loads loose-disk JX data trees (INI, TAB tables, GBK / UTF-8 BOM text decoding, region obstacles, and VFS lookups).
 - **`jx-spr`** — Decodes Kingsoft `.spr` sprite files into RGBA frames.
+- **`jx-role`** — Shared account/character schema (`TRoleData`-equivalent), IEEE 802.3 CRC32 integrity verification, JSON RPC protocol, and TCP client for `goddess`.
 
 ### Binaries (`bins/`)
-- **`gameserver`** — 18 Hz tick TCP game server loading world/region data, obstacle grids, player tables, NPCs, combat, and NPC dialog/formula scripts via Lua 5.4 (with a Lua 4 compatibility prelude).
-- **`client`** — Bevy 0.20 client featuring an INI-driven login screen, multithreaded region streaming, click/hold movement with obstacle collision, layered player & NPC sprite animations, Wuxia-styled HUD and NPC dialogs, and BGM/SFX audio playback.
+- **`goddess`** — Standalone RoleDB server (default TCP port `5001`) storing accounts and characters as atomic JSON files under `data/roledb/` (max 3 roles/account, CRC32 check, TTL session locking, periodic snapshots).
+- **`gameserver`** — 18 Hz tick TCP game server loading world/region data, obstacle grids, town safe zones, player tables, NPC patrol & combat, death/revive, ground loot drops with Five-Elements visible/hidden affixes, NPC dialog/quest/formula scripts via Lua 5.4 (with a Lua 4 compatibility prelude), and `goddess` persistence (autosave + save-on-disconnect, falling back gracefully to RAM if offline).
+- **`client`** — Bevy 0.20 client featuring an INI-driven login screen, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered player & NPC sprite animations, Wuxia HUD (`[C]` Attributes, `[I]` Equipment & Bag with Five-Elements tooltips, `[S]` Skills, `[Tab]` Minimap, `[F2..F8]` Skill bar, `[M]` Mute), and BGM/SFX audio playback.
 - **`pak-unpack`** — Extracts a single virtual path from JX `.pak` archives.
 - **`pak-export`** — Bulk-exports required server/client tables, maps, sprites, ground tiles, NPC/player assets, and audio into `data/`.
 
@@ -27,15 +29,23 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 
 ## Quick Start
 
-### 1. Start the Game Server
+### 1. Start Goddess (RoleDB Server)
 
 ```bash
-cargo run -p gameserver -- [data/server] [port]
+cargo run -p goddess -- [data/roledb] [port]
 ```
 
-Defaults to `data/server` on port `6666`.
+Defaults to `data/roledb` on port `5001` (env: `JX_GODDESS_DIR`, `JX_GODDESS_PORT`).
 
-### 2. Start the Client
+### 2. Start the Game Server
+
+```bash
+cargo run -p gameserver -- [data/server] [port] [goddess_addr]
+```
+
+Defaults to `data/server` on port `6666`, connecting to `127.0.0.1:5001` (env: `JX_GODDESS_ADDR`; pass `none` or `off` to run with RAM-only accounts).
+
+### 3. Start the Client
 
 ```bash
 cargo run -p client -- [data/client] [host:port]
@@ -43,6 +53,7 @@ cargo run -p client -- [data/client] [host:port]
 
 Optional environment variables:
 - `JX_AUTOLOGIN=acct:pass` — Automatically log in on startup.
+- `JX_OPEN_PANELS=1` / `JX_OPEN_INV=1` / `JX_SHOW_TIP=1` — Auto-open HUD/Inventory/Tooltip panels on enter.
 - `JX_SHOT=file.png` — Capture a screenshot and exit.
 
 ## Asset Tooling
