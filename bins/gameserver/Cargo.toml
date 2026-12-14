@@ -10,3 +10,4 @@ jx-data = { path = "../../crates/jx-data" }
 jx-pak = { path = "../../crates/jx-pak" }
 jx-role = { path = "../../crates/jx-role" }
 libloading = "0.8"
+serde_json = "1"

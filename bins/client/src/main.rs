@@ -1,8 +1,9 @@
-//! JX client (Bevy). Login screen is built from data/client/Ui/ui3/登陆.ini.
+//! JX client (Bevy). Connects to Bishop (`127.0.0.1:5622`) by default, or directly to GameServer.
 //! Usage: client [data/client] [host:port]
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
 mod audio;
+mod char_ui;
 mod dialog_ui;
 mod files;
 mod hud_ui;
@@ -44,6 +45,8 @@ struct Net {
 struct Form {
     account: String,
     password: String,
+    bishop_addr: String,
+    phase: char_ui::LoginPhase,
     focus_pass: bool,
     status: String,
     in_game: bool,
@@ -52,6 +55,10 @@ struct Form {
     spawn: Option<(i32, i32, i32)>,
     role: String,
     auto: Option<(String, String)>,
+    auto_enter: bool,
+    handoff_in_flight: bool,
+    reauth_after_handoff_fail: bool,
+    incoming_roles: Vec<char_ui::RoleEntry>,
     shot_at: Option<u32>,
     shot_taken: bool,
     frame: u32,
@@ -323,14 +330,22 @@ struct Sync {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("data/client"));
-    let addr = args.get(2).cloned().unwrap_or("127.0.0.1:6666".into());
+    let addr = args
+        .get(2)
+        .cloned()
+        .or_else(|| std::env::var("JX_SERVER_ADDR").ok())
+        .unwrap_or_else(|| "127.0.0.1:5622".into());
 
     let files = Files::scan(&root);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
-    std::thread::spawn(move || net_thread(addr, cmd_rx, rep_tx));
+    let thread_addr = addr.clone();
+    std::thread::spawn(move || net_thread(thread_addr, cmd_rx, rep_tx));
 
-    let mut form = Form::default();
+    let mut form = Form {
+        bishop_addr: addr,
+        ..default()
+    };
     if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
@@ -354,6 +369,7 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
+        .insert_resource(char_ui::CharSelectState::default())
         .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
@@ -379,6 +395,13 @@ fn main() {
                 typing,
                 ui::buttons,
                 handle_clicks,
+                (
+                    char_ui::sync_char_screen_lifecycle,
+                    char_ui::update_char_select_input,
+                    char_ui::sync_char_panes,
+                    char_ui::sync_char_texts,
+                )
+                    .chain(),
                 network,
                 refresh,
                 enter_game,
@@ -421,30 +444,12 @@ fn main() {
         .run();
 }
 
-fn setup(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut fonts: ResMut<Assets<Font>>,
-    files: Res<Files>,
+pub(crate) fn spawn_login_screen(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
 ) {
-    commands.spawn(Camera2d);
-    commands.insert_resource(npcres::NpcTables::load(&files));
-    commands.insert_resource(PlayerRes::load(&files));
-    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
-    commands.insert_resource(ObjCatalog::load(&files));
-    let mut audio = audio::Audio::start(files.clone());
-    audio.play_title_music();
-    audio.play_ui(audio::UiSound::PopupOutgameWnd);
-    commands.insert_resource(audio);
-    match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
-        Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
-        None => {
-            warn!("no CJK font in data/client/fonts; Chinese text will not render");
-            commands.insert_resource(CjkFont(Handle::default()));
-        }
-    }
-
-    let sections = ui::spawn_ui(&mut commands, &files, &mut images, "Ui/ui3/登陆.ini");
+    let sections = ui::spawn_ui(commands, files, images, "Ui/ui3/登陆.ini");
     let rect_of = |n: &str| {
         sections
             .iter()
@@ -477,9 +482,35 @@ fn setup(
     commands.insert_resource(layout);
 }
 
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
+    files: Res<Files>,
+) {
+    commands.spawn(Camera2d);
+    commands.insert_resource(npcres::NpcTables::load(&files));
+    commands.insert_resource(PlayerRes::load(&files));
+    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
+    commands.insert_resource(ObjCatalog::load(&files));
+    let mut audio = audio::Audio::start(files.clone());
+    audio.play_title_music();
+    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+    commands.insert_resource(audio);
+    match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+        Some(f) => commands.insert_resource(CjkFont(fonts.add(f))),
+        None => {
+            warn!("no CJK font in data/client/fonts; Chinese text will not render");
+            commands.insert_resource(CjkFont(Handle::default()));
+        }
+    }
+
+    spawn_login_screen(&mut commands, &files, &mut images);
+}
+
 fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
     for e in ev.read() {
-        if !e.state.is_pressed() || f.in_game {
+        if !e.state.is_pressed() || f.phase != char_ui::LoginPhase::Login {
             continue;
         }
         match &e.logical_key {
@@ -507,6 +538,7 @@ fn submit(f: &mut Form, net: &Net) {
         f.status = "enter account and password".into();
         return;
     }
+    f.incoming_roles.clear();
     f.status = "connecting...".into();
     let _ = net.tx.send(format!("login {} {}", f.account, f.password));
 }
@@ -519,7 +551,7 @@ fn handle_clicks(
     mut f: ResMut<Form>,
     net: Res<Net>,
 ) {
-    if f.in_game {
+    if f.phase != char_ui::LoginPhase::Login {
         clicked.0 = None;
         return;
     }
@@ -541,10 +573,26 @@ fn handle_clicks(
 }
 
 fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
+    let mut current_addr = addr;
     let mut conn: Option<(TcpStream, BufReader<TcpStream>)> = None;
     while let Ok(cmd) = cmds.recv() {
+        if let Some(new_addr) = cmd.strip_prefix("::connect ") {
+            conn = None;
+            current_addr = new_addr.trim().to_string();
+            match TcpStream::connect(&current_addr).and_then(|s| {
+                s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+                let r = s.try_clone()?;
+                Ok((s, BufReader::new(r)))
+            }) {
+                Ok(c) => conn = Some(c),
+                Err(e) => {
+                    let _ = replies.send(format!("fail connect {e}"));
+                }
+            }
+            continue;
+        }
         if conn.is_none() {
-            match TcpStream::connect(&addr).and_then(|s| {
+            match TcpStream::connect(&current_addr).and_then(|s| {
                 s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
                 let r = s.try_clone()?;
                 Ok((s, BufReader::new(r)))
@@ -562,7 +610,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
             let _ = replies.send("fail connection lost".into());
             continue;
         }
-        // skip the server banner until an ok/fail line
+        // skip the server banner until an ok/fail/bye line
         loop {
             let mut line = String::new();
             match r.read_line(&mut line) {
@@ -593,9 +641,16 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("dlg_opt ")
                         || l == "dlg_end"
                         || l == "dlg_close"
-                        || l.starts_with("warp ");
+                        || l.starts_with("warp ")
+                        || l.starts_with("role ")
+                        || l.starts_with("server ")
+                        || l.starts_with("handoff ");
                     if forward {
                         let _ = replies.send(l.to_string());
+                    } else if l == "bye" {
+                        conn = None;
+                        let _ = replies.send(l.to_string());
+                        break;
                     } else if l.starts_with("ok") || l.starts_with("fail") {
                         let _ = replies.send(l.to_string());
                         break;
@@ -610,6 +665,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 fn network(
     net: Res<Net>,
     mut f: ResMut<Form>,
+    mut char_ui: ResMut<char_ui::CharSelectState>,
     mut sync: ResMut<Sync>,
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut inv: ResMut<inv_ui::InventoryState>,
@@ -773,6 +829,38 @@ fn network(
             audio.play_player_oneshot(PlayerAction::Dead);
             continue;
         }
+        if parts.first() == Some(&"role") && parts.len() >= 7 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            f.incoming_roles.push(char_ui::RoleEntry {
+                name: parts[1].to_string(),
+                series: n(2).clamp(0, 4) as u8,
+                sex: n(3),
+                level: n(4).max(1),
+                world: n(5),
+                faction: parts[6..].join(" "),
+            });
+            continue;
+        }
+        if parts.first() == Some(&"server") {
+            continue;
+        }
+        if parts.first() == Some(&"handoff") && parts.len() >= 4 {
+            let gs_addr = parts[1];
+            let token = parts[2];
+            let role_name = parts[3];
+            f.handoff_in_flight = true;
+            f.status = format!("Đang kết nối vào GameServer ({gs_addr})...");
+            char_ui.set_status(
+                format!("Đang kết nối vào GameServer ({gs_addr}) cho {role_name}..."),
+                false,
+            );
+            let _ = net.tx.send(format!("::connect {gs_addr}"));
+            let _ = net.tx.send(format!("token {token}"));
+            continue;
+        }
+        if msg == "bye" {
+            continue;
+        }
         if !msg.starts_with("ok move ")
             && !msg.starts_with("ok jump ")
             && !msg.starts_with("npc ")
@@ -843,8 +931,67 @@ fn network(
                 parts[3].parse().unwrap_or(0.0),
             ));
             sync.snap = None;
+        } else if parts.len() >= 4 && parts[..2] == ["ok", "login"] && !f.in_game {
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+            let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
+            if reauth {
+                f.phase = char_ui::LoginPhase::CharSelect;
+            } else if f.auto_enter {
+                if let Some(first) = char_ui.roles.first().cloned() {
+                    f.status = format!("Tự động vào nhân vật {}...", first.name);
+                    char_ui.busy = true;
+                    let _ = net.tx.send(format!("select {}", first.name));
+                } else {
+                    let rname = char_ui::default_role_name(&f.account);
+                    f.status = format!("Tự động tạo nhân vật {rname}...");
+                    char_ui.busy = true;
+                    let _ = net.tx.send(format!("create {rname} 1 0 53"));
+                }
+            } else {
+                if char_ui.roles.is_empty() {
+                    char_ui.set_status("Tài khoản chưa có nhân vật — hãy bấm \"Tạo nhân vật\"!", false);
+                } else {
+                    char_ui.set_status("Chọn nhân vật rồi bấm \"Vào giang hồ\" (hoặc nhấn Enter).", false);
+                }
+                f.phase = char_ui::LoginPhase::CharSelect;
+            }
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "roles"] && !f.in_game {
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "create"] && !f.in_game {
+            let created_name = parts[2].to_string();
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            if let Some(pos) = char_ui.roles.iter().position(|r| r.name == created_name) {
+                char_ui.selected = pos;
+            } else {
+                char_ui.clamp_selected();
+            }
+            char_ui.new_name.clear();
+            char_ui.confirm_delete = None;
+            if f.auto_enter {
+                char_ui.busy = true;
+                let _ = net.tx.send(format!("select {created_name}"));
+            } else {
+                char_ui.busy = false;
+                char_ui.set_status(format!("Đã tạo nhân vật {created_name}!"), false);
+                f.phase = char_ui::LoginPhase::CharSelect;
+            }
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "delete"] && !f.in_game {
+            let del_name = parts[2];
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+            char_ui.set_status(format!("Đã xóa nhân vật {del_name}."), false);
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "select"] && !f.in_game {
+            // Handoff line already triggered ::connect + token
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
-            // login ok -> enter with role name = capitalised account
+            // Direct GameServer login compatibility
             let mut role = f.account.clone();
             if let Some(c) = role.get_mut(0..1) {
                 c.make_ascii_uppercase();
@@ -853,9 +1000,13 @@ fn network(
             let _ = net.tx.send(format!("enter {role}"));
         } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            f.handoff_in_flight = false;
+            f.reauth_after_handoff_fail = false;
             f.role = parts[1].to_string();
             f.spawn = Some((n(2), n(3), n(4)));
+            f.phase = char_ui::LoginPhase::InGame;
             f.in_game = true;
+            char_ui.busy = false;
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
@@ -882,12 +1033,37 @@ fn network(
             };
             dialog.push_msg(hint);
         } else {
-            f.status = match msg.as_str() {
-                "fail role_locked" => "Nhan vat dang duoc su dung hoac chua mo khoa!".into(),
-                "fail role_taken" => "Ten nhan vat da thuoc tai khoan khac!".into(),
-                "fail role_limit" => "Tai khoan da dat toi da 3 nhan vat!".into(),
+            f.incoming_roles.clear();
+            f.auto_enter = false;
+            let err_vi = match msg.as_str() {
+                "fail password" => "Sai mật khẩu!".to_string(),
+                "fail invalid_account" => "Tên tài khoản không hợp lệ!".to_string(),
+                "fail invalid_role" => "Tên nhân vật không hợp lệ (1-20 ký tự, không khoảng trắng)!".to_string(),
+                "fail invalid_series" => "Ngũ hành không hợp lệ!".to_string(),
+                "fail invalid_sex" => "Giới tính không hợp lệ!".to_string(),
+                "fail role_locked" => "Nhân vật đang đăng nhập ở máy chủ khác hoặc chưa mở khóa!".to_string(),
+                "fail role_taken" => "Tên nhân vật đã thuộc tài khoản khác!".to_string(),
+                "fail role_exists" => "Tên nhân vật đã tồn tại!".to_string(),
+                "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!".to_string(),
+                "fail not_found" => "Không tìm thấy nhân vật!".to_string(),
+                "fail no_gameserver" => "Chưa có GameServer nào kết nối với Bishop!".to_string(),
+                "fail gs_full" => "Tất cả GameServer đã đầy!".to_string(),
+                "fail gs_timeout" | "fail gs_disconnected" => "GameServer không phản hồi, vui lòng thử lại!".to_string(),
+                "fail invalid_token" => "Vé đăng nhập không hợp lệ hoặc đã hết hạn!".to_string(),
+                "fail goddess_offline" => "Dịch vụ lưu nhân vật (Goddess) đang ngoại tuyến!".to_string(),
                 _ => msg,
             };
+            char_ui.busy = false;
+            f.status = err_vi.clone();
+            if f.phase != char_ui::LoginPhase::Login {
+                char_ui.set_status(err_vi, true);
+                if f.handoff_in_flight {
+                    f.handoff_in_flight = false;
+                    f.reauth_after_handoff_fail = true;
+                    let _ = net.tx.send(format!("::connect {}", f.bishop_addr));
+                    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
+                }
+            }
         }
     }
 }
@@ -2742,6 +2918,7 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
+            f.auto_enter = true;
             submit(&mut f, &net);
         }
     }

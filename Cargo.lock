@@ -1520,6 +1520,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bishop"
+version = "0.1.0"
+dependencies = [
+ "jx-role",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1694,6 +1703,7 @@ dependencies = [
  "bevy",
  "icu_provider",
  "jx-data",
+ "jx-role",
  "jx-spr",
  "libloading",
  "symphonia",
@@ -2310,6 +2320,7 @@ dependencies = [
  "jx-pak",
  "jx-role",
  "libloading",
+ "serde_json",
 ]
 
 [[package]]

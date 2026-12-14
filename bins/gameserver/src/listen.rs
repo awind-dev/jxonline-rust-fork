@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use jx_data::DataRoot;
 use jx_role::{
-    ClientError, GoddessClient, ItemData, MagicLineData, RoleData, SkillData, EQUIP_SLOTS,
-    SCHEMA_VERSION,
+    ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, RoleData, SkillData,
+    EQUIP_SLOTS, SCHEMA_VERSION,
 };
+
+use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
     build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcInstance, NpcState,
@@ -241,9 +243,10 @@ impl Role {
         stats.recalc_equip_bonuses(tables);
 
         let ((rx, ry), cell) = jx_data::locate(data.x, data.y);
-        let pos_valid = obstacles
-            .get(&(data.world, rx, ry))
-            .is_some_and(|g| !jx_data::is_blocked(g, cell));
+        let pos_valid = (data.x != 0 || data.y != 0)
+            && obstacles
+                .get(&(data.world, rx, ry))
+                .is_some_and(|g| !jx_data::is_blocked(g, cell));
         let (mut world_id, mut x, mut y) = if pos_valid {
             (data.world, data.x, data.y)
         } else {
@@ -301,6 +304,9 @@ struct World {
     next_session: AtomicU64,
     goddess: Option<Arc<GoddessClient>>,
     save_tx: Option<mpsc::Sender<SaveJob>>,
+    tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
+    online_count: Arc<AtomicU32>,
+    bishop_tx: Option<mpsc::Sender<GsToBishop>>,
     root: Mutex<DataRoot>,
     player_tables: PlayerTables,
     loaded_worlds: HashMap<i32, (i32, i32)>,
@@ -564,6 +570,8 @@ pub fn serve(
     maps: &[LoadedMap],
     player_tables: PlayerTables,
     goddess_addr: Option<String>,
+    bishop_addr: Option<String>,
+    public_host: String,
 ) -> std::io::Result<()> {
     let (spawn_world, spawn_x, spawn_y) = spawn_of(maps);
     let templates = NpcTemplateTable::load(&root);
@@ -618,6 +626,26 @@ pub fn serve(
         (None, None)
     };
 
+    let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
+    let online_count = Arc::new(AtomicU32::new(0));
+    let bishop_tx = bishop_addr.map(|addr| {
+        let mut map_ids: Vec<i32> = loaded_worlds.keys().copied().collect();
+        map_ids.sort_unstable();
+        spawn_bishop_link(
+            addr,
+            format!("gs-{port}"),
+            public_host,
+            port,
+            map_ids,
+            500,
+            Arc::clone(&tickets),
+            Arc::clone(&online_count),
+        )
+    });
+    if bishop_tx.is_none() {
+        println!("bishop: disabled");
+    }
+
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         spawn_world,
@@ -627,6 +655,9 @@ pub fn serve(
         next_session: AtomicU64::new(1),
         goddess,
         save_tx,
+        tickets,
+        online_count,
+        bishop_tx,
         root: Mutex::new(root),
         player_tables,
         loaded_worlds,
@@ -776,7 +807,7 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     let Some(acct_name) = account else { return };
-    let data = {
+    let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
             return;
@@ -785,9 +816,19 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             return;
         }
         acc.active_session = None;
-        acc.role.take().map(|r| r.to_role_data(acct_name))
+        let data = acc.role.take().map(|r| r.to_role_data(acct_name));
+        let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
+        (data, online)
     };
+    world.online_count.store(online, Ordering::Relaxed);
     if let Some(data) = data {
+        if let Some(btx) = &world.bishop_tx {
+            let _ = btx.send(GsToBishop::PlayerState {
+                account: acct_name.to_string(),
+                role: data.name.clone(),
+                online: false,
+            });
+        }
         if world.save_tx.is_some() {
             if let Err(err) = save_role_sync(world, data, true) {
                 eprintln!("goddess save+unlock on disconnect failed: {err}");
@@ -998,6 +1039,146 @@ fn compute_jump_pos(
     last_valid.filter(|&(lx, ly)| scene_dist(x0, y0, lx, ly) >= 16.0)
 }
 
+fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
+    // If switching away from a different loaded role on this account, flush + unlock the old role first.
+    let old_role_data = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let record = accounts
+            .entry(acct_name.to_string())
+            .or_insert_with(|| Account {
+                password: String::new(),
+                role: None,
+                active_session: Some(session_id),
+            });
+        if let Some(existing) = record.role.as_ref() {
+            if existing.name == role_name {
+                record.active_session = Some(session_id);
+                return format!(
+                    "ok {} {} {} {}\n",
+                    existing.name, existing.world, existing.x, existing.y
+                );
+            }
+            record.role.take().map(|r| r.to_role_data(acct_name))
+        } else {
+            None
+        }
+    };
+    if let Some(old_data) = old_role_data {
+        if world.save_tx.is_some() {
+            let _ = save_role_sync(world, old_data, true);
+        }
+    }
+
+    let make_starter = || {
+        let mut r = Role {
+            name: role_name.to_string(),
+            world: world.spawn_world,
+            x: world.spawn_x,
+            y: world.spawn_y,
+            stats: CharacterStats::new_wood(&world.player_tables),
+            stat_dirty: false,
+            last_combat_tick: 0,
+            last_trap_id: 0,
+            dialog: None,
+            pending_events: Vec::new(),
+            pending_msgs: Vec::new(),
+            pending_warp: None,
+        };
+        let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
+        r.stat_dirty = false;
+        r
+    };
+
+    let loaded_role = if let Some(goddess) = &world.goddess {
+        match goddess.load_role(role_name) {
+            Ok(data) => {
+                if !data.account.eq_ignore_ascii_case(acct_name) {
+                    let _ = goddess.unlock_role(role_name);
+                    return "fail role_taken\n".to_string();
+                }
+                world
+                    .next_uid
+                    .fetch_max(data.max_item_uid().saturating_add(1), Ordering::Relaxed);
+                let default_spawn = if let Some(&(wx, wy)) = world.loaded_worlds.get(&data.world) {
+                    (data.world, wx, wy)
+                } else if let Some(&(rx, ry)) = world.default_revive.get(&data.world) {
+                    if world.loaded_worlds.contains_key(&data.world) {
+                        (data.world, rx, ry)
+                    } else {
+                        (world.spawn_world, world.spawn_x, world.spawn_y)
+                    }
+                } else {
+                    (world.spawn_world, world.spawn_x, world.spawn_y)
+                };
+                let mut r = Role::from_role_data(
+                    &data,
+                    &world.player_tables,
+                    &world.obstacles,
+                    default_spawn,
+                );
+                let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
+                r.stat_dirty = false;
+                r
+            }
+            Err(ClientError::Remote { code, .. }) if code == "not_found" => {
+                let starter = make_starter();
+                let init_data = starter.to_role_data(acct_name);
+                if let Err(err) = goddess.create_role(init_data) {
+                    match err.remote_code() {
+                        Some(rc) => return format!("fail {rc}\n"),
+                        None => {
+                            eprintln!("goddess create fallback to RAM ({err})");
+                        }
+                    }
+                } else if let Err(err) = goddess.load_role(role_name) {
+                    if let Some(rc) = err.remote_code() {
+                        return format!("fail {rc}\n");
+                    }
+                }
+                starter
+            }
+            Err(ClientError::Remote { code, .. }) => {
+                return format!("fail {code}\n");
+            }
+            Err(ClientError::Transport(err)) => {
+                eprintln!("goddess enter fallback to RAM ({err})");
+                make_starter()
+            }
+        }
+    } else {
+        make_starter()
+    };
+
+    let (reply, role_out, online) = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let record = accounts
+            .entry(acct_name.to_string())
+            .or_insert_with(|| Account {
+                password: String::new(),
+                role: None,
+                active_session: Some(session_id),
+            });
+        record.active_session = Some(session_id);
+        let role_out = loaded_role.name.clone();
+        let reply = format!(
+            "ok {} {} {} {}\n",
+            loaded_role.name, loaded_role.world, loaded_role.x, loaded_role.y
+        );
+        record.role = Some(loaded_role);
+        let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
+        (reply, role_out, online)
+    };
+    world.online_count.store(online, Ordering::Relaxed);
+    if let Some(btx) = &world.bishop_tx {
+        let _ = btx.send(GsToBishop::PlayerState {
+            account: acct_name.to_string(),
+            role: role_out,
+            online: true,
+        });
+    }
+    reply
+}
+
 fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &World) -> String {
     let mut parts = line.split_whitespace();
     let Some(verb) = parts.next() else {
@@ -1098,6 +1279,26 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 "ok roles 0\n".to_string()
             }
         }
+        "token" => {
+            let Some(ticket) = parts.next() else {
+                return "fail invalid_token\n".to_string();
+            };
+            let pending = {
+                let mut tickets = world.tickets.lock().expect("tickets");
+                let now = Instant::now();
+                tickets.retain(|_, t| t.expires_at > now);
+                tickets.remove(ticket)
+            };
+            let Some(pending) = pending else {
+                return "fail invalid_token\n".to_string();
+            };
+            let acct_key = pending.account.trim().to_ascii_lowercase();
+            let reply = enter_role(world, &acct_key, &pending.role, session_id);
+            if reply.starts_with("ok ") {
+                *account = Some(acct_key);
+            }
+            reply
+        }
         "enter" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -1105,112 +1306,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(role_name) = parts.next() else {
                 return "fail enter <role name>\n".to_string();
             };
-
-            // If switching away from a different loaded role on this account, flush + unlock the old role first.
-            let old_role_data = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(record) = accounts.get_mut(&name) else {
-                    return "fail login first\n".to_string();
-                };
-                if let Some(existing) = record.role.as_ref() {
-                    if existing.name == role_name {
-                        record.active_session = Some(session_id);
-                        return format!(
-                            "ok {} {} {} {}\n",
-                            existing.name, existing.world, existing.x, existing.y
-                        );
-                    }
-                    record.role.take().map(|r| r.to_role_data(&name))
-                } else {
-                    None
-                }
-            };
-            if let Some(old_data) = old_role_data {
-                if world.save_tx.is_some() {
-                    let _ = save_role_sync(world, old_data, true);
-                }
-            }
-
-            let make_starter = || {
-                let mut r = Role {
-                    name: role_name.to_string(),
-                    world: world.spawn_world,
-                    x: world.spawn_x,
-                    y: world.spawn_y,
-                    stats: CharacterStats::new_wood(&world.player_tables),
-                    stat_dirty: false,
-                    last_combat_tick: 0,
-                    last_trap_id: 0,
-                    dialog: None,
-                    pending_events: Vec::new(),
-                    pending_msgs: Vec::new(),
-                    pending_warp: None,
-                };
-                let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
-                r.stat_dirty = false;
-                r
-            };
-
-            let loaded_role = if let Some(goddess) = &world.goddess {
-                match goddess.load_role(role_name) {
-                    Ok(data) => {
-                        if !data.account.eq_ignore_ascii_case(&name) {
-                            let _ = goddess.unlock_role(role_name);
-                            return "fail role_taken\n".to_string();
-                        }
-                        world
-                            .next_uid
-                            .fetch_max(data.max_item_uid().saturating_add(1), Ordering::Relaxed);
-                        let mut r = Role::from_role_data(
-                            &data,
-                            &world.player_tables,
-                            &world.obstacles,
-                            (world.spawn_world, world.spawn_x, world.spawn_y),
-                        );
-                        let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
-                        r.stat_dirty = false;
-                        r
-                    }
-                    Err(ClientError::Remote { code, .. }) if code == "not_found" => {
-                        let starter = make_starter();
-                        let init_data = starter.to_role_data(&name);
-                        if let Err(err) = goddess.create_role(init_data) {
-                            match err.remote_code() {
-                                Some(rc) => return format!("fail {rc}\n"),
-                                None => {
-                                    eprintln!("goddess create fallback to RAM ({err})");
-                                }
-                            }
-                        } else if let Err(err) = goddess.load_role(role_name) {
-                            if let Some(rc) = err.remote_code() {
-                                return format!("fail {rc}\n");
-                            }
-                        }
-                        starter
-                    }
-                    Err(ClientError::Remote { code, .. }) => {
-                        return format!("fail {code}\n");
-                    }
-                    Err(ClientError::Transport(err)) => {
-                        eprintln!("goddess enter fallback to RAM ({err})");
-                        make_starter()
-                    }
-                }
-            } else {
-                make_starter()
-            };
-
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(record) = accounts.get_mut(&name) else {
-                return "fail login first\n".to_string();
-            };
-            record.active_session = Some(session_id);
-            let reply = format!(
-                "ok {} {} {} {}\n",
-                loaded_role.name, loaded_role.world, loaded_role.x, loaded_role.y
-            );
-            record.role = Some(loaded_role);
-            reply
+            enter_role(world, &name, role_name, session_id)
         }
         "save" => {
             let Some(name) = account.clone() else {

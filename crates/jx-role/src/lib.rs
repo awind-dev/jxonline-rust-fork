@@ -1,12 +1,17 @@
+pub mod bishop;
 pub mod client;
 pub mod protocol;
 pub mod schema;
 
+pub use bishop::{
+    BishopToGs, GsToBishop, DEFAULT_BISHOP_CLIENT_PORT, DEFAULT_BISHOP_GS_PORT,
+};
 pub use client::{ClientError, GoddessClient};
 pub use protocol::{Request, Response};
 pub use schema::{
-    crc32, role_crc32, AccountRecord, ItemData, MagicLineData, RoleData, RoleSummary, SkillData,
-    EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
+    crc32, role_crc32, series_starter_stats, starter_role_data, AccountRecord, ItemData,
+    MagicLineData, RoleData, RoleSummary, SkillData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT,
+    SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -110,5 +115,42 @@ mod tests {
 
         role.cash += 1;
         assert_ne!(role_crc32(&role), expected_crc);
+    }
+
+    #[test]
+    fn starter_role_and_bishop_messages_round_trip() {
+        for series in 0..=4u8 {
+            let r1 = starter_role_data("Huy", "KiemKhach", series, 1, 53);
+            let r2 = starter_role_data("huy", "KiemKhach", series, 1, 53);
+            assert_eq!(r1, r2);
+            assert_eq!(r1.account, "huy");
+            assert_eq!(r1.series, series);
+            assert_eq!(r1.sex, 1);
+            assert_eq!(r1.world, 53);
+            assert_eq!(r1.level, 1);
+            assert_eq!(r1.life, r1.life_max);
+            assert_eq!(r1.mana, r1.mana_max);
+            assert_eq!(role_crc32(&r1), role_crc32(&r2));
+            assert_eq!(r1.skills.len(), 3);
+        }
+
+        let reg = GsToBishop::Register {
+            server_id: "gs-1".into(),
+            public_host: "127.0.0.1".into(),
+            public_port: 6666,
+            maps: vec![53, 54],
+            capacity: 500,
+        };
+        let reg_json = serde_json::to_string(&reg).unwrap();
+        assert_eq!(serde_json::from_str::<GsToBishop>(&reg_json).unwrap(), reg);
+
+        let permit = BishopToGs::PermitPlayerLogin {
+            token: "abc123".into(),
+            account: "huy".into(),
+            role: "Huy".into(),
+            world: 53,
+        };
+        let permit_json = serde_json::to_string(&permit).unwrap();
+        assert_eq!(serde_json::from_str::<BishopToGs>(&permit_json).unwrap(), permit);
     }
 }
