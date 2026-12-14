@@ -181,18 +181,242 @@ pub struct PlayerAppearance {
     pub weapon: usize,
     /// `Some(horse_idx)` (0-based row in `男主角马前/马中/马后.txt`) when mounted, `None` when unmounted.
     pub horse: Option<usize>,
+    /// `0` = Nam (`男主角`, `MA_*`), `1` = Nữ (`女主角`, `FM_*`).
+    pub sex: i32,
 }
 
-#[derive(Resource)]
-pub struct PlayerRes {
+pub struct GenderRes {
     /// `part_id -> equip_idx -> action_name -> spr_vpath`
     part_tables: HashMap<u8, Vec<HashMap<String, String>>>,
     /// `action_name -> shadow spr_vpath`
     shadows: HashMap<String, String>,
-    /// `weapon_res_idx -> PlayerAction -> action_name` from `男主角未骑马关联表.txt`
+    /// `weapon_res_idx -> PlayerAction -> action_name` (unmounted)
     weapon_actions: Vec<HashMap<PlayerAction, String>>,
-    /// `weapon_res_idx -> PlayerAction -> action_name` from `男主角骑马关联表.txt`
+    /// `weapon_res_idx -> PlayerAction -> action_name` (mounted)
     horse_weapon_actions: Vec<HashMap<PlayerAction, String>>,
+    /// 8 directions (`Dir1`..`Dir8`), back-to-front.
+    sort_order: [Vec<u8>; 8],
+}
+
+impl Default for GenderRes {
+    fn default() -> Self {
+        let fallback = vec![1, 4, 9, 7, 5, 6, 8, 0];
+        Self {
+            part_tables: HashMap::new(),
+            shadows: HashMap::new(),
+            weapon_actions: Vec::new(),
+            horse_weapon_actions: Vec::new(),
+            sort_order: std::array::from_fn(|_| fallback.clone()),
+        }
+    }
+}
+
+fn resolve_res_vpath(res_path: &str, spr_name: &str) -> String {
+    let spr_norm = spr_name.replace('/', "\\");
+    if let Some(rest) = spr_norm.strip_prefix("..\\") {
+        let base = res_path.rsplit_once('\\').map(|(p, _)| p).unwrap_or(res_path);
+        format!("{base}\\{rest}")
+    } else {
+        format!("{res_path}\\{spr_norm}")
+    }
+}
+
+fn load_gender_res(
+    files: &Files,
+    types_hdr: &[String],
+    type_row: &[String],
+    shadow_role_name: &str,
+    default_res_path: &str,
+) -> (GenderRes, usize) {
+    let mut g = GenderRes::default();
+    let res_path = type_row
+        .get(2)
+        .map(|s| s.trim_matches('\\'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_res_path);
+
+    if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表") {
+        if let Some(sort_file) = type_row.get(sort_col).filter(|s| !s.is_empty()) {
+            if let Some(sort_txt) = files.text(&format!("settings/npcres/{sort_file}")) {
+                if let Some(parsed) = parse_sort_dirs(&sort_txt) {
+                    g.sort_order = parsed;
+                }
+            }
+        }
+    }
+
+    // Load unmounted weapon -> action table (`武器行为关联表1`)
+    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1") {
+        if let Some(rel_file) = type_row.get(rel_col).filter(|s| !s.is_empty()) {
+            if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
+                let rel_rows = rows(&rel_txt);
+                if let Some(hdr) = rel_rows.first() {
+                    let col_of = |name: &str| hdr.iter().position(|h| h == name);
+                    let c_stand_fight = col_of("战斗站立");
+                    let c_stand_norm = col_of("普通站立2").or_else(|| col_of("普通站立1"));
+                    let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
+                    let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
+                    let c_sit = col_of("打坐");
+                    let c_jump = col_of("跳跃");
+                    let c_attack = col_of("攻击1");
+                    let c_magic = col_of("魔法");
+                    let c_hurt = col_of("受伤");
+                    let c_dead = col_of("死亡");
+                    for (w_idx, row) in rel_rows.iter().skip(1).enumerate() {
+                        let mut map = HashMap::new();
+                        let get_cell = |c: Option<usize>| {
+                            c.and_then(|i| row.get(i))
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        };
+                        let stand_col = if w_idx == 0 { c_stand_norm } else { c_stand_fight.or(c_stand_norm) };
+                        if let Some(v) = get_cell(stand_col) { map.insert(PlayerAction::Stand, v); }
+                        if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
+                        if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
+                        if let Some(v) = get_cell(c_sit) { map.insert(PlayerAction::Sit, v); }
+                        if let Some(v) = get_cell(c_jump) { map.insert(PlayerAction::Jump, v); }
+                        if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                        if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
+                        if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
+                        if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
+                        g.weapon_actions.push(map);
+                    }
+                }
+            }
+        }
+    }
+
+    // Load mounted weapon -> action table (`武器行为关联表2`)
+    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表2") {
+        if let Some(rel_file) = type_row.get(rel_col).filter(|s| !s.is_empty()) {
+            if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
+                let rel_rows = rows(&rel_txt);
+                if let Some(hdr) = rel_rows.first() {
+                    let col_of = |name: &str| hdr.iter().position(|h| h == name);
+                    let c_stand = col_of("战斗站立").or_else(|| col_of("普通站立1"));
+                    let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
+                    let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
+                    let c_attack = col_of("攻击1");
+                    let c_magic = col_of("魔法");
+                    let c_hurt = col_of("受伤");
+                    let c_dead = col_of("死亡");
+                    for row in rel_rows.iter().skip(1) {
+                        let mut map = HashMap::new();
+                        let get_cell = |c: Option<usize>| {
+                            c.and_then(|i| row.get(i))
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                                .map(|s| if s == "骑马走路" { "骑马走动".to_string() } else { s.to_string() })
+                        };
+                        if let Some(v) = get_cell(c_stand) { map.insert(PlayerAction::Stand, v); }
+                        if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
+                        if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
+                        if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
+                        if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
+                        if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
+                        if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
+                        g.horse_weapon_actions.push(map);
+                    }
+                }
+            }
+        }
+    }
+
+    let part_names = [
+        (0u8, "头部"),
+        (1u8, "发型"),
+        (4u8, "肩膀"),
+        (5u8, "躯体"),
+        (6u8, "左手"),
+        (7u8, "右手"),
+        (8u8, "左手武器"),
+        (9u8, "右手武器"),
+        (12u8, "马前"),
+        (13u8, "马中"),
+        (14u8, "马后"),
+    ];
+
+    let mut total_sprites = 0usize;
+    for (part_id, col_name) in part_names {
+        let Some(col) = types_hdr.iter().position(|h| h == col_name) else { continue };
+        let Some(tbl_file) = type_row.get(col).filter(|s| !s.is_empty()) else { continue };
+        let Some(tbl_txt) = files.text(&format!("settings/npcres/{tbl_file}")) else { continue };
+        let tbl = rows(&tbl_txt);
+        let Some(hdr) = tbl.first() else { continue };
+        let mut equip_rows = Vec::with_capacity(tbl.len().saturating_sub(1));
+        for row in tbl.iter().skip(1) {
+            let mut act_map = HashMap::new();
+            for (act_col, act_name) in hdr.iter().enumerate().skip(1) {
+                if act_name.is_empty() {
+                    continue;
+                }
+                let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
+                let vpath = resolve_res_vpath(res_path, spr_name);
+                if files.find(&vpath).is_some() {
+                    act_map.insert(act_name.clone(), vpath);
+                    total_sprites += 1;
+                }
+            }
+            equip_rows.push(act_map);
+        }
+        // Append extended horse rows 011..014 (shared in spr\npcres\man\)
+        if matches!(part_id, 12 | 13 | 14) && equip_rows.len() == 10 {
+            let prefix = match part_id {
+                12 => "MA_HH",
+                13 => "MA_HB",
+                _ => "MA_HT",
+            };
+            let act_pairs = [
+                ("骑马站立", "RD01"),
+                ("骑马走动", "HW01"),
+                ("骑马跑步", "HR01"),
+                ("骑马攻击劈", "HA01"),
+                ("骑马攻击刺", "HA02"),
+                ("骑马魔法", "HM01"),
+                ("骑马受伤", "HI01"),
+                ("骑马死亡", "HD01"),
+            ];
+            for num in 11..=14 {
+                let mut act_map = HashMap::new();
+                for (act_name, code) in act_pairs {
+                    let vpath = format!("spr\\npcres\\man\\{prefix}_{num:03}_{code}.spr");
+                    if files.find(&vpath).is_some() {
+                        act_map.insert(act_name.to_string(), vpath);
+                        total_sprites += 1;
+                    }
+                }
+                equip_rows.push(act_map);
+            }
+        }
+        g.part_tables.insert(part_id, equip_rows);
+    }
+
+    if let Some(sh_txt) = files.text("settings/npcres/主角动作阴影对应表.txt") {
+        let sh_rows = rows(&sh_txt);
+        if let (Some(hdr), Some(row)) = (
+            sh_rows.first(),
+            sh_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some(shadow_role_name)),
+        ) {
+            for (col, act_name) in hdr.iter().enumerate().skip(1) {
+                if act_name.is_empty() {
+                    continue;
+                }
+                let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
+                let vpath = resolve_res_vpath(res_path, spr_name);
+                if files.find(&vpath).is_some() {
+                    g.shadows.insert(act_name.clone(), vpath);
+                }
+            }
+        }
+    }
+    (g, total_sprites)
+}
+
+#[derive(Resource)]
+pub struct PlayerRes {
+    male: GenderRes,
+    female: GenderRes,
     /// 1-based row -> 0-based part table row index (value - 2), matching `KItemChangeRes.cpp`
     helm_res_tbl: Vec<Option<usize>>,
     armor_res_tbl: Vec<Option<usize>>,
@@ -202,8 +426,6 @@ pub struct PlayerRes {
     pub default_helm: usize,
     pub default_armor: usize,
     pub default_weapon: usize,
-    /// 8 directions (`Dir1`..`Dir8` from `男主角贴图顺序表.txt` `[DEFAULT]`), back-to-front.
-    sort_order: [Vec<u8>; 8],
     pub stand_secs: f32,
     pub walk_secs: f32,
     pub run_secs: f32,
@@ -211,12 +433,9 @@ pub struct PlayerRes {
 
 impl Default for PlayerRes {
     fn default() -> Self {
-        let fallback = vec![1, 4, 9, 7, 5, 6, 8, 0];
         Self {
-            part_tables: HashMap::new(),
-            shadows: HashMap::new(),
-            weapon_actions: Vec::new(),
-            horse_weapon_actions: Vec::new(),
+            male: GenderRes::default(),
+            female: GenderRes::default(),
             helm_res_tbl: Vec::new(),
             armor_res_tbl: Vec::new(),
             melee_res_tbl: Vec::new(),
@@ -225,7 +444,6 @@ impl Default for PlayerRes {
             default_helm: 18,
             default_armor: 18,
             default_weapon: 0,
-            sort_order: std::array::from_fn(|_| fallback.clone()),
             stand_secs: 25.0 / 18.0,
             walk_secs: 12.0 / 18.0,
             run_secs: 14.0 / 18.0,
@@ -316,195 +534,31 @@ impl PlayerRes {
         let Some(types_hdr) = types_rows.first() else {
             return out;
         };
-        let Some(man_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")) else {
-            return out;
-        };
-        let res_path = man_row.get(2).map(|s| s.trim_matches('\\')).unwrap_or("spr\\npcres\\man");
-
-        if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表") {
-            if let Some(sort_file) = man_row.get(sort_col).filter(|s| !s.is_empty()) {
-                if let Some(sort_txt) = files.text(&format!("settings/npcres/{sort_file}")) {
-                    if let Some(parsed) = parse_sort_dirs(&sort_txt) {
-                        out.sort_order = parsed;
-                    }
-                }
-            }
+        let mut male_sprites = 0usize;
+        if let Some(man_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")) {
+            let (g, n) = load_gender_res(files, types_hdr, man_row, "男主角", "spr\\npcres\\man");
+            out.male = g;
+            male_sprites = n;
         }
-
-        // Load unmounted weapon -> action table (`男主角未骑马关联表.txt`)
-        if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1") {
-            if let Some(rel_file) = man_row.get(rel_col).filter(|s| !s.is_empty()) {
-                if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
-                    let rel_rows = rows(&rel_txt);
-                    if let Some(hdr) = rel_rows.first() {
-                        let col_of = |name: &str| hdr.iter().position(|h| h == name);
-                        let c_stand_fight = col_of("战斗站立");
-                        let c_stand_norm = col_of("普通站立2").or_else(|| col_of("普通站立1"));
-                        let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
-                        let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
-                        let c_sit = col_of("打坐");
-                        let c_jump = col_of("跳跃");
-                        let c_attack = col_of("攻击1");
-                        let c_magic = col_of("魔法");
-                        let c_hurt = col_of("受伤");
-                        let c_dead = col_of("死亡");
-                        for (w_idx, row) in rel_rows.iter().skip(1).enumerate() {
-                            let mut map = HashMap::new();
-                            let get_cell = |c: Option<usize>| {
-                                c.and_then(|i| row.get(i))
-                                    .map(|s| s.trim())
-                                    .filter(|s| !s.is_empty())
-                                    .map(String::from)
-                            };
-                            // Unarmed uses calm novice stand; armed uses weapon-holding stand so the weapon shows clearly.
-                            let stand_col = if w_idx == 0 { c_stand_norm } else { c_stand_fight.or(c_stand_norm) };
-                            if let Some(v) = get_cell(stand_col) { map.insert(PlayerAction::Stand, v); }
-                            if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
-                            if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
-                            if let Some(v) = get_cell(c_sit) { map.insert(PlayerAction::Sit, v); }
-                            if let Some(v) = get_cell(c_jump) { map.insert(PlayerAction::Jump, v); }
-                            if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
-                            if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
-                            if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
-                            if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
-                            out.weapon_actions.push(map);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Load mounted weapon -> action table (`男主角骑马关联表.txt`)
-        if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表2") {
-            if let Some(rel_file) = man_row.get(rel_col).filter(|s| !s.is_empty()) {
-                if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
-                    let rel_rows = rows(&rel_txt);
-                    if let Some(hdr) = rel_rows.first() {
-                        let col_of = |name: &str| hdr.iter().position(|h| h == name);
-                        let c_stand = col_of("战斗站立").or_else(|| col_of("普通站立1"));
-                        let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
-                        let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
-                        let c_attack = col_of("攻击1");
-                        let c_magic = col_of("魔法");
-                        let c_hurt = col_of("受伤");
-                        let c_dead = col_of("死亡");
-                        for row in rel_rows.iter().skip(1) {
-                            let mut map = HashMap::new();
-                            let get_cell = |c: Option<usize>| {
-                                c.and_then(|i| row.get(i))
-                                    .map(|s| s.trim())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|s| if s == "骑马走路" { "骑马走动".to_string() } else { s.to_string() })
-                            };
-                            if let Some(v) = get_cell(c_stand) { map.insert(PlayerAction::Stand, v); }
-                            if let Some(v) = get_cell(c_walk) { map.insert(PlayerAction::Walk, v); }
-                            if let Some(v) = get_cell(c_run) { map.insert(PlayerAction::Run, v); }
-                            if let Some(v) = get_cell(c_attack) { map.insert(PlayerAction::Attack, v); }
-                            if let Some(v) = get_cell(c_magic) { map.insert(PlayerAction::Magic, v); }
-                            if let Some(v) = get_cell(c_hurt) { map.insert(PlayerAction::Hurt, v); }
-                            if let Some(v) = get_cell(c_dead) { map.insert(PlayerAction::Dead, v); }
-                            out.horse_weapon_actions.push(map);
-                        }
-                    }
-                }
-            }
-        }
-
-        let part_names = [
-            (0u8, "头部"),
-            (1u8, "发型"),
-            (4u8, "肩膀"),
-            (5u8, "躯体"),
-            (6u8, "左手"),
-            (7u8, "右手"),
-            (8u8, "左手武器"),
-            (9u8, "右手武器"),
-            (12u8, "马前"),
-            (13u8, "马中"),
-            (14u8, "马后"),
-        ];
-
-        let mut total_sprites = 0usize;
-        for (part_id, col_name) in part_names {
-            let Some(col) = types_hdr.iter().position(|h| h == col_name) else { continue };
-            let Some(tbl_file) = man_row.get(col).filter(|s| !s.is_empty()) else { continue };
-            let Some(tbl_txt) = files.text(&format!("settings/npcres/{tbl_file}")) else { continue };
-            let tbl = rows(&tbl_txt);
-            let Some(hdr) = tbl.first() else { continue };
-            let mut equip_rows = Vec::with_capacity(tbl.len().saturating_sub(1));
-            for row in tbl.iter().skip(1) {
-                let mut act_map = HashMap::new();
-                for (act_col, act_name) in hdr.iter().enumerate().skip(1) {
-                    if act_name.is_empty() {
-                        continue;
-                    }
-                    let Some(spr_name) = row.get(act_col).filter(|s| !s.is_empty()) else { continue };
-                    let vpath = format!("{res_path}\\{spr_name}");
-                    if files.find(&vpath).is_some() {
-                        act_map.insert(act_name.clone(), vpath);
-                        total_sprites += 1;
-                    }
-                }
-                equip_rows.push(act_map);
-            }
-            // Append extended horse rows 011..014 (Tuyệt Ảnh, Bôn Tiêu, etc.) if extracted in Spr/npcres/man/
-            if matches!(part_id, 12 | 13 | 14) && equip_rows.len() == 10 {
-                let prefix = match part_id {
-                    12 => "MA_HH",
-                    13 => "MA_HB",
-                    _ => "MA_HT",
-                };
-                let act_pairs = [
-                    ("骑马站立", "RD01"),
-                    ("骑马走动", "HW01"),
-                    ("骑马跑步", "HR01"),
-                    ("骑马攻击劈", "HA01"),
-                    ("骑马攻击刺", "HA02"),
-                    ("骑马魔法", "HM01"),
-                    ("骑马受伤", "HI01"),
-                    ("骑马死亡", "HD01"),
-                ];
-                for num in 11..=14 {
-                    let mut act_map = HashMap::new();
-                    for (act_name, code) in act_pairs {
-                        let vpath = format!("{res_path}\\{prefix}_{num:03}_{code}.spr");
-                        if files.find(&vpath).is_some() {
-                            act_map.insert(act_name.to_string(), vpath);
-                            total_sprites += 1;
-                        }
-                    }
-                    equip_rows.push(act_map);
-                }
-            }
-            out.part_tables.insert(part_id, equip_rows);
-        }
-
-        if let Some(sh_txt) = files.text("settings/npcres/主角动作阴影对应表.txt") {
-            let sh_rows = rows(&sh_txt);
-            if let (Some(hdr), Some(row)) = (
-                sh_rows.first(),
-                sh_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")),
-            ) {
-                for (col, act_name) in hdr.iter().enumerate().skip(1) {
-                    if act_name.is_empty() {
-                        continue;
-                    }
-                    let Some(spr_name) = row.get(col).filter(|s| !s.is_empty()) else { continue };
-                    let vpath = format!("{res_path}\\{spr_name}");
-                    if files.find(&vpath).is_some() {
-                        out.shadows.insert(act_name.clone(), vpath);
-                    }
-                }
-            }
+        let mut female_sprites = 0usize;
+        if let Some(woman_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("女主角")) {
+            let (g, n) = load_gender_res(files, types_hdr, woman_row, "女主角", "spr\\npcres\\woman");
+            out.female = g;
+            female_sprites = n;
         }
 
         info!(
-            "player res loaded: {} part sprites, {} shadows, {} weapon action sets",
-            total_sprites,
-            out.shadows.len(),
-            out.weapon_actions.len()
+            "player res loaded: {} male + {} female part sprites, {} shadows, {} weapon action sets",
+            male_sprites,
+            female_sprites,
+            out.male.shadows.len() + out.female.shadows.len(),
+            out.male.weapon_actions.len()
         );
         out
+    }
+
+    fn gender(&self, sex: i32) -> &GenderRes {
+        if sex != 0 { &self.female } else { &self.male }
     }
 
     pub fn default_appearance(&self) -> PlayerAppearance {
@@ -513,6 +567,7 @@ impl PlayerRes {
             armor: self.default_armor,
             weapon: self.default_weapon,
             horse: None,
+            sex: 0,
         }
     }
 
@@ -577,6 +632,7 @@ impl PlayerRes {
         armor: Option<(u8, i32)>,
         weapon: Option<(u8, u8, i32)>,
         horse: Option<usize>,
+        sex: i32,
     ) -> PlayerAppearance {
         PlayerAppearance {
             helm: helm.map(|(p, lv)| self.helm_res(p, lv)).unwrap_or(self.default_helm),
@@ -585,12 +641,14 @@ impl PlayerRes {
                 .map(|(d, p, lv)| self.weapon_res(d, p, lv))
                 .unwrap_or(self.default_weapon),
             horse,
+            sex,
         }
     }
 
-    fn action_name(&self, weapon: usize, action: PlayerAction, mounted: bool) -> &str {
+    fn action_name(&self, sex: i32, weapon: usize, action: PlayerAction, mounted: bool) -> &str {
+        let g = self.gender(sex);
         if mounted {
-            if let Some(name) = self
+            if let Some(name) = g
                 .horse_weapon_actions
                 .get(weapon)
                 .and_then(|m| m.get(&action))
@@ -607,7 +665,7 @@ impl PlayerRes {
                 PlayerAction::Dead => "骑马死亡",
             };
         }
-        if let Some(name) = self
+        if let Some(name) = g
             .weapon_actions
             .get(weapon)
             .and_then(|m| m.get(&action))
@@ -639,8 +697,9 @@ impl PlayerRes {
         }
     }
 
-    fn lookup_part(&self, part_id: u8, equip_idx: usize, action_name: &str) -> Option<&str> {
-        self.part_tables
+    fn lookup_part(&self, sex: i32, part_id: u8, equip_idx: usize, action_name: &str) -> Option<&str> {
+        self.gender(sex)
+            .part_tables
             .get(&part_id)?
             .get(equip_idx)?
             .get(action_name)
@@ -649,6 +708,7 @@ impl PlayerRes {
 
     pub fn part_path(&self, action: PlayerAction, part_id: u8, app: PlayerAppearance) -> Option<&str> {
         let mounted = app.horse.is_some();
+        let sex = app.sex;
         let (equip_idx, default_idx, allow_default_fallback) = match part_id {
             0 | 1 => (app.helm, self.default_helm, true),
             4 => (app.armor, self.default_armor, false),
@@ -658,67 +718,69 @@ impl PlayerRes {
             _ => return None,
         };
 
-        let primary = self.action_name(app.weapon, action, mounted);
-        if let Some(p) = self.lookup_part(part_id, equip_idx, primary) {
+        let primary = self.action_name(sex, app.weapon, action, mounted);
+        if let Some(p) = self.lookup_part(sex, part_id, equip_idx, primary) {
             return Some(p);
         }
         if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(app.weapon, fb_act, mounted);
-            if let Some(p) = self.lookup_part(part_id, equip_idx, fb_name) {
+            let fb_name = self.action_name(sex, app.weapon, fb_act, mounted);
+            if let Some(p) = self.lookup_part(sex, part_id, equip_idx, fb_name) {
                 return Some(p);
             }
         }
         if app.weapon != 0 && part_id < 8 {
-            let unarmed = self.action_name(0, action, mounted);
-            if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed) {
+            let unarmed = self.action_name(sex, 0, action, mounted);
+            if let Some(p) = self.lookup_part(sex, part_id, equip_idx, unarmed) {
                 return Some(p);
             }
             if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act, mounted);
-                if let Some(p) = self.lookup_part(part_id, equip_idx, unarmed_fb) {
+                let unarmed_fb = self.action_name(sex, 0, fb_act, mounted);
+                if let Some(p) = self.lookup_part(sex, part_id, equip_idx, unarmed_fb) {
                     return Some(p);
                 }
             }
         }
         if allow_default_fallback && equip_idx != default_idx {
-            if let Some(p) = self.lookup_part(part_id, default_idx, primary) {
+            if let Some(p) = self.lookup_part(sex, part_id, default_idx, primary) {
                 return Some(p);
             }
-            let unarmed = self.action_name(0, action, mounted);
-            if let Some(p) = self.lookup_part(part_id, default_idx, unarmed) {
+            let unarmed = self.action_name(sex, 0, action, mounted);
+            if let Some(p) = self.lookup_part(sex, part_id, default_idx, unarmed) {
                 return Some(p);
             }
             if let Some(fb_act) = Self::fallback_action(action) {
-                let unarmed_fb = self.action_name(0, fb_act, mounted);
-                if let Some(p) = self.lookup_part(part_id, default_idx, unarmed_fb) {
+                let unarmed_fb = self.action_name(sex, 0, fb_act, mounted);
+                if let Some(p) = self.lookup_part(sex, part_id, default_idx, unarmed_fb) {
                     return Some(p);
                 }
             }
         }
-        // Final mounted fallback: if a specific armor/helm lacks a riding action sprite, use default row 0 (novice) riding sprite
+        // Final mounted fallback: if a specific armor/helm lacks a riding action sprite, use row 0 (novice) riding sprite
         if mounted && part_id < 8 && equip_idx != 0 {
-            if let Some(p) = self.lookup_part(part_id, 0, primary) {
+            if let Some(p) = self.lookup_part(sex, part_id, 0, primary) {
                 return Some(p);
             }
         }
         None
     }
 
-    pub fn shadow_path(&self, action: PlayerAction, weapon: usize, mounted: bool) -> Option<&str> {
-        let primary = self.action_name(weapon, action, mounted);
-        if let Some(p) = self.shadows.get(primary) {
+    pub fn shadow_path(&self, action: PlayerAction, weapon: usize, mounted: bool, sex: i32) -> Option<&str> {
+        let g = self.gender(sex);
+        let primary = self.action_name(sex, weapon, action, mounted);
+        if let Some(p) = g.shadows.get(primary) {
             return Some(p.as_str());
         }
         if let Some(fb_act) = Self::fallback_action(action) {
-            let fb_name = self.action_name(weapon, fb_act, mounted);
-            if let Some(p) = self.shadows.get(fb_name) {
+            let fb_name = self.action_name(sex, weapon, fb_act, mounted);
+            if let Some(p) = g.shadows.get(fb_name) {
                 return Some(p.as_str());
             }
         }
-        let unarmed = self.action_name(0, action, false);
-        self.shadows
+        let unarmed = self.action_name(sex, 0, action, false);
+        g.shadows
             .get(unarmed)
-            .or_else(|| self.shadows.get("空手站立1"))
+            .or_else(|| g.shadows.get("空手站立1"))
+            .or_else(|| self.male.shadows.get("空手站立1"))
             .map(String::as_str)
     }
 
@@ -735,9 +797,13 @@ impl PlayerRes {
         }
     }
 
-    pub fn layer_rank(&self, dir8: usize, part_id: u8) -> usize {
-        let order = &self.sort_order[dir8 % 8];
+    pub fn layer_rank_for(&self, sex: i32, dir8: usize, part_id: u8) -> usize {
+        let order = &self.gender(sex).sort_order[dir8 % 8];
         order.iter().position(|&id| id == part_id).unwrap_or(order.len())
+    }
+
+    pub fn layer_rank(&self, dir8: usize, part_id: u8) -> usize {
+        self.layer_rank_for(0, dir8, part_id)
     }
 }
 
@@ -775,7 +841,7 @@ mod tests {
         let player = PlayerRes::load(&files);
         let novice = player.default_appearance();
         for action in [PlayerAction::Stand, PlayerAction::Walk, PlayerAction::Run, PlayerAction::Sit] {
-            assert!(player.shadow_path(action, novice.weapon, false).is_some(), "missing shadow for {action:?}");
+            assert!(player.shadow_path(action, novice.weapon, false, 0).is_some(), "missing shadow for {action:?}");
             for part_id in [0u8, 1, 5, 6, 7] {
                 assert!(
                     player.part_path(action, part_id, novice).is_some(),
@@ -786,7 +852,7 @@ mod tests {
         }
         // Equipping helm (particular=0, lv=1), armor (particular=0, lv=1), and melee sword (detail=0, particular=0, lv=1)
         // changes body/head sprites away from novice and adds right-hand weapon sprite.
-        let armed = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), None);
+        let armed = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), None, 0);
         assert_ne!(armed.helm, novice.helm);
         assert_ne!(armed.armor, novice.armor);
         assert_ne!(armed.weapon, novice.weapon);
@@ -803,11 +869,21 @@ mod tests {
             "equipped sword should resolve right-hand weapon sprite"
         );
         // Mounted Chiếu Dạ Ngọc Sư Tử (row 1 = MA_HH_002/MA_HB_002/MA_HT_002)
-        let mounted = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), Some(1));
+        let mounted = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), Some(1), 0);
         for part_id in [12u8, 13, 14] {
             assert!(
                 player.part_path(PlayerAction::Run, part_id, mounted).is_some(),
                 "missing mounted horse layer {part_id} for Run"
+            );
+        }
+        // Female character (sex=1): FM_* body parts + shared 3-layer horse riding
+        let female_mounted = player.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), Some(1), 1);
+        let f_body = player.part_path(PlayerAction::Run, 5, female_mounted).expect("female mounted body");
+        assert!(f_body.contains("FM_BD"), "expected FM_BD female sprite, got {f_body}");
+        for part_id in [12u8, 13, 14] {
+            assert!(
+                player.part_path(PlayerAction::Run, part_id, female_mounted).is_some(),
+                "missing female mounted horse layer {part_id}"
             );
         }
         // Facing south (Dir1): hair (1) draws before head (0)
