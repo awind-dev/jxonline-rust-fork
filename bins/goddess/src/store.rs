@@ -494,6 +494,7 @@ mod tests {
             notes: vec![],
             equipped: [const { None }; EQUIP_SLOTS],
             bag: vec![],
+            quick_potions: [None; 3],
             saved_at_unix: 0,
         }
     }
@@ -569,6 +570,8 @@ mod tests {
             role.equipped[3] = Some(ItemData {
                 uid: 99,
                 name: "锁子甲".into(),
+                genre: 0,
+                count: 1,
                 detail: 2,
                 particular: 0,
                 series: 0,

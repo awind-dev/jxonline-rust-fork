@@ -385,6 +385,7 @@ struct Sync {
     combat_events: Vec<CombatEvent>,
     pending_warp: Option<(i32, i32, i32)>,
     pending_jump_land: Option<Vec2>,
+    force_stand: bool,
     /// server rejected our position; go back here
     snap: Option<Vec2>,
 }
@@ -442,6 +443,7 @@ fn main() {
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
+        .insert_resource(hud_ui::PotionCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
@@ -602,6 +604,7 @@ fn setup(
     commands.insert_resource(PlayerRes::load(&files));
     let skill_catalog = hud_ui::SkillCatalog::load(&files);
     commands.insert_resource(skill_catalog);
+    commands.insert_resource(hud_ui::PotionCatalog::load(&files));
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
@@ -912,12 +915,12 @@ fn network(
         }
         if let Some(rest) = msg.strip_prefix("msg ") {
             let vi_msg = vi::sys_msg(rest);
-            dialog.push_msg(&vi_msg);
-            chat.push("other", format!("[Hệ thống] {vi_msg}"), Color::srgb(0.98, 0.85, 0.48));
+            chat.push_sys(&vi_msg);
             continue;
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
             shop.shop_id = rest.trim().parse().unwrap_or(0);
+            shop.tab = 0;
             shop.open = true;
             dialog.open = false;
             continue;
@@ -1056,6 +1059,9 @@ fn network(
             && !msg.starts_with("ok equip ")
             && !msg.starts_with("ok unequip ")
             && !msg.starts_with("ok dropitem ")
+            && !msg.starts_with("ok usepotion ")
+            && !msg.starts_with("ok useitem ")
+            && !msg.starts_with("ok bindpotion ")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -1086,6 +1092,15 @@ fn network(
             stats.on_skills_synced();
             audio.play_game(audio::GameSound::LearnSkill);
         } else if parts.len() >= 2 && parts[..2] == ["ok", "pickup"] {
+            audio.play_ui(audio::UiSound::PickPutItem);
+        } else if (parts.len() == 3 && parts[..2] == ["ok", "usepotion"] && parts[2] != "0")
+            || (parts.len() == 3 && parts[..2] == ["ok", "useitem"])
+        {
+            audio.play_game(audio::GameSound::UseItem);
+            sync.force_stand = true;
+        } else if (parts.len() == 3 && parts[..2] == ["ok", "bindpotion"])
+            || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
+        {
             audio.play_ui(audio::UiSound::PickPutItem);
         } else if parts.len() >= 2
             && matches!(
@@ -1225,7 +1240,7 @@ fn network(
                 "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!",
                 _ => msg.as_str(),
             };
-            dialog.push_msg(hint);
+            chat.push_sys(hint);
         } else {
             f.incoming_roles.clear();
             f.auto_enter = false;
@@ -1287,6 +1302,7 @@ fn enter_game(
     mut audio: ResMut<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
+    potions: Res<hud_ui::PotionCatalog>,
 ) {
     if !f.in_game || f.started {
         return;
@@ -1341,8 +1357,8 @@ fn enter_game(
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images, font.0.clone());
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
     quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
-    jx_features::spawn_world_map_ui(&mut commands, font.0.clone());
-    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
+    jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
+    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, &potions, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
@@ -1541,6 +1557,12 @@ fn send_actions(
     if let Some(uid) = inv.pending_drop.take() {
         let _ = net.tx.send(format!("dropitem {uid}"));
     }
+    if let Some(uid) = inv.pending_use_item.take() {
+        let _ = net.tx.send(format!("useitem {uid}"));
+    }
+    if let Some((slot, detail, level)) = inv.pending_bind_potion.take() {
+        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level}"));
+    }
     if let Some(idx) = dialog.pending_choose.take() {
         let _ = net.tx.send(format!("choose {idx}"));
     }
@@ -1580,9 +1602,9 @@ fn audio_hotkeys(
 struct NavParams<'w> {
     minimap_state: ResMut<'w, minimap::MinimapState>,
     path_grid: ResMut<'w, pathfind::PathGrid>,
-    dialog: ResMut<'w, dialog_ui::DialogState>,
+    dialog: Res<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
-    chat: Res<'w, jx_features::ChatState>,
+    chat: ResMut<'w, jx_features::ChatState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
 }
 
@@ -1623,7 +1645,7 @@ fn plan_path_to(
     goal: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-    dialog: &mut dialog_ui::DialogState,
+    chat: &mut jx_features::ChatState,
     notify_on_fail: bool,
 ) -> bool {
     let dist = p.pos.distance(goal);
@@ -1643,7 +1665,7 @@ fn plan_path_to(
         p.path_goal = None;
         p.target = None;
         if notify_on_fail {
-            dialog.push_msg("Không tìm thấy đường đi tới vị trí này.");
+            chat.push_sys("Không tìm thấy đường đi tới vị trí này.");
         }
         false
     }
@@ -1741,6 +1763,11 @@ fn walk(
         p.running = false;
     }
 
+    if std::mem::take(&mut sync.force_stand) && p.sitting {
+        p.sitting = false;
+        p.anim_t = 0.0;
+    }
+
     if !nav.dialog.open
         && p.jump.is_none()
         && ((allow_keys && keys.just_pressed(KeyCode::KeyV)) || std::mem::take(&mut actions.toggle_sit))
@@ -1785,7 +1812,7 @@ fn walk(
                 if rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
                     nav.path_grid.map.blocked_overrides.insert(rc);
                 }
-                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
             } else {
                 p.target = None;
                 p.path.clear();
@@ -1810,7 +1837,7 @@ fn walk(
         p.pickup_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
-        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.dialog, true);
+        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
     }
 
     let cursor_screen = win
@@ -1891,12 +1918,12 @@ fn walk(
             if sid == 210 {
                 let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
                 if !has_jump {
-                    nav.dialog.push_msg(
+                    nav.chat.push_sys(
                         "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
                     );
                 } else if p.jump_cd <= 0.0 {
                     if stats.mp < 1 {
-                        nav.dialog.push_msg("Không đủ nội lực để thi triển Khinh Công!");
+                        nav.chat.push_sys("Không đủ nội lực để thi triển Khinh Công!");
                     } else {
                         let target_scene = if from_right_click || keys.just_pressed(KeyCode::Space) || quick_cast.is_some() {
                             if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
@@ -1939,7 +1966,7 @@ fn walk(
                                 target_scene.x as i32, target_scene.y as i32
                             ));
                         } else {
-                            nav.dialog.push_msg("Không thể nhảy tới vị trí này!");
+                            nav.chat.push_sys("Không thể nhảy tới vị trí này!");
                         }
                     }
                 }
@@ -2076,7 +2103,7 @@ fn walk(
                             p.path_goal = Some(goal);
                             p.target = Some(goal);
                         } else {
-                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, true);
+                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, true);
                         }
                     }
                 }
@@ -2113,7 +2140,7 @@ fn walk(
                     p.hold_replan_cd = 0.15;
                     p.last_click_cell = Some(goal_cell);
                     p.path_retries = 0;
-                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                 }
             }
         }
@@ -2184,11 +2211,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.talk_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
                         }
                     }
                     if ok {
@@ -2228,7 +2255,7 @@ fn walk(
                     if stats.fight_state == 0 {
                         if p.attack_cd <= 0.0 {
                             p.attack_cd = 1.0;
-                            nav.dialog.push_msg("Khu vực an toàn trong thành không thể chiến đấu!");
+                            nav.chat.push_sys("Khu vực an toàn trong thành không thể chiến đấu!");
                         }
                         p.attack_target = None;
                     } else {
@@ -2272,11 +2299,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.attack_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới mục tiêu này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
                         }
                     }
                     if ok {
@@ -2317,11 +2344,11 @@ fn walk(
                         p.hold_replan_cd = 0.25;
                         p.last_click_cell = Some(goal_cell);
                         p.path_retries = 0;
-                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                         if !ok {
                             p.pickup_target = None;
                             p.last_click_cell = None;
-                            nav.dialog.push_msg("Không tìm thấy đường đi tới vật phẩm này.");
+                            nav.chat.push_sys("Không tìm thấy đường đi tới vật phẩm này.");
                         }
                     }
                     if ok {
@@ -2356,7 +2383,7 @@ fn walk(
                     if rc != pathfind::scene_to_cell(pos) {
                         nav.path_grid.map.blocked_overrides.insert(rc);
                     }
-                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.dialog, false);
+                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
                 } else {
                     p.target = None;
                     p.path.clear();

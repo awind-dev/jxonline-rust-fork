@@ -32,10 +32,24 @@ pub struct MagicLineData {
     pub val: i32,
 }
 
+fn default_item_count() -> u16 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuickPotionRef {
+    pub detail: u8,
+    pub level: i32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ItemData {
     pub uid: u32,
     pub name: String,
+    #[serde(default)]
+    pub genre: u8,
+    #[serde(default = "default_item_count")]
+    pub count: u16,
     pub detail: u8,
     #[serde(default)]
     pub particular: u8,
@@ -104,6 +118,8 @@ pub struct RoleData {
     pub notes: Vec<String>,
     pub equipped: [Option<ItemData>; EQUIP_SLOTS],
     pub bag: Vec<ItemData>,
+    #[serde(default)]
+    pub quick_potions: [Option<QuickPotionRef>; 3],
     pub saved_at_unix: u64,
 }
 
@@ -217,6 +233,11 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         notes: Vec::new(),
         equipped: [const { None }; EQUIP_SLOTS],
         bag: Vec::new(),
+        quick_potions: [
+            Some(QuickPotionRef { detail: 0, level: 1 }),
+            Some(QuickPotionRef { detail: 1, level: 1 }),
+            Some(QuickPotionRef { detail: 2, level: 1 }),
+        ],
         saved_at_unix: 0,
     }
 }

@@ -426,6 +426,7 @@ pub fn tick_npcs(
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
                         role.stat_dirty = true;
                         if role.stats.life <= 0 {
+                            role.stats.clear_potion_states();
                             let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
                             role.stats.move_state = crate::player::MoveState::Stand;
                             role.dialog = None;

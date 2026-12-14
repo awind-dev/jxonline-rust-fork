@@ -686,4 +686,33 @@ mod tests {
         );
         assert!(blocked.is_none());
     }
+
+    #[test]
+    fn long_tuyen_thon_client_regions_parse_and_walk_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/龙泉村");
+        if !dir.is_dir() {
+            return;
+        }
+        let map = ObstacleMap::load_dir(&dir);
+        assert!(
+            map.regions.len() >= 600,
+            "expected >= 600 decompressed Region_C cells, got {}",
+            map.regions.len()
+        );
+        // Warp landing from Ngũ Độc (1520, 3569) and both RevivePos entries (65, 66)
+        let wudu_entry = Vec2::new(1520.0 * 32.0, 3569.0 * 32.0);
+        let rev65 = Vec2::new(52960.0, 105472.0);
+        let rev66 = Vec2::new(51808.0, 102208.0);
+        for pt in [wudu_entry, rev65, rev66] {
+            let c = scene_to_cell(pt);
+            assert!(
+                map.is_walkable_cell(c.0, c.1, None),
+                "Long Tuyền Thôn point {pt:?} (cell {c:?}) must be walkable"
+            );
+        }
+        let path = map
+            .find_path_with_budget(wudu_entry, rev65, None, 35_000)
+            .expect("path from Wudu warp entry into Long Tuyen Thon");
+        assert!(!path.is_empty());
+    }
 }

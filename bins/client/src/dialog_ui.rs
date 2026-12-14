@@ -1,4 +1,4 @@
-//! Wuxia-styled NPC dialog window and bottom-left system message feed (`bevy::ui`).
+//! Wuxia-styled NPC dialog window and death/revive overlay (`bevy::ui`).
 
 use bevy::prelude::*;
 
@@ -21,7 +21,6 @@ const BORDER_GOLD_HI: Color = Color::srgb_u8(244, 210, 126);
 const BORDER_DIM: Color = Color::srgb_u8(88, 74, 54);
 const TEXT_MAIN: Color = Color::srgb_u8(244, 235, 218);
 const TEXT_GOLD: Color = Color::srgb_u8(248, 216, 120);
-const TEXT_JADE: Color = Color::srgb_u8(132, 230, 144);
 
 #[derive(Resource, Default)]
 pub struct DialogState {
@@ -37,21 +36,6 @@ pub struct DialogState {
     pub death_dropped_money: i32,
     pub revive_hovered: bool,
     pub pending_revive: bool,
-    pub messages: Vec<(String, f32)>,
-}
-
-impl DialogState {
-    pub fn push_msg(&mut self, msg: impl Into<String>) {
-        let cleaned = strip_jx_tags(&msg.into()).trim().to_string();
-        if cleaned.is_empty() {
-            return;
-        }
-        self.messages.push((cleaned, 8.0));
-        if self.messages.len() > 6 {
-            let excess = self.messages.len() - 6;
-            self.messages.drain(0..excess);
-        }
-    }
 }
 
 #[derive(Component)]
@@ -71,12 +55,6 @@ pub struct DialogOptBtn(pub usize);
 
 #[derive(Component)]
 pub struct DialogOptText(pub usize);
-
-#[derive(Component)]
-pub struct MsgFeedCard;
-
-#[derive(Component)]
-pub struct MsgFeedText;
 
 #[derive(Component)]
 pub struct DeathOverlay;
@@ -315,35 +293,6 @@ pub fn spawn_dialog_ui(
             });
         });
 
-    // Bottom-left system message feed card
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                bottom: Val::Px(82.0),
-                max_width: Val::Px(420.0),
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(8.0)),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.05, 0.045, 0.04, 0.84)),
-            BorderColor::all(BORDER_DIM),
-            GlobalZIndex(12),
-            MsgFeedCard,
-        ))
-        .with_children(|p| {
-            p.spawn((
-                Text::new(""),
-                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                TextColor(TEXT_JADE),
-                MsgFeedText,
-            ));
-        });
-
     // Centered Death / Revive modal ("Về thành dưỡng sức")
     commands
         .spawn((
@@ -453,7 +402,6 @@ pub fn spawn_dialog_ui(
 }
 
 pub fn update_dialog_ui(
-    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
@@ -465,12 +413,6 @@ pub fn update_dialog_ui(
     opt_q: Query<(&DialogOptBtn, &ComputedNode, &UiGlobalTransform), (Without<DialogCloseBtn>, Without<DeathReviveBtn>)>,
     revive_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
 ) {
-    let dt = time.delta_secs();
-    for (_, ttl) in &mut dialog.messages {
-        *ttl -= dt;
-    }
-    dialog.messages.retain(|(_, ttl)| *ttl > 0.0);
-
     if !f.in_game {
         dialog.hovered = None;
         dialog.close_hovered = false;
@@ -584,20 +526,18 @@ pub fn sync_dialog_ui(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     dialog: Res<DialogState>,
-    mut overlay_q: Query<&mut Node, (With<DialogOverlay>, Without<DialogOptBtn>, Without<MsgFeedCard>, Without<DeathOverlay>)>,
-    mut death_overlay_q: Query<&mut Node, (With<DeathOverlay>, Without<DialogOverlay>, Without<DialogOptBtn>, Without<MsgFeedCard>)>,
-    mut death_body_q: Query<&mut Text, (With<DeathBodyText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<MsgFeedText>)>,
+    mut overlay_q: Query<&mut Node, (With<DialogOverlay>, Without<DialogOptBtn>, Without<DeathOverlay>)>,
+    mut death_overlay_q: Query<&mut Node, (With<DeathOverlay>, Without<DialogOverlay>, Without<DialogOptBtn>)>,
+    mut death_body_q: Query<&mut Text, (With<DeathBodyText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>)>,
     mut death_btn_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
-    mut title_q: Query<&mut Text, (With<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
-    mut body_q: Query<&mut Text, (With<DialogBodyText>, Without<DialogTitleText>, Without<DialogOptText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
+    mut title_q: Query<&mut Text, (With<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<DeathBodyText>)>,
+    mut body_q: Query<&mut Text, (With<DialogBodyText>, Without<DialogTitleText>, Without<DialogOptText>, Without<DeathBodyText>)>,
     mut close_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<DialogCloseBtn>, Without<DialogOptBtn>, Without<DeathReviveBtn>)>,
     mut opt_btns: Query<
         (&DialogOptBtn, &mut Node, &mut BackgroundColor, &mut BorderColor),
-        (Without<DialogOverlay>, Without<DialogCloseBtn>, Without<MsgFeedCard>, Without<DeathOverlay>, Without<DeathReviveBtn>),
+        (Without<DialogOverlay>, Without<DialogCloseBtn>, Without<DeathOverlay>, Without<DeathReviveBtn>),
     >,
-    mut opt_texts: Query<(&DialogOptText, &mut Text, &mut TextColor), (Without<DialogTitleText>, Without<DialogBodyText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
-    mut feed_card: Query<&mut Node, (With<MsgFeedCard>, Without<DialogOverlay>, Without<DialogOptBtn>, Without<DeathOverlay>)>,
-    mut feed_text: Query<&mut Text, (With<MsgFeedText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<DeathBodyText>)>,
+    mut opt_texts: Query<(&DialogOptText, &mut Text, &mut TextColor), (Without<DialogTitleText>, Without<DialogBodyText>, Without<DeathBodyText>)>,
 ) {
     if !f.in_game {
         return;
@@ -696,24 +636,6 @@ pub fn sync_dialog_ui(
                 t.0 = next_str;
             }
             color.0 = if dialog.hovered == Some(opt.0) { TEXT_MAIN } else { TEXT_GOLD };
-        }
-    }
-
-    let has_msgs = !dialog.messages.is_empty();
-    for mut n in &mut feed_card {
-        n.display = if has_msgs { Display::Flex } else { Display::None };
-    }
-    if has_msgs {
-        let joined = dialog
-            .messages
-            .iter()
-            .map(|(m, _)| wrap_cjk(m, 50))
-            .collect::<Vec<_>>()
-            .join("\n");
-        for mut t in &mut feed_text {
-            if t.0 != joined {
-                t.0 = joined.clone();
-            }
         }
     }
 }
