@@ -31,6 +31,12 @@ pub struct DialogState {
     pub hovered: Option<usize>,
     pub close_hovered: bool,
     pub pending_choose: Option<usize>,
+    pub dead: bool,
+    pub death_lost_exp: i32,
+    pub death_lost_money: i32,
+    pub death_dropped_money: i32,
+    pub revive_hovered: bool,
+    pub pending_revive: bool,
     pub messages: Vec<(String, f32)>,
 }
 
@@ -71,6 +77,15 @@ pub struct MsgFeedCard;
 
 #[derive(Component)]
 pub struct MsgFeedText;
+
+#[derive(Component)]
+pub struct DeathOverlay;
+
+#[derive(Component)]
+pub struct DeathBodyText;
+
+#[derive(Component)]
+pub struct DeathReviveBtn;
 
 pub fn strip_jx_tags(s: &str) -> String {
     let normalized = s.replace("\\n", "\n").replace('\r', "");
@@ -323,10 +338,117 @@ pub fn spawn_dialog_ui(
             p.spawn((
                 Text::new(""),
                 TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                TextFont { font: font.into(), font_size: FontSize::Px(13.0), ..default() },
+                TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
                 TextColor(TEXT_JADE),
                 MsgFeedText,
             ));
+        });
+
+    // Centered Death / Revive modal ("Về thành dưỡng sức")
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.03, 0.01, 0.01, 0.55)),
+            GlobalZIndex(35),
+            DeathOverlay,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: Val::Px(420.0),
+                    max_width: Val::Percent(90.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(12.0),
+                    padding: UiRect::all(Val::Px(16.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                    ..default()
+                },
+                BackgroundColor(BG_PANEL),
+                BorderColor::all(Color::srgb_u8(205, 76, 68)),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::bottom(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb_u8(54, 22, 20)),
+                        BorderColor::all(BORDER_DIM),
+                    ))
+                    .with_children(|hdr| {
+                        hdr.spawn((
+                            Text::new("Bạn đã trọng thương"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(18.0), ..default() },
+                            TextColor(Color::srgb_u8(255, 198, 128)),
+                        ));
+                    });
+
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::all(Val::Px(12.0)),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_CARD),
+                        BorderColor::all(BORDER_DIM),
+                    ))
+                    .with_children(|body| {
+                        body.spawn((
+                            Text::new("Nhân vật đã kiệt sức.\nHãy bấm nút bên dưới để về thành dưỡng sức."),
+                            TextLayout { linebreak: LineBreak::WordBoundary, ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
+                            TextColor(TEXT_MAIN),
+                            DeathBodyText,
+                        ));
+                    });
+
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Px(240.0),
+                            height: Val::Px(42.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_CLOSE),
+                        BorderColor::all(BORDER_GOLD),
+                        DeathReviveBtn,
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Text::new("Về thành dưỡng sức"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont { font: font.into(), font_size: FontSize::Px(15.5), ..default() },
+                            TextColor(TEXT_GOLD),
+                        ));
+                    });
+            });
         });
 }
 
@@ -339,8 +461,9 @@ pub fn update_dialog_ui(
     audio: Res<Audio>,
     mut dialog: ResMut<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
-    close_q: Query<(&ComputedNode, &UiGlobalTransform), With<DialogCloseBtn>>,
-    opt_q: Query<(&DialogOptBtn, &ComputedNode, &UiGlobalTransform), Without<DialogCloseBtn>>,
+    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DialogCloseBtn>, Without<DeathReviveBtn>)>,
+    opt_q: Query<(&DialogOptBtn, &ComputedNode, &UiGlobalTransform), (Without<DialogCloseBtn>, Without<DeathReviveBtn>)>,
+    revive_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
 ) {
     let dt = time.delta_secs();
     for (_, ttl) in &mut dialog.messages {
@@ -348,7 +471,38 @@ pub fn update_dialog_ui(
     }
     dialog.messages.retain(|(_, ttl)| *ttl > 0.0);
 
-    if !f.in_game || !dialog.open {
+    if !f.in_game {
+        dialog.hovered = None;
+        dialog.close_hovered = false;
+        dialog.revive_hovered = false;
+        return;
+    }
+
+    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+
+    if dialog.dead {
+        ui_state.pointer_over_ui = true;
+        dialog.open = false;
+        dialog.hovered = None;
+        dialog.close_hovered = false;
+        let rev_hot = phys_cursor.is_some_and(|pt| {
+            revive_q
+                .iter()
+                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+        });
+        if rev_hot && !dialog.revive_hovered {
+            audio.play_ui(UiSound::OverOutgameBtn);
+        }
+        dialog.revive_hovered = rev_hot;
+        if (rev_hot && mouse.just_released(MouseButton::Left)) || keys.just_pressed(KeyCode::Enter) {
+            audio.play_ui(UiSound::WndOpenClose);
+            dialog.pending_revive = true;
+        }
+        return;
+    }
+    dialog.revive_hovered = false;
+
+    if !dialog.open {
         dialog.hovered = None;
         dialog.close_hovered = false;
         return;
@@ -364,7 +518,6 @@ pub fn update_dialog_ui(
         return;
     }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
     let close_hot = phys_cursor.is_some_and(|pt| {
         close_q
             .iter()
@@ -431,26 +584,67 @@ pub fn sync_dialog_ui(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     dialog: Res<DialogState>,
-    mut overlay_q: Query<&mut Node, (With<DialogOverlay>, Without<DialogOptBtn>, Without<MsgFeedCard>)>,
-    mut title_q: Query<&mut Text, (With<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<MsgFeedText>)>,
-    mut body_q: Query<&mut Text, (With<DialogBodyText>, Without<DialogTitleText>, Without<DialogOptText>, Without<MsgFeedText>)>,
-    mut close_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<DialogCloseBtn>, Without<DialogOptBtn>)>,
+    mut overlay_q: Query<&mut Node, (With<DialogOverlay>, Without<DialogOptBtn>, Without<MsgFeedCard>, Without<DeathOverlay>)>,
+    mut death_overlay_q: Query<&mut Node, (With<DeathOverlay>, Without<DialogOverlay>, Without<DialogOptBtn>, Without<MsgFeedCard>)>,
+    mut death_body_q: Query<&mut Text, (With<DeathBodyText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<MsgFeedText>)>,
+    mut death_btn_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
+    mut title_q: Query<&mut Text, (With<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
+    mut body_q: Query<&mut Text, (With<DialogBodyText>, Without<DialogTitleText>, Without<DialogOptText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
+    mut close_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<DialogCloseBtn>, Without<DialogOptBtn>, Without<DeathReviveBtn>)>,
     mut opt_btns: Query<
         (&DialogOptBtn, &mut Node, &mut BackgroundColor, &mut BorderColor),
-        (Without<DialogOverlay>, Without<DialogCloseBtn>, Without<MsgFeedCard>),
+        (Without<DialogOverlay>, Without<DialogCloseBtn>, Without<MsgFeedCard>, Without<DeathOverlay>, Without<DeathReviveBtn>),
     >,
-    mut opt_texts: Query<(&DialogOptText, &mut Text, &mut TextColor), (Without<DialogTitleText>, Without<DialogBodyText>, Without<MsgFeedText>)>,
-    mut feed_card: Query<&mut Node, (With<MsgFeedCard>, Without<DialogOverlay>, Without<DialogOptBtn>)>,
-    mut feed_text: Query<&mut Text, (With<MsgFeedText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>)>,
+    mut opt_texts: Query<(&DialogOptText, &mut Text, &mut TextColor), (Without<DialogTitleText>, Without<DialogBodyText>, Without<MsgFeedText>, Without<DeathBodyText>)>,
+    mut feed_card: Query<&mut Node, (With<MsgFeedCard>, Without<DialogOverlay>, Without<DialogOptBtn>, Without<DeathOverlay>)>,
+    mut feed_text: Query<&mut Text, (With<MsgFeedText>, Without<DialogTitleText>, Without<DialogBodyText>, Without<DialogOptText>, Without<DeathBodyText>)>,
 ) {
     if !f.in_game {
         return;
     }
-    for mut n in &mut overlay_q {
-        n.display = if dialog.open { Display::Flex } else { Display::None };
+    let pressed = mouse.pressed(MouseButton::Left);
+
+    for mut n in &mut death_overlay_q {
+        n.display = if dialog.dead { Display::Flex } else { Display::None };
+    }
+    if dialog.dead {
+        let mut lines = vec!["Nhân vật đã trọng thương trên chiến trường.".to_string()];
+        if dialog.death_lost_exp > 0 {
+            lines.push(format!("• Tổn thất kinh nghiệm: -{} EXP", dialog.death_lost_exp));
+        }
+        if dialog.death_lost_money > 0 {
+            if dialog.death_dropped_money > 0 {
+                lines.push(format!(
+                    "• Tổn thất ngân lượng: -{} lượng (rơi {} lượng tại chỗ)",
+                    dialog.death_lost_money, dialog.death_dropped_money
+                ));
+            } else {
+                lines.push(format!("• Tổn thất ngân lượng: -{} lượng", dialog.death_lost_money));
+            }
+        }
+        let body_str = lines.join("\n");
+        for mut t in &mut death_body_q {
+            if t.0 != body_str {
+                t.0 = body_str.clone();
+            }
+        }
+        for (mut bg, mut border) in &mut death_btn_q {
+            bg.0 = if dialog.revive_hovered && pressed {
+                BG_OPT_PRESS
+            } else if dialog.revive_hovered {
+                BG_CLOSE_HOVER
+            } else {
+                BG_CLOSE
+            };
+            *border = BorderColor::all(if dialog.revive_hovered { BORDER_GOLD_HI } else { BORDER_GOLD });
+        }
     }
 
-    if dialog.open {
+    for mut n in &mut overlay_q {
+        n.display = if dialog.open && !dialog.dead { Display::Flex } else { Display::None };
+    }
+
+    if dialog.open && !dialog.dead {
         let (speaker, body) = split_speaker_and_body(&dialog.text);
         let wrapped = wrap_cjk(&body, 54);
         for mut t in &mut title_q {
@@ -464,7 +658,6 @@ pub fn sync_dialog_ui(
             }
         }
 
-        let pressed = mouse.pressed(MouseButton::Left);
         for (mut bg, mut border) in &mut close_q {
             bg.0 = if dialog.close_hovered { BG_CLOSE_HOVER } else { BG_CLOSE };
             *border = BorderColor::all(if dialog.close_hovered { BORDER_GOLD_HI } else { BORDER_GOLD });

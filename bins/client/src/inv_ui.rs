@@ -399,7 +399,7 @@ pub fn spawn_inventory_panel(
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
-                        Text::new("Trang bị & Hành trang [F4]"),
+                        Text::new("Trang bị & Hành trang [I]"),
                         txt_nowrap(),
                         TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
                         TextColor(TEXT_GOLD),

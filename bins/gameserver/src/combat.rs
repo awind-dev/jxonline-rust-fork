@@ -1,9 +1,11 @@
 //! Monster template loading (`NpcS.txt`), Lua-driven level stat scaling, combat math, and 18 FPS AI.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use jx_data::{is_blocked, locate, DataRoot, Obstacles, TabFile};
 
+use crate::item::{GroundItem, GroundKind};
 use crate::listen::Account;
 use crate::lua_vm::{NpcComputedStats, NpcFormulaParams, NpcLevelScriptEvaluator};
 use crate::region::LoadedMap;
@@ -307,13 +309,14 @@ fn step_toward(
     }
 }
 
-/// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` before `npcs`.
+/// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` -> `npcs` -> `ground_items`.
 pub fn tick_npcs(
     now: u64,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
-    loaded_worlds: &HashMap<i32, (i32, i32)>,
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
 ) {
     for npc in npcs.iter_mut() {
@@ -356,6 +359,7 @@ pub fn tick_npcs(
                 .filter(|r| {
                     r.world == npc.world
                         && r.stats.fight_state != 0
+                        && !r.stats.is_dead()
                         && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= 550.0
                 });
             let Some(role) = target else {
@@ -378,18 +382,41 @@ pub fn tick_npcs(
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
                         role.stat_dirty = true;
                         if role.stats.life <= 0 {
-                            let (sx, sy) = loaded_worlds
-                                .get(&role.world)
-                                .copied()
-                                .unwrap_or((role.x, role.y));
-                            role.x = sx;
-                            role.y = sy;
-                            role.stats.fight_state = 0;
-                            role.stats.life = role.stats.life_max;
-                            role.stats.mana = role.stats.mana_max;
-                            role.stats.stamina = role.stats.stamina_max;
-                            role.pending_msgs.push("Bạn bị trọng thương và đã hồi thành!".into());
-                            role.pending_warp = Some((role.world, sx, sy));
+                            let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
+                            role.stats.move_state = crate::player::MoveState::Stand;
+                            role.dialog = None;
+                            if dropped_money > 0 {
+                                ground_items.push(GroundItem {
+                                    id: next_uid.fetch_add(1, Ordering::Relaxed),
+                                    world: role.world,
+                                    x: role.x,
+                                    y: role.y,
+                                    spawned_tick: now,
+                                    kind: GroundKind::Money(dropped_money),
+                                });
+                            }
+                            role.pending_events
+                                .push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
+                            let mut parts = Vec::new();
+                            if lost_exp > 0 {
+                                parts.push(format!("mất {lost_exp} điểm kinh nghiệm"));
+                            }
+                            if lost_money > 0 {
+                                if dropped_money > 0 {
+                                    parts.push(format!("mất {lost_money} lượng (rơi {dropped_money} lượng)"));
+                                } else {
+                                    parts.push(format!("mất {lost_money} lượng"));
+                                }
+                            }
+                            let detail = if parts.is_empty() {
+                                "Bạn đã trọng thương! Hãy bấm Về thành dưỡng sức.".to_string()
+                            } else {
+                                format!(
+                                    "Bạn đã trọng thương ({})! Hãy bấm Về thành dưỡng sức.",
+                                    parts.join(", ")
+                                )
+                            };
+                            role.pending_msgs.push(detail);
                             npc.aggro = None;
                         }
                     } else {

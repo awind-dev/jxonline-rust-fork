@@ -1,0 +1,11 @@
+[package]
+name = "bishop"
+version = "0.1.0"
+edition = "2021"
+description = "JX Login Gateway and GameServer Router (Bishop)"
+license = "MIT"
+
+[dependencies]
+jx-role = { path = "../../crates/jx-role" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

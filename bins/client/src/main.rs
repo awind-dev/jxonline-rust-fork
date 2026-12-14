@@ -1,8 +1,9 @@
-//! JX client (Bevy). Login screen is built from data/client/Ui/ui3/登陆.ini.
+//! JX client (Bevy). Connects to Bishop (`127.0.0.1:5622`) by default, or directly to GameServer.
 //! Usage: client [data/client] [host:port]
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
 mod audio;
+mod char_ui;
 mod dialog_ui;
 mod files;
 mod hud_ui;
@@ -46,6 +47,8 @@ struct Net {
 struct Form {
     account: String,
     password: String,
+    bishop_addr: String,
+    phase: char_ui::LoginPhase,
     focus_pass: bool,
     status: String,
     in_game: bool,
@@ -54,6 +57,10 @@ struct Form {
     spawn: Option<(i32, i32, i32)>,
     role: String,
     auto: Option<(String, String)>,
+    auto_enter: bool,
+    handoff_in_flight: bool,
+    reauth_after_handoff_fail: bool,
+    incoming_roles: Vec<char_ui::RoleEntry>,
     shot_at: Option<u32>,
     shot_taken: bool,
     frame: u32,
@@ -104,6 +111,7 @@ struct Player {
     anim_t: f32,
     prev_action: Option<PlayerAction>,
     attack_target: Option<u32>,
+    attack_skill: u16,
     talk_target: Option<u32>,
     pickup_target: Option<u32>,
     attack_cd: f32,
@@ -381,15 +389,23 @@ struct Sync {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("data/client"));
-    let addr = args.get(2).cloned().unwrap_or("127.0.0.1:6666".into());
+    let addr = args
+        .get(2)
+        .cloned()
+        .or_else(|| std::env::var("JX_SERVER_ADDR").ok())
+        .unwrap_or_else(|| "127.0.0.1:5622".into());
 
     let files = Files::scan(&root);
     vi::load_dict(&files);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
-    std::thread::spawn(move || net_thread(addr, cmd_rx, rep_tx));
+    let thread_addr = addr.clone();
+    std::thread::spawn(move || net_thread(thread_addr, cmd_rx, rep_tx));
 
-    let mut form = Form::default();
+    let mut form = Form {
+        bishop_addr: addr,
+        ..default()
+    };
     if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
@@ -413,6 +429,7 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
+        .insert_resource(char_ui::CharSelectState::default())
         .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
@@ -442,6 +459,13 @@ fn main() {
                 typing,
                 ui::buttons,
                 handle_clicks,
+                (
+                    char_ui::sync_char_screen_lifecycle,
+                    char_ui::update_char_select_input,
+                    char_ui::sync_char_panes,
+                    char_ui::sync_char_texts,
+                )
+                    .chain(),
                 network,
                 refresh,
                 enter_game,
@@ -458,9 +482,13 @@ fn main() {
                     sync_ground_target_marker,
                     send_actions,
                     audio_hotkeys,
-                    hud_ui::sync_top_and_bars,
-                    hud_ui::sync_status_panel,
-                    hud_ui::sync_skills_panel,
+                    (
+                        hud_ui::sync_top_and_bars,
+                        hud_ui::sync_skill_picker,
+                        hud_ui::sync_status_panel,
+                        hud_ui::sync_skills_panel,
+                    )
+                        .chain(),
                     inv_ui::sync_inventory_ui,
                     inv_ui::sync_inventory_tooltip,
                     minimap::sync_minimap_ui,
@@ -490,31 +518,13 @@ fn main() {
         .run();
 }
 
-fn setup(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut fonts: ResMut<Assets<Font>>,
-    files: Res<Files>,
+pub(crate) fn spawn_login_screen(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    cjk_font: &Handle<Font>,
 ) {
-    commands.spawn(Camera2d);
-    commands.insert_resource(npcres::NpcTables::load(&files));
-    commands.insert_resource(PlayerRes::load(&files));
-    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
-    commands.insert_resource(ObjCatalog::load(&files));
-    let mut audio = audio::Audio::start(files.clone());
-    audio.play_title_music();
-    audio.play_ui(audio::UiSound::PopupOutgameWnd);
-    commands.insert_resource(audio);
-    let cjk_font = match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
-        Some(f) => fonts.add(f),
-        None => {
-            warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
-            Handle::default()
-        }
-    };
-    commands.insert_resource(CjkFont(cjk_font.clone()));
-
-    let sections = ui::spawn_ui(&mut commands, &files, &mut images, "Ui/ui3/登陆.ini");
+    let sections = ui::spawn_ui(commands, files, images, "Ui/ui3/登陆.ini");
     let rect_of = |n: &str| {
         sections
             .iter()
@@ -547,9 +557,36 @@ fn setup(
     commands.insert_resource(layout);
 }
 
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
+    files: Res<Files>,
+) {
+    commands.spawn(Camera2d);
+    commands.insert_resource(npcres::NpcTables::load(&files));
+    commands.insert_resource(PlayerRes::load(&files));
+    commands.insert_resource(hud_ui::SkillCatalog::load(&files));
+    commands.insert_resource(ObjCatalog::load(&files));
+    let mut audio = audio::Audio::start(files.clone());
+    audio.play_title_music();
+    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+    commands.insert_resource(audio);
+    let cjk_font = match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+        Some(f) => fonts.add(f),
+        None => {
+            warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
+            Handle::default()
+        }
+    };
+    commands.insert_resource(CjkFont(cjk_font.clone()));
+
+    spawn_login_screen(&mut commands, &files, &mut images, &cjk_font);
+}
+
 fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
     for e in ev.read() {
-        if !e.state.is_pressed() || f.in_game {
+        if !e.state.is_pressed() || f.phase != char_ui::LoginPhase::Login {
             continue;
         }
         match &e.logical_key {
@@ -577,6 +614,7 @@ fn submit(f: &mut Form, net: &Net) {
         f.status = "Vui lòng nhập tài khoản và mật khẩu".into();
         return;
     }
+    f.incoming_roles.clear();
     f.status = "Đang kết nối máy chủ...".into();
     let _ = net.tx.send(format!("login {} {}", f.account, f.password));
 }
@@ -589,7 +627,7 @@ fn handle_clicks(
     mut f: ResMut<Form>,
     net: Res<Net>,
 ) {
-    if f.in_game {
+    if f.phase != char_ui::LoginPhase::Login {
         clicked.0 = None;
         return;
     }
@@ -611,10 +649,26 @@ fn handle_clicks(
 }
 
 fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
+    let mut current_addr = addr;
     let mut conn: Option<(TcpStream, BufReader<TcpStream>)> = None;
     while let Ok(cmd) = cmds.recv() {
+        if let Some(new_addr) = cmd.strip_prefix("::connect ") {
+            conn = None;
+            current_addr = new_addr.trim().to_string();
+            match TcpStream::connect(&current_addr).and_then(|s| {
+                s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+                let r = s.try_clone()?;
+                Ok((s, BufReader::new(r)))
+            }) {
+                Ok(c) => conn = Some(c),
+                Err(e) => {
+                    let _ = replies.send(format!("fail connect {e}"));
+                }
+            }
+            continue;
+        }
         if conn.is_none() {
-            match TcpStream::connect(&addr).and_then(|s| {
+            match TcpStream::connect(&current_addr).and_then(|s| {
                 s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
                 let r = s.try_clone()?;
                 Ok((s, BufReader::new(r)))
@@ -632,7 +686,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
             let _ = replies.send("fail connection lost".into());
             continue;
         }
-        // skip the server banner until an ok/fail line
+        // skip the server banner until an ok/fail/bye line
         loop {
             let mut line = String::new();
             match r.read_line(&mut line) {
@@ -657,6 +711,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("kill ")
                         || l.starts_with("phit ")
                         || l.starts_with("pmiss ")
+                        || l.starts_with("pdead ")
                         || l.starts_with("msg ")
                         || l.starts_with("dlg_text ")
                         || l.starts_with("dlg_opt ")
@@ -666,9 +721,16 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("shop_open ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
-                        || l == "players_end";
+                        || l == "players_end"
+                        || l.starts_with("role ")
+                        || l.starts_with("server ")
+                        || l.starts_with("handoff ");
                     if forward {
                         let _ = replies.send(l.to_string());
+                    } else if l == "bye" {
+                        conn = None;
+                        let _ = replies.send(l.to_string());
+                        break;
                     } else if l.starts_with("ok") || l.starts_with("fail") {
                         let _ = replies.send(l.to_string());
                         break;
@@ -683,6 +745,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 fn network(
     net: Res<Net>,
     mut f: ResMut<Form>,
+    mut char_ui: ResMut<char_ui::CharSelectState>,
     mut sync: ResMut<Sync>,
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut inv: ResMut<inv_ui::InventoryState>,
@@ -699,6 +762,13 @@ fn network(
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
             let leveled = stats.apply_stat_line(&msg);
+            if stats.hp <= 0 {
+                dialog.dead = true;
+                dialog.open = false;
+            } else if dialog.dead {
+                dialog.dead = false;
+                dialog.pending_revive = false;
+            }
             if first_sync || leveled {
                 info!("server: {msg}");
             }
@@ -724,6 +794,8 @@ fn network(
         if msg == "inv_end" {
             inv.equipped = std::mem::take(&mut inv.incoming_eq);
             inv.bag = std::mem::take(&mut inv.incoming_bag);
+            let ranged = inv.equipped[2].as_ref().is_some_and(|it| it.detail == 1);
+            stats.set_ranged_weapon(ranged);
             continue;
         }
         if parts.first() == Some(&"player") && parts.len() >= 18 {
@@ -781,6 +853,7 @@ fn network(
         }
         if msg == "skills_end" {
             stats.skills = std::mem::take(&mut sync.incoming_skills);
+            stats.on_skills_synced();
             audio.play_game(audio::GameSound::LearnSkill);
             continue;
         }
@@ -878,6 +951,49 @@ fn network(
             }
             continue;
         }
+        if parts.first() == Some(&"pdead") && parts.len() >= 4 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            dialog.dead = true;
+            dialog.open = false;
+            dialog.pending_revive = false;
+            dialog.death_lost_exp = n(1);
+            dialog.death_lost_money = n(2);
+            dialog.death_dropped_money = n(3);
+            audio.play_player_oneshot(PlayerAction::Dead);
+            continue;
+        }
+        if parts.first() == Some(&"role") && parts.len() >= 7 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            f.incoming_roles.push(char_ui::RoleEntry {
+                name: parts[1].to_string(),
+                series: n(2).clamp(0, 4) as u8,
+                sex: n(3),
+                level: n(4).max(1),
+                world: n(5),
+                faction: parts[6..].join(" "),
+            });
+            continue;
+        }
+        if parts.first() == Some(&"server") {
+            continue;
+        }
+        if parts.first() == Some(&"handoff") && parts.len() >= 4 {
+            let gs_addr = parts[1];
+            let token = parts[2];
+            let role_name = parts[3];
+            f.handoff_in_flight = true;
+            f.status = format!("Đang kết nối vào GameServer ({gs_addr})...");
+            char_ui.set_status(
+                format!("Đang kết nối vào GameServer ({gs_addr}) cho {role_name}..."),
+                false,
+            );
+            let _ = net.tx.send(format!("::connect {gs_addr}"));
+            let _ = net.tx.send(format!("token {token}"));
+            continue;
+        }
+        if msg == "bye" {
+            continue;
+        }
         if !msg.starts_with("ok move ")
             && !msg.starts_with("ok jump ")
             && !msg.starts_with("npc ")
@@ -910,8 +1026,10 @@ fn network(
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
         } else if parts.len() == 2 && parts[..2] == ["ok", "skills"] {
             stats.skills = std::mem::take(&mut sync.incoming_skills);
+            stats.on_skills_synced();
         } else if parts.len() == 3 && parts[..2] == ["ok", "addskill"] {
             stats.skills = std::mem::take(&mut sync.incoming_skills);
+            stats.on_skills_synced();
             audio.play_game(audio::GameSound::LearnSkill);
         } else if parts.len() >= 2 && parts[..2] == ["ok", "pickup"] {
             audio.play_ui(audio::UiSound::PickPutItem);
@@ -928,8 +1046,13 @@ fn network(
                     | ["ok", "equip"]
                     | ["ok", "unequip"]
                     | ["ok", "dropitem"]
+                    | ["ok", "revive"]
             )
         {
+            if parts[..2] == ["ok", "revive"] {
+                dialog.dead = false;
+                dialog.pending_revive = false;
+            }
             // already reflected in preceding lines
         } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
             sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
@@ -941,8 +1064,67 @@ fn network(
                 parts[3].parse().unwrap_or(0.0),
             ));
             sync.snap = None;
+        } else if parts.len() >= 4 && parts[..2] == ["ok", "login"] && !f.in_game {
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+            let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
+            if reauth {
+                f.phase = char_ui::LoginPhase::CharSelect;
+            } else if f.auto_enter {
+                if let Some(first) = char_ui.roles.first().cloned() {
+                    f.status = format!("Tự động vào nhân vật {}...", first.name);
+                    char_ui.busy = true;
+                    let _ = net.tx.send(format!("select {}", first.name));
+                } else {
+                    let rname = char_ui::default_role_name(&f.account);
+                    f.status = format!("Tự động tạo nhân vật {rname}...");
+                    char_ui.busy = true;
+                    let _ = net.tx.send(format!("create {rname} 1 0 53"));
+                }
+            } else {
+                if char_ui.roles.is_empty() {
+                    char_ui.set_status("Tài khoản chưa có nhân vật — hãy bấm \"Tạo nhân vật\"!", false);
+                } else {
+                    char_ui.set_status("Chọn nhân vật rồi bấm \"Vào giang hồ\" (hoặc nhấn Enter).", false);
+                }
+                f.phase = char_ui::LoginPhase::CharSelect;
+            }
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "roles"] && !f.in_game {
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "create"] && !f.in_game {
+            let created_name = parts[2].to_string();
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            if let Some(pos) = char_ui.roles.iter().position(|r| r.name == created_name) {
+                char_ui.selected = pos;
+            } else {
+                char_ui.clamp_selected();
+            }
+            char_ui.new_name.clear();
+            char_ui.confirm_delete = None;
+            if f.auto_enter {
+                char_ui.busy = true;
+                let _ = net.tx.send(format!("select {created_name}"));
+            } else {
+                char_ui.busy = false;
+                char_ui.set_status(format!("Đã tạo nhân vật {created_name}!"), false);
+                f.phase = char_ui::LoginPhase::CharSelect;
+            }
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "delete"] && !f.in_game {
+            let del_name = parts[2];
+            char_ui.roles = std::mem::take(&mut f.incoming_roles);
+            char_ui.clamp_selected();
+            char_ui.busy = false;
+            char_ui.confirm_delete = None;
+            char_ui.set_status(format!("Đã xóa nhân vật {del_name}."), false);
+        } else if parts.len() >= 3 && parts[..2] == ["ok", "select"] && !f.in_game {
+            // Handoff line already triggered ::connect + token
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
-            // login ok -> enter with role name = capitalised account
+            // Direct GameServer login compatibility
             let mut role = f.account.clone();
             if let Some(c) = role.get_mut(0..1) {
                 c.make_ascii_uppercase();
@@ -951,9 +1133,13 @@ fn network(
             let _ = net.tx.send(format!("enter {role}"));
         } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            f.handoff_in_flight = false;
+            f.reauth_after_handoff_fail = false;
             f.role = parts[1].to_string();
             f.spawn = Some((n(2), n(3), n(4)));
+            f.phase = char_ui::LoginPhase::InGame;
             f.in_game = true;
+            char_ui.busy = false;
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
@@ -972,11 +1158,45 @@ fn network(
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
+                "fail player_dead" => "Bạn đang trọng thương — hãy bấm Về thành dưỡng sức!",
+                "fail role_locked" => "Nhân vật đang đăng nhập ở máy chủ khác hoặc chưa lưu xong!",
+                "fail role_taken" => "Tên nhân vật đã thuộc tài khoản khác!",
+                "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!",
                 _ => msg.as_str(),
             };
             dialog.push_msg(hint);
         } else {
-            f.status = vi::login_status(&msg);
+            f.incoming_roles.clear();
+            f.auto_enter = false;
+            let err_vi = match msg.as_str() {
+                "fail password" => "Sai mật khẩu!".to_string(),
+                "fail invalid_account" => "Tên tài khoản không hợp lệ!".to_string(),
+                "fail invalid_role" => "Tên nhân vật không hợp lệ (1-20 ký tự, không khoảng trắng)!".to_string(),
+                "fail invalid_series" => "Ngũ hành không hợp lệ!".to_string(),
+                "fail invalid_sex" => "Giới tính không hợp lệ!".to_string(),
+                "fail role_locked" => "Nhân vật đang đăng nhập ở máy chủ khác hoặc chưa mở khóa!".to_string(),
+                "fail role_taken" => "Tên nhân vật đã thuộc tài khoản khác!".to_string(),
+                "fail role_exists" => "Tên nhân vật đã tồn tại!".to_string(),
+                "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!".to_string(),
+                "fail not_found" => "Không tìm thấy nhân vật!".to_string(),
+                "fail no_gameserver" => "Chưa có GameServer nào kết nối với Bishop!".to_string(),
+                "fail gs_full" => "Tất cả GameServer đã đầy!".to_string(),
+                "fail gs_timeout" | "fail gs_disconnected" => "GameServer không phản hồi, vui lòng thử lại!".to_string(),
+                "fail invalid_token" => "Vé đăng nhập không hợp lệ hoặc đã hết hạn!".to_string(),
+                "fail goddess_offline" => "Dịch vụ lưu nhân vật (Goddess) đang ngoại tuyến!".to_string(),
+                _ => vi::login_status(&msg),
+            };
+            char_ui.busy = false;
+            f.status = err_vi.clone();
+            if f.phase != char_ui::LoginPhase::Login {
+                char_ui.set_status(err_vi, true);
+                if f.handoff_in_flight {
+                    f.handoff_in_flight = false;
+                    f.reauth_after_handoff_fail = true;
+                    let _ = net.tx.send(format!("::connect {}", f.bishop_addr));
+                    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
+                }
+            }
         }
     }
 }
@@ -1089,6 +1309,7 @@ fn enter_game(
                 anim_t: 0.0,
                 prev_action: None,
                 attack_target: None,
+                attack_skill: 53,
                 talk_target: None,
                 pickup_target: None,
                 attack_cd: 0.0,
@@ -1257,6 +1478,9 @@ fn send_actions(
     if let Some(idx) = dialog.pending_choose.take() {
         let _ = net.tx.send(format!("choose {idx}"));
     }
+    if std::mem::take(&mut dialog.pending_revive) {
+        let _ = net.tx.send("revive".into());
+    }
 }
 
 fn audio_hotkeys(
@@ -1377,6 +1601,25 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
+    if nav.dialog.dead || stats.hp <= 0 {
+        p.moving = false;
+        p.sitting = false;
+        p.target = None;
+        p.path.clear();
+        p.path_goal = None;
+        p.last_click_cell = None;
+        p.jump = None;
+        p.attack_target = None;
+        p.talk_target = None;
+        p.pickup_target = None;
+        p.attack_anim_t = 0.0;
+        p.attack_anim_action = None;
+        p.hovered_npc = None;
+        nav.loot.hovered_drop = None;
+        p.anim_t += dt;
+        return;
+    }
+
     if keys.just_pressed(KeyCode::KeyR) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
@@ -1406,21 +1649,6 @@ fn walk(
             p.talk_target = None;
             p.pickup_target = None;
             p.anim_t = 0.0;
-        }
-    }
-
-    if !nav.dialog.open {
-        if keys.just_pressed(KeyCode::Digit1) {
-            stats.active_skill = 53;
-        }
-        if keys.just_pressed(KeyCode::Digit2) {
-            if let Some(sk) = stats
-                .skills
-                .iter()
-                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1)
-            {
-                stats.active_skill = sk.id;
-            }
         }
     }
 
@@ -1528,61 +1756,120 @@ fn walk(
     };
 
     if !nav.dialog.open && p.jump.is_none() {
-        let right_click_jump = !ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
-        let hotkey_jump = keys.just_pressed(KeyCode::Space)
-            || keys.just_pressed(KeyCode::Digit3)
-            || std::mem::take(&mut actions.trigger_jump);
-        let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
-        if !has_jump && hotkey_jump {
-            nav.dialog.push_msg(
-                "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
-            );
-        } else if has_jump && (right_click_jump || hotkey_jump) && p.jump_cd <= 0.0 {
-            if stats.mp < 1 {
-                nav.dialog.push_msg("Không đủ nội lực để thi triển Khinh Công!");
-            } else {
-                let target_scene = if right_click_jump || keys.just_pressed(KeyCode::Space) {
-                    if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
-                        Vec2::new(sc.x, sc.y * 2.0)
+        let right_click = !ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
+        let quick_cast = actions.cast_skill.take();
+        let space_jump = keys.just_pressed(KeyCode::Space) || std::mem::take(&mut actions.trigger_jump);
+
+        // Resolve which skill (if any) is triggered by Right-click, F2..F8 quick-cast, or Space.
+        let trigger_skill: Option<(u16, bool)> = if let Some(sid) = quick_cast {
+            Some((sid, false))
+        } else if right_click {
+            stats.right_skill.map(|sid| (sid, true))
+        } else if space_jump {
+            Some((210, false))
+        } else {
+            None
+        };
+
+        if let Some((sid, from_right_click)) = trigger_skill {
+            if sid == 210 {
+                let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
+                if !has_jump {
+                    nav.dialog.push_msg(
+                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
+                    );
+                } else if p.jump_cd <= 0.0 {
+                    if stats.mp < 1 {
+                        nav.dialog.push_msg("Không đủ nội lực để thi triển Khinh Công!");
                     } else {
-                        p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                        let target_scene = if from_right_click || keys.just_pressed(KeyCode::Space) || quick_cast.is_some() {
+                            if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
+                                Vec2::new(sc.x, sc.y * 2.0)
+                            } else {
+                                p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                            }
+                        } else {
+                            p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                        };
+                        if let Some(end) = nav.path_grid.map.compute_jump_landing(
+                            p.pos,
+                            target_scene,
+                            Some(&view.obstacles),
+                        ) {
+                            let dist = end.distance(p.pos);
+                            let duration = (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72);
+                            let peak_height = (dist * 0.24).clamp(26.0, 92.0);
+                            p.sitting = false;
+                            p.moving = false;
+                            p.target = None;
+                            p.path.clear();
+                            p.path_goal = None;
+                            p.last_click_cell = None;
+                            p.talk_target = None;
+                            p.attack_target = None;
+                            p.pickup_target = None;
+                            p.dir = dir8_from_screen(end.x - p.pos.x, (end.y - p.pos.y) * 0.5);
+                            p.anim_t = 0.0;
+                            p.jump_cd = 0.35;
+                            p.jump = Some(JumpMotion {
+                                start: p.pos,
+                                end,
+                                elapsed: 0.0,
+                                duration,
+                                peak_height,
+                            });
+                            let _ = net.tx.send(format!(
+                                "jump {} {}",
+                                target_scene.x as i32, target_scene.y as i32
+                            ));
+                        } else {
+                            nav.dialog.push_msg("Không thể nhảy tới vị trí này!");
+                        }
                     }
-                } else {
-                    p.pos + scene_dir_from_dir8(p.dir) * 320.0
-                };
-                if let Some(end) = nav.path_grid.map.compute_jump_landing(
-                    p.pos,
-                    target_scene,
-                    Some(&view.obstacles),
-                ) {
-                    let dist = end.distance(p.pos);
-                    let duration = (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72);
-                    let peak_height = (dist * 0.24).clamp(26.0, 92.0);
+                }
+            } else {
+                // Combat skill triggered by Right-click or F2..F8:
+                // 1) hovered monster, 2) current attack target, 3) nearest alive monster to cursor/player.
+                let chosen_monster = p
+                    .hovered_npc
+                    .filter(|&nid| {
+                        npcs_q
+                            .iter()
+                            .any(|n| n.id == nid && n.kind == 0 && n.action != NpcAction::Dead)
+                    })
+                    .or_else(|| {
+                        p.attack_target.filter(|&aid| {
+                            npcs_q
+                                .iter()
+                                .any(|n| n.id == aid && n.kind == 0 && n.action != NpcAction::Dead)
+                        })
+                    })
+                    .or_else(|| {
+                        let ref_scene = cursor_screen
+                            .filter(|_| !ui_state.pointer_over_ui)
+                            .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
+                            .unwrap_or(p.pos);
+                        npcs_q
+                            .iter()
+                            .filter(|n| n.kind == 0 && n.action != NpcAction::Dead)
+                            .filter_map(|n| {
+                                let d = n.render_pos.distance(ref_scene);
+                                (d <= 420.0).then_some((n.id, d))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(id, _)| id)
+                    });
+                if let Some(nid) = chosen_monster {
                     p.sitting = false;
-                    p.moving = false;
+                    p.attack_target = Some(nid);
+                    p.attack_skill = sid;
+                    p.talk_target = None;
+                    p.pickup_target = None;
                     p.target = None;
                     p.path.clear();
                     p.path_goal = None;
                     p.last_click_cell = None;
-                    p.talk_target = None;
-                    p.attack_target = None;
-                    p.pickup_target = None;
-                    p.dir = dir8_from_screen(end.x - p.pos.x, (end.y - p.pos.y) * 0.5);
-                    p.anim_t = 0.0;
-                    p.jump_cd = 0.35;
-                    p.jump = Some(JumpMotion {
-                        start: p.pos,
-                        end,
-                        elapsed: 0.0,
-                        duration,
-                        peak_height,
-                    });
-                    let _ = net.tx.send(format!(
-                        "jump {} {}",
-                        target_scene.x as i32, target_scene.y as i32
-                    ));
-                } else {
-                    nav.dialog.push_msg("Không thể nhảy tới vị trí này!");
+                    p.hold_replan_cd = 0.0;
                 }
             }
         }
@@ -1590,6 +1877,7 @@ fn walk(
 
     if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open && p.jump.is_none() {
         if mouse.just_pressed(MouseButton::Left) {
+            ui_state.skill_picker = None;
             let mut picked_npc = false;
             if let Some(nid) = p.hovered_npc {
                 if let Some(npc) = npcs_q.iter().find(|n| n.id == nid) {
@@ -1608,6 +1896,11 @@ fn walk(
                     } else if npc.kind == 0 {
                         p.sitting = false;
                         p.attack_target = Some(nid);
+                        p.attack_skill = if stats.left_skill == 210 {
+                            stats.basic_skill_id()
+                        } else {
+                            stats.left_skill
+                        };
                         p.talk_target = None;
                         p.pickup_target = None;
                         p.target = None;
@@ -1704,10 +1997,10 @@ fn walk(
 
     let mut d = Vec2::ZERO;
     if !nav.dialog.open {
-        if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
-        if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
-        if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
-        if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
+        if keys.pressed(KeyCode::ArrowUp) { d.y -= 1.0 }
+        if keys.pressed(KeyCode::ArrowDown) { d.y += 1.0 }
+        if keys.pressed(KeyCode::ArrowLeft) { d.x -= 1.0 }
+        if keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
     }
 
     p.attack_cd = (p.attack_cd - dt).max(0.0);
@@ -1789,12 +2082,19 @@ fn walk(
             if let Some(npc) = npcs_q.iter().find(|n| n.id == aid && n.action != NpcAction::Dead) {
                 let goal = npc.render_pos;
                 let to = goal - p.pos;
-                let use_skill = if !matches!(stats.active_skill, 53 | 210) && stats.mp >= 4 {
-                    stats.active_skill
+                let basic = stats.basic_skill_id();
+                let use_skill = if matches!(p.attack_skill, 1 | 2 | 53) {
+                    basic
+                } else if p.attack_skill != 210 && stats.mp >= 4 {
+                    p.attack_skill
                 } else {
-                    53
+                    basic
                 };
-                let range = if use_skill == 45 { 360.0 } else { 88.0 };
+                let range = match use_skill {
+                    45 => 360.0,
+                    2 => 320.0,
+                    _ => 88.0,
+                };
                 if to.length() <= range {
                     p.target = None;
                     p.path.clear();
@@ -1812,7 +2112,7 @@ fn walk(
                         }
                         if p.attack_cd <= 0.0 {
                             p.attack_cd = 0.65;
-                            let act = if use_skill == 53 {
+                            let act = if matches!(use_skill, 1 | 2 | 53) {
                                 PlayerAction::Attack
                             } else {
                                 PlayerAction::Magic
@@ -2037,6 +2337,7 @@ fn animate_player(
     player_res: Res<PlayerRes>,
     stats: Res<hud_ui::PlayerStats>,
     inv: Res<inv_ui::InventoryState>,
+    dialog: Res<dialog_ui::DialogState>,
     audio: Res<audio::Audio>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
@@ -2059,7 +2360,9 @@ fn animate_player(
         Color::WHITE
     };
     let jump_h = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
-    let action = if p.jump.is_some() {
+    let action = if dialog.dead || stats.hp <= 0 {
+        PlayerAction::Dead
+    } else if p.jump.is_some() {
         PlayerAction::Jump
     } else if p.attack_anim_t > 0.0 {
         p.attack_anim_action.unwrap_or(PlayerAction::Attack)
@@ -2076,6 +2379,9 @@ fn animate_player(
     };
     if p.prev_action != Some(action) {
         audio.stop_player_action();
+        if action == PlayerAction::Dead {
+            p.anim_t = 0.0;
+        }
         p.prev_action = Some(action);
     }
     let (base_speed, cur_speed) = match action {
@@ -2090,7 +2396,10 @@ fn animate_player(
         | PlayerAction::Dead => (1.0, 1.0),
     };
     let cycle = (player_res.cycle_secs(action) * base_speed / cur_speed).max(0.1);
-    let frac = if let Some(ref jm) = p.jump {
+    let frac = if action == PlayerAction::Dead {
+        // KNpc::OnDeath holds the final frame once fallen
+        (p.anim_t / cycle).clamp(0.0, 0.999)
+    } else if let Some(ref jm) = p.jump {
         (jm.elapsed / jm.duration.max(0.01)).clamp(0.0, 0.999)
     } else if p.attack_anim_t > 0.0 {
         (1.0 - p.attack_anim_t / cycle).clamp(0.0, 0.999)
@@ -2212,6 +2521,8 @@ fn report(
     time: Res<Time>,
     win: Query<&Window>,
     f: Res<Form>,
+    stats: Res<hud_ui::PlayerStats>,
+    dialog: Res<dialog_ui::DialogState>,
     net: Res<Net>,
     mut sync: ResMut<Sync>,
     player: Query<&Player>,
@@ -2228,7 +2539,7 @@ fn report(
         || p.running != sync.last_sent_running
         || p.sitting != sync.last_sent_sitting;
     let move_interval = if p.moving { 0.08 } else { 0.25 };
-    if p.jump.is_none() && (state_changed || sync.since_move >= move_interval) {
+    if !dialog.dead && stats.hp > 0 && p.jump.is_none() && (state_changed || sync.since_move >= move_interval) {
         sync.since_move = 0.0;
         sync.last_sent_moving = p.moving;
         sync.last_sent_running = p.running;
@@ -2808,6 +3119,7 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
+            f.auto_enter = true;
             submit(&mut f, &net);
         }
     }
