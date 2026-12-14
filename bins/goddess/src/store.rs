@@ -144,6 +144,50 @@ impl RoleStore {
         })
     }
 
+    fn ensure_vip_default_role(&mut self, acct_key: &str) {
+        let is_vip = matches!(
+            acct_key,
+            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
+        );
+        if !is_vip {
+            return;
+        }
+        let Some(acct) = self.accounts.get(acct_key).cloned() else {
+            return;
+        };
+        if !acct.roles.is_empty() {
+            return;
+        }
+        let mut chars = acct_key.chars();
+        let role_name = match chars.next() {
+            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+            None => return,
+        };
+        if self.roles.contains_key(&role_name) {
+            return;
+        }
+        let is_female = matches!(acct_key, "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu");
+        let sex = if is_female { 1 } else { 0 };
+        let series = if is_female { 2 } else { 1 };
+        let mut role = jx_role::starter_role_data(acct_key, &role_name, series, sex, 53);
+        role.level = 150;
+        role.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
+        role.cash = 100_000_000;
+        role.saved_at_unix = unix_now();
+        if write_json_atomic(&self.role_path(&role_name), &role).is_err() {
+            return;
+        }
+        let mut updated_acct = acct;
+        updated_acct.roles.push(role_name.clone());
+        if write_json_atomic(&self.account_path(acct_key), &updated_acct).is_err() {
+            let _ = fs::remove_file(self.role_path(&role_name));
+            return;
+        }
+        self.accounts.insert(acct_key.to_string(), updated_acct);
+        self.roles.insert(role_name, role);
+        self.dirty_since_backup = true;
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         (self.accounts.len(), self.roles.len())
     }
@@ -191,30 +235,27 @@ impl RoleStore {
                 if acct_key.is_empty() {
                     return Self::err("invalid_account", "account cannot be empty");
                 }
-                if let Some(existing) = self.accounts.get(&acct_key) {
+                let created = if let Some(existing) = self.accounts.get(&acct_key) {
                     if existing.password != password {
                         return Self::err("password", "wrong password");
                     }
-                    let roles = self.summaries_for(&acct_key);
-                    return Response::Auth {
-                        created: false,
-                        roles,
+                    false
+                } else {
+                    let rec = AccountRecord {
+                        account: acct_key.clone(),
+                        password,
+                        roles: Vec::new(),
                     };
-                }
-                let rec = AccountRecord {
-                    account: acct_key.clone(),
-                    password,
-                    roles: Vec::new(),
+                    if let Err(e) = write_json_atomic(&self.account_path(&acct_key), &rec) {
+                        return Self::err("io_error", e.to_string());
+                    }
+                    self.accounts.insert(acct_key.clone(), rec);
+                    self.dirty_since_backup = true;
+                    true
                 };
-                if let Err(e) = write_json_atomic(&self.account_path(&acct_key), &rec) {
-                    return Self::err("io_error", e.to_string());
-                }
-                self.accounts.insert(acct_key, rec);
-                self.dirty_since_backup = true;
-                Response::Auth {
-                    created: true,
-                    roles: Vec::new(),
-                }
+                self.ensure_vip_default_role(&acct_key);
+                let roles = self.summaries_for(&acct_key);
+                Response::Auth { created, roles }
             }
             Request::GetRoleList { account } => {
                 let acct_key = account.trim().to_ascii_lowercase();

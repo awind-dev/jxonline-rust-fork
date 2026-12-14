@@ -1447,7 +1447,7 @@ pub fn sync_char_screen_lifecycle(
                 char_ui.spawned = false;
             }
             if login_q.is_empty() {
-                crate::spawn_login_screen(&mut commands, &files, &mut images);
+                crate::spawn_login_screen(&mut commands, &files, &mut images, &font.0);
             }
         }
         LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate => {

@@ -1,6 +1,7 @@
 /target
 **/target
 out/
+.DS_Store
 data/roledb/
 logs/
 .run/

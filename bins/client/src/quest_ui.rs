@@ -174,6 +174,7 @@ pub fn update_quest_input(
     f: Res<Form>,
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
+    chat: Res<crate::jx_features::ChatState>,
     mut actions: ResMut<HudActions>,
     mut state: ResMut<QuestJournalState>,
     audio: Res<Audio>,
@@ -186,7 +187,7 @@ pub fn update_quest_input(
         return;
     }
 
-    let allow_keys = !minimap.blocks_keyboard();
+    let allow_keys = !chat.typing && !minimap.blocks_keyboard();
     if (allow_keys && keys.just_pressed(KeyCode::F12)) || std::mem::take(&mut actions.toggle_quests) {
         state.open = !state.open;
         if state.open {

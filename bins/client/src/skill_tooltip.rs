@@ -75,10 +75,34 @@ static SKILL_LUA_LIB: OnceLock<Result<SkillLuaLib, String>> = OnceLock::new();
 fn skill_lua_lib() -> Result<&'static SkillLuaLib, String> {
     SKILL_LUA_LIB
         .get_or_init(|| unsafe {
-            let candidates = ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"];
+            let mut candidates: Vec<String> = Vec::new();
+            if let Ok(custom) = std::env::var("JX_LUA_LIB") {
+                if !custom.is_empty() {
+                    candidates.push(custom);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            candidates.extend(
+                [
+                    "liblua.5.4.dylib",
+                    "liblua5.4.dylib",
+                    "/opt/homebrew/opt/lua@5.4/lib/liblua.5.4.dylib",
+                    "/opt/homebrew/lib/liblua.5.4.dylib",
+                    "/usr/local/opt/lua@5.4/lib/liblua.5.4.dylib",
+                    "/usr/local/lib/liblua.5.4.dylib",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            #[cfg(not(target_os = "macos"))]
+            candidates.extend(
+                ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"]
+                    .into_iter()
+                    .map(String::from),
+            );
             let mut opened = None;
             let mut last_err = String::new();
-            for name in candidates {
+            for name in &candidates {
                 match Library::new(name) {
                     Ok(lib) => {
                         opened = Some(lib);
@@ -727,8 +751,8 @@ pub fn spawn_skill_tooltip(commands: &mut Commands, font: Handle<Font>) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(416.0),
-                top: Val::Px(82.0),
+                right: Val::Px(396.0),
+                top: Val::Px(54.0),
                 width: Val::Px(324.0),
                 max_height: Val::Px(560.0),
                 flex_direction: FlexDirection::Column,

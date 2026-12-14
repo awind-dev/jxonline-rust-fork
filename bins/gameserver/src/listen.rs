@@ -374,7 +374,7 @@ impl World {
         } else {
             MIN_OUTDOOR_OPEN_CELLS
         };
-        find_nearest_open_walkable(&self.obstacles, w, x, y, min_cells, 40)
+        find_nearest_open_walkable(&self.obstacles, w, x, y, min_cells, 64)
             .map(|(nx, ny)| (w, nx, ny))
     }
 
@@ -864,6 +864,8 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
 }
 
 fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
+    // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the nonblocking listener.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     let session_id = world.next_session.fetch_add(1, Ordering::Relaxed);
     let mut writer = stream.try_clone()?;
@@ -937,6 +939,9 @@ fn emit_script_outcome(
     }
     if let Some((w, x, y)) = outcome.warped {
         out.push_str(&format!("warp {w} {x} {y}\n"));
+    }
+    if let Some(shop_id) = outcome.open_shop {
+        out.push_str(&format!("shop_open {shop_id}\n"));
     }
     out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
     match outcome.dialog {
@@ -1252,13 +1257,99 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         }
     }
 
+    let apply_vip_if_needed = |s: &mut CharacterStats| {
+        let lower = acct_name.to_ascii_lowercase();
+        let is_female = matches!(
+            lower.as_str(),
+            "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu" | "girl" | "female"
+        ) || lower.ends_with("_nu") || lower.ends_with("_f");
+        if is_female {
+            s.sex = 1;
+        }
+        let is_vip = matches!(
+            lower.as_str(),
+            "gm" | "vip" | "nu" | "ngami" | "thuyyen" | "gm_nu" | "vip_nu"
+        );
+        let has_gold = s
+            .equipped
+            .iter()
+            .flatten()
+            .any(|i| i.quality >= 2 && i.detail != 10);
+        if is_vip && (s.level < 150 || !has_gold) {
+            while s.level < 150 {
+                let need = s.next_exp.max(1);
+                s.add_exp(need, &world.player_tables);
+            }
+            if s.strength < 150 {
+                let _ = s.add_stat(StatKind::Strength, 150 - s.strength, &world.player_tables);
+            }
+            if s.dexterity < 150 {
+                let _ = s.add_stat(StatKind::Dexterity, 150 - s.dexterity, &world.player_tables);
+            }
+            if s.vitality < 150 {
+                let _ = s.add_stat(StatKind::Vitality, 150 - s.vitality, &world.player_tables);
+            }
+            if s.energy < 100 {
+                let _ = s.add_stat(StatKind::Energy, 100 - s.energy, &world.player_tables);
+            }
+            s.cash = s.cash.max(100_000_000);
+            s.potions = [99, 99, 99];
+            s.faction = if is_female { "峨嵋派".to_string() } else { "唐门".to_string() };
+            s.learn_magic(if is_female { 80 } else { 45 }, 20);
+            s.learn_magic(210, 10);
+            if s.equipped[10].is_none() {
+                let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                let horse_item = crate::item::ItemCatalog::make_horse(
+                    horse_uid,
+                    "照夜玉狮子",
+                    80,
+                    r"\spr\item\equip\horse\horse012.spr",
+                );
+                s.bag.push(horse_item);
+                let _ = s.equip_from_bag(horse_uid, &world.player_tables);
+            }
+            if !has_gold {
+                let gold_set = crate::item::ItemCatalog::make_gold_set(s.sex as u8, &mut || {
+                    world.next_uid.fetch_add(1, Ordering::Relaxed)
+                });
+                for it in gold_set {
+                    let uid = it.uid;
+                    s.bag.push(it);
+                    let _ = s.equip_from_bag(uid, &world.player_tables);
+                }
+                for i in 0..10u64 {
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    if let Some(it) = world.item_catalog.roll_equip_drop(100, uid, 0x474D_1500 + i * 131) {
+                        let slots = crate::item::equip_slots_for_detail(it.detail);
+                        if slots.iter().any(|&sl| s.equipped[sl].is_none()) {
+                            s.bag.push(it);
+                            let _ = s.equip_from_bag(uid, &world.player_tables);
+                        } else {
+                            s.bag.push(it);
+                        }
+                    }
+                }
+            }
+            s.life = s.life_max;
+            s.mana = s.mana_max;
+            s.stamina = s.stamina_max;
+            true
+        } else {
+            false
+        }
+    };
+
     let make_starter = || {
+        let mut s = CharacterStats::new_wood(&world.player_tables);
+        if !apply_vip_if_needed(&mut s) {
+            s.cash = 500;
+        }
         let mut r = Role {
             name: role_name.to_string(),
             world: world.spawn_world,
             x: world.spawn_x,
             y: world.spawn_y,
-            stats: CharacterStats::new_wood(&world.player_tables),
+            stats: s,
             stat_dirty: false,
             last_combat_tick: 0,
             last_trap_id: 0,
@@ -1300,6 +1391,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     &world.obstacles,
                     default_spawn,
                 );
+                let vip_upgraded = apply_vip_if_needed(&mut r.stats);
                 let min_cells = if world.indoor_worlds.contains(&r.world) {
                     1
                 } else {
@@ -1316,7 +1408,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     );
                     true
                 } else {
-                    r.world != data.world || r.x != data.x || r.y != data.y
+                    vip_upgraded || r.world != data.world || r.x != data.x || r.y != data.y
                 };
                 let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
                 r.stat_dirty = false;
@@ -2292,6 +2384,73 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
             }
             out.push_str("drops_end\n");
+            for (acct_name, acct) in accounts.iter() {
+                if acct_name == &name {
+                    continue;
+                }
+                let Some(other) = acct.role.as_ref() else {
+                    continue;
+                };
+                if other.world != role_world
+                    || (other.x - cx).abs() > rx
+                    || (other.y - cy).abs() > ry
+                {
+                    continue;
+                }
+                let mut hash: u32 = 2166136261;
+                for b in acct_name.as_bytes() {
+                    hash ^= *b as u32;
+                    hash = hash.wrapping_mul(16777619);
+                }
+                let mstate = match other.stats.move_state {
+                    MoveState::Run => "run",
+                    MoveState::Walk => "walk",
+                    MoveState::Sit => "sit",
+                    MoveState::Stand => "stand",
+                };
+                let (hp_p, hp_lv) = other.stats.equipped[0]
+                    .as_ref()
+                    .map(|i| (i.particular as i32, i.level))
+                    .unwrap_or((-1, 0));
+                let (ar_p, ar_lv) = other.stats.equipped[3]
+                    .as_ref()
+                    .map(|i| (i.particular as i32, i.level))
+                    .unwrap_or((-1, 0));
+                let (wp_d, wp_p, wp_lv) = other.stats.equipped[2]
+                    .as_ref()
+                    .map(|i| (i.detail as i32, i.particular as i32, i.level))
+                    .unwrap_or((-1, -1, 0));
+                let eff_rs = other.stats.run_speed + if other.stats.horse { 6 } else { 0 };
+                let has_gold = other
+                    .stats
+                    .equipped
+                    .iter()
+                    .flatten()
+                    .any(|i| i.quality >= 2 && i.detail != 10);
+                out.push_str(&format!(
+                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    hash,
+                    other.x,
+                    other.y,
+                    other.stats.life,
+                    other.stats.life_max,
+                    other.stats.level,
+                    if other.stats.horse { 1 } else { 0 },
+                    mstate,
+                    eff_rs,
+                    hp_p,
+                    hp_lv,
+                    ar_p,
+                    ar_lv,
+                    wp_d,
+                    wp_p,
+                    wp_lv,
+                    other.name.replace(' ', "_"),
+                    other.stats.sex,
+                    if has_gold { 1 } else { 0 }
+                ));
+            }
+            out.push_str("players_end\n");
             out.push_str(&format!("ok npcs {n}\n"));
             out
         }
@@ -2490,6 +2649,232 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             };
             save_account_snapshot(world, &name);
             out
+        }
+        "horse" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            role.stats.horse = !role.stats.horse;
+            let on = if role.stats.horse { 1 } else { 0 };
+            let msg = if role.stats.horse {
+                "Đã lên ngựa! Tốc độ di chuyển tăng mạnh."
+            } else {
+                "Đã xuống ngựa."
+            };
+            format!("msg {msg}\n{}ok horse {on}\n", role.stats.stat_line(&world.player_tables))
+        }
+        "warp" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(wid) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
+                return "fail warp <world_id>\n".to_string();
+            };
+            if !world.loaded_worlds.contains_key(&wid) {
+                return "fail map_not_loaded\n".to_string();
+            }
+            let (rw, sx, sy) = world.resolve_revive_pos(wid, -1, wid);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            role.world = rw;
+            role.x = sx;
+            role.y = sy;
+            role.last_trap_id = 0;
+            let _ = sync_zone_fight_state(&world.safe_zones, role);
+            role.stat_dirty = false;
+            format!(
+                "warp {rw} {sx} {sy}\n{}ok warp {rw}\n",
+                role.stats.stat_line(&world.player_tables)
+            )
+        }
+        "say" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let channel = parts.next().unwrap_or("all");
+            let text: String = parts.collect::<Vec<_>>().join(" ");
+            if text.trim().is_empty() {
+                return "ok say\n".to_string();
+            }
+            let clean = clean_line(&text);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let role_name = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| name.clone());
+            let line = format!("chat {channel} {role_name} {clean}");
+            for (acct_name, acct) in accounts.iter_mut() {
+                if acct_name != &name {
+                    if let Some(other) = acct.role.as_mut() {
+                        other.pending_events.push(line.clone());
+                    }
+                }
+            }
+            format!("{line}\nok say\n")
+        }
+        "usepotion" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(slot) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
+                return "fail usepotion <1|2|3>\n".to_string();
+            };
+            if !(1..=3).contains(&slot) {
+                return "fail usepotion <1|2|3>\n".to_string();
+            }
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            let idx = slot - 1;
+            if role.stats.potions[idx] <= 0 {
+                return "msg Đã hết thuốc ở ô phím tắt này! Hãy mua thêm ở Hiệu Thuốc.\nok usepotion 0\n".to_string();
+            }
+            role.stats.potions[idx] -= 1;
+            let msg = match slot {
+                1 => {
+                    role.stats.life = (role.stats.life + 120).min(role.stats.life_max);
+                    "Đã dùng Kim Sáng Dược (+120 Sinh lực)."
+                }
+                2 => {
+                    role.stats.mana = (role.stats.mana + 120).min(role.stats.mana_max);
+                    "Đã dùng Ngưng Thần Đan (+120 Nội lực)."
+                }
+                _ => {
+                    role.stats.life = (role.stats.life + 150).min(role.stats.life_max);
+                    role.stats.mana = (role.stats.mana + 150).min(role.stats.mana_max);
+                    "Đã dùng Ngũ Hoa Ngọc Lộ Hoàn (+150 Sinh & Nội lực)."
+                }
+            };
+            format!("msg {msg}\n{}ok usepotion {slot}\n", role.stats.stat_line(&world.player_tables))
+        }
+        "buy" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(item_key) = parts.next() else {
+                return "fail buy <item>\n".to_string();
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            match item_key {
+                "hp_pot" => {
+                    if role.stats.cash < 50 {
+                        return "msg Không đủ 50 lượng bạc để mua Kim Sáng Dược!\nok buy fail\n".to_string();
+                    }
+                    role.stats.cash -= 50;
+                    role.stats.potions[0] += 5;
+                    format!("msg Đã mua 5 bình Kim Sáng Dược (-50 lượng).\n{}ok buy hp_pot\n", role.stats.stat_line(&world.player_tables))
+                }
+                "mp_pot" => {
+                    if role.stats.cash < 50 {
+                        return "msg Không đủ 50 lượng bạc để mua Ngưng Thần Đan!\nok buy fail\n".to_string();
+                    }
+                    role.stats.cash -= 50;
+                    role.stats.potions[1] += 5;
+                    format!("msg Đã mua 5 bình Ngưng Thần Đan (-50 lượng).\n{}ok buy mp_pot\n", role.stats.stat_line(&world.player_tables))
+                }
+                "full_pot" => {
+                    if role.stats.cash < 120 {
+                        return "msg Không đủ 120 lượng bạc để mua Ngũ Hoa Ngọc Lộ Hoàn!\nok buy fail\n".to_string();
+                    }
+                    role.stats.cash -= 120;
+                    role.stats.potions[2] += 3;
+                    format!("msg Đã mua 3 bình Ngũ Hoa Ngọc Lộ Hoàn (-120 lượng).\n{}ok buy full_pot\n", role.stats.stat_line(&world.player_tables))
+                }
+                "horse" => {
+                    if role.stats.cash < 500 {
+                        return "msg Không đủ 500 lượng bạc để mua Chiến Mã!\nok buy fail\n".to_string();
+                    }
+                    if role.stats.bag.len() >= 30 {
+                        return "fail bag_full\n".to_string();
+                    }
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    let horse_item = crate::item::ItemCatalog::make_horse(
+                        uid,
+                        "赤兔",
+                        60,
+                        r"\spr\item\equip\horse\horse009.spr",
+                    );
+                    role.stats.cash -= 500;
+                    role.stats.bag.push(horse_item);
+                    format!(
+                        "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [F4] để trang bị.\n{}{}ok buy horse\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                }
+                "gold_set" => {
+                    if role.stats.cash < 10_000 {
+                        return "msg Không đủ 10.000 lượng bạc để mua Rương Hoàng Kim!\nok buy fail\n".to_string();
+                    }
+                    if role.stats.bag.len() >= 30 {
+                        return "fail bag_full\n".to_string();
+                    }
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    let seed = world.frames.load(Ordering::Relaxed).wrapping_add(uid as u64 * 97);
+                    let gold_item = crate::item::ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed);
+                    let gname = gold_item.name.clone();
+                    role.stats.cash -= 10_000;
+                    role.stats.bag.push(gold_item);
+                    format!(
+                        "msg Chúc mừng! Nhận được Trang bị Hoàng Kim [{gname}] (-10.000 lượng)!\n{}{}ok buy gold_set\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                }
+                "weapon" | "armor" | "boot" | "belt" | "ring" => {
+                    let (cost, want_detail) = match item_key {
+                        "weapon" => (100, 0u8),
+                        "armor" => (120, 2u8),
+                        "boot" => (80, 5u8),
+                        "belt" => (80, 6u8),
+                        _ => (150, 3u8),
+                    };
+                    if role.stats.cash < cost {
+                        return format!("msg Không đủ {cost} lượng bạc!\nok buy fail\n");
+                    }
+                    if role.stats.bag.len() >= 30 {
+                        return "fail bag_full\n".to_string();
+                    }
+                    let seed = world.frames.load(Ordering::Relaxed).wrapping_add(role.stats.cash as u64);
+                    let mut rolled = None;
+                    for attempt in 0..48u64 {
+                        let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                        if let Some(it) = world.item_catalog.roll_equip_drop(
+                            role.stats.level.max(1) as i16,
+                            uid,
+                            seed.wrapping_add(attempt * 97),
+                        ) {
+                            if it.detail == want_detail || attempt == 47 {
+                                rolled = Some(it);
+                                break;
+                            }
+                        }
+                    }
+                    let Some(it) = rolled else {
+                        return "msg Cửa hàng tạm hết món này.\nok buy fail\n".to_string();
+                    };
+                    let iname = it.name.clone();
+                    role.stats.cash -= cost;
+                    role.stats.bag.push(it);
+                    format!(
+                        "msg Đã mua [{iname}] (-{cost} lượng)!\n{}{}ok buy {item_key}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                }
+                _ => "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string(),
+            }
         }
         "quit" => "bye\n".to_string(),
         _ => "fail unknown\n".to_string(),
@@ -2700,9 +3085,10 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
         let slots = crate::world::load_worlds(&root);
-        let target_worlds: [i32; 15] = [
+        let target_worlds: [i32; 23] = [
             20, 53, 99, 100, 101, // 5 starter villages
             13, 25, 49, 59, 81, 103, 115, 131, 154, 183, // 10 sect HQs
+            1, 2, 11, 37, 121, 153, 162, 176, // 8 iconic cities/towns/maps
         ];
         let mut obstacles = HashMap::new();
         for wid in target_worlds {

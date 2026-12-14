@@ -183,16 +183,17 @@ impl SkillCatalog {
             let Ok(id) = cells.get(c_id).map(|s| s.trim()).unwrap_or("").parse::<u16>() else {
                 continue;
             };
-            let raw_name = cells.get(c_name).map(|s| s.trim()).unwrap_or("").to_string();
+            let raw_name = cells.get(c_name).map(|s| s.trim()).unwrap_or("");
+            let fallback_name = crate::vi::skill_name(id, raw_name);
             let icon = cells.get(c_icon).map(|s| s.trim()).unwrap_or("").to_string();
             let raw_desc = cell_str(&cells, c_desc);
             let (name, desc) = if let Some((vi_name, vi_desc)) = vi_map.get(&id) {
                 (
-                    if vi_name.is_empty() { raw_name } else { vi_name.clone() },
+                    if vi_name.is_empty() { fallback_name } else { vi_name.clone() },
                     if vi_desc.is_empty() { raw_desc } else { vi_desc.clone() },
                 )
             } else {
-                (raw_name, raw_desc)
+                (fallback_name, raw_desc)
             };
 
             let mut lvl_settings = Vec::new();
@@ -285,6 +286,8 @@ pub struct PlayerStats {
     pub right_skill: Option<u16>,
     pub quick_keys: [Option<u16>; QUICK_KEY_COUNT],
     pub skills: Vec<SkillEntry>,
+    pub horse: bool,
+    pub potions: [i32; 3],
 }
 
 impl Default for PlayerStats {
@@ -332,6 +335,8 @@ impl Default for PlayerStats {
             right_skill: None,
             quick_keys: [None; QUICK_KEY_COUNT],
             skills: Vec::new(),
+            horse: false,
+            potions: [5, 5, 2],
         }
     }
 }
@@ -399,6 +404,10 @@ impl PlayerStats {
                 "cash" => self.cash = val.max(0),
                 "camp" => self.camp = val,
                 "curcamp" => self.cur_camp = val,
+                "horse" => self.horse = val != 0,
+                "pot1" => self.potions[0] = val.max(0),
+                "pot2" => self.potions[1] = val.max(0),
+                "pot3" => self.potions[2] = val.max(0),
                 _ => {}
             }
         }
@@ -560,6 +569,10 @@ pub struct HudActions {
     pub toggle_sit: bool,
     pub toggle_quests: bool,
     pub trigger_jump: bool,
+    pub toggle_horse: bool,
+    pub open_shop: bool,
+    pub use_potion: Option<u8>,
+    pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,
@@ -619,6 +632,9 @@ pub enum HudBtnAction {
     VolDown,
     ToggleMute,
     VolUp,
+    ToggleHorse,
+    OpenShop,
+    UsePotion(u8),
     AddStat(&'static str),
     SkillRowAction(usize),
 }
@@ -631,6 +647,23 @@ pub struct HudBtn {
     pub active: bool,
     pub highlight: bool,
     pub was_hot: bool,
+}
+
+#[derive(Component)]
+pub struct SprBtnFrames {
+    pub up: Handle<Image>,
+    pub down: Handle<Image>,
+    pub over: Handle<Image>,
+}
+
+impl SprBtnFrames {
+    fn from_spr(files: &Files, images: &mut Assets<Image>, vpath: &str) -> Option<Self> {
+        let frames = crate::ui::load_spr_frames(files, images, vpath);
+        let up = frames.first()?.clone();
+        let down = frames.get(1).cloned().unwrap_or_else(|| up.clone());
+        let over = frames.get(2).cloned().unwrap_or_else(|| down.clone());
+        Some(Self { up, down, over })
+    }
 }
 
 impl HudBtn {
@@ -661,6 +694,7 @@ pub struct BarFill {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum HudTextKind {
     Level,
     Name,
@@ -678,6 +712,7 @@ pub enum HudTextKind {
     StatusBadge,
     InventoryBadge,
     SkillsBadge,
+    PotionCount(u8),
     LeftSlotBadge,
     RightSlotBadge,
     RightSlotFallback,
@@ -691,15 +726,33 @@ pub struct HotbarSlotIcon(pub usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatusField {
-    SummaryTop,
-    SummaryBot,
-    AttrPts,
+    Name,
+    Title,
+    Lucky,
+    Repute,
+    Level,
+    Rank,
+    Life,
+    Mana,
+    Stamina,
+    Series,
     Strength,
-    Dexterity,
     Vitality,
+    Dexterity,
     Energy,
-    CombatLine,
-    ResistLine,
+    Exp,
+    LeftDmg,
+    RightDmg,
+    Accuracy,
+    Defense,
+    RunSpeed,
+    AtkSpeed,
+    AttrPts,
+    RPhy,
+    RCold,
+    RLight,
+    RFire,
+    RPois,
 }
 
 #[derive(Component)]
@@ -832,6 +885,8 @@ fn spawn_close_btn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, panel
 
 pub fn spawn_in_game_ui(
     commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
     font: Handle<Font>,
     role_name: &str,
     open_panels: bool,
@@ -840,94 +895,194 @@ pub fn spawn_in_game_ui(
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
 
-    // 1. Top-Left Character Plate
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(10.0),
-                top: Val::Px(8.0),
-                width: Val::Px(254.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                padding: UiRect::all(Val::Px(9.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(10.0)),
-                ..default()
-            },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(10),
-            UiBlocker,
-        ))
-        .with_children(|plate| {
-            plate
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(9.0),
-                    align_items: AlignItems::Center,
-                    ..default()
-                })
-                .with_children(|hdr| {
-                    hdr.spawn((
-                        Node {
-                            width: Val::Px(38.0),
-                            height: Val::Px(38.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_HEADER),
-                        BorderColor::all(BORDER_GOLD),
-                    ))
-                    .with_children(|lv| {
-                        lv.spawn((
-                            Text::new("1"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(18.0), ..default() },
-                            TextColor(TEXT_GOLD),
-                            HudTextTag(HudTextKind::Level),
-                        ));
-                    });
-                    hdr.spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(2.0),
-                        ..default()
-                    })
-                    .with_children(|id| {
-                        id.spawn((
-                            Text::new(role_name),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
-                            TextColor(TEXT_MAIN),
-                            HudTextTag(HudTextKind::Name),
-                        ));
-                        id.spawn((
-                            Text::new("Tân thủ hệ Mộc"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(TEXT_JADE),
-                            HudTextTag(HudTextKind::Title),
-                        ));
-                    });
-                });
+    // 1. Authentic Vietnamese Top Vitals Bar (`top_hud_bar.spr` 550x27 "Cấp ... Hạng" + 4 gradient fills)
+    let top_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\top_hud_bar.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\新血条面板.spr", 0));
+    let sp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_3.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\体力条.spr", 0));
+    let hp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_0.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\生命条.spr", 0));
+    let mp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_1.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\内力条.spr", 0));
+    let exp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_2.spr", 0)
+        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\经验条.spr", 0));
 
-            spawn_bar_row(plate, &font, BarKind::Life, HudTextKind::HpText, BAR_HP, 17.0, 11.5, "Sinh lực 41/41");
-            spawn_bar_row(plate, &font, BarKind::Mana, HudTextKind::MpText, BAR_MP, 17.0, 11.5, "Nội lực 38/38");
-            spawn_bar_row(plate, &font, BarKind::Stamina, HudTextKind::SpText, BAR_SP, 17.0, 11.5, "Thể lực 100/100");
-            spawn_bar_row(plate, &font, BarKind::Exp, HudTextKind::ExpText, BAR_EXP, 13.0, 10.5, "Kinh nghiệm 0/100");
-        });
-
-    // 2. Top-Center Target Monster Plate
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
-                top: Val::Px(8.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(0.0),
+                ..default()
+            },
+            GlobalZIndex(10),
+        ))
+        .with_children(|top_wrap| {
+            // Authentic 550x27 Vietnamese top bar sprite with carved ornament
+            let mut bar_ent = top_wrap.spawn((
+                Node {
+                    width: Val::Px(550.0),
+                    height: Val::Px(27.0),
+                    position_type: PositionType::Relative,
+                    ..default()
+                },
+                UiBlocker,
+            ));
+            if let Some(h) = top_bg {
+                bar_ent.insert(ImageNode::new(h));
+            } else {
+                bar_ent.insert(BackgroundColor(BG_PANEL));
+            }
+            bar_ent.with_children(|tb| {
+                // Level number right after baked "Cấp"
+                tb.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(54.0),
+                        top: Val::Px(2.0),
+                        width: Val::Px(28.0),
+                        height: Val::Px(14.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|lv| {
+                    lv.spawn((
+                        Text::new("1"),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                        TextColor(Color::srgb_u8(55, 231, 63)),
+                        HudTextTag(HudTextKind::Level),
+                    ));
+                });
+
+                // 4 authentic gradient bar fills inside tracks: Stamina(87), Life(182), Mana(277), Exp(372)
+                for (left, kind, spr_h, fallback_col) in [
+                    (87.0, BarKind::Stamina, sp_img, BAR_SP),
+                    (182.0, BarKind::Life, hp_img, BAR_HP),
+                    (277.0, BarKind::Mana, mp_img, BAR_MP),
+                    (372.0, BarKind::Exp, exp_img, BAR_EXP),
+                ] {
+                    tb.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(left),
+                            top: Val::Px(4.0),
+                            width: Val::Px(91.0),
+                            height: Val::Px(10.0),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|slot| {
+                        let mut fill = slot.spawn((
+                            Node {
+                                width: Val::Percent(if matches!(kind, BarKind::Exp) { 0.0 } else { 100.0 }),
+                                height: Val::Percent(100.0),
+                                overflow: Overflow::clip(),
+                                ..default()
+                            },
+                            BarFill { kind },
+                        ));
+                        if let Some(h) = spr_h {
+                            fill.insert(ImageNode::new(h));
+                        } else {
+                            fill.insert(BackgroundColor(fallback_col));
+                        }
+                    });
+                }
+            });
+
+            // Clean numeric readout directly beneath each 91px bar
+            top_wrap
+                .spawn((
+                    Node {
+                        width: Val::Px(550.0),
+                        height: Val::Px(14.0),
+                        position_type: PositionType::Relative,
+                        ..default()
+                    },
+                ))
+                .with_children(|nums| {
+                    nums.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(22.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(60.0),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|n| {
+                        n.spawn((
+                            Text::new(role_name),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                            TextColor(TEXT_GOLD),
+                            HudTextTag(HudTextKind::Name),
+                        ));
+                    });
+                    for (left, tag, init) in [
+                        (87.0, HudTextKind::SpText, "100/100"),
+                        (182.0, HudTextKind::HpText, "41/41"),
+                        (277.0, HudTextKind::MpText, "38/38"),
+                        (372.0, HudTextKind::ExpText, "0.00%"),
+                    ] {
+                        nums.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(left),
+                                top: Val::Px(0.0),
+                                width: Val::Px(91.0),
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|cell| {
+                            cell.spawn((
+                                Text::new(init),
+                                txt_nowrap(),
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                                TextColor(Color::WHITE),
+                                HudTextTag(tag),
+                            ));
+                        });
+                    }
+                    nums.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(468.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(74.0),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|r| {
+                        r.spawn((
+                            Text::new("Mộc"),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                            TextColor(TEXT_JADE),
+                            HudTextTag(HudTextKind::Title),
+                        ));
+                    });
+                });
+        });
+
+    // 2. Top-Center Target Monster Plate (below the top bar)
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(46.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::FlexStart,
@@ -964,82 +1119,46 @@ pub fn spawn_in_game_ui(
             });
         });
 
-    // 3. Top-Right Map & Audio Pill
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(10.0),
-                top: Val::Px(8.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::End,
-                row_gap: Val::Px(6.0),
-                padding: UiRect::axes(Val::Px(11.0), Val::Px(8.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(10.0)),
-                ..default()
-            },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(10),
-            UiBlocker,
-        ))
-        .with_children(|tr| {
-            tr.spawn((
-                Text::new("Ba Lăng Huyện  0, 0"),
-                txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                TextColor(TEXT_GOLD),
-                HudTextTag(HudTextKind::MapLabel),
-            ));
-            tr.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(5.0),
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|aud| {
-                for (w, label, action, tag) in [
-                    (30.0, "-", HudBtnAction::VolDown, None),
-                    (104.0, "Âm lượng 80%", HudBtnAction::ToggleMute, Some(HudTextKind::VolLabel)),
-                    (30.0, "+", HudBtnAction::VolUp, None),
-                ] {
-                    aud.spawn((
-                        Node {
-                            width: Val::Px(w),
-                            height: Val::Px(28.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        HudBtn::new(PanelKind::Always, action),
-                    ))
-                    .with_children(|b| {
-                        let mut e = b.spawn((
-                            Text::new(label),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                            TextColor(TEXT_MAIN),
-                        ));
-                        if let Some(t) = tag {
-                            e.insert(HudTextTag(t));
-                        }
-                    });
-                }
-            });
-        });
+    // 3. Top-Left GameWorld_DateTime Logo Strip (`玩家信息主界面.ini` [DateTime] 0,0,120,17)
+    let top_left_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\主界面\主界面新版.spr", 0, 0, 0, 120, 17);
+    let mut tl_ent = commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Px(120.0),
+            height: Val::Px(17.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        GlobalZIndex(11),
+        UiBlocker,
+    ));
+    if let Some(h) = top_left_bg {
+        tl_ent.insert(ImageNode::new(h));
+    } else {
+        tl_ent.insert(BackgroundColor(Color::srgba(0.06, 0.05, 0.04, 0.85)));
+    }
+    tl_ent.with_children(|tl| {
+        tl.spawn((
+            Text::new("Võ Lâm Truyền Kỳ"),
+            txt_nowrap(),
+            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+            TextColor(Color::srgb_u8(255, 217, 78)),
+        ));
+    });
 
-    // 4. Bottom Center BIG Action Bar
+    // 4. Authentic Minh Phụng Bottom HUD (`玩家信息主界面.ini` `主界面新版.spr` rows 535..600 + `工具控制条.ini`)
+    let bottom_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\主界面\主界面新版.spr", 0, 0, 535, 800, 65);
+    let toolbar_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\主界面按钮条.spr", 0);
+
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
-                bottom: Val::Px(8.0),
+                bottom: Val::Px(0.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::End,
@@ -1048,38 +1167,327 @@ pub fn spawn_in_game_ui(
             GlobalZIndex(15),
         ))
         .with_children(|wrap| {
-            wrap.spawn((
+            let mut bar_ent = wrap.spawn((
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(7.0),
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                    width: Val::Px(800.0),
+                    height: Val::Px(65.0),
+                    position_type: PositionType::Relative,
                     ..default()
                 },
-                BackgroundColor(BG_PANEL),
-                BorderColor::all(BORDER_GOLD),
                 UiBlocker,
-            ))
-            .with_children(|bar| {
-                // 2 skill slots: Left (L) and Right (R) — click to pick skill, hover + F2..F8 to bind
-                for (slot_idx, side, side_lbl, badge_tag) in [
-                    (0usize, SkillSlotSide::Left, "L", HudTextKind::LeftSlotBadge),
-                    (1usize, SkillSlotSide::Right, "R", HudTextKind::RightSlotBadge),
+            ));
+            if let Some(h) = bottom_bg {
+                bar_ent.insert(ImageNode::new(h));
+            } else {
+                bar_ent.insert(BackgroundColor(BG_PANEL));
+            }
+            bar_ent.with_children(|bar| {
+                // Quick-item potion slots 1/2/3 at exact INI positions (21, 55, 89, top 16) with real .spr icons
+                for (slot_num, left, key_lbl, init_cnt, spr_path) in [
+                    (1u8, 21.0, "Q", "5", r"\spr\item\medecine\obj-potion01.spr"),
+                    (2u8, 55.0, "E", "5", r"\spr\item\medecine\obj-potion06.spr"),
+                    (3u8, 89.0, "C", "2", r"\spr\item\medecine\obj-potion11.spr"),
+                ] {
+                    let pot_img = crate::ui::load_spr_frame(files, images, spr_path, 0);
+                    bar.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(left),
+                            top: Val::Px(16.0),
+                            width: Val::Px(30.0),
+                            height: Val::Px(30.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.08, 0.07, 0.06, 0.80)),
+                        BorderColor::all(BORDER_DIM),
+                        HudBtn::new(PanelKind::Always, HudBtnAction::UsePotion(slot_num)),
+                    ))
+                    .with_children(|q| {
+                        if let Some(h) = pot_img {
+                            q.spawn((
+                                ImageNode::new(h),
+                                Node {
+                                    width: Val::Px(24.0),
+                                    height: Val::Px(24.0),
+                                    ..default()
+                                },
+                            ));
+                        }
+                        q.spawn((
+                            Text::new(key_lbl),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(8.5), ..default() },
+                            TextColor(Color::srgba(1.0, 0.92, 0.65, 0.95)),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(2.0),
+                                top: Val::Px(0.0),
+                                ..default()
+                            },
+                        ));
+                        q.spawn((
+                            Text::new(init_cnt),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
+                            TextColor(Color::WHITE),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(2.0),
+                                bottom: Val::Px(0.0),
+                                ..default()
+                            },
+                            HudTextTag(HudTextKind::PotionCount(slot_num)),
+                        ));
+                    });
+                }
+
+                // Compact +EXP [F9] helper button next to quick-item slots
+                bar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(128.0),
+                        top: Val::Px(19.0),
+                        width: Val::Px(46.0),
+                        height: Val::Px(20.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(BG_BTN),
+                    BorderColor::all(BORDER_DIM),
+                    HudBtn::new(PanelKind::Always, HudBtnAction::AddExp),
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        Text::new("+EXP"),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                });
+
+                // Compact Quest Guide [F12] button right next to +EXP
+                bar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(178.0),
+                        top: Val::Px(19.0),
+                        width: Val::Px(62.0),
+                        height: Val::Px(20.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(BG_BTN),
+                    BorderColor::all(BORDER_DIM),
+                    HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        Text::new("NV [F12]"),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                        TextColor(TEXT_JADE),
+                    ));
+                });
+
+                // Original JX1 Tools Control Bar (`工具控制条.ini` — Left=274, Top=538 -> y=3 in 535..600 crop)
+                let mut tb_ent = bar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(274.0),
+                        top: Val::Px(3.0),
+                        width: Val::Px(250.0),
+                        height: Val::Px(28.0),
+                        ..default()
+                    },
+                ));
+                if let Some(h) = toolbar_bg {
+                    tb_ent.insert(ImageNode::new(h));
+                } else {
+                    tb_ent.insert(BackgroundColor(BG_CARD));
+                }
+                tb_ent.with_children(|tb| {
+                    for (left, spr_path, action) in [
+                        (5.0, r"\Spr\Ui3\主界面\按钮条按钮\人物.spr", HudBtnAction::ToggleStatus),
+                        (28.0, r"\Spr\Ui3\主界面\按钮条按钮\物品.spr", HudBtnAction::ToggleInventory),
+                        (51.0, r"\Spr\Ui3\主界面\按钮条按钮\武功.spr", HudBtnAction::ToggleSkills),
+                        (133.0, r"\Spr\Ui3\主界面\按钮条按钮\跑步.spr", HudBtnAction::ToggleRun),
+                        (156.0, r"\Spr\Ui3\主界面\按钮条按钮\打坐.spr", HudBtnAction::ToggleSit),
+                        (179.0, r"\Spr\Ui3\主界面\按钮条按钮\骑马.spr", HudBtnAction::ToggleHorse),
+                        (202.0, r"\Spr\Ui3\主界面\按钮条按钮\交易.spr", HudBtnAction::OpenShop),
+                    ] {
+                        if let Some(frames) = SprBtnFrames::from_spr(files, images, spr_path) {
+                            let init = frames.up.clone();
+                            tb.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(left),
+                                    top: Val::Px(4.0),
+                                    width: Val::Px(20.0),
+                                    height: Val::Px(20.0),
+                                    ..default()
+                                },
+                                ImageNode::new(init),
+                                BackgroundColor(Color::NONE),
+                                BorderColor::all(Color::NONE),
+                                frames,
+                                HudBtn::new(PanelKind::Always, action),
+                            ));
+                        }
+                    }
+                    for (left, spr_path) in [
+                        (74.0, r"\Spr\Ui3\主界面\按钮条按钮\组队.spr"),
+                        (97.0, r"\Spr\Ui3\主界面\按钮条按钮\帮派.spr"),
+                        (225.0, r"\Spr\Ui3\主界面\按钮条按钮\pk.spr"),
+                    ] {
+                        if let Some(h) = crate::ui::load_spr_frame(files, images, spr_path, 0) {
+                            tb.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(left),
+                                    top: Val::Px(4.0),
+                                    width: Val::Px(20.0),
+                                    height: Val::Px(20.0),
+                                    ..default()
+                                },
+                                ImageNode::new(h),
+                            ));
+                        }
+                    }
+                });
+
+                // Chat / Zone status line inside `[InputEdit]` (Left=210, Top=575 -> y=40, Width=300)
+                bar.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(210.0),
+                        top: Val::Px(40.0),
+                        width: Val::Px(300.0),
+                        height: Val::Px(16.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|inp| {
+                    inp.spawn((
+                        Text::new("Ba Lăng Huyện · Trong thành"),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                        TextColor(Color::srgb_u8(254, 255, 160)),
+                        HudTextTag(HudTextKind::MapLabel),
+                    ));
+                    inp.spawn((
+                        Text::new("Âm lượng 80%"),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
+                        TextColor(TEXT_MUTED),
+                        HudTextTag(HudTextKind::VolLabel),
+                    ));
+                });
+
+                // Original bottom-bar utility buttons (`Face` 517, `SendBtn` 542, `Friend` 567, `Options` 592, y=38)
+                for (left, spr_path) in [
+                    (517.0, r"\Spr\Ui3\表情\01.spr"),
+                    (542.0, r"\Spr\Ui3\主界面\主界面按钮-聊天发送.spr"),
+                    (567.0, r"\Spr\Ui3\主界面\主界面按钮-好友.spr"),
+                ] {
+                    if let Some(h) = crate::ui::load_spr_frame(files, images, spr_path, 0) {
+                        bar.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(left),
+                                top: Val::Px(38.0),
+                                width: Val::Px(20.0),
+                                height: Val::Px(20.0),
+                                ..default()
+                            },
+                            ImageNode::new(h),
+                        ));
+                    }
+                }
+                // System Options button (592, 38) -> toggles mute
+                if let Some(frames) = SprBtnFrames::from_spr(files, images, r"\Spr\Ui3\主界面\主界面按钮－系统选项.spr") {
+                    let init = frames.up.clone();
+                    bar.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(592.0),
+                            top: Val::Px(38.0),
+                            width: Val::Px(20.0),
+                            height: Val::Px(20.0),
+                            ..default()
+                        },
+                        ImageNode::new(init),
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(Color::NONE),
+                        frames,
+                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleMute),
+                    ));
+                }
+                // Compact -/+ volume buttons at (618, 38) and (638, 38)
+                for (left, label, action) in [
+                    (618.0, "-", HudBtnAction::VolDown),
+                    (638.0, "+", HudBtnAction::VolUp),
                 ] {
                     bar.spawn((
                         Node {
-                            width: Val::Px(48.0),
-                            height: Val::Px(48.0),
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(left),
+                            top: Val::Px(38.0),
+                            width: Val::Px(18.0),
+                            height: Val::Px(19.0),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(2.0)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BG_BTN),
+                        BorderColor::all(BORDER_DIM),
+                        HudBtn::new(PanelKind::Always, action),
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            Text::new(label),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                            TextColor(TEXT_MAIN),
+                        ));
+                    });
+                }
+
+                // Active Skill Slots at exact INI positions:
+                // [ImediaLeftSkill] (714, 547 -> y=12, 36x36), [ImediaRightSkill] (750, 547 -> y=12, 36x36)
+                for (slot_idx, left, w, h, side, side_lbl, badge_tag) in [
+                    (0usize, 714.0, 36.0, 36.0, SkillSlotSide::Left, "L", HudTextKind::LeftSlotBadge),
+                    (1usize, 750.0, 36.0, 36.0, SkillSlotSide::Right, "R", HudTextKind::RightSlotBadge),
+                ] {
+                    bar.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(left),
+                            top: Val::Px(12.0),
+                            width: Val::Px(w),
+                            height: Val::Px(h),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(1.5)),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(BG_CARD),
+                        BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.72)),
                         BorderColor::all(if slot_idx == 0 { BORDER_GOLD_HI } else { BORDER_DIM }),
                         HudBtn::new(PanelKind::Always, HudBtnAction::OpenSkillPicker(side)),
                     ))
@@ -1087,8 +1495,8 @@ pub fn spawn_in_game_ui(
                         slot.spawn((
                             ImageNode::default(),
                             Node {
-                                width: Val::Px(40.0),
-                                height: Val::Px(40.0),
+                                width: Val::Px(w - 4.0),
+                                height: Val::Px(h - 4.0),
                                 ..default()
                             },
                             Visibility::Hidden,
@@ -1098,7 +1506,7 @@ pub fn spawn_in_game_ui(
                             slot.spawn((
                                 Text::new("Phải"),
                                 txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
                                 TextColor(TEXT_MUTED),
                                 HudTextTag(HudTextKind::RightSlotFallback),
                             ));
@@ -1106,12 +1514,12 @@ pub fn spawn_in_game_ui(
                         slot.spawn((
                             Text::new(side_lbl),
                             txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
                             TextColor(TEXT_GOLD),
                             Node {
                                 position_type: PositionType::Absolute,
-                                left: Val::Px(3.0),
-                                top: Val::Px(1.0),
+                                left: Val::Px(2.0),
+                                top: Val::Px(0.0),
                                 ..default()
                             },
                         ));
@@ -1130,70 +1538,14 @@ pub fn spawn_in_game_ui(
                         ));
                     });
                 }
-
-                // Divider
-                bar.spawn((
-                    Node {
-                        width: Val::Px(2.0),
-                        height: Val::Px(38.0),
-                        margin: UiRect::axes(Val::Px(2.0), Val::Px(0.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BORDER_DIM),
-                ));
-
-                // BIG action buttons: Run/Walk(R), Sit(V), Status(C), Inventory(I), Skills(S), +EXP(F9)
-                for (w, title, sub, action, title_tag) in [
-                    (78.0, "Chạy ON", "[R]", HudBtnAction::ToggleRun, Some(HudTextKind::RunTitle)),
-                    (62.0, "Thiền", "[V]", HudBtnAction::ToggleSit, Some(HudTextKind::SitTitle)),
-                    (82.0, "Nhân vật", "[C]", HudBtnAction::ToggleStatus, Some(HudTextKind::StatusBadge)),
-                    (84.0, "Hành trang", "[I]", HudBtnAction::ToggleInventory, Some(HudTextKind::InventoryBadge)),
-                    (76.0, "Võ công", "[S]", HudBtnAction::ToggleSkills, Some(HudTextKind::SkillsBadge)),
-                    (80.0, "Nhiệm vụ", "[F12]", HudBtnAction::ToggleQuests, None),
-                    (56.0, "+EXP", "[F9]", HudBtnAction::AddExp, None),
-                ] {
-                    bar.spawn((
-                        Node {
-                            width: Val::Px(w),
-                            height: Val::Px(48.0),
-                            flex_direction: FlexDirection::Column,
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            row_gap: Val::Px(2.0),
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        HudBtn::new(PanelKind::Always, action),
-                    ))
-                    .with_children(|b| {
-                        let mut t = b.spawn((
-                            Text::new(title),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                            TextColor(TEXT_MAIN),
-                        ));
-                        if let Some(tag) = title_tag {
-                            t.insert(HudTextTag(tag));
-                        }
-                        b.spawn((
-                            Text::new(sub),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                            TextColor(TEXT_MUTED),
-                        ));
-                    });
-                }
             });
         });
 
-    // 5. Status Window (C)
-    spawn_status_panel(commands, &font, role_name, open_panels);
+    // 5. Status Window (F3)
+    spawn_status_panel(commands, files, images, &font, role_name, open_panels);
 
-    // 6. Skills Window (S)
-    spawn_skills_panel(commands, &font, open_panels);
+    // 6. Skills Window (F5)
+    spawn_skills_panel(commands, files, images, &font, open_panels);
 
     // 7. Floating Skill Picker Popup (above Left/Right hotbar slots)
     spawn_skill_picker_panel(commands, &font);
@@ -1293,267 +1645,283 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
         });
 }
 
-fn spawn_status_panel(commands: &mut Commands, font: &Handle<Font>, role_name: &str, open: bool) {
-    commands
-        .spawn((
+fn spawn_status_panel(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: &Handle<Font>,
+    role_name: &str,
+    open: bool,
+) {
+    let frame_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\char_frame.spr", 0);
+    let status_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\status_panel.spr", 0);
+    let plus_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\btn_plus.spr", 0);
+    let portrait_face = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\portrait_bar.spr", 0, 3, 3, 22, 22);
+
+    // Iconic "Kỳ Trân Các" medallion button on top-right edge (opens Shop [B])
+    if let Some(ktc_img) = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44) {
+        commands.spawn((
+            ImageNode::new(ktc_img),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(10.0),
-                top: Val::Px(148.0),
-                width: Val::Px(370.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(11.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(12.0)),
-                display: if open { Display::Flex } else { Display::None },
+                right: Val::Px(194.0),
+                top: Val::Px(6.0),
+                width: Val::Px(42.0),
+                height: Val::Px(42.0),
                 ..default()
             },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(20),
+            GlobalZIndex(16),
             UiBlocker,
-            StatusPanel,
-        ))
-        .with_children(|panel| {
-            // Header
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                        justify_content: JustifyContent::SpaceBetween,
+            HudBtn::new(PanelKind::Always, HudBtnAction::OpenShop),
+        ));
+    }
+
+    let mut root = commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(6.0),
+            top: Val::Px(54.0),
+            width: Val::Px(302.0),
+            height: Val::Px(449.0),
+            display: if open { Display::Flex } else { Display::None },
+            ..default()
+        },
+        BackgroundColor(if frame_img.is_some() { Color::NONE } else { Color::srgba(0.08, 0.08, 0.07, 0.96) }),
+        GlobalZIndex(20),
+        UiBlocker,
+        StatusPanel,
+    ));
+    if let Some(h) = frame_img {
+        root.insert(ImageNode::new(h));
+    }
+    root.with_children(|panel| {
+        // Close button top-right inside "Tin tức nhân vật" title bar
+        panel
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(6.0),
+                    top: Val::Px(5.0),
+                    width: Val::Px(22.0),
+                    height: Val::Px(20.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(BG_CLOSE),
+                BorderColor::all(BORDER_GOLD),
+                HudBtn::new(PanelKind::Status, HudBtnAction::CloseStatus),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Text::new("×"),
+                    txt_nowrap(),
+                    TextFont { font: font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
+                    TextColor(TEXT_MAIN),
+                ));
+            });
+
+        // Inner 294x394 authentic Vietnamese "Thuộc tính nhân vật" sprite sheet
+        let mut inner = panel.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(4.0),
+                top: Val::Px(47.0),
+                width: Val::Px(294.0),
+                height: Val::Px(394.0),
+                ..default()
+            },
+            BackgroundColor(if status_img.is_some() { Color::NONE } else { BG_CARD }),
+        ));
+        if let Some(h) = status_img {
+            inner.insert(ImageNode::new(h));
+        }
+        inner.with_children(|st| {
+            let spawn_val = |parent: &mut ChildSpawnerCommands,
+                             x: f32,
+                             y: f32,
+                             w: f32,
+                             text: &str,
+                             color: Color,
+                             field: StatusField| {
+                parent
+                    .spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(x),
+                        top: Val::Px(y),
+                        width: Val::Px(w),
+                        height: Val::Px(15.0),
                         align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(Val::Px(7.0)),
+                        overflow: Overflow::clip(),
                         ..default()
-                    },
-                    BackgroundColor(BG_HEADER),
-                ))
-                .with_children(|hdr| {
-                    hdr.spawn((
-                        Text::new("Thuộc tính nhân vật"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(16.0), ..default() },
-                        TextColor(TEXT_GOLD),
-                    ));
-                    spawn_close_btn(hdr, font, PanelKind::Status, HudBtnAction::CloseStatus);
-                });
+                    })
+                    .with_children(|c| {
+                        c.spawn((
+                            Text::new(text),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                            TextColor(color),
+                            StatusTextTag(field),
+                        ));
+                    });
+            };
 
-            // Identity summary card
-            panel
-                .spawn((
+            // Character portrait inside top-left frame of status_panel.spr
+            if let Some(pf) = portrait_face {
+                st.spawn((
+                    ImageNode::new(pf),
                     Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.0),
-                        padding: UiRect::all(Val::Px(9.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(10.0),
+                        top: Val::Px(12.0),
+                        width: Val::Px(64.0),
+                        height: Val::Px(64.0),
                         ..default()
                     },
-                    BackgroundColor(BG_CARD),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|sum| {
-                    sum.spawn((
-                        Text::new(format!("{role_name} · Tân thủ hệ Mộc · 0 lượng")),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(13.5), ..default() },
-                        TextColor(TEXT_JADE),
-                        StatusTextTag(StatusField::SummaryTop),
-                    ));
-                    sum.spawn((
-                        Text::new("Ngũ hành: Mộc · Lv.1 · KN 0/100"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                        TextColor(TEXT_MUTED),
-                        StatusTextTag(StatusField::SummaryBot),
-                    ));
-                });
+                ));
+            }
+            // Top identity block
+            spawn_val(st, 148.0, 12.0, 138.0, role_name, TEXT_JADE, StatusField::Name);
+            spawn_val(st, 148.0, 28.0, 138.0, "Tân thủ", TEXT_GOLD, StatusField::Title);
+            spawn_val(st, 148.0, 45.0, 40.0, "0", TEXT_MAIN, StatusField::Lucky);
+            spawn_val(st, 250.0, 45.0, 38.0, "0", TEXT_MAIN, StatusField::Repute);
+            spawn_val(st, 148.0, 62.0, 40.0, "1", TEXT_GOLD, StatusField::Level);
+            spawn_val(st, 250.0, 62.0, 38.0, "999", TEXT_MAIN, StatusField::Rank);
 
-            // Potential points + 4 attribute rows (2x2 grid)
-            panel
-                .spawn((
+            // Middle left: Vitals + Series
+            spawn_val(st, 73.0, 161.0, 74.0, "100/100", Color::srgb(1.0, 0.45, 0.45), StatusField::Life);
+            spawn_val(st, 73.0, 177.0, 74.0, "100/100", Color::srgb(0.45, 0.78, 1.0), StatusField::Mana);
+            spawn_val(st, 73.0, 193.0, 74.0, "100/100", Color::srgb(0.45, 0.96, 0.55), StatusField::Stamina);
+            spawn_val(st, 73.0, 209.0, 74.0, "Mộc", TEXT_JADE, StatusField::Series);
+
+            // Middle right: 4 Base attributes + authentic "+" sprite buttons
+            for (y, val, stat_key, field) in [
+                (161.0, "20", "str", StatusField::Strength),
+                (177.0, "20", "vit", StatusField::Vitality),
+                (193.0, "35", "dex", StatusField::Dexterity),
+                (209.0, "25", "eng", StatusField::Energy),
+            ] {
+                spawn_val(st, 219.0, y, 52.0, val, TEXT_MAIN, field);
+                let mut pb = st.spawn((
                     Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(7.0),
-                        padding: UiRect::all(Val::Px(9.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(276.0),
+                        top: Val::Px(y),
+                        width: Val::Px(14.0),
+                        height: Val::Px(14.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(BG_CARD),
+                    BackgroundColor(if plus_img.is_some() { Color::NONE } else { BG_BTN_DIS }),
                     BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|attr_card| {
-                    attr_card
-                        .spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|top| {
-                            top.spawn((
-                                Text::new("Tiềm năng cơ bản"),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                                TextColor(TEXT_GOLD),
-                            ));
-                            top.spawn((
-                                Text::new("Điểm tiềm năng: 0"),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                                TextColor(TEXT_MUTED),
-                                StatusTextTag(StatusField::AttrPts),
-                            ));
-                        });
+                    HudBtn::new(PanelKind::Status, HudBtnAction::AddStat(stat_key)),
+                ));
+                if let Some(ref h) = plus_img {
+                    pb.insert(ImageNode::new(h.clone()));
+                } else {
+                    pb.with_children(|p| {
+                        p.spawn((
+                            Text::new("+"),
+                            txt_nowrap(),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                            TextColor(TEXT_GOLD),
+                        ));
+                    });
+                }
+            }
 
-                    for pair in [
-                        [("Sức mạnh", "20", "str", StatusField::Strength), ("Thân pháp", "35", "dex", StatusField::Dexterity)],
-                        [("Sinh khí", "20", "vit", StatusField::Vitality), ("Nội công", "25", "eng", StatusField::Energy)],
-                    ] {
-                        attr_card
-                            .spawn(Node {
-                                width: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(8.0),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                for (lbl, val, stat_key, field) in pair {
-                                    row.spawn((
-                                        Node {
-                                            flex_grow: 1.0,
-                                            justify_content: JustifyContent::SpaceBetween,
-                                            align_items: AlignItems::Center,
-                                            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                                            border: UiRect::all(Val::Px(1.0)),
-                                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(BG_PANEL),
-                                        BorderColor::all(BORDER_DIM),
-                                    ))
-                                    .with_children(|cell| {
-                                        cell.spawn((
-                                            Text::new(format!("{lbl} {val}")),
-                                            txt_nowrap(),
-                                            TextFont { font: font.clone().into(), font_size: FontSize::Px(13.5), ..default() },
-                                            TextColor(TEXT_MAIN),
-                                            StatusTextTag(field),
-                                        ));
-                                        cell.spawn((
-                                            Node {
-                                                width: Val::Px(34.0),
-                                                height: Val::Px(28.0),
-                                                justify_content: JustifyContent::Center,
-                                                align_items: AlignItems::Center,
-                                                border: UiRect::all(Val::Px(1.5)),
-                                                border_radius: BorderRadius::all(Val::Px(6.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(BG_BTN_DIS),
-                                            BorderColor::all(BORDER_DIM),
-                                            HudBtn::new(PanelKind::Status, HudBtnAction::AddStat(stat_key)),
-                                        ))
-                                        .with_children(|plus| {
-                                            plus.spawn((
-                                                Text::new("+"),
-                                                txt_nowrap(),
-                                                TextFont { font: font.clone().into(), font_size: FontSize::Px(17.0), ..default() },
-                                                TextColor(TEXT_GOLD),
-                                            ));
-                                        });
-                                    });
-                                }
-                            });
-                    }
-                });
+            // Exp & Left/Right hand attack bars
+            spawn_val(st, 84.0, 233.0, 204.0, "0 / 100", TEXT_MAIN, StatusField::Exp);
+            spawn_val(st, 84.0, 249.0, 204.0, "5 - 5", TEXT_GOLD, StatusField::LeftDmg);
+            spawn_val(st, 84.0, 265.0, 204.0, "5 - 5", TEXT_GOLD, StatusField::RightDmg);
 
-            // Combat & Resists card
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.0),
-                        padding: UiRect::all(Val::Px(9.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_CARD),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|c| {
-                    c.spawn((
-                        Text::new("Công 5-5 · Chính xác 112 · Né 8 · Tốc độ 10"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                        TextColor(TEXT_MAIN),
-                        StatusTextTag(StatusField::CombatLine),
-                    ));
-                    c.spawn((
-                        Text::new("PT -15% · Băng 0% · Lôi 25% · Hỏa 0% · Độc 0%"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                        TextColor(TEXT_GOLD),
-                        StatusTextTag(StatusField::ResistLine),
-                    ));
-                });
+            // Bottom left: Combat stats & Potential points
+            spawn_val(st, 73.0, 287.0, 78.0, "112", TEXT_MAIN, StatusField::Accuracy);
+            spawn_val(st, 73.0, 304.0, 78.0, "8", TEXT_MAIN, StatusField::Defense);
+            spawn_val(st, 73.0, 320.0, 78.0, "10", TEXT_MAIN, StatusField::RunSpeed);
+            spawn_val(st, 73.0, 336.0, 78.0, "100%", TEXT_MAIN, StatusField::AtkSpeed);
+            spawn_val(st, 73.0, 352.0, 78.0, "0", TEXT_GOLD, StatusField::AttrPts);
+
+            // Bottom right: 5 Elemental resistances
+            spawn_val(st, 222.0, 287.0, 66.0, "0%", TEXT_MAIN, StatusField::RPhy);
+            spawn_val(st, 222.0, 304.0, 66.0, "0%", Color::srgb(0.55, 0.85, 1.0), StatusField::RCold);
+            spawn_val(st, 222.0, 320.0, 66.0, "0%", Color::srgb(1.0, 0.92, 0.45), StatusField::RLight);
+            spawn_val(st, 222.0, 336.0, 66.0, "0%", Color::srgb(1.0, 0.55, 0.38), StatusField::RFire);
+            spawn_val(st, 222.0, 352.0, 66.0, "0%", Color::srgb(0.45, 0.96, 0.55), StatusField::RPois);
         });
+    });
 }
 
-fn spawn_skills_panel(commands: &mut Commands, font: &Handle<Font>, open: bool) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(10.0),
-                top: Val::Px(82.0),
-                width: Val::Px(396.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(11.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(12.0)),
-                display: if open { Display::Flex } else { Display::None },
-                ..default()
-            },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(20),
-            UiBlocker,
-            SkillsPanel,
-        ))
-        .with_children(|panel| {
+fn spawn_skills_panel(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: &Handle<Font>,
+    open: bool,
+) {
+    let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
+    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0);
+    let mut panel_ent = commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(12.0),
+            top: Val::Px(54.0),
+            width: Val::Px(376.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(5.0),
+            padding: UiRect::all(Val::Px(7.0)),
+            border: UiRect::all(Val::Px(2.0)),
+            display: if open { Display::Flex } else { Display::None },
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.11, 0.11, 0.10, 0.96)),
+        BorderColor::all(Color::srgb(0.42, 0.36, 0.24)),
+        GlobalZIndex(20),
+        UiBlocker,
+        SkillsPanel,
+    ));
+    if let Some(h) = skill_bg {
+        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.32, 0.31, 0.28, 0.28)));
+    }
+    panel_ent.with_children(|panel| {
+            if let Some(h) = top_scroll {
+                panel.spawn((
+                    ImageNode::new(h),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(18.0),
+                        ..default()
+                    },
+                ));
+            }
             // Header
             panel
                 .spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(Val::Px(7.0)),
+                        border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
                     BackgroundColor(BG_HEADER),
+                    BorderColor::all(BORDER_DIM),
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
-                        Text::new("Võ công kỹ năng"),
+                        Text::new("Võ công kỹ năng [F5]"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(16.0), ..default() },
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
                         TextColor(TEXT_GOLD),
                     ));
                     hdr.spawn((
-                        Text::new("Điểm KN: 0"),
+                        Text::new("Điểm kỹ năng: 0"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                        TextColor(TEXT_MUTED),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
+                        TextColor(TEXT_JADE),
                         SkillPanelText(SkillPanelField::Points),
                     ));
                     spawn_close_btn(hdr, font, PanelKind::Skills, HudBtnAction::CloseSkills);
@@ -1798,6 +2166,7 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
+    chat: Res<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
     mut dialog: ResMut<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
@@ -1805,7 +2174,14 @@ pub fn update_ui_input(
     audio: Res<Audio>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform), (With<UiBlocker>, Without<HudBtn>)>,
     mut btns: Query<
-        (&mut HudBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
+        (
+            &mut HudBtn,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            Option<(&SprBtnFrames, &mut ImageNode)>,
+        ),
         Without<UiBlocker>,
     >,
 ) {
@@ -1816,13 +2192,13 @@ pub fn update_ui_input(
 
     if dialog.open || dialog.dead {
         ui_state.pointer_over_ui = true;
-        for (mut b, _, _, _, _) in &mut btns {
+        for (mut b, _, _, _, _, _) in &mut btns {
             b.was_hot = false;
         }
         return;
     }
 
-    if !minimap.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() {
         if keys.just_pressed(KeyCode::KeyC) {
             ui_state.status_open = !ui_state.status_open;
             audio.play_ui(UiSound::WndOpenClose);
@@ -1869,7 +2245,7 @@ pub fn update_ui_input(
     let usable = stats.usable_skills();
     let mut hovered_skill_id: Option<u16> = None;
 
-    for (mut btn, cn, tf, mut bg, mut border) in &mut btns {
+    for (mut btn, cn, tf, mut bg, mut border, spr_opt) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => true,
             PanelKind::Status => ui_state.status_open,
@@ -1955,6 +2331,9 @@ pub fn update_ui_input(
                 HudBtnAction::VolDown => actions.vol_delta -= 0.1,
                 HudBtnAction::ToggleMute => actions.toggle_mute = true,
                 HudBtnAction::VolUp => actions.vol_delta += 0.1,
+                HudBtnAction::ToggleHorse => actions.toggle_horse = true,
+                HudBtnAction::OpenShop => actions.open_shop = true,
+                HudBtnAction::UsePotion(slot) => actions.use_potion = Some(slot),
                 HudBtnAction::AddStat(stat) => actions.add_stat = Some(stat),
                 HudBtnAction::SkillRowAction(idx) => {
                     if let Some(entry) = visible.get(idx) {
@@ -1974,6 +2353,22 @@ pub fn update_ui_input(
                     }
                 }
             }
+        }
+
+        if let Some((frames, mut img)) = spr_opt {
+            let want = if btn.active || (hot && pressed) {
+                &frames.down
+            } else if hot {
+                &frames.over
+            } else {
+                &frames.up
+            };
+            if img.image != *want {
+                img.image = want.clone();
+            }
+            bg.0 = Color::NONE;
+            *border = BorderColor::all(Color::NONE);
+            continue;
         }
 
         let (fill, edge) = match btn.action {
@@ -2016,7 +2411,7 @@ pub fn update_ui_input(
     }
 
     // F2..F8: hover a learned skill in Skill Picker or Võ công panel to bind; press in-game to quick-cast
-    if !minimap.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() {
         for (idx, &kc) in QUICK_KEY_CODES.iter().enumerate() {
             if !keys.just_pressed(kc) {
                 continue;
@@ -2054,7 +2449,7 @@ pub fn sync_top_and_bars(
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut bars: Query<
-        (&BarFill, &mut Node, &mut BackgroundColor),
+        (&BarFill, &mut Node, Option<&mut BackgroundColor>),
         (Without<TargetPanel>, Without<StatusPanel>, Without<SkillsPanel>, Without<HudTextTag>),
     >,
     mut texts: Query<(&HudTextTag, &mut Text, &mut TextColor), Without<BarFill>>,
@@ -2082,7 +2477,7 @@ pub fn sync_top_and_bars(
 
     let pct = |cur: f32, max: f32| (cur / max.max(1.0) * 100.0).clamp(0.0, 100.0);
     let sp_pct = pct(stats.sp_smooth, stats.sp_max as f32);
-    for (bar, mut node, mut bg) in &mut bars {
+    for (bar, mut node, bg_opt) in &mut bars {
         let p = match bar.kind {
             BarKind::Life => pct(stats.hp as f32, stats.hp_max as f32),
             BarKind::Mana => pct(stats.mp as f32, stats.mp_max as f32),
@@ -2096,7 +2491,9 @@ pub fn sync_top_and_bars(
         };
         node.width = Val::Percent(p);
         if bar.kind == BarKind::Stamina {
-            bg.0 = if sp_pct < 30.0 { BAR_SP_LOW } else { BAR_SP };
+            if let Some(mut bg) = bg_opt {
+                bg.0 = if sp_pct < 30.0 { BAR_SP_LOW } else { BAR_SP };
+            }
         }
     }
 
@@ -2128,10 +2525,13 @@ pub fn sync_top_and_bars(
                 color.0 = camp_name_color(stats.cur_camp);
             }
             HudTextKind::Title => t.0 = stats.title_name().to_string(),
-            HudTextKind::HpText => t.0 = format!("Sinh lực {}/{}", stats.hp, stats.hp_max),
-            HudTextKind::MpText => t.0 = format!("Nội lực {}/{}", stats.mp, stats.mp_max),
-            HudTextKind::SpText => t.0 = format!("Thể lực {}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
-            HudTextKind::ExpText => t.0 = format!("Kinh nghiệm {}/{}", stats.exp, stats.next_exp),
+            HudTextKind::HpText => t.0 = format!("{}/{}", stats.hp, stats.hp_max),
+            HudTextKind::MpText => t.0 = format!("{}/{}", stats.mp, stats.mp_max),
+            HudTextKind::SpText => t.0 = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
+            HudTextKind::ExpText => {
+                let pct = (stats.exp as f32 / stats.next_exp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
+                t.0 = format!("{pct:.2}%");
+            }
             HudTextKind::TargetTitle => {
                 if let Some(ref tg) = ui_state.target {
                     t.0 = format!("{}  Lv.{}", tg.name, tg.level);
@@ -2191,6 +2591,10 @@ pub fn sync_top_and_bars(
                 } else {
                     "Phải".to_string()
                 };
+            }
+            HudTextKind::PotionCount(slot) => {
+                let idx = (slot.saturating_sub(1) as usize).min(2);
+                t.0 = stats.potions[idx].to_string();
             }
         }
     }
@@ -2291,26 +2695,36 @@ pub fn sync_status_panel(
     }
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
-            StatusField::SummaryTop => {
-                t.0 = format!("{} · {} · {} lượng", f.role, stats.title_name(), stats.cash);
-            }
-            StatusField::SummaryBot => {
-                t.0 = format!("Ngũ hành: {} · Lv.{} · KN {}/{}", stats.series_name(), stats.level, stats.exp, stats.next_exp);
-            }
+            StatusField::Name => t.0 = f.role.clone(),
+            StatusField::Title => t.0 = stats.title_name().to_string(),
+            StatusField::Lucky => t.0 = "0".into(),
+            StatusField::Repute => t.0 = "100".into(),
+            StatusField::Level => t.0 = stats.level.to_string(),
+            StatusField::Rank => t.0 = if stats.level >= 100 { "1".into() } else { "99".into() },
+            StatusField::Life => t.0 = format!("{}/{}", stats.hp, stats.hp_max),
+            StatusField::Mana => t.0 = format!("{}/{}", stats.mp, stats.mp_max),
+            StatusField::Stamina => t.0 = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
+            StatusField::Series => t.0 = stats.series_name().to_string(),
+            StatusField::Strength => t.0 = stats.strength.to_string(),
+            StatusField::Vitality => t.0 = stats.vitality.to_string(),
+            StatusField::Dexterity => t.0 = stats.dexterity.to_string(),
+            StatusField::Energy => t.0 = stats.energy.to_string(),
+            StatusField::Exp => t.0 = format!("{} / {}", stats.exp, stats.next_exp),
+            StatusField::LeftDmg => t.0 = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
+            StatusField::RightDmg => t.0 = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
+            StatusField::Accuracy => t.0 = stats.ar.to_string(),
+            StatusField::Defense => t.0 = stats.def.to_string(),
+            StatusField::RunSpeed => t.0 = stats.run_speed.to_string(),
+            StatusField::AtkSpeed => t.0 = "100%".into(),
             StatusField::AttrPts => {
-                t.0 = format!("Điểm tiềm năng: {}", stats.attr_pts);
+                t.0 = stats.attr_pts.to_string();
                 color.0 = if stats.attr_pts > 0 { TEXT_GOLD } else { TEXT_MUTED };
             }
-            StatusField::Strength => t.0 = format!("Sức mạnh {}", stats.strength),
-            StatusField::Dexterity => t.0 = format!("Thân pháp {}", stats.dexterity),
-            StatusField::Vitality => t.0 = format!("Sinh khí {}", stats.vitality),
-            StatusField::Energy => t.0 = format!("Nội công {}", stats.energy),
-            StatusField::CombatLine => {
-                t.0 = format!("Công {}-{} · Chính xác {} · Né {} · Tốc độ {}", stats.dmg, stats.dmg_max.max(stats.dmg), stats.ar, stats.def, stats.run_speed);
-            }
-            StatusField::ResistLine => {
-                t.0 = format!("PT {}% · Băng {}% · Lôi {}% · Hỏa {}% · Độc {}%", stats.rphy, stats.rcold, stats.rlight, stats.rfire, stats.rpois);
-            }
+            StatusField::RPhy => t.0 = format!("{}%", stats.rphy),
+            StatusField::RCold => t.0 = format!("{}%", stats.rcold),
+            StatusField::RLight => t.0 = format!("{}%", stats.rlight),
+            StatusField::RFire => t.0 = format!("{}%", stats.rfire),
+            StatusField::RPois => t.0 = format!("{}%", stats.rpois),
         }
     }
 }
@@ -2428,7 +2842,7 @@ pub fn sync_skills_panel(
             SkillPanelField::Points => t.0 = format!("Điểm KN: {}", stats.skill_pts),
             SkillPanelField::FooterTip => {
                 t.0 = if !has_faction {
-                    "Click ô L/R để đặt chiêu, di chuột lên nút + F2–F8 để gán phím nhanh.".into()
+                    "Đạt Lv.10 tìm Sứ giả môn phái ở Tân Thủ Thôn để nhập phái học võ công.".into()
                 } else {
                     "Click trái/phải vào nút để đặt ô L/R · Di chuột + F2–F8 để gán phím nhanh.".into()
                 };

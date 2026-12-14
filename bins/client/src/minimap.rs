@@ -25,8 +25,8 @@ pub const MAP_SCALE_V: f32 = 32.0;
 const REGION_SCENE_W: f32 = 512.0;
 const REGION_SCENE_H: f32 = 1024.0;
 
-const COMPACT_VP_W: f32 = 204.0;
-const COMPACT_VP_H: f32 = 154.0;
+const COMPACT_VP_W: f32 = 168.0;
+const COMPACT_VP_H: f32 = 136.0;
 const MAX_NPC_DOTS: usize = 64;
 const MAX_PATH_DOTS: usize = 48;
 
@@ -152,6 +152,9 @@ pub struct MinimapTitle;
 pub struct MinimapToggleBtn;
 
 #[derive(Component)]
+pub struct MinimapWorldBtn;
+
+#[derive(Component)]
 pub struct MinimapToggleLabel;
 
 #[derive(Component)]
@@ -183,6 +186,9 @@ pub struct MinimapCoordText;
 
 #[derive(Component)]
 pub struct MinimapGoBtn;
+
+#[derive(Component)]
+pub struct MinimapPoiLabel(pub usize);
 
 pub fn parse_coord_input(s: &str) -> Option<(i32, i32)> {
     let nums: Vec<i32> = s
@@ -229,6 +235,20 @@ fn parse_wor_bounds(wor_text: &str) -> Option<(f32, f32, f32, f32)> {
     }
     None
 }
+
+/// Vietnamese landmark overlays covering baked Chinese labels on `巴陵县24.jpg` (1056x704).
+const BA_LING_POIS: &[(f32, f32, &str)] = &[
+    (403.0, 35.0, "Bến Thuyền"),
+    (996.0, 288.0, "Bến Thuyền"),
+    (550.0, 292.0, "Thợ Rèn"),
+    (576.0, 311.0, "Tạp Hóa"),
+    (625.0, 318.0, "Rương Đồ"),
+    (566.0, 350.0, "Hiệu Thuốc"),
+    (530.0, 374.0, "Xa Phu"),
+    (36.0, 459.0, "Vũ Lăng Sơn"),
+    (32.0, 516.0, "Miêu Lĩnh"),
+    (991.0, 599.0, "Nam Nhạc Trấn"),
+];
 
 fn parse_wor_lt_region(wor_text: &str) -> Option<(i32, i32)> {
     let mut in_main = false;
@@ -349,7 +369,7 @@ pub fn display_map_name_str(raw: &str) -> String {
         "龙虎殿" => "Long Hổ Điện".to_string(),
         "紫微殿" => "Tử Vi Điện".to_string(),
         "天微殿" => "Thiên Vi Điện".to_string(),
-        other => other.to_string(),
+        other => crate::vi::map_name(other),
     }
 }
 
@@ -361,13 +381,20 @@ fn display_map_name(dir: Option<&Path>) -> String {
     display_map_name_str(&raw)
 }
 
-pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
+pub fn spawn_minimap_ui(
+    commands: &mut Commands,
+    files: &crate::files::Files,
+    images: &mut Assets<Image>,
+    font: Handle<Font>,
+) {
+    let switch_icon = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\小地图\小地图－切换按钮0.spr", 0);
+    let world_icon = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\小地图\小地图－世界大地图按钮.spr", 0);
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(10.0),
-                top: Val::Px(86.0),
+                right: Val::Px(4.0),
+                top: Val::Px(4.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -378,11 +405,12 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
         .with_children(|wrap| {
             wrap.spawn((
                 Node {
+                    width: Val::Px(COMPACT_VP_W + 14.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(5.0),
-                    padding: UiRect::all(Val::Px(7.0)),
+                    row_gap: Val::Px(4.0),
+                    padding: UiRect::all(Val::Px(6.0)),
                     border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
                     ..default()
                 },
                 BackgroundColor(BG_PANEL),
@@ -391,7 +419,7 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                 MinimapRoot,
             ))
             .with_children(|root| {
-                // Header: Title + Expand/Collapse [Tab] button
+                // Header: Title + Expand/Collapse [Tab] button with original UI3 icon
                 root.spawn((
                     Node {
                         width: Val::Percent(100.0),
@@ -399,7 +427,7 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(8.0),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
                         ..default()
                     },
                     BackgroundColor(BG_HEADER),
@@ -414,11 +442,13 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                     ));
                     hdr.spawn((
                         Node {
-                            padding: UiRect::axes(Val::Px(7.0), Val::Px(2.0)),
+                            padding: UiRect::axes(Val::Px(5.0), Val::Px(2.0)),
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(4.0),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
                             ..default()
                         },
                         BackgroundColor(BG_BTN),
@@ -426,14 +456,50 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                         MinimapToggleBtn,
                     ))
                     .with_children(|btn| {
+                        if let Some(h) = switch_icon {
+                            btn.spawn((
+                                ImageNode::new(h),
+                                Node {
+                                    width: Val::Px(14.0),
+                                    height: Val::Px(14.0),
+                                    ..default()
+                                },
+                            ));
+                        }
                         btn.spawn((
-                            Text::new("[Tab] +"),
+                            Text::new(""),
                             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
                             TextColor(TEXT_MAIN),
                             MinimapToggleLabel,
                         ));
                     });
+                    if let Some(wh) = world_icon {
+                        hdr.spawn((
+                            Node {
+                                width: Val::Px(18.0),
+                                height: Val::Px(18.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_BTN),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapWorldBtn,
+                        ))
+                        .with_children(|wb| {
+                            wb.spawn((
+                                ImageNode::new(wh),
+                                Node {
+                                    width: Val::Px(14.0),
+                                    height: Val::Px(14.0),
+                                    ..default()
+                                },
+                            ));
+                        });
+                    }
                 });
 
                 // Map viewport (clipped)
@@ -532,6 +598,35 @@ pub fn spawn_minimap_ui(commands: &mut Commands, font: Handle<Font>) {
                         Visibility::Inherited,
                         MinimapPlayerDot,
                     ));
+
+                    // Vietnamese POI landmark overlays (cover baked Chinese labels on map JPG)
+                    for (idx, &(_, _, label)) in BA_LING_POIS.iter().enumerate() {
+                        vp.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.88)),
+                            Visibility::Hidden,
+                            MinimapPoiLabel(idx),
+                        ))
+                        .with_children(|badge| {
+                            badge.spawn((
+                                Text::new(label),
+                                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                                TextFont {
+                                    font: font.clone().into(),
+                                    font_size: FontSize::Px(10.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(1.0, 0.92, 0.35)),
+                            ));
+                        });
+                    }
                 });
 
                 // Coordinate go-to input row (visible in both compact & expanded modes)
@@ -691,23 +786,59 @@ pub fn update_minimap_input(
     win: Query<&Window>,
     f: Res<Form>,
     mut dialog: ResMut<DialogState>,
+    mut chat: ResMut<crate::jx_features::ChatState>,
     audio: Res<Audio>,
     mut state: ResMut<MinimapState>,
+    mut wm: ResMut<crate::jx_features::WorldMapState>,
     mut toggle_q: Query<
         (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
-        (With<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapCoordBox>, Without<MinimapGoBtn>),
+        (
+            With<MinimapToggleBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapCoordBox>,
+            Without<MinimapGoBtn>,
+            Without<MinimapWorldBtn>,
+        ),
+    >,
+    mut world_btn_q: Query<
+        (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
+        (
+            With<MinimapWorldBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapCoordBox>,
+            Without<MinimapGoBtn>,
+        ),
     >,
     vp_q: Query<
         (&ComputedNode, &UiGlobalTransform),
-        (With<MinimapViewport>, Without<MinimapToggleBtn>, Without<MinimapCoordBox>, Without<MinimapGoBtn>),
+        (
+            With<MinimapViewport>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapWorldBtn>,
+            Without<MinimapCoordBox>,
+            Without<MinimapGoBtn>,
+        ),
     >,
     coord_box_q: Query<
         (&ComputedNode, &UiGlobalTransform),
-        (With<MinimapCoordBox>, Without<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapGoBtn>),
+        (
+            With<MinimapCoordBox>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapWorldBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapGoBtn>,
+        ),
     >,
     go_btn_q: Query<
         (&ComputedNode, &UiGlobalTransform),
-        (With<MinimapGoBtn>, Without<MinimapToggleBtn>, Without<MinimapViewport>, Without<MinimapCoordBox>),
+        (
+            With<MinimapGoBtn>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapWorldBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapCoordBox>,
+        ),
     >,
 ) {
     state.coord_consumed_key = false;
@@ -741,10 +872,18 @@ pub fn update_minimap_input(
 
     if pressed {
         if box_hot {
+            chat.typing = false;
             state.coord_focused = true;
         } else if !go_hot {
             state.coord_focused = false;
         }
+    }
+
+    if chat.typing {
+        state.hover_coords = None;
+        state.coord_focused = false;
+        for _ in key_ev.read() {}
+        return;
     }
 
     if go_hot && released {
@@ -790,6 +929,16 @@ pub fn update_minimap_input(
         } else if keys.just_pressed(KeyCode::Escape) && state.expanded {
             state.expanded = false;
             audio.play_ui(UiSound::WndOpenClose);
+        }
+    }
+
+    for (cn, tf, mut bg) in &mut world_btn_q {
+        let hot = cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+        bg.0 = if hot { BG_BTN_HOVER } else { BG_BTN };
+        if hot && released {
+            wm.open = !wm.open;
+            audio.play_ui(UiSound::WndOpenClose);
+            return;
         }
     }
 
@@ -879,17 +1028,34 @@ pub fn sync_minimap_ui(
             Without<MinimapFooter>,
         ),
     >,
-    mut vp_q: Query<
+    mut root_q: Query<
         &mut Node,
         (
-            With<MinimapViewport>,
+            With<MinimapRoot>,
             Without<MinimapWrap>,
+            Without<MinimapViewport>,
             Without<MinimapImage>,
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapPoiLabel>,
+        ),
+    >,
+    mut vp_q: Query<
+        &mut Node,
+        (
+            With<MinimapViewport>,
+            Without<MinimapWrap>,
+            Without<MinimapRoot>,
+            Without<MinimapImage>,
+            Without<MinimapPlayerDot>,
+            Without<MinimapTargetDot>,
+            Without<MinimapNpcDot>,
+            Without<MinimapPathDot>,
+            Without<MinimapFooter>,
+            Without<MinimapPoiLabel>,
         ),
     >,
     mut img_q: Query<
@@ -950,12 +1116,14 @@ pub fn sync_minimap_ui(
         (
             With<MinimapFooter>,
             Without<MinimapWrap>,
+            Without<MinimapRoot>,
             Without<MinimapViewport>,
             Without<MinimapImage>,
             Without<MinimapPlayerDot>,
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
+            Without<MinimapPoiLabel>,
         ),
     >,
 ) {
@@ -987,13 +1155,17 @@ pub fn sync_minimap_ui(
             z.0 = 26;
         } else {
             node.left = Val::Auto;
-            node.right = Val::Px(10.0);
-            node.top = Val::Px(86.0);
+            node.right = Val::Px(4.0);
+            node.top = Val::Px(4.0);
             node.bottom = Val::Auto;
             node.width = Val::Auto;
             node.height = Val::Auto;
             z.0 = 12;
         }
+    }
+
+    for mut node in &mut root_q {
+        node.width = Val::Px(vp_w + 14.0);
     }
 
     for mut node in &mut vp_q {
@@ -1075,14 +1247,16 @@ pub fn sync_minimap_ui(
     }
 
     let map_name = display_map_name(view.dir.as_deref());
-    let title_str = if let Some((hx, hy)) = state.hover_coords {
-        format!("{map_name}  ({}, {})", hx / 100, hy / 100)
-    } else if state.expanded {
-        format!(
-            "Bản đồ · {map_name}  ({}, {})",
-            player.pos.x as i32 / 100,
-            player.pos.y as i32 / 100
-        )
+    let title_str = if state.expanded {
+        if let Some((hx, hy)) = state.hover_coords {
+            format!("Bản đồ · {map_name}  ({}, {})", hx / 100, hy / 100)
+        } else {
+            format!(
+                "Bản đồ · {map_name}  ({}, {})",
+                player.pos.x as i32 / 100,
+                player.pos.y as i32 / 100
+            )
+        }
     } else {
         map_name
     };
@@ -1091,9 +1265,9 @@ pub fn sync_minimap_ui(
     }
     for mut t in &mut toggle_lbl_q {
         t.0 = if state.expanded {
-            "[Tab] Thu nhỏ".into()
+            "Thu nhỏ".into()
         } else {
-            "[Tab] Phóng to".into()
+            String::new()
         };
     }
     for mut node in &mut footer_q {
@@ -1102,6 +1276,40 @@ pub fn sync_minimap_ui(
         } else {
             Display::None
         };
+    }
+}
+
+/// Position Vietnamese landmark overlays on `巴陵县24.jpg`.
+pub fn sync_minimap_pois(
+    f: Res<Form>,
+    view: Res<MapView>,
+    state: Res<MinimapState>,
+    mut poi_q: Query<(&MinimapPoiLabel, &mut Node, &mut Visibility)>,
+) {
+    if !f.in_game {
+        return;
+    }
+    let is_baling = view
+        .dir
+        .as_deref()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        == Some("巴陵县");
+    for (poi, mut node, mut vis) in &mut poi_q {
+        if state.has_image && is_baling {
+            if let Some(&(px, py, label)) = BA_LING_POIS.get(poi.0) {
+                let vx = state.offset_x + px * state.scale;
+                let vy = state.offset_y + py * state.scale;
+                if vx >= -20.0 && vx <= state.vp_w + 20.0 && vy >= -10.0 && vy <= state.vp_h + 10.0 {
+                    let est_w = (label.chars().count() as f32 * 5.5) + 8.0;
+                    node.left = Val::Px((vx - est_w * 0.5).clamp(2.0, (state.vp_w - est_w - 2.0).max(2.0)));
+                    node.top = Val::Px((vy - 7.0).clamp(2.0, (state.vp_h - 16.0).max(2.0)));
+                    *vis = Visibility::Inherited;
+                    continue;
+                }
+            }
+        }
+        *vis = Visibility::Hidden;
     }
 }
 

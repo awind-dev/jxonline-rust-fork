@@ -38,6 +38,30 @@ pub struct LoadedMap {
     pub traps: std::collections::HashMap<(i32, i32), u32>,
 }
 
+fn collect_region_c_in_dir(map_dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, i32, i32)>) {
+    let Ok(rows) = fs::read_dir(map_dir) else { return };
+    for row in rows.flatten() {
+        let path = row.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let p = file.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.to_ascii_lowercase().ends_with("_region_c.dat") {
+                if let (Some(rx), Some(ry)) = parse_region_coords(&p, name) {
+                    out.push((p, rx, ry));
+                }
+            }
+        }
+    }
+}
+
 /// Read every `Region_S.dat` that exists under the map folder.
 /// Cells inside the `.wor` rect with no file are left empty.
 pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
@@ -92,6 +116,14 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                         }
                     }
                 }
+            }
+        }
+    }
+    if cells == 0 && region_c_files.is_empty() {
+        if let (Some(data_dir), Ok(rel)) = (root.root().parent(), map_dir.strip_prefix(root.root())) {
+            let client_dir = data_dir.join("client").join(rel);
+            if client_dir.is_dir() {
+                collect_region_c_in_dir(&client_dir, &mut region_c_files);
             }
         }
     }

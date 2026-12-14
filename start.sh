@@ -230,7 +230,7 @@ if [[ "$MODE" == "client" ]]; then
 fi
 
 echo "==> Đang build (${BIN_PROFILE}): ${PKGS[*]} ..."
-cargo build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
+cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} "${PKGS[@]}"
 
 GODDESS_PID=""
 BISHOP_PID=""
