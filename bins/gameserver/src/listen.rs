@@ -23,7 +23,7 @@ use crate::item::{
     EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE,
 };
 use crate::lua_vm::{run_script, LuaDialog, ScriptOutcome, ScriptPlayerView};
-use crate::player::{CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind};
+use crate::player::{AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind};
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
 
@@ -49,6 +49,7 @@ pub(crate) struct Role {
     pub y: i32,
     pub stats: CharacterStats,
     pub stat_dirty: bool,
+    pub inv_dirty: bool,
     pub last_combat_tick: u64,
     pub last_trap_id: u32,
     pub dialog: Option<ActiveDialog>,
@@ -76,6 +77,8 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         min_dmg: it.min_dmg,
         max_dmg: it.max_dmg,
         defense: it.defense,
+        durability: it.durability,
+        max_durability: it.max_durability,
         magic: it
             .magic
             .iter()
@@ -106,6 +109,8 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         min_dmg: d.min_dmg,
         max_dmg: d.max_dmg,
         defense: d.defense,
+        durability: d.durability,
+        max_durability: d.max_durability,
         magic: d
             .magic
             .iter()
@@ -116,7 +121,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
             .collect(),
         magic_times: Vec::new(),
     };
-    catalog.hydrate_medicine(&mut it);
+    catalog.hydrate_item(&mut it);
     it
 }
 
@@ -301,6 +306,7 @@ impl Role {
             y,
             stats,
             stat_dirty: false,
+            inv_dirty: false,
             last_combat_tick: 0,
             last_trap_id: 0,
             dialog: None,
@@ -946,6 +952,12 @@ fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
     if let Some((w, x, y)) = role.pending_warp.take() {
         out.push_str(&format!("warp {w} {x} {y}\n"));
     }
+    if role.inv_dirty {
+        role.inv_dirty = false;
+        role.stats.recalc_equip_bonuses(tables);
+        role.stat_dirty = true;
+        out.push_str(&role.stats.inv_lines());
+    }
     if role.stat_dirty {
         role.stat_dirty = false;
         out.push_str(&role.stats.stat_line(tables));
@@ -1431,6 +1443,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             y: world.spawn_y,
             stats: s,
             stat_dirty: false,
+            inv_dirty: false,
             last_combat_tick: 0,
             last_trap_id: 0,
             dialog: None,
@@ -2416,6 +2429,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 for m in death_msgs {
                     out.push_str(&format!("msg {}\n", clean_line(&m)));
                 }
+                let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
+                let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                if abraded {
+                    role.inv_dirty = true;
+                    role.pending_msgs.extend(notices);
+                }
                 role.stat_dirty = true;
                 flush_pending(role, &world.player_tables, &mut out);
                 if death_skills_changed {
@@ -3192,6 +3211,7 @@ mod tests {
             y: 100864,
             stats: CharacterStats::new_wood(&tables),
             stat_dirty: false,
+            inv_dirty: false,
             last_combat_tick: 0,
             last_trap_id: 0,
             dialog: None,
@@ -3218,6 +3238,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 30,
+            durability: 15,
+            max_durability: 15,
             magic: vec![MagicLine { attr_id: 85, val: 25 }],
             magic_times: Vec::new(),
         });

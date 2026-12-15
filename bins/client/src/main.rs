@@ -3081,12 +3081,12 @@ fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)
 fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
     if hovered {
         Color::srgb(1.0, 1.0, 0.35)
-    } else if is_money {
+    } else if is_money || quality >= 2 {
         Color::srgb(1.0, 0.84, 0.25)
     } else if quality > 0 {
         Color::srgb(0.45, 0.82, 1.0)
     } else {
-        Color::srgb(0.95, 0.95, 0.95)
+        Color::WHITE
     }
 }
 

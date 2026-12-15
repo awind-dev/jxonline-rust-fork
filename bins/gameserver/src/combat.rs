@@ -399,6 +399,12 @@ pub fn tick_npcs(
                             role.stats.move_state = crate::player::MoveState::Stand;
                         }
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
+                        let (abraded, notices) =
+                            role.stats.abrade_equipped(crate::player::AbradeKind::Defend, seed ^ 0x4445_4641);
+                        if abraded {
+                            role.inv_dirty = true;
+                            role.pending_msgs.extend(notices);
+                        }
                         role.stat_dirty = true;
                         if role.stats.life <= 0 {
                             role.stats.clear_potion_states();

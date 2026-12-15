@@ -17,11 +17,16 @@ use crate::Form;
 pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_CAPACITY: usize = 30;
 
+const BORDER_WHITE: Color = Color::srgb_u8(216, 216, 222);
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
 const BORDER_HOANG_KIM: Color = Color::srgb_u8(255, 212, 48);
+const BORDER_BROKEN: Color = Color::srgb_u8(235, 72, 72);
+const BG_WHITE: Color = Color::srgba(0.18, 0.18, 0.20, 0.94);
+const BG_WHITE_EQ: Color = Color::srgba(0.20, 0.20, 0.22, 0.56);
 const BG_MAGIC: Color = Color::srgba(0.11, 0.16, 0.25, 0.96);
 const BG_HOANG_KIM: Color = Color::srgba(0.30, 0.21, 0.03, 0.94);
 const BG_HOANG_KIM_EQ: Color = Color::srgba(0.38, 0.27, 0.04, 0.62);
+const BG_BROKEN: Color = Color::srgba(0.32, 0.07, 0.07, 0.85);
 const BG_TOOLTIP: Color = Color::srgba(0.05, 0.04, 0.04, 0.96);
 const TEXT_BLUE: Color = Color::srgb_u8(116, 199, 255);
 const TEXT_HOANG_KIM: Color = Color::srgb_u8(255, 220, 68);
@@ -170,6 +175,8 @@ pub struct ClientItem {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    pub durability: i32,
+    pub max_durability: i32,
     pub magic: Vec<(u16, i32)>,
     pub magic_times: Vec<i32>,
     pub icon: String,
@@ -177,6 +184,38 @@ pub struct ClientItem {
 }
 
 impl ClientItem {
+    pub fn is_broken(&self) -> bool {
+        self.genre == 0 && self.max_durability > 0 && self.durability == 0
+    }
+
+    pub fn is_indestructible(&self) -> bool {
+        self.magic.iter().any(|&(a, _)| a == 43) || (self.max_durability > 0 && self.durability < 0)
+    }
+
+    pub fn durability_line(&self) -> Option<(String, Color)> {
+        if self.genre != 0 || self.max_durability <= 0 {
+            return None;
+        }
+        if self.is_indestructible() {
+            Some(("Độ bền: Không thể phá hủy".to_string(), TEXT_HOANG_KIM))
+        } else if self.durability <= 0 {
+            Some((
+                format!("Độ bền: 0 / {} (Đã hỏng)", self.max_durability),
+                TEXT_RED,
+            ))
+        } else if self.durability <= 3 {
+            Some((
+                format!("Độ bền: {} / {}", self.durability, self.max_durability),
+                TEXT_RED,
+            ))
+        } else {
+            Some((
+                format!("Độ bền: {} / {}", self.durability, self.max_durability),
+                Color::WHITE,
+            ))
+        }
+    }
+
     pub fn parse_fields(p: &[&str]) -> Option<Self> {
         if p.len() < 16 {
             return None;
@@ -214,19 +253,23 @@ impl ClientItem {
         } else {
             icon_raw.to_string()
         };
-        let (genre, count, name_start) = if let Some(rest) = p[15].strip_prefix('g') {
-            if let Some((gs, cs)) = rest.split_once(':') {
-                if let (Ok(g), Ok(c)) = (gs.parse::<u8>(), cs.parse::<u16>()) {
-                    (g, c.max(1), 16usize)
+        let (genre, count, durability, max_durability, name_start) =
+            if let Some(rest) = p[15].strip_prefix('g') {
+                let segs: Vec<&str> = rest.split(':').collect();
+                if segs.len() >= 2 {
+                    if let (Ok(g), Ok(c)) = (segs[0].parse::<u8>(), segs[1].parse::<u16>()) {
+                        let dur = segs.get(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
+                        let max_dur = segs.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                        (g, c.max(1), dur, max_dur, 16usize)
+                    } else {
+                        (0u8, 1u16, -1i32, 0i32, 15usize)
+                    }
                 } else {
-                    (0u8, 1u16, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 15usize)
                 }
             } else {
-                (0u8, 1u16, 15usize)
-            }
-        } else {
-            (0u8, 1u16, 15usize)
-        };
+                (0u8, 1u16, -1i32, 0i32, 15usize)
+            };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
         } else {
@@ -248,6 +291,8 @@ impl ClientItem {
             min_dmg: n(9)?,
             max_dmg: n(10)?,
             defense: n(11)?,
+            durability,
+            max_durability,
             magic,
             magic_times,
             icon,
@@ -302,6 +347,13 @@ impl ClientItem {
         }
         if self.defense > 0 {
             s.push(format!("Né +{}", self.defense));
+        }
+        if self.max_durability > 0 {
+            if self.is_indestructible() {
+                s.push("Bền: ∞".to_string());
+            } else {
+                s.push(format!("Bền {}/{}", self.durability.max(0), self.max_durability));
+            }
         }
         if !self.magic.is_empty() {
             let vis = (self.magic.len() + 1) / 2;
@@ -394,6 +446,7 @@ pub enum InvTipLineKind {
     Title,
     Series,
     Base,
+    Durability,
     Req,
     Magic(usize),
     ActiveHint,
@@ -925,6 +978,13 @@ pub fn spawn_inventory_panel(
                 Text::new(""),
                 wrap,
                 TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                TextColor(Color::WHITE),
+                InvTipLine(InvTipLineKind::Durability),
+            ));
+            tip.spawn((
+                Text::new(""),
+                wrap,
+                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
                 TextColor(TEXT_MAIN),
                 InvTipLine(InvTipLineKind::Req),
             ));
@@ -1093,12 +1153,14 @@ pub fn sync_inventory_ui(
         bg.0 = if let Some(it) = item {
             if hot {
                 Color::srgba(0.42, 0.34, 0.12, 0.68)
+            } else if it.is_broken() {
+                BG_BROKEN
             } else if it.quality >= 2 {
                 BG_HOANG_KIM_EQ
             } else if it.quality > 0 {
                 Color::srgba(0.10, 0.22, 0.45, 0.52)
             } else {
-                Color::srgba(0.10, 0.10, 0.09, 0.48)
+                BG_WHITE_EQ
             }
         } else if hot {
             Color::srgba(0.28, 0.24, 0.12, 0.42)
@@ -1108,12 +1170,14 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(if hot {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality >= 2 {
+            if it.is_broken() {
+                BORDER_BROKEN
+            } else if it.quality >= 2 {
                 BORDER_HOANG_KIM
             } else if it.quality > 0 {
                 BORDER_BLUE
             } else {
-                BORDER_GOLD
+                BORDER_WHITE
             }
         } else {
             Color::srgba(0.45, 0.42, 0.35, 0.45)
@@ -1127,10 +1191,14 @@ pub fn sync_inventory_ui(
         bg.0 = if hot {
             BG_BTN_HOVER
         } else if let Some(it) = item {
-            if it.quality >= 2 {
+            if it.is_broken() {
+                BG_BROKEN
+            } else if it.quality >= 2 {
                 BG_HOANG_KIM
             } else if it.quality > 0 {
                 BG_MAGIC
+            } else if it.genre == 0 {
+                BG_WHITE
             } else {
                 BG_BTN
             }
@@ -1140,10 +1208,14 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(if hot || selected {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.quality >= 2 {
+            if it.is_broken() {
+                BORDER_BROKEN
+            } else if it.quality >= 2 {
                 BORDER_HOANG_KIM
             } else if it.quality > 0 {
                 BORDER_BLUE
+            } else if it.genre == 0 {
+                BORDER_WHITE
             } else {
                 BORDER_GOLD
             }
@@ -1183,12 +1255,14 @@ pub fn sync_inventory_ui(
                 text.0.clear();
             } else {
                 text.0 = it.name.clone();
-                color.0 = if it.quality >= 2 {
+                color.0 = if it.is_broken() {
+                    TEXT_RED
+                } else if it.quality >= 2 {
                     TEXT_HOANG_KIM
                 } else if it.quality > 0 {
                     TEXT_BLUE
                 } else {
-                    TEXT_MAIN
+                    Color::WHITE
                 };
             }
         } else {
@@ -1235,13 +1309,16 @@ pub fn sync_inventory_ui(
                             ""
                         };
                         let q_tag = if it.quality >= 2 { "[Hoàng Kim] " } else { "" };
-                        t.0 = format!("{prefix}{q_tag}{} (Cấp {})", it.name, it.level);
-                        color.0 = if it.quality >= 2 {
+                        let broken_tag = if it.is_broken() { " [Đã hỏng]" } else { "" };
+                        t.0 = format!("{prefix}{q_tag}{} (Cấp {}){broken_tag}", it.name, it.level);
+                        color.0 = if it.is_broken() {
+                            TEXT_RED
+                        } else if it.quality >= 2 {
                             TEXT_HOANG_KIM
                         } else if it.quality > 0 {
                             TEXT_BLUE
                         } else {
-                            TEXT_MAIN
+                            Color::WHITE
                         };
                     }
                 } else {
@@ -1362,6 +1439,9 @@ pub fn sync_inventory_tooltip(
                     text.0 = format!("Giá gốc: {} lượng / bình", item.price);
                     color.0 = TEXT_MAIN;
                 }
+                InvTipLineKind::Durability => {
+                    node.display = Display::None;
+                }
                 InvTipLineKind::Req => {
                     node.display = Display::Flex;
                     text.0 = "Click trái: Uống · Phím 1/2/3: Gắn ô nhanh · Click phải: Vứt".into();
@@ -1388,12 +1468,14 @@ pub fn sync_inventory_tooltip(
                 let prefix = if worn_slot.is_some() { "[Đang mặc] " } else { "" };
                 let q_tag = if item.quality >= 2 { "[Hoàng Kim] " } else { "" };
                 text.0 = format!("{prefix}{q_tag}{} (Cấp {})", item.name, item.level);
-                color.0 = if item.quality >= 2 {
+                color.0 = if item.is_broken() {
+                    TEXT_RED
+                } else if item.quality >= 2 {
                     TEXT_HOANG_KIM
                 } else if item.quality > 0 {
                     TEXT_BLUE
                 } else {
-                    TEXT_MAIN
+                    Color::WHITE
                 };
             }
             InvTipLineKind::Series => {
@@ -1408,6 +1490,15 @@ pub fn sync_inventory_tooltip(
                     node.display = Display::Flex;
                     text.0 = base_line.clone();
                     color.0 = TEXT_MAIN;
+                }
+            }
+            InvTipLineKind::Durability => {
+                if let Some((dur_txt, dur_col)) = item.durability_line() {
+                    node.display = Display::Flex;
+                    text.0 = dur_txt;
+                    color.0 = dur_col;
+                } else {
+                    node.display = Display::None;
                 }
             }
             InvTipLineKind::Req => {
@@ -1499,5 +1590,13 @@ mod tests {
         assert_eq!(med.magic_times, vec![100, 100]);
         assert!(med.format_medicine_effect(0).unwrap().contains("+500"));
         assert!(med.format_medicine_effect(1).unwrap().contains("+5000"));
+
+        let dur_line = "77 0 1 0 1 1 -1 0 0 5 10 0 80 none \\spr\\item\\equip\\closeweapon\\obj-sword01.spr g0:1:18:25 铁剑";
+        let dur_fields: Vec<&str> = dur_line.split_whitespace().collect();
+        let sword = ClientItem::parse_fields(&dur_fields).expect("parse sword with durability");
+        assert_eq!(sword.durability, 18);
+        assert_eq!(sword.max_durability, 25);
+        assert_eq!(sword.durability_line().unwrap().0, "Độ bền: 18 / 25");
+        assert!(!sword.is_broken());
     }
 }
