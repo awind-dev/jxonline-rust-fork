@@ -122,6 +122,7 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
         97 => format!("Sức mạnh +{val}"),
         98 => format!("Thân pháp +{val}"),
         99 => format!("Sinh khí +{val}"),
+        100 => format!("Nội công +{val}"),
         101 => format!("Kháng độc +{val}%"),
         102 => format!("Kháng hỏa +{val}%"),
         103 => format!("Kháng lôi +{val}%"),
