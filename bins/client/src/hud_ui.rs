@@ -2194,7 +2194,7 @@ fn spawn_status_panel(
     let face_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_female.spr", 0);
     let rank_badge = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\rank_daituong.spr", 0);
 
-    // Authentic VLTK 1 "Kỳ Trân Các" medallion button on top-right edge (opens Shop [B])
+    // Authentic VLTK 1 "Kỳ Trân Các" medallion button on top-right edge (safe-zone only)
     let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
         .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
     if let Some(ktc_img) = ktc_img {
@@ -2721,6 +2721,7 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
+    p0: Res<crate::p0_ui::P0State>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
     dialog: Res<DialogState>,
@@ -2753,7 +2754,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
         if keys.just_pressed(KeyCode::KeyC) {
             ui_state.status_open = !ui_state.status_open;
             audio.play_ui(UiSound::WndOpenClose);

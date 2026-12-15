@@ -40,6 +40,14 @@ fn default_durability() -> i32 {
     -1
 }
 
+fn default_item_dim() -> u8 {
+    1
+}
+
+fn default_grid_unplaced() -> u8 {
+    u8::MAX
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuickPotionRef {
     pub detail: u8,
@@ -73,6 +81,16 @@ pub struct ItemData {
     pub durability: i32,
     #[serde(default)]
     pub max_durability: i32,
+    #[serde(default = "default_item_dim")]
+    pub width: u8,
+    #[serde(default = "default_item_dim")]
+    pub height: u8,
+    #[serde(default = "default_grid_unplaced")]
+    pub grid_x: u8,
+    #[serde(default = "default_grid_unplaced")]
+    pub grid_y: u8,
+    #[serde(default)]
+    pub grid_tab: u8,
     pub magic: Vec<MagicLineData>,
 }
 

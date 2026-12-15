@@ -12,10 +12,20 @@ use crate::hud_ui::{
     BG_CLOSE, BG_HEADER, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
     TEXT_MUTED,
 };
+use crate::p0_ui::P0State;
 use crate::Form;
 
 pub const EQUIP_SLOT_COUNT: usize = 11;
-pub const BAG_CAPACITY: usize = 30;
+pub const BAG_GRID_W: usize = 6;
+pub const BAG_GRID_H: usize = 10;
+pub const BAG_TABS: u8 = 2;
+pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
+
+const BAG_CELL_PX: f32 = 25.0;
+const BAG_GAP_PX: f32 = 2.0;
+const BAG_PAD_PX: f32 = 3.0;
+const BAG_GRID_INNER_W: f32 = BAG_GRID_W as f32 * BAG_CELL_PX + (BAG_GRID_W - 1) as f32 * BAG_GAP_PX;
+const BAG_GRID_INNER_H: f32 = BAG_GRID_H as f32 * BAG_CELL_PX + (BAG_GRID_H - 1) as f32 * BAG_GAP_PX;
 
 const BORDER_WHITE: Color = Color::srgb_u8(216, 216, 222);
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
@@ -178,6 +188,11 @@ pub struct ClientItem {
     pub defense: i32,
     pub durability: i32,
     pub max_durability: i32,
+    pub width: u8,
+    pub height: u8,
+    pub grid_x: u8,
+    pub grid_y: u8,
+    pub grid_tab: u8,
     pub magic: Vec<(u16, i32)>,
     pub magic_times: Vec<i32>,
     pub icon: String,
@@ -185,6 +200,10 @@ pub struct ClientItem {
 }
 
 impl ClientItem {
+    pub fn dims(&self) -> (usize, usize) {
+        (self.width.max(1) as usize, self.height.max(1) as usize)
+    }
+
     pub fn is_broken(&self) -> bool {
         self.genre == 0 && self.max_durability > 0 && self.durability == 0
     }
@@ -254,22 +273,35 @@ impl ClientItem {
         } else {
             icon_raw.to_string()
         };
-        let (genre, count, durability, max_durability, name_start) =
+        let (genre, count, durability, max_durability, width, height, grid_x, grid_y, grid_tab, name_start) =
             if let Some(rest) = p[15].strip_prefix('g') {
                 let segs: Vec<&str> = rest.split(':').collect();
                 if segs.len() >= 2 {
                     if let (Ok(g), Ok(c)) = (segs[0].parse::<u8>(), segs[1].parse::<u16>()) {
                         let dur = segs.get(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
                         let max_dur = segs.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
-                        (g, c.max(1), dur, max_dur, 16usize)
+                        let w = segs
+                            .get(4)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, BAG_GRID_W as u8);
+                        let h = segs
+                            .get(5)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, BAG_GRID_H as u8);
+                        let gx = segs.get(6).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
+                        let gy = segs.get(7).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
+                        let gtab = segs.get(8).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                        (g, c.max(1), dur, max_dur, w, h, gx, gy, gtab, 16usize)
                     } else {
-                        (0u8, 1u16, -1i32, 0i32, 15usize)
+                        (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
                     }
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
             };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -294,6 +326,11 @@ impl ClientItem {
             defense: n(11)?,
             durability,
             max_durability,
+            width,
+            height,
+            grid_x,
+            grid_y,
+            grid_tab,
             magic,
             magic_times,
             icon,
@@ -370,6 +407,70 @@ impl ClientItem {
     }
 }
 
+pub fn grid_used_cells(items: &[ClientItem]) -> usize {
+    items
+        .iter()
+        .map(|it| {
+            let (w, h) = it.dims();
+            w * h
+        })
+        .sum()
+}
+
+pub fn grid_can_place_items(
+    items: &[ClientItem],
+    tab: u8,
+    grid_w: usize,
+    grid_h: usize,
+    gx: usize,
+    gy: usize,
+    w: usize,
+    h: usize,
+    ignore_uid: Option<u32>,
+) -> bool {
+    if w == 0 || h == 0 || gx + w > grid_w || gy + h > grid_h {
+        return false;
+    }
+    for (idx, it) in items.iter().enumerate() {
+        if it.grid_tab != tab || ignore_uid == Some(it.uid) {
+            continue;
+        }
+        let (ix, iy) = item_grid_pos(it, idx, grid_w, grid_h);
+        let (iw, ih) = it.dims();
+        let ox = gx < ix + iw && ix < gx + w;
+        let oy = gy < iy + ih && iy < gy + h;
+        if ox && oy {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn item_grid_pos(it: &ClientItem, fallback_idx: usize, grid_w: usize, grid_h: usize) -> (usize, usize) {
+    let (w, h) = it.dims();
+    if it.grid_x != u8::MAX && it.grid_y != u8::MAX {
+        let gx = (it.grid_x as usize).min(grid_w.saturating_sub(w));
+        let gy = (it.grid_y as usize).min(grid_h.saturating_sub(h));
+        (gx, gy)
+    } else {
+        let gx = (fallback_idx % grid_w).min(grid_w.saturating_sub(w));
+        let gy = (fallback_idx / grid_w).min(grid_h.saturating_sub(h));
+        (gx, gy)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldOrigin {
+    Bag,
+    StoreBox,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HeldItem {
+    pub origin: HeldOrigin,
+    pub uid: u32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InvSlotRef {
     Equip(usize),
@@ -380,18 +481,34 @@ pub enum InvSlotRef {
 pub struct InventoryState {
     pub equipped: [Option<ClientItem>; EQUIP_SLOT_COUNT],
     pub bag: Vec<ClientItem>,
+    pub active_tab: u8,
     pub incoming_eq: [Option<ClientItem>; EQUIP_SLOT_COUNT],
     pub incoming_bag: Vec<ClientItem>,
     pub hovered: Option<InvSlotRef>,
+    pub hovered_bag_cell: Option<(u8, u8)>,
     pub selected_bag_uid: Option<u32>,
-    pub pending_equip: Option<u32>,
+    pub held: Option<HeldItem>,
+    pub click_consumed: bool,
+    pub pending_equip: Option<(u32, Option<usize>)>,
+    pub pending_box_equip: Option<(u32, Option<usize>)>,
     pub pending_unequip: Option<usize>,
     pub pending_drop: Option<u32>,
     pub pending_use_item: Option<u32>,
+    pub pending_bag_move: Option<(u32, u8, u8, u8)>,
+    pub pending_box_put: Option<(u32, Option<(u8, u8, u8)>)>,
+    pub pending_box_take: Option<(u32, Option<(u8, u8, u8)>)>,
     pub pending_bind_potion: Option<(u8, u8, i32)>,
 }
 
 impl InventoryState {
+    pub fn find_held_item<'a>(&'a self, box_items: &'a [ClientItem]) -> Option<&'a ClientItem> {
+        let held = self.held?;
+        match held.origin {
+            HeldOrigin::Bag => self.bag.iter().find(|i| i.uid == held.uid),
+            HeldOrigin::StoreBox => box_items.iter().find(|i| i.uid == held.uid),
+        }
+    }
+
     pub fn hovered_is_medicine(&self) -> bool {
         matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| i.genre == 1))
     }
@@ -425,6 +542,12 @@ pub struct InvEquipSilhouette {
 
 #[derive(Component)]
 pub struct InvEquipSlotBtn(pub usize);
+
+#[derive(Component)]
+pub struct InvBagTabBtn(pub u8);
+
+#[derive(Component)]
+pub struct InvBagCell(pub u8, pub u8);
 
 #[derive(Component)]
 pub struct InvBagSlotBtn(pub usize);
@@ -641,12 +764,11 @@ pub fn spawn_inventory_panel(
                         }
                     });
 
-                    // RIGHT: Classic VLTK 1 Bag Grid (6x5) + 3 Quick Potions + Silver
+                    // RIGHT: Authentic VLTK 1 Bag Grid (6x10 = 60 multi-cell) + 3 Quick Potions + Silver
                     body.spawn(Node {
                         width: Val::Px(204.0),
-                        height: Val::Px(335.0),
                         flex_direction: FlexDirection::Column,
-                        justify_content: JustifyContent::SpaceBetween,
+                        justify_content: JustifyContent::FlexStart,
                         row_gap: Val::Px(5.0),
                         ..default()
                     })
@@ -671,7 +793,7 @@ pub fn spawn_inventory_panel(
                                     ));
                                 }
                                 hdr.spawn((
-                                    Text::new("Hành trang (0/30) · 0 lượng"),
+                                    Text::new("Hành trang (0/120 ô) · 0 lượng"),
                                     txt_nowrap(),
                                     TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
                                     TextColor(TEXT_GOLD),
@@ -679,14 +801,49 @@ pub fn spawn_inventory_panel(
                                 ));
                             });
 
-                        // 30 bag slots: 5 rows x 6 cols (30x30 classic square cells)
+                        // 2 Bag tabs: Trang 1 / Trang 2
+                        right
+                            .spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|trow| {
+                                for (t_idx, t_lbl) in [(0u8, "Trang 1"), (1u8, "Trang 2")] {
+                                    trow.spawn((
+                                        Node {
+                                            flex_grow: 1.0,
+                                            height: Val::Px(20.0),
+                                            justify_content: JustifyContent::Center,
+                                            align_items: AlignItems::Center,
+                                            border: UiRect::all(Val::Px(1.0)),
+                                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(if t_idx == 0 { BG_BTN_HOVER } else { BG_BTN }),
+                                        BorderColor::all(if t_idx == 0 { BORDER_GOLD_HI } else { BORDER_DIM }),
+                                        InvBagTabBtn(t_idx),
+                                    ))
+                                    .with_children(|tb| {
+                                        tb.spawn((
+                                            Text::new(t_lbl),
+                                            txt_nowrap(),
+                                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                                            TextColor(if t_idx == 0 { TEXT_GOLD } else { TEXT_MAIN }),
+                                        ));
+                                    });
+                                }
+                            });
+
+                        // 60 bag cells: 10 rows x 6 cols with multi-cell item overlay layer
                         right
                             .spawn((
                                 Node {
-                                    width: Val::Percent(100.0),
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(2.0),
-                                    padding: UiRect::all(Val::Px(3.0)),
+                                    width: Val::Px(BAG_GRID_INNER_W + BAG_PAD_PX * 2.0 + 2.0),
+                                    height: Val::Px(BAG_GRID_INNER_H + BAG_PAD_PX * 2.0 + 2.0),
+                                    position_type: PositionType::Relative,
+                                    align_self: AlignSelf::Center,
                                     border: UiRect::all(Val::Px(1.0)),
                                     ..default()
                                 },
@@ -694,60 +851,76 @@ pub fn spawn_inventory_panel(
                                 BorderColor::all(BORDER_DIM),
                             ))
                             .with_children(|bag_grid| {
-                                for r in 0..5 {
+                                // Background 6x10 grid cells
+                                for gy in 0..BAG_GRID_H {
+                                    for gx in 0..BAG_GRID_W {
+                                        let left = BAG_PAD_PX + gx as f32 * (BAG_CELL_PX + BAG_GAP_PX);
+                                        let top = BAG_PAD_PX + gy as f32 * (BAG_CELL_PX + BAG_GAP_PX);
+                                        bag_grid.spawn((
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                left: Val::Px(left),
+                                                top: Val::Px(top),
+                                                width: Val::Px(BAG_CELL_PX),
+                                                height: Val::Px(BAG_CELL_PX),
+                                                border: UiRect::all(Val::Px(1.0)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgba(0.14, 0.14, 0.13, 0.90)),
+                                            BorderColor::all(BORDER_DIM),
+                                            InvBagCell(gx as u8, gy as u8),
+                                        ));
+                                    }
+                                }
+                                // Dynamic pool of up to 60 multi-cell item tiles positioned by (grid_x, grid_y, w, h)
+                                for idx in 0..BAG_CAPACITY {
                                     bag_grid
-                                        .spawn(Node {
-                                            width: Val::Percent(100.0),
-                                            justify_content: JustifyContent::SpaceBetween,
-                                            ..default()
-                                        })
-                                        .with_children(|row| {
-                                            for c in 0..6 {
-                                                let idx = r * 6 + c;
-                                                row.spawn((
-                                                    Node {
-                                                        width: Val::Px(30.0),
-                                                        height: Val::Px(30.0),
-                                                        justify_content: JustifyContent::Center,
-                                                        align_items: AlignItems::Center,
-                                                        border: UiRect::all(Val::Px(1.0)),
-                                                        overflow: Overflow::clip(),
-                                                        ..default()
-                                                    },
-                                                    BackgroundColor(Color::srgba(0.16, 0.16, 0.15, 0.92)),
-                                                    BorderColor::all(BORDER_DIM),
-                                                    InvBagSlotBtn(idx),
-                                                ))
-                                                .with_children(|cell| {
-                                                    cell.spawn((
-                                                        ImageNode::default(),
-                                                        Node {
-                                                            width: Val::Px(26.0),
-                                                            height: Val::Px(26.0),
-                                                            ..default()
-                                                        },
-                                                        Visibility::Hidden,
-                                                        InvBagIcon(idx),
-                                                    ));
-                                                    cell.spawn((
-                                                        Text::new(""),
-                                                        txt_nowrap(),
-                                                        TextFont {
-                                                            font: font.clone().into(),
-                                                            font_size: FontSize::Px(9.0),
-                                                            ..default()
-                                                        },
-                                                        TextColor(Color::WHITE),
-                                                        Node {
-                                                            position_type: PositionType::Absolute,
-                                                            right: Val::Px(1.0),
-                                                            bottom: Val::Px(0.0),
-                                                            ..default()
-                                                        },
-                                                        InvTextTag(InvTextKind::BagCount(idx)),
-                                                    ));
-                                                });
-                                            }
+                                        .spawn((
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                left: Val::Px(BAG_PAD_PX),
+                                                top: Val::Px(BAG_PAD_PX),
+                                                width: Val::Px(BAG_CELL_PX),
+                                                height: Val::Px(BAG_CELL_PX),
+                                                justify_content: JustifyContent::Center,
+                                                align_items: AlignItems::Center,
+                                                border: UiRect::all(Val::Px(1.5)),
+                                                overflow: Overflow::clip(),
+                                                display: Display::None,
+                                                ..default()
+                                            },
+                                            BackgroundColor(BG_CARD),
+                                            BorderColor::all(BORDER_DIM),
+                                            InvBagSlotBtn(idx),
+                                        ))
+                                        .with_children(|cell| {
+                                            cell.spawn((
+                                                ImageNode::default(),
+                                                Node {
+                                                    width: Val::Px(BAG_CELL_PX - 4.0),
+                                                    height: Val::Px(BAG_CELL_PX - 4.0),
+                                                    ..default()
+                                                },
+                                                Visibility::Hidden,
+                                                InvBagIcon(idx),
+                                            ));
+                                            cell.spawn((
+                                                Text::new(""),
+                                                txt_nowrap(),
+                                                TextFont {
+                                                    font: font.clone().into(),
+                                                    font_size: FontSize::Px(9.0),
+                                                    ..default()
+                                                },
+                                                TextColor(Color::WHITE),
+                                                Node {
+                                                    position_type: PositionType::Absolute,
+                                                    right: Val::Px(1.0),
+                                                    bottom: Val::Px(0.0),
+                                                    ..default()
+                                                },
+                                                InvTextTag(InvTextKind::BagCount(idx)),
+                                            ));
                                         });
                                 }
                             });
@@ -862,9 +1035,9 @@ pub fn spawn_inventory_panel(
                             ))
                             .with_children(|h| {
                                 h.spawn((
-                                    Text::new("Trái: Mặc/Tháo · Phải: Vứt"),
+                                    Text::new("Trái: Nhấc/Đặt ô · Phải: Mặc/Uống · Esc: Hủy"),
                                     txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
                                     TextColor(TEXT_MUTED),
                                 ));
                             });
@@ -938,13 +1111,13 @@ pub fn spawn_inventory_panel(
                 });
         });
 
-    // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel)
+    // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel / StoreBox)
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(414.0),
-                top: Val::Px(160.0),
+                right: Val::Px(490.0),
+                top: Val::Px(120.0),
                 width: Val::Px(268.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
@@ -956,7 +1129,7 @@ pub fn spawn_inventory_panel(
             },
             BackgroundColor(BG_TOOLTIP),
             BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(30),
+            GlobalZIndex(80),
             InvTooltipPanel,
         ))
         .with_children(|tip| {
@@ -1018,6 +1191,7 @@ pub fn spawn_inventory_panel(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn update_inventory_ui(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1025,19 +1199,48 @@ pub fn update_inventory_ui(
     f: Res<Form>,
     audio: Res<Audio>,
     dialog: Res<DialogState>,
+    mut p0: ResMut<P0State>,
     mut ui_state: ResMut<InGameUiState>,
     mut inv: ResMut<InventoryState>,
-    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvDropBtn>)>,
-    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>)>,
-    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvBagSlotBtn>, Without<InvDropBtn>)>,
-    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvDropBtn>)>,
+    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
+    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
+    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
 ) {
+    inv.click_consumed = false;
+
+    if let Some(held) = inv.held {
+        let valid = match held.origin {
+            HeldOrigin::Bag => ui_state.inventory_open && inv.bag.iter().any(|it| it.uid == held.uid),
+            HeldOrigin::StoreBox => p0.box_open && p0.box_items.iter().any(|it| it.uid == held.uid),
+        };
+        if !valid {
+            inv.held = None;
+        }
+    }
+
     if !f.in_game || !ui_state.inventory_open || dialog.open {
         inv.hovered = None;
+        inv.hovered_bag_cell = None;
+        if !p0.box_open {
+            inv.held = None;
+        }
         return;
     }
 
+    if keys.just_pressed(KeyCode::Escape) && inv.held.is_some() {
+        inv.held = None;
+        p0.ui_dirty = true;
+        audio.play_ui(UiSound::PickPutItem);
+    }
+
     let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let hovered_tab = tab_q
+        .iter()
+        .find(|(_, cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(**tf, pt)))
+        .map(|(t, _, _)| t.0);
     let mut new_hover = None;
     for (slot, cn, tf) in &eq_q {
         if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
@@ -1047,13 +1250,27 @@ pub fn update_inventory_ui(
     }
     if new_hover.is_none() {
         for (slot, cn, tf) in &bag_q {
-            if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
-                new_hover = Some(InvSlotRef::Bag(slot.0));
-                break;
+            if let Some(it) = inv.bag.get(slot.0) {
+                if it.grid_tab == inv.active_tab
+                    && cn.size.x > 0.0
+                    && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt))
+                {
+                    new_hover = Some(InvSlotRef::Bag(slot.0));
+                    break;
+                }
             }
         }
     }
     inv.hovered = new_hover;
+
+    let mut hovered_cell = None;
+    for (cell, cn, tf) in &bag_cell_q {
+        if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+            hovered_cell = Some((cell.0, cell.1));
+            break;
+        }
+    }
+    inv.hovered_bag_cell = hovered_cell;
 
     let left_click = mouse.just_released(MouseButton::Left);
     let right_click = mouse.just_released(MouseButton::Right);
@@ -1064,7 +1281,17 @@ pub fn update_inventory_ui(
             .any(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)))
         {
             ui_state.inventory_open = false;
+            if inv.held.is_some_and(|h| h.origin == HeldOrigin::Bag) {
+                inv.held = None;
+            }
+            inv.click_consumed = true;
             audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
+        if let Some(t_idx) = hovered_tab {
+            inv.active_tab = t_idx.min(BAG_TABS - 1);
+            inv.click_consumed = true;
+            audio.play_ui(UiSound::PickPutItem);
             return;
         }
         if let Some(uid) = inv.selected_bag_uid {
@@ -1074,73 +1301,158 @@ pub fn update_inventory_ui(
             {
                 inv.pending_drop = Some(uid);
                 inv.selected_bag_uid = None;
+                inv.held = None;
+                inv.click_consumed = true;
                 audio.play_ui(UiSound::PickPutItem);
                 return;
             }
         }
-        match inv.hovered {
-            Some(InvSlotRef::Equip(slot)) if inv.equipped.get(slot).and_then(Option::as_ref).is_some() => {
-                inv.pending_unequip = Some(slot);
+        if let Some(held) = inv.held {
+            if let Some(InvSlotRef::Equip(slot)) = inv.hovered {
+                match held.origin {
+                    HeldOrigin::Bag => {
+                        inv.pending_equip = Some((held.uid, Some(slot)));
+                    }
+                    HeldOrigin::StoreBox => {
+                        inv.pending_box_equip = Some((held.uid, Some(slot)));
+                    }
+                }
+                inv.held = None;
+                inv.click_consumed = true;
+                p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
+            } else if let Some((gx, gy)) = inv.hovered_bag_cell {
+                let dst_tab = inv.active_tab;
+                match held.origin {
+                    HeldOrigin::Bag => {
+                        let same_pos = inv
+                            .bag
+                            .iter()
+                            .find(|i| i.uid == held.uid)
+                            .is_some_and(|i| i.grid_tab == dst_tab && i.grid_x == gx && i.grid_y == gy);
+                        if !same_pos {
+                            inv.pending_bag_move = Some((held.uid, dst_tab, gx, gy));
+                        }
+                    }
+                    HeldOrigin::StoreBox => {
+                        inv.pending_box_take = Some((held.uid, Some((dst_tab, gx, gy))));
+                    }
+                }
+                inv.held = None;
+                inv.click_consumed = true;
+                p0.ui_dirty = true;
+                audio.play_ui(UiSound::PickPutItem);
+            } else if !p0.box_open {
+                inv.held = None;
+                inv.click_consumed = true;
             }
-            Some(InvSlotRef::Bag(idx)) => {
-                if let Some(item) = inv.bag.get(idx) {
-                    let uid = item.uid;
-                    if item.genre == 1 {
+        } else {
+            match inv.hovered {
+                Some(InvSlotRef::Equip(slot)) if inv.equipped.get(slot).and_then(Option::as_ref).is_some() => {
+                    inv.pending_unequip = Some(slot);
+                    inv.click_consumed = true;
+                    audio.play_ui(UiSound::PickPutItem);
+                }
+                Some(InvSlotRef::Bag(idx)) => {
+                    if let Some(uid) = inv.bag.get(idx).map(|item| item.uid) {
                         inv.selected_bag_uid = Some(uid);
-                        inv.pending_use_item = Some(uid);
-                    } else {
-                        inv.selected_bag_uid = Some(uid);
-                        inv.pending_equip = Some(uid);
+                        inv.held = Some(HeldItem {
+                            origin: HeldOrigin::Bag,
+                            uid,
+                        });
+                        inv.click_consumed = true;
+                        p0.ui_dirty = true;
                         audio.play_ui(UiSound::PickPutItem);
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     } else if right_click {
-        if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-            if let Some(item) = inv.bag.get(idx) {
-                inv.pending_drop = Some(item.uid);
-                inv.selected_bag_uid = None;
-                audio.play_ui(UiSound::PickPutItem);
+        if inv.held.is_some() {
+            inv.held = None;
+            inv.click_consumed = true;
+            p0.ui_dirty = true;
+            audio.play_ui(UiSound::PickPutItem);
+        } else {
+            match inv.hovered {
+                Some(InvSlotRef::Bag(idx)) => {
+                    if let Some((uid, genre)) = inv.bag.get(idx).map(|item| (item.uid, item.genre)) {
+                        inv.selected_bag_uid = Some(uid);
+                        inv.click_consumed = true;
+                        if p0.box_open {
+                            inv.pending_box_put = Some((uid, None));
+                            audio.play_ui(UiSound::PickPutItem);
+                        } else if genre == 1 {
+                            inv.pending_use_item = Some(uid);
+                        } else {
+                            inv.pending_equip = Some((uid, None));
+                            audio.play_ui(UiSound::PickPutItem);
+                        }
+                    }
+                }
+                Some(InvSlotRef::Equip(slot))
+                    if !p0.box_open && inv.equipped.get(slot).and_then(Option::as_ref).is_some() =>
+                {
+                    inv.pending_unequip = Some(slot);
+                    inv.click_consumed = true;
+                    audio.play_ui(UiSound::PickPutItem);
+                }
+                _ => {}
             }
         }
     }
 
-    if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-        if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
-            for (key, slot_num) in [
-                (KeyCode::Digit1, 1u8),
-                (KeyCode::Digit2, 2u8),
-                (KeyCode::Digit3, 3u8),
-            ] {
-                if keys.just_pressed(key) {
-                    inv.pending_bind_potion = Some((slot_num, detail, level));
-                    audio.play_ui(UiSound::PickPutItem);
+    if !p0.blocks_keyboard() {
+        if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
+            if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
+                for (key, slot_num) in [
+                    (KeyCode::Digit1, 1u8),
+                    (KeyCode::Digit2, 2u8),
+                    (KeyCode::Digit3, 3u8),
+                ] {
+                    if keys.just_pressed(key) {
+                        inv.pending_bind_potion = Some((slot_num, detail, level));
+                        audio.play_ui(UiSound::PickPutItem);
+                    }
                 }
             }
         }
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct InvSyncRes<'w> {
+    f: Res<'w, Form>,
+    ui_state: Res<'w, InGameUiState>,
+    stats: Res<'w, PlayerStats>,
+    inv: Res<'w, InventoryState>,
+    p0: Res<'w, P0State>,
+    files: Res<'w, Files>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn sync_inventory_ui(
-    f: Res<Form>,
-    ui_state: Res<InGameUiState>,
-    stats: Res<PlayerStats>,
-    inv: Res<InventoryState>,
-    files: Res<Files>,
+    res: InvSyncRes,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
-    mut panel_q: Query<&mut Node, With<InventoryPanel>>,
-    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
+    mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
-    mut bag_icons: Query<(&InvBagIcon, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>)>,
+    mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut eq_labels: Query<(&InvEquipLabel, &mut Text, &mut TextColor), (Without<InvTextTag>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
     mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipLabel>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
     mut drop_btn_vis: Query<&mut Visibility, (With<InvDropBtn>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
 ) {
+    let f = &res.f;
+    let ui_state = &res.ui_state;
+    let stats = &res.stats;
+    let inv = &res.inv;
+    let p0 = &res.p0;
+    let files = &res.files;
     if !f.in_game {
         return;
     }
@@ -1156,6 +1468,12 @@ pub fn sync_inventory_ui(
     }
     if !ui_state.inventory_open {
         return;
+    }
+
+    for (tbtn, mut bg, mut border) in &mut tab_btns {
+        let active = tbtn.0 == inv.active_tab;
+        bg.0 = if active { BG_BTN_HOVER } else { BG_BTN };
+        *border = BorderColor::all(if active { BORDER_GOLD_HI } else { BORDER_DIM });
     }
 
     for (btn, mut bg, mut border) in &mut eq_btns {
@@ -1195,43 +1513,104 @@ pub fn sync_inventory_ui(
         });
     }
 
-    for (btn, mut bg, mut border) in &mut bag_btns {
-        let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
-        let item = inv.bag.get(btn.0);
-        let selected = item.is_some_and(|it| Some(it.uid) == inv.selected_bag_uid);
-        bg.0 = if hot {
-            BG_BTN_HOVER
-        } else if let Some(it) = item {
-            if it.is_broken() {
-                BG_BROKEN
-            } else if it.quality >= 2 {
-                BG_HOANG_KIM
-            } else if it.quality > 0 {
-                BG_MAGIC
-            } else if it.genre == 0 {
-                BG_WHITE
-            } else {
-                BG_BTN
-            }
+    // Highlight target placement footprint on 6x10 background cells while holding an item (from Bag or StoreBox)
+    let held_preview = inv.held.and_then(|held| {
+        let it = inv.find_held_item(&p0.box_items)?;
+        let (hx, hy) = inv.hovered_bag_cell?;
+        let (w, h) = it.dims();
+        let ignore = if held.origin == HeldOrigin::Bag {
+            Some(held.uid)
         } else {
-            BG_CARD
+            None
         };
-        *border = BorderColor::all(if hot || selected {
-            BORDER_GOLD_HI
-        } else if let Some(it) = item {
-            if it.is_broken() {
-                BORDER_BROKEN
-            } else if it.quality >= 2 {
-                BORDER_HOANG_KIM
-            } else if it.quality > 0 {
-                BORDER_BLUE
-            } else if it.genre == 0 {
-                BORDER_WHITE
-            } else {
-                BORDER_GOLD
+        let ok = grid_can_place_items(
+            &inv.bag,
+            inv.active_tab,
+            BAG_GRID_W,
+            BAG_GRID_H,
+            hx as usize,
+            hy as usize,
+            w,
+            h,
+            ignore,
+        );
+        Some((hx as usize, hy as usize, w, h, ok))
+    });
+    for (cell, mut bg, mut border) in &mut bag_cells {
+        let cx = cell.0 as usize;
+        let cy = cell.1 as usize;
+        if let Some((hx, hy, w, h, ok)) = held_preview {
+            if cx >= hx && cx < hx + w && cy >= hy && cy < hy + h {
+                bg.0 = if ok {
+                    Color::srgba(0.14, 0.44, 0.20, 0.92)
+                } else {
+                    Color::srgba(0.48, 0.12, 0.12, 0.92)
+                };
+                *border = BorderColor::all(if ok { TEXT_JADE } else { BORDER_BROKEN });
+                continue;
             }
+        }
+        bg.0 = Color::srgba(0.14, 0.14, 0.13, 0.90);
+        *border = BorderColor::all(BORDER_DIM);
+    }
+
+    for (btn, mut node, mut bg, mut border) in &mut bag_btns {
+        let Some(it) = inv.bag.get(btn.0) else {
+            if node.display != Display::None {
+                node.display = Display::None;
+            }
+            continue;
+        };
+        if it.grid_tab != inv.active_tab {
+            if node.display != Display::None {
+                node.display = Display::None;
+            }
+            continue;
+        }
+        let (gx, gy) = item_grid_pos(it, btn.0, BAG_GRID_W, BAG_GRID_H);
+        let (w, h) = it.dims();
+        let px_w = w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX;
+        let px_h = h as f32 * BAG_CELL_PX + (h.saturating_sub(1)) as f32 * BAG_GAP_PX;
+        node.display = Display::Flex;
+        node.left = Val::Px(BAG_PAD_PX + gx as f32 * (BAG_CELL_PX + BAG_GAP_PX));
+        node.top = Val::Px(BAG_PAD_PX + gy as f32 * (BAG_CELL_PX + BAG_GAP_PX));
+        node.width = Val::Px(px_w);
+        node.height = Val::Px(px_h);
+
+        let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
+        let selected = Some(it.uid) == inv.selected_bag_uid;
+        let held = inv.held
+            == Some(HeldItem {
+                origin: HeldOrigin::Bag,
+                uid: it.uid,
+            });
+        bg.0 = if held {
+            Color::srgba(0.42, 0.34, 0.10, 0.72)
+        } else if hot {
+            BG_BTN_HOVER
+        } else if it.is_broken() {
+            BG_BROKEN
+        } else if it.quality >= 2 {
+            BG_HOANG_KIM
+        } else if it.quality > 0 {
+            BG_MAGIC
+        } else if it.genre == 0 {
+            BG_WHITE
         } else {
-            BORDER_DIM
+            BG_BTN
+        };
+        *border = BorderColor::all(if held || hot || selected {
+            BORDER_GOLD_HI
+        } else if it.is_broken() {
+            BORDER_BROKEN
+        } else if it.quality >= 2 {
+            BORDER_HOANG_KIM
+        } else if it.quality > 0 {
+            BORDER_BLUE
+        } else if it.genre == 0 {
+            BORDER_WHITE
+        } else {
+            BORDER_GOLD
         });
     }
 
@@ -1247,16 +1626,23 @@ pub fn sync_inventory_ui(
         }
     }
 
-    for (icon, mut img, mut vis) in &mut bag_icons {
-        let item = inv.bag.get(icon.0);
-        if let Some(h) = item.and_then(|it| load_icon(&files, &mut images, &mut icon_cache, &it.icon)) {
-            if img.image != h {
-                img.image = h;
+    for (icon, mut node, mut img, mut vis) in &mut bag_icons {
+        let item = inv.bag.get(icon.0).filter(|it| it.grid_tab == inv.active_tab);
+        if let Some(it) = item {
+            let (w, h) = it.dims();
+            let px_w = (w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX - 4.0).max(16.0);
+            let px_h = (h as f32 * BAG_CELL_PX + (h.saturating_sub(1)) as f32 * BAG_GAP_PX - 4.0).max(16.0);
+            node.width = Val::Px(px_w);
+            node.height = Val::Px(px_h);
+            if let Some(handle) = load_icon(&files, &mut images, &mut icon_cache, &it.icon) {
+                if img.image != handle {
+                    img.image = handle;
+                }
+                *vis = Visibility::Inherited;
+                continue;
             }
-            *vis = Visibility::Inherited;
-        } else {
-            *vis = Visibility::Hidden;
         }
+        *vis = Visibility::Hidden;
     }
 
     for (lbl, mut text, mut color) in &mut eq_labels {
@@ -1285,19 +1671,31 @@ pub fn sync_inventory_ui(
     let inspected = match inv.hovered {
         Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref),
         Some(InvSlotRef::Bag(i)) => inv.bag.get(i),
-        None => inv
-            .selected_bag_uid
-            .and_then(|uid| inv.bag.iter().find(|i| i.uid == uid)),
+        None => p0
+            .hovered_box_uid
+            .filter(|_| p0.box_open)
+            .and_then(|uid| p0.box_items.iter().find(|i| i.uid == uid))
+            .or_else(|| inv.find_held_item(&p0.box_items))
+            .or_else(|| {
+                inv.selected_bag_uid
+                    .and_then(|uid| inv.bag.iter().find(|i| i.uid == uid))
+            }),
     };
+    let used_cells = grid_used_cells(&inv.bag);
+    let total_cells = BAG_CAPACITY * BAG_TABS as usize;
 
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
             InvTextKind::BagHeader => {
-                t.0 = format!("Hành trang ({}/{}) · {} lượng", inv.bag.len(), BAG_CAPACITY, stats.cash);
+                t.0 = format!(
+                    "Hành trang T{} ({used_cells}/{total_cells} ô) · {} lượng",
+                    inv.active_tab + 1,
+                    stats.cash
+                );
                 color.0 = TEXT_GOLD;
             }
             InvTextKind::BagCount(idx) => {
-                if let Some(it) = inv.bag.get(idx) {
+                if let Some(it) = inv.bag.get(idx).filter(|i| i.grid_tab == inv.active_tab) {
                     if it.genre == 1 || it.count > 1 {
                         t.0 = format!("x{}", it.count);
                         color.0 = Color::WHITE;
@@ -1314,7 +1712,9 @@ pub fn sync_inventory_ui(
                         t.0 = format!("{} (Cấp {}) x{}", it.name, it.level, it.count);
                         color.0 = TEXT_JADE;
                     } else {
-                        let prefix = if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
+                        let prefix = if inv.held.is_some_and(|h| h.uid == it.uid) {
+                            "[Đang cầm] "
+                        } else if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
                             "[Đang mặc] "
                         } else {
                             ""
@@ -1338,11 +1738,21 @@ pub fn sync_inventory_ui(
                 }
             }
             InvTextKind::TipStats => {
-                if let Some(it) = inspected {
+                if inv.held.is_some() {
+                    t.0 = if p0.box_open {
+                        "Click trái vào ô trống (Hành trang hoặc Rương) để đặt · Chuột phải/Esc hủy".to_string()
+                    } else {
+                        "Click trái vào ô trống để đặt · Click khung mặc để trang bị · Chuột phải/Esc hủy".to_string()
+                    };
+                    color.0 = TEXT_JADE;
+                } else if let Some(it) = inspected {
                     t.0 = it.stats_summary();
                     color.0 = TEXT_GOLD;
+                } else if p0.box_open {
+                    t.0 = "Trái: Nhấc/Đặt ô (Hành trang ↔ Rương) · Phải: Cất/Lấy nhanh".to_string();
+                    color.0 = TEXT_MUTED;
                 } else {
-                    t.0 = "Click trái: Mặc/Tháo · Click phải: Vứt".to_string();
+                    t.0 = "Trái: Nhấc/Đặt ô · Phải: Mặc/Đổi đồ · Uống thuốc".to_string();
                     color.0 = TEXT_MUTED;
                 }
             }
@@ -1382,17 +1792,29 @@ pub fn sync_inventory_tooltip(
     ui_state: Res<InGameUiState>,
     stats: Res<PlayerStats>,
     inv: Res<InventoryState>,
+    p0: Res<P0State>,
     mut tip_panel_q: Query<&mut Node, With<InvTooltipPanel>>,
     mut lines_q: Query<(&InvTipLine, &mut Node, &mut Text, &mut TextColor), Without<InvTooltipPanel>>,
 ) {
     let show_tip_env = std::env::var_os("JX_SHOW_TIP").is_some();
-    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game && ui_state.inventory_open {
-        let by_cursor = match inv.hovered {
-            Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref).map(|it| (it, Some(s))),
-            Some(InvSlotRef::Bag(i)) => inv.bag.get(i).map(|it| (it, None)),
-            None => None,
+    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game && (ui_state.inventory_open || p0.box_open) {
+        let by_inv = if ui_state.inventory_open {
+            match inv.hovered {
+                Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref).map(|it| (it, Some(s))),
+                Some(InvSlotRef::Bag(i)) => inv.bag.get(i).map(|it| (it, None)),
+                None => None,
+            }
+        } else {
+            None
         };
-        by_cursor.or_else(|| {
+        let by_box = if by_inv.is_none() && p0.box_open {
+            p0.hovered_box_uid
+                .and_then(|uid| p0.box_items.iter().find(|it| it.uid == uid))
+                .map(|it| (it, None))
+        } else {
+            None
+        };
+        by_inv.or(by_box).or_else(|| {
             if !show_tip_env {
                 return None;
             }
@@ -1414,6 +1836,13 @@ pub fn sync_inventory_tooltip(
     for mut node in &mut tip_panel_q {
         if node.display != want_disp {
             node.display = want_disp;
+        }
+        if p0.box_open {
+            node.left = Val::Px(8.0);
+            node.right = Val::Auto;
+        } else {
+            node.left = Val::Auto;
+            node.right = Val::Px(490.0);
         }
     }
 
@@ -1602,12 +2031,20 @@ mod tests {
         assert!(med.format_medicine_effect(0).unwrap().contains("+500"));
         assert!(med.format_medicine_effect(1).unwrap().contains("+5000"));
 
-        let dur_line = "77 0 1 0 1 1 -1 0 0 5 10 0 80 none \\spr\\item\\equip\\closeweapon\\obj-sword01.spr g0:1:18:25 铁剑";
+        let dur_line = "77 0 1 0 1 1 -1 0 0 5 10 0 80 none \\spr\\item\\equip\\closeweapon\\obj-sword01.spr g0:1:18:25:1:3:2:4 铁剑";
         let dur_fields: Vec<&str> = dur_line.split_whitespace().collect();
         let sword = ClientItem::parse_fields(&dur_fields).expect("parse sword with durability");
         assert_eq!(sword.durability, 18);
         assert_eq!(sword.max_durability, 25);
+        assert_eq!((sword.width, sword.height, sword.grid_x, sword.grid_y), (1, 3, 2, 4));
         assert_eq!(sword.durability_line().unwrap().0, "Độ bền: 18 / 25");
         assert!(!sword.is_broken());
+        assert_eq!(grid_used_cells(&[sword.clone()]), 3);
+        assert!(!grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
+        assert!(grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 3, 4, 2, 2, None));
+        let mut sword_t1 = sword;
+        sword_t1.grid_tab = 1;
+        assert!(!grid_can_place_items(&[sword_t1.clone()], 1, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
+        assert!(grid_can_place_items(&[sword_t1], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
     }
 }

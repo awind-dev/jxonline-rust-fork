@@ -7,8 +7,11 @@ use crate::world::{WorldSlot, WorldState};
 
 /// Bytes of `KSPNpc` before the variable-length script name.
 const NPC_FIXED: usize = 60;
+/// Bytes of `KSPObj` before the variable-length script name.
+const OBJ_FIXED: usize = 24;
 const TRAP_SECTION: usize = 1;
 const NPC_SECTION: usize = 2;
+const OBJ_SECTION: usize = 3;
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -109,6 +112,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                                 cells += 1;
                                 if let Ok(bytes) = fs::read(&path) {
                                     npcs.extend(npcs_in_region(&bytes));
+                                    npcs.extend(storebox_objs_in_region(&bytes));
                                     if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
                                         real_regions.insert((rx, ry));
                                         if let Some(grid) = jx_data::obstacles_of(&bytes) {
@@ -257,6 +261,48 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         });
     }
     npcs
+}
+
+/// Parse `OBJ_SECTION` (`KSPObj` records in `Region_S.dat`) and expose authentic StoreBox objects
+/// (`储物箱` scripts calling `OpenBox()`) as interactive friendly NPCs (`kind = 3`, template `226`).
+pub fn storebox_objs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
+    let Some(blob) = section(bytes, OBJ_SECTION) else {
+        return Vec::new();
+    };
+    if blob.len() < 12 {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(blob[0..4].try_into().unwrap()) as usize;
+    let mut pos = 12;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        if pos + OBJ_FIXED > blob.len() {
+            break;
+        }
+        let x = i32::from_le_bytes(blob[pos + 8..pos + 12].try_into().unwrap());
+        let y = i32::from_le_bytes(blob[pos + 12..pos + 16].try_into().unwrap());
+        let script_len = u16::from_le_bytes(blob[pos + 22..pos + 24].try_into().unwrap()) as usize;
+        pos += OBJ_FIXED;
+        if script_len > 256 || pos + script_len > blob.len() {
+            break;
+        }
+        let script = text_field(&blob[pos..pos + script_len]);
+        pos += script_len;
+        if script.contains("储物箱") {
+            out.push(NpcSpawn {
+                template: 226,
+                x,
+                y,
+                special: false,
+                name: "Rương Chứa Đồ".to_string(),
+                level: 1,
+                cur_frame: 0,
+                kind: 3,
+                script,
+            });
+        }
+    }
+    out
 }
 
 pub fn collect_traps_in_region(
@@ -412,9 +458,9 @@ mod tests {
         };
         let slots = crate::world::load_worlds(&root);
         let cases = [
-            (99i32, 904usize, 892usize, 200usize, [(52160, 102368), (52928, 104608)]),
-            (100i32, 782usize, 1333usize, 300usize, [(51616, 101920), (54496, 102848)]),
-            (101i32, 708usize, 893usize, 400usize, [(54048, 100896), (50976, 104256)]),
+            (99i32, 904usize, 894usize, 200usize, [(52160, 102368), (52928, 104608)]),
+            (100i32, 782usize, 1335usize, 300usize, [(51616, 101920), (54496, 102848)]),
+            (101i32, 708usize, 895usize, 400usize, [(54048, 100896), (50976, 104256)]),
         ];
         for (wid, exp_cells, exp_npcs, min_traps, rev_pts) in cases {
             let slot = slots

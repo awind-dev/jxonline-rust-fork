@@ -527,6 +527,7 @@ fn main() {
                         hud_ui::sync_skills_panel,
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
+                        p0_ui::sync_storebox_grid_preview,
                         inv_ui::sync_inventory_tooltip,
                     )
                         .chain(),
@@ -827,12 +828,17 @@ fn network(
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<jx_features::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
+    mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut remote_players: ResMut<RemotePlayers>,
     audio: Res<audio::Audio>,
 ) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         if p0.handle_server_line(&msg) {
+            if msg == "box_open" {
+                ui_state.inventory_open = true;
+                ui_state.skills_open = false;
+            }
             continue;
         }
         if let Some(rest) = msg.strip_prefix("quest ") {
@@ -1163,10 +1169,16 @@ fn network(
                     | ["ok", "revive"]
                     | ["ok", "cast"]
                     | ["ok", "box_open"]
+                    | ["ok", "box_close"]
                     | ["ok", "box_put"]
                     | ["ok", "box_take"]
+                    | ["ok", "box_move"]
+                    | ["ok", "box_equip"]
+                    | ["ok", "bag_move"]
                     | ["ok", "box_deposit"]
                     | ["ok", "box_withdraw"]
+                    | ["ok", "shop_close"]
+                    | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
                     | ["ok", "buy_portal"]
                     | ["ok", "datau_open"]
@@ -1282,6 +1294,9 @@ fn network(
                 "fail not_learned" => "Chưa học võ công này, đạt cấp 10 hãy tìm đệ tử môn phái để nhập phái học!",
                 "fail req_level" => "Cấp độ nhân vật chưa đủ để sử dụng hoặc nâng cấp!",
                 "fail req_sex" => "Giới tính nhân vật không phù hợp để mặc trang bị này!",
+                "fail wrong_slot" => "Loại trang bị không khớp với ô đã chọn!",
+                "fail is_medicine" => "Dược phẩm không thể mặc lên ô trang bị!",
+                "fail box_full" => "Rương chứa đồ không đủ chỗ trống!",
                 "fail no_skill_point" => "Không đủ điểm kỹ năng!",
                 "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",
                 "fail no_mana" => "Không đủ nội lực!",
@@ -1616,8 +1631,25 @@ fn send_actions(
     if let Some(amt) = actions.add_exp.take() {
         let _ = net.tx.send(format!("addexp {amt}"));
     }
-    if let Some(uid) = inv.pending_equip.take() {
-        let _ = net.tx.send(format!("equip {uid}"));
+    if let Some((uid, slot)) = inv.pending_equip.take() {
+        match slot {
+            Some(s) => {
+                let _ = net.tx.send(format!("equip {uid} {s}"));
+            }
+            None => {
+                let _ = net.tx.send(format!("equip {uid}"));
+            }
+        }
+    }
+    if let Some((uid, slot)) = inv.pending_box_equip.take() {
+        match slot {
+            Some(s) => {
+                let _ = net.tx.send(format!("box_equip {uid} {s}"));
+            }
+            None => {
+                let _ = net.tx.send(format!("box_equip {uid}"));
+            }
+        }
     }
     if let Some(slot) = inv.pending_unequip.take() {
         let _ = net.tx.send(format!("unequip {slot}"));
@@ -1627,6 +1659,29 @@ fn send_actions(
     }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
+    }
+    if let Some((uid, tab, gx, gy)) = inv.pending_bag_move.take() {
+        let _ = net.tx.send(format!("bag_move {uid} {tab} {gx} {gy}"));
+    }
+    if let Some((uid, pos)) = inv.pending_box_put.take() {
+        match pos {
+            Some((tab, gx, gy)) => {
+                let _ = net.tx.send(format!("box_put {uid} {tab} {gx} {gy}"));
+            }
+            None => {
+                let _ = net.tx.send(format!("box_put {uid}"));
+            }
+        }
+    }
+    if let Some((uid, pos)) = inv.pending_box_take.take() {
+        match pos {
+            Some((tab, gx, gy)) => {
+                let _ = net.tx.send(format!("box_take {uid} {tab} {gx} {gy}"));
+            }
+            None => {
+                let _ = net.tx.send(format!("box_take {uid}"));
+            }
+        }
     }
     if let Some((slot, detail, level)) = inv.pending_bind_potion.take() {
         let _ = net.tx.send(format!("bindpotion {slot} {detail} {level}"));
@@ -1644,13 +1699,14 @@ fn audio_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
     minimap: Res<minimap::MinimapState>,
     chat: Res<jx_features::ChatState>,
+    p0: Res<p0_ui::P0State>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut audio: ResMut<audio::Audio>,
 ) {
     if !f.in_game {
         return;
     }
-    let allow_keys = !chat.typing && !minimap.blocks_keyboard();
+    let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
     if (allow_keys && keys.just_pressed(KeyCode::KeyM)) || std::mem::take(&mut actions.toggle_mute) {
         audio.toggle_mute();
     }
@@ -1673,6 +1729,7 @@ struct NavParams<'w> {
     dialog: Res<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
     chat: ResMut<'w, jx_features::ChatState>,
+    p0: Res<'w, p0_ui::P0State>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
     inv: Res<'w, inv_ui::InventoryState>,
 }
@@ -1821,7 +1878,7 @@ fn walk(
         return;
     }
 
-    let allow_keys = !nav.minimap_state.blocks_keyboard();
+    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
 
     if (allow_keys && keys.just_pressed(KeyCode::KeyR)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
