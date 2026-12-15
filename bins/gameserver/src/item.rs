@@ -830,6 +830,76 @@ impl ItemCatalog {
         ]
     }
 
+    /// Build sect-specific Hoàng Kim weapons matching authentic VLTK 1 `EqtLimit` requirements.
+    pub fn make_sect_gold_weapons(faction: &str, alloc_uid: &mut impl FnMut() -> u32) -> Vec<ItemInstance> {
+        let mk = |uid: u32, name: &str, detail: u8, particular: u8, series: u8, icon: &str| ItemInstance {
+            uid,
+            genre: 0,
+            count: 1,
+            name: name.to_string(),
+            detail,
+            particular,
+            series,
+            level: 10,
+            req_level: 1,
+            req_sex: None,
+            quality: 2,
+            price: 1_200_000,
+            icon: icon.to_string(),
+            obj_idx: 4,
+            min_dmg: 85,
+            max_dmg: 145,
+            defense: 0,
+            durability: 80,
+            max_durability: 80,
+            magic: vec![
+                MagicLine { attr_id: 115, val: 30 },
+                MagicLine { attr_id: 126, val: 120 },
+                MagicLine { attr_id: 123, val: 65 },
+                MagicLine { attr_id: 136, val: 8 },
+                MagicLine { attr_id: 137, val: 6 },
+                MagicLine { attr_id: 139, val: 2 },
+            ],
+            magic_times: Vec::new(),
+        };
+        match faction {
+            "唐门" => vec![
+                mk(alloc_uid(), "Thiên Quang Đơn Chỉ Phi Đao", 1, 1, 1, r"\spr\item\equip\rangeweapon\obj-adart12.spr"),
+                mk(alloc_uid(), "Thiên Quang Hoa Vũ Mạn Thiên (Nỏ)", 1, 2, 1, r"\spr\item\equip\rangeweapon\obj-adart26.spr"),
+                mk(alloc_uid(), "Băng Hàn Phi Tinh Tiêu", 1, 0, 1, r"\spr\item\equip\rangeweapon\obj-adart04.spr"),
+            ],
+            "五毒教" => vec![
+                mk(alloc_uid(), "U Minh Huyết Sát Đao", 0, 1, 1, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+            ],
+            "少林派" => vec![
+                mk(alloc_uid(), "Mộng Long Huyền Thiết Đao", 0, 1, 0, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+                mk(alloc_uid(), "Phục Ma Kim Cang Côn", 0, 2, 0, r"\spr\item\equip\closeweapon\obj-staff13.spr"),
+            ],
+            "天王帮" => vec![
+                mk(alloc_uid(), "Kế Nghiệp Hỏa Long Thương", 0, 3, 0, r"\spr\item\equip\closeweapon\obj-spear23.spr"),
+                mk(alloc_uid(), "Hám Thiên Phá Quân Đao", 0, 1, 0, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+                mk(alloc_uid(), "Ngự Long Lôi Chùy", 0, 4, 0, r"\spr\item\equip\closeweapon\obj-staff04.spr"),
+            ],
+            "翠烟门" => vec![
+                mk(alloc_uid(), "Tê Hoàng Phụng Nghi Đao", 0, 1, 2, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+                mk(alloc_uid(), "Bích Hải Song Đao", 0, 5, 2, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+            ],
+            "丐帮" => vec![
+                mk(alloc_uid(), "Địch Khái Đả Cẩu Bổng", 0, 2, 3, r"\spr\item\equip\closeweapon\obj-staff13.spr"),
+            ],
+            "天忍教" => vec![
+                mk(alloc_uid(), "Ma Sát Huyết Long Thương", 0, 3, 3, r"\spr\item\equip\closeweapon\obj-spear23.spr"),
+            ],
+            "昆仑派" => vec![
+                mk(alloc_uid(), "Sương Tinh Huyền Thiết Đao", 0, 1, 4, r"\spr\item\equip\closeweapon\obj-blade24.spr"),
+                mk(alloc_uid(), "Lôi Khung Thái Ất Kiếm", 0, 0, 4, r"\spr\item\equip\closeweapon\obj-sword24.spr"),
+            ],
+            _ => vec![
+                mk(alloc_uid(), "Thiên Quang Băng Hàn Kiếm", 0, 0, 2, r"\spr\item\equip\closeweapon\obj-sword24.spr"),
+            ],
+        }
+    }
+
     /// Roll one random iconic Hoàng Kim equipment piece (for Shop / Boss loot).
     pub fn roll_gold_equip(uid: u32, sex: u8, seed: u64) -> ItemInstance {
         let mut dummy = uid;

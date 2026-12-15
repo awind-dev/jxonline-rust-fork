@@ -394,6 +394,16 @@ impl InventoryState {
     pub fn hovered_is_medicine(&self) -> bool {
         matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| i.genre == 1))
     }
+
+    /// Kingsoft `EqtLimit` weapon code for the currently equipped weapon (slot 2):
+    /// `-1` if unarmed, otherwise `detail * 100 + particular`
+    /// (`0`=Kiếm, `1`=Đao, `2`=Côn, `3`=Thương, `4`=Chùy, `5`=Song Đao, `100`=Phi Tiêu, `101`=Phi Đao, `102`=Tụ Tiễn/Nỏ).
+    pub fn equipped_weapon_code(&self) -> i32 {
+        match &self.equipped[2] {
+            Some(it) if it.detail <= 1 => (it.detail as i32) * 100 + (it.particular as i32),
+            _ => -1,
+        }
+    }
 }
 
 #[derive(Component)]

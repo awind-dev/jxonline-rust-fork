@@ -42,11 +42,166 @@ impl Default for SeriesGrowth {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkillElement {
+    Cold,
+    Poison,
+    Light,
+    Fire,
+}
+
 #[derive(Clone, Debug)]
 pub struct SkillDef {
     pub req_level: i32,
     pub max_level: i32,
     pub attack_radius: i32,
+    pub eqt_limit: i32,
+    pub horse_limit: i32,
+    pub skill_style: i32,
+    pub missles_form: i32,
+    pub child_skill_num: i32,
+    #[allow(dead_code)]
+    pub is_physical: bool,
+    #[allow(dead_code)]
+    pub time_per_cast: i32,
+    #[allow(dead_code)]
+    pub time_per_cast_on_horse: i32,
+    pub is_aura: bool,
+    pub target_self: bool,
+    pub target_ally: bool,
+    pub target_enemy: bool,
+}
+
+/// Authentic VLTK 1 `EqtLimit` weapon requirement labels (`detail * 100 + particular`).
+pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
+    match eqt_limit {
+        -2 => None,
+        -1 => Some("Tay không (Tháo vũ khí)"),
+        0 => Some("Kiếm"),
+        1 => Some("Đao"),
+        2 => Some("Côn / Bổng"),
+        3 => Some("Thương"),
+        4 => Some("Chùy"),
+        5 => Some("Song Đao"),
+        100 => Some("Phi Tiêu"),
+        101 => Some("Phi Đao"),
+        102 => Some("Tụ Tiễn (Nỏ)"),
+        _ => None,
+    }
+}
+
+impl SkillDef {
+    pub fn check_weapon(&self, equipped_weapon_code: i32) -> Result<(), &'static str> {
+        if self.eqt_limit == -2 || self.eqt_limit == equipped_weapon_code {
+            Ok(())
+        } else {
+            Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí môn phái"))
+        }
+    }
+
+    pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
+        match self.horse_limit {
+            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn is_passive(&self) -> bool {
+        self.skill_style == 3
+    }
+
+    pub fn is_buff_or_heal(&self) -> bool {
+        self.skill_style == 2 || self.is_aura || ((self.target_self || self.target_ally) && !self.target_enemy)
+    }
+
+    pub fn aoe_radius(&self) -> f64 {
+        if self.is_passive() || self.is_buff_or_heal() {
+            return 0.0;
+        }
+        match self.missles_form {
+            3 | 4 | 5 | 6 | 12 => {
+                if self.req_level >= 150 {
+                    260.0
+                } else if self.req_level >= 80 {
+                    220.0
+                } else {
+                    170.0
+                }
+            }
+            7 => 160.0,
+            _ if self.req_level >= 150 => 220.0,
+            _ if self.req_level >= 80 => 180.0,
+            _ => 0.0,
+        }
+    }
+
+    pub fn mana_cost(&self, level: i32) -> i32 {
+        let lv = level.max(1);
+        if self.req_level >= 150 {
+            28 + lv
+        } else if self.req_level >= 120 {
+            22 + lv
+        } else if self.req_level >= 80 {
+            16 + lv / 2
+        } else if self.req_level >= 50 {
+            10 + lv / 2
+        } else if self.req_level >= 20 {
+            6 + lv / 3
+        } else {
+            4
+        }
+    }
+
+    pub fn scaled_damage(&self, base_dmg: i32, level: i32) -> i32 {
+        let lv = level.max(1);
+        let tier_pct = if self.req_level >= 150 {
+            260
+        } else if self.req_level >= 120 {
+            220
+        } else if self.req_level >= 80 {
+            200
+        } else if self.req_level >= 50 {
+            150
+        } else if self.req_level >= 30 {
+            125
+        } else {
+            105
+        };
+        let flat = if self.req_level >= 150 {
+            lv * 18
+        } else if self.req_level >= 80 {
+            lv * 14
+        } else {
+            lv * 8
+        };
+        let combo_mult = if self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1 {
+            100 + ((self.child_skill_num - 1).min(3) * 15)
+        } else {
+            100
+        };
+        ((((base_dmg * tier_pct) / 100 + flat) * combo_mult) / 100).max(1)
+    }
+
+    pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
+        match skill_id {
+            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng, Côn Lôn bùa làm chậm)
+            56 | 57 | 80 | 82 | 88 | 90 | 91 | 99..=111 | 174 | 175 | 328 | 336 | 337 | 345 | 380 | 1061..=1065 => {
+                Some(SkillElement::Cold)
+            }
+            // Poison / DoT (Ngũ Độc & bùa Ngũ Độc, Đường Môn độc)
+            45 | 54 | 55 | 63..=76 | 302 | 303 | 351 | 353 | 355 | 384 | 390 | 1066 | 1067 | 1069..=1072 => {
+                Some(SkillElement::Poison)
+            }
+            // Lightning / Stun (Thiếu Lâm Sư Tử Hống, Thiên Vương Đoạn Hồn Thích, Võ Đang, Côn Lôn, Đường Môn lôi)
+            20 | 40 | 153..=190 | 349 | 365 | 368 | 372 | 375 | 392 | 393 | 394 | 1078..=1081 => {
+                Some(SkillElement::Light)
+            }
+            // Fire / Burn (Cái Bang, Thiên Nhẫn & bùa Thiên Nhẫn, Đường Môn hỏa)
+            116..=150 | 347 | 357 | 359 | 361 | 362 | 364 | 391 | 1073..=1077 => Some(SkillElement::Fire),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -118,13 +273,44 @@ impl PlayerTables {
                 let sid = id as u16;
                 let req_level = tab.get_int(row, "ReqLevel", 0).max(0);
                 let raw_max = tab.get_int(row, "MaxLevel", 0);
-                let max_level = if raw_max <= 0 { 1 } else { raw_max };
+                let max_level = if raw_max <= 0 { 20 } else { raw_max };
                 let attack_radius = tab.get_int(row, "AttackRadius", 75).max(50);
+                let eqt_limit = tab.get_int(row, "EqtLimit", -2);
+                let horse_limit = tab.get_int(row, "HorseLimit", 0);
+                let skill_style = tab.get_int(row, "SkillStyle", 0);
+                let missles_form = tab.get_int(row, "MisslesForm", 1);
+                let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
+                let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
+                let time_per_cast = tab.get_int(row, "TimePerCast", 0);
+                let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
+                let is_aura = tab.get_int(row, "IsAura", 0) != 0;
+                let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
+                let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
+                let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
                 let name = tab.get(row, "SkillName").unwrap_or("").trim().to_string();
                 if !name.is_empty() {
                     skill_by_name.insert(name, sid);
                 }
-                skills.insert(sid, SkillDef { req_level, max_level, attack_radius });
+                skills.insert(
+                    sid,
+                    SkillDef {
+                        req_level,
+                        max_level,
+                        attack_radius,
+                        eqt_limit,
+                        horse_limit,
+                        skill_style,
+                        missles_form,
+                        child_skill_num,
+                        is_physical,
+                        time_per_cast,
+                        time_per_cast_on_horse,
+                        is_aura,
+                        target_self,
+                        target_ally,
+                        target_enemy,
+                    },
+                );
             }
         }
 
@@ -160,6 +346,60 @@ impl PlayerTables {
 
     pub fn skill_range(&self, id: u16) -> i32 {
         self.skills.get(&id).map(|d| d.attack_radius).unwrap_or(75)
+    }
+
+    pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
+        self.skills.get(&id)
+    }
+}
+
+/// Canonical official VLTK 1 skill IDs for all 10 sects (matching `skills_table.lua` & F5 grid order).
+pub fn sect_skill_list(faction: &str) -> &'static [u16] {
+    match faction {
+        // Thiếu Lâm (18 skills: 10x–120x + Khinh Công)
+        "少林派" | "shaolin" | "thieulam" => &[
+            14, 10, 8, 4, 6, 15, 16, 20, 271, 11, 19, 273, 21, 318, 319, 321, 709, 210,
+        ],
+        // Thiên Vương (21 skills: 10x–120x + Khinh Công)
+        "天王帮" | "tianwang" | "thienvuong" => &[
+            34, 30, 29, 26, 23, 24, 33, 37, 35, 31, 40, 42, 32, 36, 41, 324, 322, 323, 325, 708, 210,
+        ],
+        // Đường Môn (20 skills — exact VLTK 1 F5 grid order: 10x..60x + 5-element traps + 90x + 120x + Khinh Công)
+        "唐门" | "tangmen" | "duongmon" => &[
+            45, 43, 347, 303, 50,
+            47, 54, 343, 345, 349,
+            249, 341, 58, 48, 351,
+            339, 342, 302, 710, 210,
+        ],
+        // Ngũ Độc (22 skills: 10x–120x + Khinh Công)
+        "五毒教" | "wudu" | "ngudoc" => &[
+            63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 711, 210,
+        ],
+        // Nga Mi (19 skills: 10x–120x + Khinh Công)
+        "峨嵋派" | "emei" | "ngami" => &[
+            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 712, 210,
+        ],
+        // Thúy Yên (16 skills: 10x–120x + Khinh Công)
+        "翠烟门" | "cuiyan" | "thuyyen" => &[
+            99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111, 336, 337, 713, 210,
+        ],
+        // Cái Bang (16 skills: 10x–120x + Khinh Công)
+        "丐帮" | "gaibang" | "caibang" => &[
+            122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360, 357, 359, 714, 210,
+        ],
+        // Thiên Nhẫn (19 skills: 10x–120x + Khinh Công)
+        "天忍教" | "tianren" | "thiennhan" => &[
+            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148, 361, 362, 391, 715, 210,
+        ],
+        // Võ Đang (16 skills: 10x–120x + Khinh Công)
+        "武当派" | "wudang" | "vodang" => &[
+            153, 155, 152, 151, 159, 164, 158, 160, 157, 165, 166, 267, 365, 368, 716, 210,
+        ],
+        // Côn Lôn (23 skills: 10x–120x + Khinh Công)
+        "昆仑派" | "kunlun" | "conlon" => &[
+            169, 179, 167, 168, 392, 171, 174, 178, 172, 393, 173, 175, 181, 176, 90, 275, 182, 630, 372, 375, 394, 717, 210,
+        ],
+        _ => &[210],
     }
 }
 
@@ -266,6 +506,8 @@ impl PotionState {
     }
 }
 
+pub const STORE_BOX_CAPACITY: usize = 60;
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -302,6 +544,9 @@ pub struct CharacterStats {
     pub notes: Vec<String>,
     pub equipped: [Option<ItemInstance>; EQUIP_SLOT_COUNT],
     pub bag: Vec<ItemInstance>,
+    pub store_box: Vec<ItemInstance>,
+    pub store_cash: i32,
+    pub portals: i32,
     pub equip_hp_bonus: i32,
     pub equip_mp_bonus: i32,
     pub equip_sp_bonus: i32,
@@ -397,6 +642,9 @@ impl CharacterStats {
             notes: Vec::new(),
             equipped: [const { None }; EQUIP_SLOT_COUNT],
             bag: Vec::new(),
+            store_box: Vec::new(),
+            store_cash: 0,
+            portals: 5,
             equip_hp_bonus: 0,
             equip_mp_bonus: 0,
             equip_sp_bonus: 0,
@@ -416,6 +664,14 @@ impl CharacterStats {
 
     pub fn is_basic_attack(skill_id: u16) -> bool {
         matches!(skill_id, 1 | 2 | 53)
+    }
+
+    /// Authentic Kingsoft weapon code (`-1` unarmed, `detail * 100 + particular` when equipped).
+    pub fn equipped_weapon_code(&self) -> i32 {
+        match &self.equipped[2] {
+            None => -1,
+            Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
+        }
     }
 
     pub fn is_dead(&self) -> bool {
@@ -548,6 +804,34 @@ impl CharacterStats {
                     166 => b.ar += line.val,
                     _ => {}
                 }
+            }
+        }
+        for s in &self.skills {
+            if s.level <= 0 {
+                continue;
+            }
+            let lv = s.level;
+            match s.id {
+                // Weapon masteries across all 10 sects
+                3..=12 | 21 | 29 | 34 | 36 | 43 | 44 | 77 | 79 | 95 | 97 | 114 | 132 | 151 | 167 | 168 => {
+                    b.dmg_pct += lv * 3;
+                    b.ar += lv * 10;
+                }
+                // Heart / Defense / 120x Passive skills (Tâm Nhãn, Kim Chung Tráo, Dịch Cân, Băng Tâm, 120x)
+                20 | 42 | 48 | 51 | 55 | 87 | 92 | 252..=254 | 708 | 709 | 711 | 714 | 717 => {
+                    b.hp += lv * 15;
+                    b.mp += lv * 10;
+                    b.rphy += lv / 2;
+                    b.rcold += lv / 2;
+                    b.rfire += lv / 2;
+                    b.rlight += lv / 2;
+                    b.rpois += lv / 2;
+                }
+                // Movement passives / auras (Lưu Thủy, Thê Vân Tung, Thanh Phong Phù, Mê Ảnh Tung)
+                86 | 160 | 172 | 710 => {
+                    b.speed_pct += lv * 2;
+                }
+                _ => {}
             }
         }
         b
@@ -1052,7 +1336,7 @@ impl CharacterStats {
             }
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={}\n",
             self.series,
             self.level,
             self.exp,
@@ -1097,6 +1381,7 @@ impl CharacterStats {
             qpot(self.quick_potions[2]),
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
+            self.portals.max(0),
         )
     }
 

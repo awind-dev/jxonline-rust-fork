@@ -1,0 +1,1264 @@
+//! P0 Core Gameplay UI & Systems inspired by `VoLam_Client`:
+//! 1. **Auto-Play (`UiAutoPlayNew` / `vt_auto_plus.ini` / `vt_quay_quai.ini`)**:
+//!    Integrated auto-combat, ComboLife HP/MP potion drinker, periodic auto-buff,
+//!    auto-loot filter, QuaiKet anti-stuck blacklist, return-to-anchor, and emergency TownPortal.
+//! 2. **Rương Chứa Đồ (`UiStoreBox`, 60 slots + silver deposit/withdraw)** & **Thổ Địa Phù (`TownPortal`)**.
+//! 3. **Dã Tẩu (`UiDaTau`, `Spr/datau/`)**: streak quest tracker & 5-reward selector.
+//! 4. **Elite (Blue) & Boss Hoàng Kim (Gold) Ground Auras (`vongsangjackie*.spr`)**.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use jx_spr::Spr;
+
+use crate::files::Files;
+use crate::hud_ui::{HudActions, InGameUiState, PlayerStats, SkillCatalog};
+use crate::inv_ui::{ClientItem, InventoryState};
+use crate::jx_features::ChatState;
+
+const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
+const PANEL_BORDER: Color = Color::srgb(0.68, 0.54, 0.28);
+const HEADER_BG: Color = Color::srgba(0.18, 0.12, 0.06, 0.96);
+const BTN_BG: Color = Color::srgba(0.20, 0.15, 0.09, 0.95);
+const BTN_ACTIVE: Color = Color::srgba(0.16, 0.44, 0.22, 0.96);
+const BTN_GOLD: Color = Color::srgba(0.46, 0.34, 0.10, 0.96);
+const BTN_DANGER: Color = Color::srgba(0.48, 0.14, 0.12, 0.96);
+const TEXT_MAIN: Color = Color::srgb(0.95, 0.92, 0.84);
+const TEXT_GOLD: Color = Color::srgb(1.0, 0.86, 0.32);
+const TEXT_MUTED: Color = Color::srgb(0.72, 0.68, 0.60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickupFilter {
+    All,
+    GoldAndMoney,
+    Off,
+}
+
+impl PickupFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::GoldAndMoney,
+            Self::GoldAndMoney => Self::Off,
+            Self::Off => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::GoldAndMoney => "Hoàng Kim & Tiền",
+            Self::Off => "Tắt",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AutoPlayConfig {
+    pub enabled: bool,
+    pub settings_open: bool,
+    pub radius: f32,
+    pub hp_pct: i32,
+    pub mp_pct: i32,
+    pub auto_buff: bool,
+    pub pickup: PickupFilter,
+    pub return_to_anchor: bool,
+    pub auto_portal: bool,
+    pub anchor: Option<Vec2>,
+    pub potion_cd: f32,
+    pub buff_cd: f32,
+    pub pickup_cd: f32,
+    pub stuck_target: Option<u32>,
+    pub stuck_hp: i32,
+    pub stuck_t: f32,
+    pub blacklist: HashMap<u32, f32>,
+    pub warned_safe_zone: bool,
+}
+
+impl Default for AutoPlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            settings_open: false,
+            radius: 750.0,
+            hp_pct: 65,
+            mp_pct: 40,
+            auto_buff: true,
+            pickup: PickupFilter::All,
+            return_to_anchor: true,
+            auto_portal: false,
+            anchor: None,
+            potion_cd: 0.0,
+            buff_cd: 0.0,
+            pickup_cd: 0.0,
+            stuck_target: None,
+            stuck_hp: 0,
+            stuck_t: 0.0,
+            blacklist: HashMap::new(),
+            warned_safe_zone: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DaTauState {
+    pub open: bool,
+    pub streak: i32,
+    pub kind: i32,
+    pub target: i32,
+    pub need: i32,
+    pub done: i32,
+    pub reward_ready: bool,
+}
+
+impl DaTauState {
+    pub fn quest_desc(&self) -> String {
+        match self.kind {
+            0 => "Chưa nhận nhiệm vụ. Bấm [Nhận Nhiệm Vụ] để bắt đầu chuỗi Dã Tẩu!".to_string(),
+            1 => format!(
+                "Luyện công diệt quái: Tiêu diệt {} quái vật bất kỳ (Tiến độ: {}/{})",
+                self.need, self.done, self.need
+            ),
+            2 => format!(
+                "Đóng góp ngân lượng: Nộp {} lượng bạc cho Dã Tẩu",
+                self.need
+            ),
+            3 => format!(
+                "Thăm dò giang hồ: Đi Xa Phu tới bản đồ số {} ({})",
+                self.target,
+                if self.done >= 1 { "Đã đến!" } else { "Chưa đến" }
+            ),
+            _ => "Nhiệm vụ Dã Tẩu".to_string(),
+        }
+    }
+
+    pub fn is_completable(&self, cash: i32) -> bool {
+        if self.reward_ready || self.kind == 0 {
+            return false;
+        }
+        match self.kind {
+            2 => cash >= self.need,
+            _ => self.done >= self.need && self.need > 0,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct P0State {
+    pub auto: AutoPlayConfig,
+    pub box_open: bool,
+    pub store_cash: i32,
+    pub box_items: Vec<ClientItem>,
+    pub incoming_box: Vec<ClientItem>,
+    pub datau: DaTauState,
+    pub ui_dirty: bool,
+    pub bar_sig: (bool, i32, bool, i32, bool),
+}
+
+impl P0State {
+    pub fn any_modal_open(&self) -> bool {
+        self.auto.settings_open || self.box_open || self.datau.open
+    }
+
+    pub fn close_modals(&mut self) {
+        self.auto.settings_open = false;
+        self.box_open = false;
+        self.datau.open = false;
+        self.ui_dirty = true;
+    }
+
+    pub fn handle_server_line(&mut self, msg: &str) -> bool {
+        if msg == "box_open" {
+            self.box_open = true;
+            self.incoming_box.clear();
+            self.ui_dirty = true;
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("box_cash ") {
+            if let Ok(v) = rest.trim().parse::<i32>() {
+                self.store_cash = v.max(0);
+                self.ui_dirty = true;
+            }
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("box_item ") {
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            if let Some(it) = ClientItem::parse_fields(&fields) {
+                self.incoming_box.push(it);
+            }
+            return true;
+        }
+        if msg == "box_end" {
+            self.box_items = std::mem::take(&mut self.incoming_box);
+            self.ui_dirty = true;
+            return true;
+        }
+        if msg == "datau_open" {
+            self.datau.open = true;
+            self.ui_dirty = true;
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("datau ") {
+            let nums: Vec<i32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            if nums.len() >= 6 {
+                self.datau.streak = nums[0];
+                self.datau.kind = nums[1];
+                self.datau.target = nums[2];
+                self.datau.need = nums[3];
+                self.datau.done = nums[4];
+                self.datau.reward_ready = nums[5] != 0;
+                self.ui_dirty = true;
+            }
+            return true;
+        }
+        false
+    }
+}
+
+/// Animated ground aura sprite attached to Quái Tinh Anh (`elite == 1`) & Boss Hoàng Kim (`elite == 2`).
+#[derive(Component)]
+pub struct NpcEliteAura {
+    pub npc_id: u32,
+    pub elite: u8,
+    pub t: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct EliteAuraAssets {
+    pub loaded: bool,
+    pub blue_frames: Vec<(Handle<Image>, Vec2)>,
+    pub gold_frames: Vec<(Handle<Image>, Vec2)>,
+}
+
+fn decode_spr_frames(
+    spr: &Arc<Spr>,
+    images: &mut Assets<Image>,
+) -> Vec<(Handle<Image>, Vec2)> {
+    let mut out = Vec::with_capacity(spr.frames.len());
+    for i in 0..spr.frames.len() {
+        let Some(f) = spr.frame(i) else { continue };
+        if f.width == 0 || f.height == 0 {
+            continue;
+        }
+        let img = Image::new(
+            bevy::render::render_resource::Extent3d {
+                width: f.width as u32,
+                height: f.height as u32,
+                depth_or_array_layers: 1,
+            },
+            bevy::render::render_resource::TextureDimension::D2,
+            f.rgba.clone(),
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+        out.push((images.add(img), Vec2::new(f.width as f32, f.height as f32)));
+    }
+    out
+}
+
+pub fn ensure_elite_aura_assets(
+    files: &Files,
+    images: &mut Assets<Image>,
+    assets: &mut EliteAuraAssets,
+) {
+    if assets.loaded {
+        return;
+    }
+    assets.loaded = true;
+    for path in [
+        r"\spr\vongsangjackie15_10frame.spr",
+        r"\spr\vongsangjackie10_10frame.spr",
+        r"\spr\vongsangjackie12_15frame.spr",
+        crate::GOLDEN_HALO_SPR,
+    ] {
+        if let Some(spr) = files.spr(path) {
+            let frames = decode_spr_frames(&spr, images);
+            if !frames.is_empty() {
+                assets.blue_frames = frames;
+                break;
+            }
+        }
+    }
+    for path in [
+        r"\spr\vongsangjackie1_15frame.spr",
+        r"\spr\vongsangjackie2_20frame.spr",
+        r"\spr\vongsangjackie9_10frame.spr",
+        crate::GOLDEN_HALO_SPR,
+    ] {
+        if let Some(spr) = files.spr(path) {
+            let frames = decode_spr_frames(&spr, images);
+            if !frames.is_empty() {
+                assets.gold_frames = frames;
+                break;
+            }
+        }
+    }
+}
+
+pub fn animate_elite_auras(
+    time: Res<Time>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut assets: ResMut<EliteAuraAssets>,
+    npcs_q: Query<&crate::NpcMark>,
+    mut q: Query<(&mut NpcEliteAura, &mut Sprite, &mut Transform, &mut Visibility)>,
+) {
+    if q.is_empty() {
+        return;
+    }
+    ensure_elite_aura_assets(&files, &mut images, &mut assets);
+    let dt = time.delta_secs();
+    for (mut aura, mut sp, mut tf, mut vis) in &mut q {
+        let alive = npcs_q
+            .iter()
+            .find(|n| n.id == aura.npc_id)
+            .is_some_and(|n| n.action != crate::npcres::NpcAction::Dead);
+        if !alive {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        *vis = Visibility::Inherited;
+        aura.t += dt;
+        let frames = if aura.elite >= 2 {
+            &assets.gold_frames
+        } else {
+            &assets.blue_frames
+        };
+        if !frames.is_empty() {
+            let idx = ((aura.t * 11.0) as usize) % frames.len();
+            let (ref h, _sz) = frames[idx];
+            if sp.image != *h {
+                sp.image = h.clone();
+            }
+            sp.color = if aura.elite >= 2 {
+                Color::srgba(1.30, 1.10, 0.35, 0.90)
+            } else {
+                Color::srgba(0.35, 0.85, 1.35, 0.86)
+            };
+            sp.custom_size = None;
+        } else {
+            let pulse = 0.85 + 0.15 * (aura.t * 4.0).sin();
+            let (base_w, base_h, col) = if aura.elite >= 2 {
+                (68.0, 34.0, Color::srgba(1.0, 0.82, 0.15, 0.42 * pulse))
+            } else {
+                (52.0, 26.0, Color::srgba(0.28, 0.72, 1.0, 0.38 * pulse))
+            };
+            sp.custom_size = Some(Vec2::new(base_w * pulse, base_h * pulse));
+            sp.color = col;
+            tf.scale = Vec3::ONE;
+        }
+    }
+}
+
+/// Detect Elite (`1`) or Boss Hoàng Kim (`2`) from NPC name prefix.
+pub fn elite_rank_of(name: &str) -> u8 {
+    if name.starts_with("[Boss]") {
+        2
+    } else if name.starts_with("[Tinh Anh]") {
+        1
+    } else {
+        0
+    }
+}
+
+// ============================================================================
+// P0 Quick Action Bar + Interactive Panels (Auto-Play, Rương Chứa Đồ, Dã Tẩu)
+// ============================================================================
+
+#[derive(Component)]
+pub struct P0BarRoot;
+
+#[derive(Component)]
+pub struct P0PanelRoot;
+
+#[derive(Component, Clone, Copy)]
+pub enum P0Btn {
+    ToggleAuto,
+    OpenAutoSettings,
+    OpenStoreBox,
+    OpenDaTau,
+    UsePortal,
+    BuyPortal,
+    CloseModals,
+    // Auto settings
+    AutoCycleRadius,
+    AutoCycleHpPct,
+    AutoCycleMpPct,
+    AutoToggleBuff,
+    AutoCyclePickup,
+    AutoToggleReturn,
+    AutoTogglePortal,
+    // StoreBox
+    BoxDeposit(i32),
+    BoxWithdraw(i32),
+    BoxPut(u32),
+    BoxTake(u32),
+    // Dã Tẩu
+    DaTauAccept,
+    DaTauComplete,
+    DaTauCancel,
+    DaTauReward(u8),
+}
+
+fn spawn_btn(
+    parent: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    label: impl Into<String>,
+    action: P0Btn,
+    bg: Color,
+    text_color: Color,
+    font_px: f32,
+) {
+    parent
+        .spawn((
+            action,
+            Node {
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(bg),
+            BorderColor::all(PANEL_BORDER),
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new(label),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(font_px),
+                    ..default()
+                },
+                TextColor(text_color),
+            ));
+        });
+}
+
+pub fn rebuild_p0_bar(
+    mut commands: Commands,
+    font: Res<crate::CjkFont>,
+    stats: Res<PlayerStats>,
+    mut p0: ResMut<P0State>,
+    in_game: Query<(), With<crate::Player>>,
+    existing: Query<Entity, With<P0BarRoot>>,
+) {
+    if in_game.is_empty() {
+        for e in &existing {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+    let sig = (
+        p0.auto.enabled,
+        stats.portals,
+        p0.datau.reward_ready || p0.datau.is_completable(stats.cash),
+        p0.datau.streak,
+        p0.box_open,
+    );
+    if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
+        return;
+    }
+    p0.bar_sig = sig;
+    for e in &existing {
+        commands.entity(e).despawn();
+    }
+
+    let auto_bg = if p0.auto.enabled { BTN_ACTIVE } else { BTN_BG };
+    let auto_lbl = if p0.auto.enabled {
+        "[Z] Auto: BẬT"
+    } else {
+        "[Z] Auto: Tắt"
+    };
+    let datau_bg = if p0.datau.reward_ready || p0.datau.is_completable(stats.cash) {
+        BTN_GOLD
+    } else {
+        BTN_BG
+    };
+    let datau_lbl = if p0.datau.reward_ready {
+        "[U] Dã Tẩu ★".to_string()
+    } else {
+        format!("[U] Dã Tẩu ({})", p0.datau.streak)
+    };
+    let portal_lbl = format!("[H] Thổ Địa Phù ({})", stats.portals);
+
+    commands
+        .spawn((
+            P0BarRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(44.0),
+                left: Val::Px(8.0),
+                width: Val::Px(142.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::all(Val::Px(5.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(5.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.06, 0.05, 0.03, 0.84)),
+            BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.8)),
+            GlobalZIndex(45),
+        ))
+        .with_children(|col| {
+            spawn_btn(col, &font.0, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 12.0);
+            spawn_btn(col, &font.0, "Cài đặt Auto", P0Btn::OpenAutoSettings, BTN_BG, TEXT_GOLD, 12.0);
+            spawn_btn(col, &font.0, "[B] Rương Đồ", P0Btn::OpenStoreBox, BTN_BG, TEXT_MAIN, 12.0);
+            spawn_btn(col, &font.0, datau_lbl, P0Btn::OpenDaTau, datau_bg, TEXT_GOLD, 12.0);
+            spawn_btn(col, &font.0, portal_lbl, P0Btn::UsePortal, BTN_BG, Color::srgb(0.55, 0.92, 1.0), 12.0);
+        });
+}
+
+pub fn rebuild_p0_panels(
+    mut commands: Commands,
+    font: Res<crate::CjkFont>,
+    stats: Res<PlayerStats>,
+    inv: Res<InventoryState>,
+    mut p0: ResMut<P0State>,
+    in_game: Query<(), With<crate::Player>>,
+    existing: Query<Entity, With<P0PanelRoot>>,
+) {
+    if in_game.is_empty() {
+        for e in &existing {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+    if !p0.ui_dirty && !inv.is_changed() {
+        return;
+    }
+    p0.ui_dirty = false;
+    for e in &existing {
+        commands.entity(e).despawn();
+    }
+
+    if !p0.any_modal_open() {
+        return;
+    }
+
+    // 1. Auto-Play Settings Panel
+    if p0.auto.settings_open {
+        let a = p0.auto.clone();
+        commands
+            .spawn((
+                P0PanelRoot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(64.0),
+                    left: Val::Px(160.0),
+                    width: Val::Px(370.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    padding: UiRect::all(Val::Px(12.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(PANEL_BORDER),
+                GlobalZIndex(70),
+            ))
+            .with_children(|col| {
+                col.spawn((
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(HEADER_BG),
+                ))
+                .with_children(|h| {
+                    h.spawn((
+                        Text::new("Cấu Hình Auto Luyện Công [Z]"),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(14.0), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                    spawn_btn(h, &font.0, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                });
+
+                let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
+                    parent
+                        .spawn(Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            r.spawn((
+                                Text::new(label),
+                                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
+                                TextColor(TEXT_MAIN),
+                            ));
+                            spawn_btn(r, &font.0, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 12.0);
+                        });
+                };
+
+                row_item(col, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
+                row_item(col, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
+                row_item(col, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
+                row_item(col, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
+                row_item(col, "Tự Buff phụ trợ (mỗi 24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
+                row_item(col, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
+                row_item(col, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
+                row_item(col, "Tự Thổ Địa Phù khi HP<18%:", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+
+                col.spawn((
+                    Text::new("Mẹo: Gán chiêu đánh vào ô Phải (chuột phải) hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc & bỏ qua quái kẹt."),
+                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                    TextColor(TEXT_MUTED),
+                ));
+            });
+    }
+
+    // 2. Rương Chứa Đồ Panel (60 slots + Silver)
+    if p0.box_open {
+        let store_cash = p0.store_cash;
+        let box_items = p0.box_items.clone();
+        let bag_items = inv.bag.clone();
+        commands
+            .spawn((
+                P0PanelRoot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(64.0),
+                    left: Val::Px(160.0),
+                    width: Val::Px(560.0),
+                    max_height: Val::Px(460.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::all(Val::Px(12.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(PANEL_BORDER),
+                GlobalZIndex(72),
+            ))
+            .with_children(|col| {
+                col.spawn((
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(HEADER_BG),
+                ))
+                .with_children(|h| {
+                    h.spawn((
+                        Text::new(format!("Rương Chứa Đồ ({}/60 ô)  [B]", box_items.len())),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(14.0), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                    spawn_btn(h, &font.0, "Đóng", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                });
+
+                // Cash row
+                col.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|r| {
+                    r.spawn((
+                        Text::new(format!("Ngân lượng Rương: {} lượng  |  Trên người: {} lượng", store_cash, stats.cash)),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                });
+                col.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    ..default()
+                })
+                .with_children(|r| {
+                    spawn_btn(r, &font.0, "Gửi +10k", P0Btn::BoxDeposit(10_000), BTN_BG, TEXT_MAIN, 11.5);
+                    spawn_btn(r, &font.0, "Gửi +100k", P0Btn::BoxDeposit(100_000), BTN_BG, TEXT_MAIN, 11.5);
+                    spawn_btn(r, &font.0, "Rút +10k", P0Btn::BoxWithdraw(10_000), BTN_BG, TEXT_MAIN, 11.5);
+                    spawn_btn(r, &font.0, "Rút +100k", P0Btn::BoxWithdraw(100_000), BTN_BG, TEXT_MAIN, 11.5);
+                    spawn_btn(r, &font.0, "Mua 5 Thổ Địa Phù (2k)", P0Btn::BuyPortal, BTN_GOLD, TEXT_MAIN, 11.5);
+                });
+
+                // Two columns: Rương (left) | Hành trang (right)
+                col.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(10.0),
+                    ..default()
+                })
+                .with_children(|cols| {
+                    // Left: Rương
+                    cols.spawn(Node {
+                        width: Val::Percent(50.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(3.0),
+                        ..default()
+                    })
+                    .with_children(|left| {
+                        left.spawn((
+                            Text::new("Trong Rương (Bấm để Lấy về):"),
+                            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                            TextColor(TEXT_GOLD),
+                        ));
+                        if box_items.is_empty() {
+                            left.spawn((
+                                Text::new("(Rương đang trống)"),
+                                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                                TextColor(TEXT_MUTED),
+                            ));
+                        } else {
+                            for it in box_items.iter().take(12) {
+                                let col_t = item_quality_color(it.quality);
+                                let lbl = if it.count > 1 {
+                                    format!("{} x{}", it.name, it.count)
+                                } else {
+                                    it.name.clone()
+                                };
+                                spawn_btn(left, &font.0, lbl, P0Btn::BoxTake(it.uid), BTN_BG, col_t, 11.5);
+                            }
+                        }
+                    });
+                    // Right: Hành trang
+                    cols.spawn(Node {
+                        width: Val::Percent(50.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(3.0),
+                        ..default()
+                    })
+                    .with_children(|right| {
+                        right.spawn((
+                            Text::new("Hành Trang (Bấm để Cất vào Rương):"),
+                            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                            TextColor(TEXT_GOLD),
+                        ));
+                        if bag_items.is_empty() {
+                            right.spawn((
+                                Text::new("(Hành trang trống)"),
+                                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                                TextColor(TEXT_MUTED),
+                            ));
+                        } else {
+                            for it in bag_items.iter().take(12) {
+                                let col_t = item_quality_color(it.quality);
+                                let lbl = if it.count > 1 {
+                                    format!("{} x{}", it.name, it.count)
+                                } else {
+                                    it.name.clone()
+                                };
+                                spawn_btn(right, &font.0, lbl, P0Btn::BoxPut(it.uid), BTN_BG, col_t, 11.5);
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    // 3. Dã Tẩu Panel (UiDaTau + 5 Reward Buttons)
+    if p0.datau.open {
+        let dt = p0.datau.clone();
+        let can_complete = dt.is_completable(stats.cash);
+        commands
+            .spawn((
+                P0PanelRoot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(64.0),
+                    left: Val::Px(160.0),
+                    width: Val::Px(430.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::all(Val::Px(14.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(PANEL_BORDER),
+                GlobalZIndex(74),
+            ))
+            .with_children(|col| {
+                col.spawn((
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(HEADER_BG),
+                ))
+                .with_children(|h| {
+                    h.spawn((
+                        Text::new(format!("Nhiệm Vụ Dã Tẩu — Chuỗi liên hoàn: {}", dt.streak)),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(14.0), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                    spawn_btn(h, &font.0, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                });
+
+                col.spawn((
+                    Text::new(dt.quest_desc()),
+                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
+                    TextColor(TEXT_MAIN),
+                ));
+
+                if dt.reward_ready {
+                    col.spawn((
+                        Text::new("★ Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:"),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
+                        TextColor(TEXT_GOLD),
+                    ));
+                    let next_streak = dt.streak + 1;
+                    let equip_lbl = if next_streak % 5 == 0 {
+                        "3. Trang Bị HOÀNG KIM (Mốc chuỗi 5!)"
+                    } else {
+                        "3. Trang Bị Xanh / Hoàng Kim"
+                    };
+                    spawn_btn(col, &font.0, "1. Kinh Nghiệm Lớn (Exp)", P0Btn::DaTauReward(0), BTN_ACTIVE, TEXT_MAIN, 12.0);
+                    spawn_btn(col, &font.0, "2. Ngân Lượng Dồi Dào (Money)", P0Btn::DaTauReward(1), BTN_GOLD, TEXT_MAIN, 12.0);
+                    spawn_btn(col, &font.0, equip_lbl, P0Btn::DaTauReward(2), BTN_BG, Color::srgb(0.45, 0.85, 1.0), 12.0);
+                    spawn_btn(col, &font.0, "4. +2 Tiềm Năng & +3 Thổ Địa Phù", P0Btn::DaTauReward(3), BTN_BG, Color::srgb(0.86, 0.62, 1.0), 12.0);
+                    spawn_btn(col, &font.0, "5. Ngẫu Nhiên May Mắn (Lucky)", P0Btn::DaTauReward(4), BTN_DANGER, TEXT_GOLD, 12.0);
+                } else {
+                    col.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        if dt.kind == 0 {
+                            spawn_btn(r, &font.0, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
+                        } else {
+                            if can_complete {
+                                spawn_btn(r, &font.0, "Hoàn Thành & Nhận Thưởng!", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
+                            }
+                            spawn_btn(r, &font.0, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
+                        }
+                    });
+                }
+
+                col.spawn((
+                    Text::new("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim khi chọn mục 3!"),
+                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                    TextColor(TEXT_MUTED),
+                ));
+            });
+    }
+}
+
+fn item_quality_color(q: u8) -> Color {
+    match q {
+        2.. => Color::srgb(1.0, 0.86, 0.22),
+        1 => Color::srgb(0.45, 0.82, 1.0),
+        _ => TEXT_MAIN,
+    }
+}
+
+pub fn handle_p0_buttons_and_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    win: Query<&Window>,
+    mut p0: ResMut<P0State>,
+    mut chat: ResMut<ChatState>,
+    mut ui_state: ResMut<InGameUiState>,
+    net: Res<crate::Net>,
+    player_q: Query<&crate::Player>,
+    panel_q: Query<(&ComputedNode, &UiGlobalTransform), Or<(With<P0BarRoot>, With<P0PanelRoot>)>>,
+    btn_q: Query<(&P0Btn, &ComputedNode, &UiGlobalTransform)>,
+) {
+    let Ok(player) = player_q.single() else {
+        return;
+    };
+
+    // Hotkeys (disabled while typing in chat)
+    if !chat.typing {
+        if keys.just_pressed(KeyCode::KeyZ) {
+            toggle_auto(&mut p0, player.pos, &mut chat);
+        }
+        if keys.just_pressed(KeyCode::KeyB) {
+            if p0.box_open {
+                p0.box_open = false;
+                p0.ui_dirty = true;
+            } else {
+                p0.auto.settings_open = false;
+                p0.datau.open = false;
+                let _ = net.tx.send("box_open".into());
+            }
+        }
+        if keys.just_pressed(KeyCode::KeyU) {
+            if p0.datau.open {
+                p0.datau.open = false;
+                p0.ui_dirty = true;
+            } else {
+                p0.auto.settings_open = false;
+                p0.box_open = false;
+                let _ = net.tx.send("datau_open".into());
+            }
+        }
+        if keys.just_pressed(KeyCode::KeyH) {
+            p0.auto.enabled = false;
+            let _ = net.tx.send("use_portal".into());
+            p0.ui_dirty = true;
+        }
+        if keys.just_pressed(KeyCode::Escape) && p0.any_modal_open() {
+            p0.close_modals();
+        }
+    }
+
+    let Some(cursor) = win.iter().next().and_then(|w| w.physical_cursor_position()) else {
+        return;
+    };
+    for (node, gt) in &panel_q {
+        if node.contains_point(*gt, cursor) {
+            ui_state.pointer_over_ui = true;
+        }
+    }
+    if !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+
+    let mut clicked: Option<P0Btn> = None;
+    for (btn, node, gt) in &btn_q {
+        if node.contains_point(*gt, cursor) {
+            ui_state.pointer_over_ui = true;
+            clicked = Some(*btn);
+            break;
+        }
+    }
+    let Some(btn) = clicked else {
+        return;
+    };
+    match btn {
+            P0Btn::ToggleAuto => toggle_auto(&mut p0, player.pos, &mut chat),
+            P0Btn::OpenAutoSettings => {
+                let open = !p0.auto.settings_open;
+                p0.close_modals();
+                p0.auto.settings_open = open;
+                p0.ui_dirty = true;
+            }
+            P0Btn::OpenStoreBox => {
+                if p0.box_open {
+                    p0.box_open = false;
+                    p0.ui_dirty = true;
+                } else {
+                    p0.close_modals();
+                    let _ = net.tx.send("box_open".into());
+                }
+            }
+            P0Btn::OpenDaTau => {
+                if p0.datau.open {
+                    p0.datau.open = false;
+                    p0.ui_dirty = true;
+                } else {
+                    p0.close_modals();
+                    let _ = net.tx.send("datau_open".into());
+                }
+            }
+            P0Btn::UsePortal => {
+                p0.auto.enabled = false;
+                let _ = net.tx.send("use_portal".into());
+                p0.ui_dirty = true;
+            }
+            P0Btn::BuyPortal => {
+                let _ = net.tx.send("buy_portal".into());
+            }
+            P0Btn::CloseModals => p0.close_modals(),
+            P0Btn::AutoCycleRadius => {
+                p0.auto.radius = match p0.auto.radius as i32 {
+                    0..=500 => 750.0,
+                    501..=900 => 1100.0,
+                    _ => 450.0,
+                };
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleHpPct => {
+                p0.auto.hp_pct = match p0.auto.hp_pct {
+                    0..=55 => 65,
+                    56..=72 => 80,
+                    _ => 50,
+                };
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleMpPct => {
+                p0.auto.mp_pct = match p0.auto.mp_pct {
+                    0..=35 => 45,
+                    36..=52 => 60,
+                    _ => 30,
+                };
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuff => {
+                p0.auto.auto_buff = !p0.auto.auto_buff;
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePickup => {
+                p0.auto.pickup = p0.auto.pickup.next();
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleReturn => {
+                p0.auto.return_to_anchor = !p0.auto.return_to_anchor;
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePortal => {
+                p0.auto.auto_portal = !p0.auto.auto_portal;
+                p0.ui_dirty = true;
+            }
+            P0Btn::BoxDeposit(amt) => {
+                let _ = net.tx.send(format!("box_deposit {amt}"));
+            }
+            P0Btn::BoxWithdraw(amt) => {
+                let _ = net.tx.send(format!("box_withdraw {amt}"));
+            }
+            P0Btn::BoxPut(uid) => {
+                let _ = net.tx.send(format!("box_put {uid}"));
+            }
+            P0Btn::BoxTake(uid) => {
+                let _ = net.tx.send(format!("box_take {uid}"));
+            }
+            P0Btn::DaTauAccept => {
+                let _ = net.tx.send("datau_accept".into());
+            }
+            P0Btn::DaTauComplete => {
+                let _ = net.tx.send("datau_complete".into());
+            }
+            P0Btn::DaTauCancel => {
+                let _ = net.tx.send("datau_cancel".into());
+            }
+            P0Btn::DaTauReward(choice) => {
+                let _ = net.tx.send(format!("datau_reward {choice}"));
+            }
+        }
+}
+
+fn toggle_auto(p0: &mut P0State, pos: Vec2, chat: &mut ChatState) {
+    p0.auto.enabled = !p0.auto.enabled;
+    p0.auto.warned_safe_zone = false;
+    p0.auto.stuck_target = None;
+    p0.auto.stuck_t = 0.0;
+    p0.auto.blacklist.clear();
+    if p0.auto.enabled {
+        p0.auto.anchor = Some(pos);
+        chat.push_sys(format!(
+            "Auto Luyện Công: ĐÃ BẬT (bán kính {}px, bơm HP<{}%, MP<{}%). Bấm [Z] để tắt.",
+            p0.auto.radius as i32, p0.auto.hp_pct, p0.auto.mp_pct
+        ));
+    } else {
+        chat.push_sys("Auto Luyện Công: ĐÃ TẮT.");
+    }
+    p0.ui_dirty = true;
+}
+
+/// Core Auto-Play tick (runs inside `walk` or right before movement so player moves/attacks seamlessly).
+pub fn tick_auto_play(
+    time: Res<Time>,
+    mut p0: ResMut<P0State>,
+    stats: Res<PlayerStats>,
+    dialog: Res<crate::dialog_ui::DialogState>,
+    inv: Res<InventoryState>,
+    catalog: Res<SkillCatalog>,
+    loot: Res<crate::GroundLoot>,
+    mut chat: ResMut<ChatState>,
+    mut actions: ResMut<HudActions>,
+    net: Res<crate::Net>,
+    mut player_q: Query<&mut crate::Player>,
+    npcs_q: Query<&crate::NpcMark>,
+) {
+    if !p0.auto.enabled || dialog.dead || dialog.open {
+        return;
+    }
+    let Ok(mut p) = player_q.single_mut() else {
+        return;
+    };
+    let dt = time.delta_secs().min(0.1);
+    p0.auto.potion_cd = (p0.auto.potion_cd - dt).max(0.0);
+    p0.auto.buff_cd = (p0.auto.buff_cd - dt).max(0.0);
+    p0.auto.pickup_cd = (p0.auto.pickup_cd - dt).max(0.0);
+    p0.auto.blacklist.retain(|_, ttl| {
+        *ttl -= dt;
+        *ttl > 0.0
+    });
+
+    // 1. ComboLife auto HP/MP potion drinker + emergency TownPortal
+    let hp_pct = (stats.hp * 100) / stats.hp_max.max(1);
+    let mp_pct = (stats.mp * 100) / stats.mp_max.max(1);
+    if p0.auto.auto_portal && hp_pct > 0 && hp_pct <= 18 && stats.potions[0] == 0 && stats.potions[2] == 0 {
+        p0.auto.enabled = false;
+        let _ = net.tx.send("use_portal".into());
+        chat.push_sys("Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!");
+        p0.ui_dirty = true;
+        return;
+    }
+    if p0.auto.potion_cd <= 0.0 {
+        if hp_pct <= 35 && stats.potions[2] > 0 {
+            let _ = net.tx.send("usepotion 3".into());
+            p0.auto.potion_cd = 0.85;
+        } else if hp_pct <= p0.auto.hp_pct && stats.potions[0] > 0 {
+            let _ = net.tx.send("usepotion 1".into());
+            p0.auto.potion_cd = 0.85;
+        } else if mp_pct <= p0.auto.mp_pct && stats.potions[1] > 0 {
+            let _ = net.tx.send("usepotion 2".into());
+            p0.auto.potion_cd = 0.85;
+        }
+    }
+
+    // 2. Periodic Auto-Buff (respects HorseLimit & EqtLimit)
+    if p0.auto.auto_buff && p0.auto.buff_cd <= 0.0 && p.jump.is_none() {
+        let weapon_code = inv.equipped_weapon_code();
+        for sk in &stats.skills {
+            if sk.level < 1 {
+                continue;
+            }
+            let Some(meta) = catalog.0.get(&sk.id) else { continue };
+            let is_buff = meta.skill_style == 2 || meta.is_aura;
+            if is_buff
+                && meta.check_horse(stats.horse).is_ok()
+                && meta.check_weapon(weapon_code).is_ok()
+            {
+                actions.pending_buffs.push(sk.id);
+                let _ = net.tx.send(format!("cast {}", sk.id));
+                p0.auto.buff_cd = 24.0;
+                break;
+            }
+        }
+    }
+
+    // 3. Auto-Pickup nearby drops (All / GoldAndMoney)
+    if p0.auto.pickup != PickupFilter::Off && p.pickup_target.is_none() && p0.auto.pickup_cd <= 0.0 {
+        let anchor = p0.auto.anchor.unwrap_or(p.pos);
+        let best_drop = loot
+            .positions
+            .iter()
+            .filter_map(|(&id, &pos)| {
+                let d_anchor = pos.distance(anchor);
+                if d_anchor > p0.auto.radius.max(550.0) {
+                    return None;
+                }
+                let ok = match p0.auto.pickup {
+                    PickupFilter::All => true,
+                    PickupFilter::GoldAndMoney => {
+                        loot.meta.get(&id).is_some_and(|&(is_money, q)| is_money || q >= 1)
+                    }
+                    PickupFilter::Off => false,
+                };
+                ok.then_some((id, pos.distance(p.pos)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((did, dist)) = best_drop {
+            if dist <= 520.0 {
+                p.pickup_target = Some(did);
+                p.attack_target = None;
+                p0.auto.pickup_cd = 0.6;
+                return;
+            }
+        }
+    }
+    if p.pickup_target.is_some() {
+        return;
+    }
+
+    // 4. Safe-zone check
+    if stats.fight_state == 0 {
+        if !p0.auto.warned_safe_zone {
+            p0.auto.warned_safe_zone = true;
+            chat.push_sys("Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.");
+        }
+        return;
+    }
+    p0.auto.warned_safe_zone = false;
+
+    // 5. Anti-stuck monitor (QuaiKet: if target HP doesn't change for 4.0s, blacklist for 12s)
+    if let Some(cur_id) = p.attack_target {
+        if let Some(npc) = npcs_q
+            .iter()
+            .find(|n| n.id == cur_id && n.kind == 0 && n.action != crate::npcres::NpcAction::Dead)
+        {
+            if p0.auto.stuck_target == Some(cur_id) && npc.hp == p0.auto.stuck_hp {
+                p0.auto.stuck_t += dt;
+                // VT120: if mob HP <= 10%, keep finishing it rather than blacklisting
+                let mob_hp_pct = (npc.hp * 100) / npc.hp_max.max(1);
+                if p0.auto.stuck_t >= 4.0 && mob_hp_pct > 10 {
+                    p0.auto.blacklist.insert(cur_id, 12.0);
+                    p.attack_target = None;
+                    p0.auto.stuck_target = None;
+                    p0.auto.stuck_t = 0.0;
+                }
+            } else {
+                p0.auto.stuck_target = Some(cur_id);
+                p0.auto.stuck_hp = npc.hp;
+                p0.auto.stuck_t = 0.0;
+            }
+        } else {
+            p.attack_target = None;
+            p0.auto.stuck_target = None;
+            p0.auto.stuck_t = 0.0;
+        }
+    }
+
+    // 6. Pick best combat skill (prefer Right-click skill if valid for current weapon/horse, else F2..F8, else basic)
+    let weapon_code = inv.equipped_weapon_code();
+    let pick_skill = || -> u16 {
+        let mut cands: Vec<u16> = Vec::new();
+        if let Some(rs) = stats.right_skill {
+            cands.push(rs);
+        }
+        for q in stats.quick_keys.iter().flatten() {
+            cands.push(*q);
+        }
+        cands.push(stats.left_skill);
+        for sid in cands {
+            if matches!(sid, 210 | 710 | 40 | 713) {
+                continue;
+            }
+            if let Some(meta) = catalog.0.get(&sid) {
+                if meta.skill_style == 2 || meta.skill_style == 3 || meta.is_aura {
+                    continue;
+                }
+                if meta.check_weapon(weapon_code).is_ok() && meta.check_horse(stats.horse).is_ok() {
+                    return sid;
+                }
+            } else if matches!(sid, 1 | 2 | 53) {
+                return sid;
+            }
+        }
+        stats.basic_skill_id()
+    };
+
+    // 7. Acquire nearest alive monster within anchor radius (or return to anchor)
+    let anchor = *p0.auto.anchor.get_or_insert(p.pos);
+    if p.attack_target.is_none() {
+        let radius = p0.auto.radius;
+        let next_mob = npcs_q
+            .iter()
+            .filter(|n| {
+                n.kind == 0
+                    && n.action != crate::npcres::NpcAction::Dead
+                    && !p0.auto.blacklist.contains_key(&n.id)
+                    && n.render_pos.distance(anchor) <= radius
+            })
+            .min_by(|a, b| {
+                // Prioritize already-injured monsters (<= 20% HP), then nearest
+                let a_low = (a.hp * 100) / a.hp_max.max(1) <= 20;
+                let b_low = (b.hp * 100) / b.hp_max.max(1) <= 20;
+                b_low
+                    .cmp(&a_low)
+                    .then_with(|| a.render_pos.distance(p.pos).total_cmp(&b.render_pos.distance(p.pos)))
+            })
+            .map(|n| n.id);
+
+        if let Some(nid) = next_mob {
+            p.sitting = false;
+            p.attack_target = Some(nid);
+            p.attack_skill = pick_skill();
+            p.talk_target = None;
+        } else if p0.auto.return_to_anchor && p.pos.distance(anchor) > 180.0 && p.target.is_none() {
+            p.sitting = false;
+            p.target = Some(anchor);
+        }
+    }
+}

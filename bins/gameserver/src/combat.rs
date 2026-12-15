@@ -129,6 +129,8 @@ pub struct NpcInstance {
     pub script: String,
     pub kind: i16,
     pub level: i16,
+    /// `0` = normal, `1` = Quái Tinh Anh (xanh), `2` = Boss Hoàng Kim / Thủ Lĩnh (vàng).
+    pub elite: u8,
     pub cur_frame: i16,
     pub spawn_x: i32,
     pub spawn_y: i32,
@@ -149,6 +151,11 @@ pub struct NpcInstance {
     pub next_attack_tick: u64,
     pub patrol_target: Option<(i32, i32)>,
     pub next_patrol_tick: u64,
+    pub slow_until: u64,
+    pub stun_until: u64,
+    pub poison_ticks: u8,
+    pub poison_dmg: i32,
+    pub next_poison_tick: u64,
 }
 
 impl NpcInstance {
@@ -189,6 +196,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
     let mut next_id: u32 = 1;
 
     for map in maps {
+        let map_start = out.len();
         for s in &map.npcs {
             let tpl = templates.get(s.template);
             let kind = if s.kind != 0 {
@@ -230,6 +238,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 script: s.script.clone(),
                 kind,
                 level: lv,
+                elite: 0,
                 cur_frame: s.cur_frame,
                 spawn_x: s.x,
                 spawn_y: s.y,
@@ -250,8 +259,64 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_attack_tick: 0,
                 patrol_target: None,
                 next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
+                slow_until: 0,
+                stun_until: 0,
+                poison_ticks: 0,
+                poison_dmg: 0,
+                next_poison_tick: 0,
             });
             next_id += 1;
+        }
+        // Deterministically promote ~8% of wild monsters (without quest scripts) to Quái Tinh Anh (blue, elite=1)
+        // and 1-2 per combat map (lv >= 12) to Boss Hoàng Kim / Thủ Lĩnh (gold, elite=2).
+        let eligible: Vec<usize> = (map_start..out.len())
+            .filter(|&idx| {
+                let n = &out[idx];
+                n.kind == 0 && n.walk_speed > 0 && n.script.is_empty() && n.level >= 5
+            })
+            .collect();
+        if eligible.len() >= 12 {
+            let boss_candidates: Vec<usize> = eligible
+                .iter()
+                .copied()
+                .filter(|&idx| out[idx].level >= 12)
+                .collect();
+            let mut boss_indices = HashSet::new();
+            if boss_candidates.len() >= 40 {
+                let b1 = boss_candidates[boss_candidates.len() / 3];
+                boss_indices.insert(b1);
+                if boss_candidates.len() >= 140 {
+                    let b2 = boss_candidates[(boss_candidates.len() * 2) / 3];
+                    boss_indices.insert(b2);
+                }
+            }
+            for (ei, &idx) in eligible.iter().enumerate() {
+                let n = &mut out[idx];
+                if boss_indices.contains(&idx) {
+                    n.elite = 2;
+                    if !n.name.starts_with("[Boss]") {
+                        n.name = format!("[Boss] {}", n.name);
+                    }
+                    n.hp_max = n.hp_max.saturating_mul(12).max(1200);
+                    n.hp = n.hp_max;
+                    n.exp = n.exp.saturating_mul(12).max(1500);
+                    n.min_dmg = ((n.min_dmg as f32) * 1.65) as i32;
+                    n.max_dmg = ((n.max_dmg as f32) * 1.65) as i32;
+                    n.has_drops = true;
+                    n.revive_ticks = 1800;
+                } else if ei % 12 == 5 {
+                    n.elite = 1;
+                    if !n.name.starts_with("[Tinh Anh]") {
+                        n.name = format!("[Tinh Anh] {}", n.name);
+                    }
+                    n.hp_max = n.hp_max.saturating_mul(4).max(300);
+                    n.hp = n.hp_max;
+                    n.exp = n.exp.saturating_mul(4).max(300);
+                    n.min_dmg = ((n.min_dmg as f32) * 1.30) as i32;
+                    n.max_dmg = ((n.max_dmg as f32) * 1.30) as i32;
+                    n.has_drops = true;
+                }
+            }
         }
     }
     out
@@ -348,6 +413,9 @@ pub fn tick_npcs(
                     npc.aggro = None;
                     npc.patrol_target = None;
                     npc.next_patrol_tick = now + 54;
+                    npc.slow_until = 0;
+                    npc.stun_until = 0;
+                    npc.poison_ticks = 0;
                     npc.state = NpcState::Stand;
                 }
                 continue;
@@ -363,6 +431,18 @@ pub fn tick_npcs(
         }
 
         if npc.kind != 0 {
+            continue;
+        }
+
+        // Five-Elements Poison DoT (Độc sát)
+        if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
+            npc.poison_ticks -= 1;
+            npc.next_poison_tick = now + 18;
+            npc.hp = (npc.hp - npc.poison_dmg).max(1);
+        }
+        // Five-Elements Lightning Stun (Lôi sát choáng)
+        if now < npc.stun_until {
+            npc.state = NpcState::Stand;
             continue;
         }
 
@@ -454,7 +534,11 @@ pub fn tick_npcs(
                 npc.y,
                 role.x,
                 role.y,
-                npc.walk_speed.max(5),
+                if now < npc.slow_until {
+                    (npc.walk_speed.max(5) / 2).max(2)
+                } else {
+                    npc.walk_speed.max(5)
+                },
                 npc.world,
                 obstacles,
                 true,

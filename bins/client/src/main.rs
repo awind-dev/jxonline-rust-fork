@@ -11,6 +11,7 @@ mod inv_ui;
 mod jx_features;
 mod minimap;
 mod npcres;
+mod p0_ui;
 mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
@@ -40,8 +41,8 @@ struct Layout {
 }
 
 #[derive(Resource)]
-struct Net {
-    tx: Sender<String>,
+pub(crate) struct Net {
+    pub(crate) tx: Sender<String>,
     rx: Mutex<Receiver<String>>,
 }
 
@@ -69,7 +70,7 @@ struct Form {
 }
 
 #[derive(Resource)]
-struct CjkFont(Handle<Font>);
+pub(crate) struct CjkFont(pub(crate) Handle<Font>);
 
 #[derive(Component)]
 enum Label {
@@ -79,7 +80,7 @@ enum Label {
 }
 
 #[derive(Clone, Debug)]
-struct JumpMotion {
+pub(crate) struct JumpMotion {
     start: Vec2,
     end: Vec2,
     elapsed: f32,
@@ -96,31 +97,39 @@ impl JumpMotion {
 
 /// The local player, in scene coordinates (x, y); screen y = y / 2.
 #[derive(Component)]
-struct Player {
-    pos: Vec2,
-    target: Option<Vec2>,
+pub(crate) struct Player {
+    pub(crate) pos: Vec2,
+    pub(crate) target: Option<Vec2>,
     path: VecDeque<Vec2>,
     path_goal: Option<Vec2>,
     path_retries: u8,
     hold_replan_cd: f32,
     last_click_cell: Option<(i32, i32)>,
-    jump: Option<JumpMotion>,
+    pub(crate) jump: Option<JumpMotion>,
     jump_cd: f32,
     dir: usize,
     moving: bool,
     running: bool,
-    sitting: bool,
+    pub(crate) sitting: bool,
     anim_t: f32,
     prev_action: Option<PlayerAction>,
-    attack_target: Option<u32>,
-    attack_skill: u16,
+    pub(crate) attack_target: Option<u32>,
+    pub(crate) attack_skill: u16,
     last_attack_skill: u16,
-    talk_target: Option<u32>,
-    pickup_target: Option<u32>,
+    pub(crate) talk_target: Option<u32>,
+    pub(crate) pickup_target: Option<u32>,
     attack_cd: f32,
+    skill_cds: HashMap<u16, f32>,
     attack_anim_t: f32,
+    attack_anim_dur: f32,
+    attack_anim_init: bool,
     attack_anim_action: Option<PlayerAction>,
+    attack_swing_seq: u32,
+    melee_combo_left: u8,
+    melee_combo_timer: f32,
+    melee_combo_interval: f32,
     hurt_flash_t: f32,
+    stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
     hovered_npc: Option<u32>,
 }
@@ -132,7 +141,7 @@ struct GroundTargetMarker;
 struct PlayerShadow;
 
 /// Authentic VLTK 1 foot-level golden halo sprite (La Hán Trận — Vòng sáng Hoàng Kim).
-const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
+pub(crate) const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
 
 #[derive(Component)]
 struct PlayerHorse;
@@ -152,17 +161,18 @@ struct PlayerHpFill {
 struct PlayerNameTag;
 
 #[derive(Component)]
-struct NpcMark {
-    id: u32,
+pub(crate) struct NpcMark {
+    pub(crate) id: u32,
     template: usize,
-    kind: i16,
+    pub(crate) kind: i16,
     level: i16,
-    hp: i32,
-    hp_max: i32,
-    action: NpcAction,
+    pub(crate) elite: u8,
+    pub(crate) hp: i32,
+    pub(crate) hp_max: i32,
+    pub(crate) action: NpcAction,
     x: i32,
     y: i32,
-    render_pos: Vec2,
+    pub(crate) render_pos: Vec2,
     name: String,
 }
 
@@ -220,11 +230,12 @@ impl ObjCatalog {
 }
 
 #[derive(Resource, Default)]
-struct GroundLoot {
+pub(crate) struct GroundLoot {
     incoming: Vec<NetDrop>,
     fresh: Option<Vec<NetDrop>>,
     active: HashMap<u32, Entity>,
-    positions: HashMap<u32, Vec2>,
+    pub(crate) positions: HashMap<u32, Vec2>,
+    pub(crate) meta: HashMap<u32, (bool, u8)>,
     hovered_drop: Option<u32>,
 }
 
@@ -445,6 +456,7 @@ fn main() {
         .insert_resource(hud_ui::SkillCatalog::default())
         .insert_resource(hud_ui::PotionCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
+        .insert_resource(jx_features::StateGraphicCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
@@ -459,6 +471,8 @@ fn main() {
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
         .insert_resource(jx_features::ChatState::default())
+        .insert_resource(p0_ui::P0State::default())
+        .insert_resource(p0_ui::EliteAuraAssets::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -493,12 +507,19 @@ fn main() {
                     (
                         inv_ui::update_inventory_ui,
                         quest_ui::update_quest_input,
+                        p0_ui::handle_p0_buttons_and_keys,
+                        p0_ui::tick_auto_play,
                         walk,
                         sync_ground_target_marker,
                         send_actions,
                         audio_hotkeys,
                     )
                         .chain(),
+                    (
+                        p0_ui::rebuild_p0_bar,
+                        p0_ui::rebuild_p0_panels,
+                        p0_ui::animate_elite_auras,
+                    ),
                     (
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_skill_picker,
@@ -527,6 +548,7 @@ fn main() {
                     jx_features::update_chat_ui,
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
+                    jx_features::tick_player_buff_effects,
                 )
                     .chain(),
                 animate_player,
@@ -606,6 +628,7 @@ fn setup(
     commands.insert_resource(skill_catalog);
     commands.insert_resource(hud_ui::PotionCatalog::load(&files));
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
+    commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
@@ -762,6 +785,12 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l == "dlg_close"
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
+                        || l == "box_open"
+                        || l.starts_with("box_cash ")
+                        || l.starts_with("box_item ")
+                        || l == "box_end"
+                        || l == "datau_open"
+                        || l.starts_with("datau ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
@@ -797,11 +826,15 @@ fn network(
     mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<jx_features::ChatState>,
+    mut p0: ResMut<p0_ui::P0State>,
     mut remote_players: ResMut<RemotePlayers>,
     audio: Res<audio::Audio>,
 ) {
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if p0.handle_server_line(&msg) {
+            continue;
+        }
         if let Some(rest) = msg.strip_prefix("quest ") {
             quests.push_incoming_quest(rest);
             continue;
@@ -851,7 +884,10 @@ fn network(
             inv.equipped = std::mem::take(&mut inv.incoming_eq);
             inv.bag = std::mem::take(&mut inv.incoming_bag);
             let ranged = inv.equipped[2].as_ref().is_some_and(|it| it.detail == 1);
-            stats.set_ranged_weapon(ranged);
+            let long_melee = inv.equipped[2]
+                .as_ref()
+                .is_some_and(|it| it.detail == 0 && matches!(it.particular, 2 | 3));
+            stats.set_weapon_mode(ranged, long_melee);
             continue;
         }
         if parts.first() == Some(&"player") && parts.len() >= 18 {
@@ -968,6 +1004,9 @@ fn network(
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.pending_warp = Some((n(1), n(2), n(3)));
+            p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
+            p0.auto.blacklist.clear();
+            p0.auto.stuck_target = None;
             continue;
         }
         if parts.first() == Some(&"hit") && parts.len() >= 3 {
@@ -1062,6 +1101,11 @@ fn network(
             && !msg.starts_with("ok usepotion ")
             && !msg.starts_with("ok useitem ")
             && !msg.starts_with("ok bindpotion ")
+            && !msg.starts_with("ok box_")
+            && !msg.starts_with("ok datau_")
+            && !msg.starts_with("ok use_portal")
+            && !msg.starts_with("ok buy_portal")
+            && !msg.starts_with("ok cast ")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -1117,6 +1161,19 @@ fn network(
                     | ["ok", "unequip"]
                     | ["ok", "dropitem"]
                     | ["ok", "revive"]
+                    | ["ok", "cast"]
+                    | ["ok", "box_open"]
+                    | ["ok", "box_put"]
+                    | ["ok", "box_take"]
+                    | ["ok", "box_deposit"]
+                    | ["ok", "box_withdraw"]
+                    | ["ok", "use_portal"]
+                    | ["ok", "buy_portal"]
+                    | ["ok", "datau_open"]
+                    | ["ok", "datau_accept"]
+                    | ["ok", "datau_complete"]
+                    | ["ok", "datau_reward"]
+                    | ["ok", "datau_cancel"]
             )
         {
             if parts[..2] == ["ok", "revive"] {
@@ -1231,6 +1288,7 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
+                "fail wrong_weapon" | "fail horse_limit" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
@@ -1240,7 +1298,9 @@ fn network(
                 "fail role_limit" => "Tài khoản đã đạt tối đa 3 nhân vật!",
                 _ => msg.as_str(),
             };
-            chat.push_sys(hint);
+            if !hint.is_empty() {
+                chat.push_sys(hint);
+            }
         } else {
             f.incoming_roles.clear();
             f.auto_enter = false;
@@ -1393,9 +1453,17 @@ fn enter_game(
                 talk_target: None,
                 pickup_target: None,
                 attack_cd: 0.0,
+                skill_cds: HashMap::new(),
                 attack_anim_t: 0.0,
+                attack_anim_dur: 12.0 / 18.0,
+                attack_anim_init: false,
                 attack_anim_action: None,
+                attack_swing_seq: 0,
+                melee_combo_left: 0,
+                melee_combo_timer: 0.0,
+                melee_combo_interval: 0.2,
                 hurt_flash_t: 0.0,
+                stealth_t: 0.0,
                 pending_oneshot_sfx: None,
                 hovered_npc: None,
             },
@@ -1606,6 +1674,7 @@ struct NavParams<'w> {
     loot: ResMut<'w, GroundLoot>,
     chat: ResMut<'w, jx_features::ChatState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
+    inv: Res<'w, inv_ui::InventoryState>,
 }
 
 fn resolve_hud_coord_target(
@@ -1743,7 +1812,9 @@ fn walk(
         p.talk_target = None;
         p.pickup_target = None;
         p.attack_anim_t = 0.0;
+        p.attack_anim_init = false;
         p.attack_anim_action = None;
+        p.melee_combo_left = 0;
         p.hovered_npc = None;
         nav.loot.hovered_drop = None;
         p.anim_t += dt;
@@ -1863,7 +1934,7 @@ fn walk(
                 let ny = n.render_pos.y as i32;
                 let dx = (sc.x - nx).abs();
                 let dy = sc.y - nsy;
-                if dx <= 34.0 && (-78.0..=16.0).contains(&dy) {
+                if dx <= 40.0 && (-86.0..=20.0).contains(&dy) {
                     let dist2 = dx * dx + (dy + 28.0) * (dy + 28.0);
                     let replace = match best {
                         None => true,
@@ -1915,24 +1986,44 @@ fn walk(
         };
 
         if let Some((sid, from_right_click)) = trigger_skill {
-            if sid == 210 {
-                let has_jump = stats.skills.iter().any(|s| s.id == 210 && s.level >= 1);
-                if !has_jump {
-                    nav.chat.push_sys(
-                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học.",
-                    );
-                } else if p.jump_cd <= 0.0 {
-                    if stats.mp < 1 {
-                        nav.chat.push_sys("Không đủ nội lực để thi triển Khinh Công!");
+            if sid == 210 || sid == 710 {
+                let is_blink = sid == 710;
+                let has_skill = stats.skills.iter().any(|s| s.id == sid && s.level >= 1);
+                let mana_need = if is_blink { 18 } else { 1 };
+                if !has_skill {
+                    nav.chat.push_sys(if is_blink {
+                        "Chưa học Mê Ảnh Tung!"
                     } else {
-                        let target_scene = if from_right_click || keys.just_pressed(KeyCode::Space) || quick_cast.is_some() {
+                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học."
+                    });
+                } else if p.jump_cd <= 0.0 {
+                    if let Some(Err(horse_msg)) = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.check_horse(stats.horse))
+                    {
+                        p.jump_cd = 0.6;
+                        nav.chat.push_sys(horse_msg);
+                    } else if stats.mp < mana_need {
+                        nav.chat.push_sys(if is_blink {
+                            "Không đủ nội lực để thi triển Mê Ảnh Tung!"
+                        } else {
+                            "Không đủ nội lực để thi triển Khinh Công!"
+                        });
+                    } else {
+                        let fallback_dist = if is_blink { 360.0 } else { 320.0 };
+                        let target_scene = if from_right_click
+                            || keys.just_pressed(KeyCode::Space)
+                            || quick_cast.is_some()
+                        {
                             if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
                                 Vec2::new(sc.x, sc.y * 2.0)
                             } else {
-                                p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                                p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
                             }
                         } else {
-                            p.pos + scene_dir_from_dir8(p.dir) * 320.0
+                            p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
                         };
                         if let Some(end) = nav.path_grid.map.compute_jump_landing(
                             p.pos,
@@ -1940,8 +2031,17 @@ fn walk(
                             Some(&view.obstacles),
                         ) {
                             let dist = end.distance(p.pos);
-                            let duration = (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72);
-                            let peak_height = (dist * 0.24).clamp(26.0, 92.0);
+                            let (duration, peak_height, cd) = if is_blink {
+                                // Authentic Mê Ảnh Tung: instant flat shadow-blink!
+                                ((dist / 2600.0).clamp(0.08, 0.14), 0.0, 0.75)
+                            } else {
+                                (
+                                    (dist / (12.0 * hud_ui::GAME_FPS)).clamp(0.28, 0.72),
+                                    (dist * 0.24).clamp(26.0, 92.0),
+                                    0.35,
+                                )
+                            };
+                            let start = p.pos;
                             p.sitting = false;
                             p.moving = false;
                             p.target = None;
@@ -1951,24 +2051,89 @@ fn walk(
                             p.talk_target = None;
                             p.attack_target = None;
                             p.pickup_target = None;
-                            p.dir = dir8_from_screen(end.x - p.pos.x, (end.y - p.pos.y) * 0.5);
+                            p.dir = dir8_from_screen(end.x - start.x, (end.y - start.y) * 0.5);
                             p.anim_t = 0.0;
-                            p.jump_cd = 0.35;
+                            p.jump_cd = cd;
                             p.jump = Some(JumpMotion {
-                                start: p.pos,
+                                start,
                                 end,
                                 elapsed: 0.0,
                                 duration,
                                 peak_height,
                             });
-                            let _ = net.tx.send(format!(
-                                "jump {} {}",
-                                target_scene.x as i32, target_scene.y as i32
-                            ));
+                            if is_blink {
+                                actions.pending_missiles.push((710, start, end));
+                                let _ = net.tx.send(format!(
+                                    "jump {} {} 710",
+                                    target_scene.x as i32, target_scene.y as i32
+                                ));
+                            } else {
+                                let _ = net.tx.send(format!(
+                                    "jump {} {}",
+                                    target_scene.x as i32, target_scene.y as i32
+                                ));
+                            }
                         } else {
-                            nav.chat.push_sys("Không thể nhảy tới vị trí này!");
+                            nav.chat.push_sys(if is_blink {
+                                "Không thể dịch chuyển tới vị trí này!"
+                            } else {
+                                "Không thể nhảy tới vị trí này!"
+                            });
                         }
                     }
+                }
+            } else if nav
+                .catalog
+                .0
+                .get(&sid)
+                .is_some_and(|m| m.is_self_cast())
+            {
+                let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                if rem_cd > 0.05 {
+                    nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                } else if let Some(Err(horse_msg)) = nav
+                    .catalog
+                    .0
+                    .get(&sid)
+                    .map(|m| m.check_horse(stats.horse))
+                {
+                    nav.chat.push_sys(horse_msg);
+                } else if let Some(Err(req_wp)) = nav
+                    .catalog
+                    .0
+                    .get(&sid)
+                    .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
+                {
+                    nav.chat.push_sys(format!(
+                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                    ));
+                } else {
+                    if sid == 713 {
+                        p.stealth_t = 15.0;
+                    }
+                    let cd_s = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.cooldown_secs(stats.horse))
+                        .unwrap_or(0.0);
+                    if cd_s > 0.0 {
+                        p.skill_cds.insert(sid, cd_s);
+                    }
+                    actions.pending_buffs.push(sid);
+                    actions.pending_missiles.push((sid, p.pos, p.pos));
+                    let _ = net.tx.send(format!("cast {sid}"));
+                    let act = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
+                        .unwrap_or(PlayerAction::Magic);
+                    p.attack_anim_action = Some(act);
+                    p.attack_anim_t = 0.48;
+                    p.attack_anim_dur = 0.48;
+                    p.attack_anim_init = true;
+                    p.anim_t = 0.0;
                 }
             } else {
                 // Combat skill triggered by Right-click or F2..F8:
@@ -2147,8 +2312,30 @@ fn walk(
     }
 
     p.attack_cd = (p.attack_cd - dt).max(0.0);
+    p.skill_cds.retain(|_, cd| {
+        *cd -= dt;
+        *cd > 0.0
+    });
+    if p.melee_combo_left > 0 {
+        p.melee_combo_timer -= dt;
+        if p.melee_combo_timer <= 0.0 {
+            p.melee_combo_left -= 1;
+            p.melee_combo_timer = p.melee_combo_interval;
+            let next_act = match p.attack_anim_action {
+                Some(PlayerAction::Attack) => PlayerAction::Attack2,
+                _ => PlayerAction::Attack,
+            };
+            let swing_dur = (p.melee_combo_interval * 1.15).clamp(0.20, 0.42);
+            p.attack_anim_action = Some(next_act);
+            p.attack_anim_t = swing_dur;
+            p.attack_anim_dur = swing_dur;
+            p.attack_anim_init = false;
+            p.pending_oneshot_sfx = Some(next_act);
+            p.anim_t = 0.0;
+        }
+    }
     p.attack_anim_t = (p.attack_anim_t - dt).max(0.0);
-    if p.attack_anim_t <= 0.0 {
+    if p.attack_anim_t <= 0.0 && p.melee_combo_left == 0 {
         p.attack_anim_action = None;
     }
 
@@ -2181,7 +2368,7 @@ fn walk(
             if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
                 let goal = npc.render_pos;
                 let to = goal - p.pos;
-                if to.length() <= 160.0 {
+                if to.length() <= 220.0 {
                     p.talk_target = None;
                     p.target = None;
                     p.path.clear();
@@ -2207,7 +2394,12 @@ fn walk(
                         if !ok {
                             p.talk_target = None;
                             p.last_click_cell = None;
-                            nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
+                            if to.length() <= 360.0 {
+                                p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                                let _ = net.tx.send(format!("talk {tid}"));
+                            } else {
+                                nav.chat.push_sys("Không tìm thấy đường đi tới mục tiêu này.");
+                            }
                         }
                     }
                     if ok {
@@ -2254,27 +2446,108 @@ fn walk(
                         if to.length_squared() > 1.0 {
                             p.dir = dir8_from_screen(to.x, to.y * 0.5);
                         }
-                        if p.attack_cd <= 0.0 {
-                            p.attack_cd = 0.65;
-                            let act = if matches!(use_skill, 1 | 2 | 53) {
-                                PlayerAction::Attack
-                            } else {
-                                PlayerAction::Magic
-                            };
-                            p.last_attack_skill = use_skill;
-                            p.attack_anim_action = Some(act);
-                            p.attack_anim_t = 12.0 / 18.0;
-                            p.anim_t = 0.0;
-                            let has_cast_snd = nav
+                        if p.attack_cd <= 0.0
+                            && p.skill_cds.get(&use_skill).copied().unwrap_or(0.0) <= 0.0
+                        {
+                            if let Some(Err(horse_msg)) = nav
                                 .catalog
                                 .0
                                 .get(&use_skill)
-                                .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
-                            if act == PlayerAction::Attack || !has_cast_snd {
-                                p.pending_oneshot_sfx = Some(act);
+                                .map(|m| m.check_horse(stats.horse))
+                            {
+                                p.attack_cd = 0.9;
+                                p.attack_target = None;
+                                nav.chat.push_sys(horse_msg);
+                            } else if let Some(Err(req_wp)) = nav
+                                .catalog
+                                .0
+                                .get(&use_skill)
+                                .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
+                            {
+                                p.attack_cd = 0.9;
+                                p.attack_target = None;
+                                nav.chat.push_sys(format!(
+                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                                ));
+                            } else {
+                                p.stealth_t = 0.0;
+                                let meta_opt = nav.catalog.0.get(&use_skill);
+                                let skill_cd = meta_opt
+                                    .map(|m| m.cooldown_secs(stats.horse))
+                                    .unwrap_or(0.0);
+                                if skill_cd > 0.0 {
+                                    p.skill_cds.insert(use_skill, skill_cd);
+                                }
+                                let is_many = meta_opt.is_some_and(|m| m.is_melee_many_attack());
+                                let combo_hits = if is_many {
+                                    meta_opt.map(|m| m.child_skill_num.clamp(2, 6) as u8).unwrap_or(1)
+                                } else {
+                                    1
+                                };
+                                let combo_step = meta_opt
+                                    .map(|m| m.melee_combo_interval_secs())
+                                    .unwrap_or(0.20);
+                                // Authentic cadence: multi-hit melee finishes its combo before next cast;
+                                // standard melee (~0.56s) vs spell (~0.62s).
+                                p.attack_cd = if combo_hits > 1 {
+                                    (combo_hits as f32 * combo_step + 0.16).clamp(0.65, 1.35)
+                                } else if meta_opt.is_some_and(|m| m.is_physical) {
+                                    0.56
+                                } else {
+                                    0.62
+                                };
+                                // Đoạn Hồn Thích (40, Melee_RunAndAttack): dash straight into melee range on strike!
+                                if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
+                                    let stop_at = goal - to.normalize() * 48.0;
+                                    if let Some(end) = nav.path_grid.map.compute_jump_landing(
+                                        p.pos,
+                                        stop_at,
+                                        Some(&view.obstacles),
+                                    ) {
+                                        let start = p.pos;
+                                        p.jump_cd = 0.5;
+                                        p.jump = Some(JumpMotion {
+                                            start,
+                                            end,
+                                            elapsed: 0.0,
+                                            duration: 0.16,
+                                            peak_height: 0.0,
+                                        });
+                                        let _ = net.tx.send(format!(
+                                            "jump {} {} 40",
+                                            stop_at.x as i32, stop_at.y as i32
+                                        ));
+                                    }
+                                }
+                                let act = meta_opt
+                                    .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
+                                    .unwrap_or(PlayerAction::Attack);
+                                p.attack_swing_seq = p.attack_swing_seq.wrapping_add(1);
+                                p.last_attack_skill = use_skill;
+                                p.attack_anim_action = Some(act);
+                                if combo_hits > 1 {
+                                    let first_dur = (combo_step * 1.15).clamp(0.20, 0.42);
+                                    p.attack_anim_t = first_dur;
+                                    p.attack_anim_dur = first_dur;
+                                    p.attack_anim_init = false;
+                                    p.melee_combo_left = combo_hits - 1;
+                                    p.melee_combo_interval = combo_step;
+                                    p.melee_combo_timer = combo_step;
+                                } else {
+                                    p.attack_anim_t = 12.0 / 18.0;
+                                    p.attack_anim_dur = 12.0 / 18.0;
+                                    p.attack_anim_init = true;
+                                    p.melee_combo_left = 0;
+                                }
+                                p.anim_t = 0.0;
+                                let has_cast_snd = meta_opt
+                                    .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
+                                if matches!(act, PlayerAction::Attack | PlayerAction::Attack2) || !has_cast_snd {
+                                    p.pending_oneshot_sfx = Some(act);
+                                }
+                                actions.pending_missiles.push((use_skill, p.pos, goal));
+                                let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                             }
-                            actions.pending_missiles.push((use_skill, p.pos, goal));
-                            let _ = net.tx.send(format!("attack {aid} {use_skill}"));
                         }
                     }
                 } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
@@ -2503,19 +2776,26 @@ fn animate_player(
     }
     let Ok(mut p) = player.single_mut() else { return };
     p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
+    p.stealth_t = (p.stealth_t - time.delta_secs()).max(0.0);
     if let Some(sfx) = p.pending_oneshot_sfx.take() {
         audio.play_player_oneshot_for(sfx, stats.sex, stats.horse);
     }
     let hurt_tint = if p.hurt_flash_t > 0.0 {
         Color::srgb(1.0, 0.42, 0.42)
+    } else if p.stealth_t > 0.0 {
+        Color::srgba(0.84, 0.94, 1.0, 0.38)
     } else {
         Color::WHITE
     };
     let jump_h = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
     let action = if dialog.dead || stats.hp <= 0 {
         PlayerAction::Dead
-    } else if p.jump.is_some() {
-        PlayerAction::Jump
+    } else if let Some(ref jm) = p.jump {
+        if jm.peak_height > 1.0 {
+            PlayerAction::Jump
+        } else {
+            PlayerAction::Run
+        }
     } else if p.attack_anim_t > 0.0 {
         p.attack_anim_action.unwrap_or(PlayerAction::Attack)
     } else if p.moving {
@@ -2536,6 +2816,30 @@ fn animate_player(
         }
         p.prev_action = Some(action);
     }
+    let horse_idx = if stats.horse {
+        Some(
+            inv.equipped[10]
+                .as_ref()
+                .map(|i| player_res.horse_res_from_item(&i.icon, &i.name))
+                .unwrap_or(1),
+        )
+    } else {
+        None
+    };
+    let appearance = player_res.appearance_from_equipped(
+        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
+        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
+        horse_idx,
+        stats.sex,
+    );
+    if p.attack_anim_init && p.attack_anim_t > 0.0 {
+        p.attack_anim_init = false;
+        let spr_dur = player_res.action_cycle_secs(action, appearance, &files);
+        p.attack_anim_dur = spr_dur;
+        p.attack_anim_t = spr_dur;
+    }
+
     let (base_speed, cur_speed) = match action {
         PlayerAction::Walk => (5.0, stats.walk_speed.max(1) as f32),
         PlayerAction::Run => (10.0, stats.run_speed.max(1) as f32),
@@ -2543,6 +2847,7 @@ fn animate_player(
         | PlayerAction::Sit
         | PlayerAction::Jump
         | PlayerAction::Attack
+        | PlayerAction::Attack2
         | PlayerAction::Magic
         | PlayerAction::Hurt
         | PlayerAction::Dead => (1.0, 1.0),
@@ -2554,7 +2859,7 @@ fn animate_player(
     } else if let Some(ref jm) = p.jump {
         (jm.elapsed / jm.duration.max(0.01)).clamp(0.0, 0.999)
     } else if p.attack_anim_t > 0.0 {
-        (1.0 - p.attack_anim_t / cycle).clamp(0.0, 0.999)
+        (1.0 - p.attack_anim_t / p.attack_anim_dur.max(0.1)).clamp(0.0, 0.999)
     } else if action == PlayerAction::Sit {
         // KNpc::OnSit holds the final frame once seated
         (p.anim_t / cycle).clamp(0.0, 0.999)
@@ -2592,24 +2897,6 @@ fn animate_player(
         apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
         tf.translation.y += lift_y;
     };
-
-    let horse_idx = if stats.horse {
-        Some(
-            inv.equipped[10]
-                .as_ref()
-                .map(|i| player_res.horse_res_from_item(&i.icon, &i.name))
-                .unwrap_or(1),
-        )
-    } else {
-        None
-    };
-    let appearance = player_res.appearance_from_equipped(
-        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
-        horse_idx,
-        stats.sex,
-    );
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
         set_part(
@@ -2845,13 +3132,18 @@ fn show_npcs(
                 })
                 .unwrap_or(75.0);
             let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
+            let elite = p0_ui::elite_rank_of(&n.name);
             let label_str = if n.kind == 0 {
                 format!("{} Lv.{}", n.name, n.level)
             } else {
                 n.name.clone()
             };
             let base_color = if n.kind == 0 {
-                Color::srgb(1.0, 0.72, 0.72)
+                match elite {
+                    2 => Color::srgb(1.0, 0.86, 0.22),
+                    1 => Color::srgb(0.35, 0.80, 1.0),
+                    _ => Color::srgb(1.0, 0.72, 0.72),
+                }
             } else {
                 Color::srgb(1.0, 1.0, 0.6)
             };
@@ -2865,6 +3157,7 @@ fn show_npcs(
                         template: n.template,
                         kind: n.kind,
                         level: n.level,
+                        elite,
                         hp: n.hp,
                         hp_max: n.hp_max,
                         action: n.action,
@@ -2875,6 +3168,19 @@ fn show_npcs(
                     },
                 ))
                 .with_children(|parent| {
+                    if n.kind == 0 && elite > 0 {
+                        parent.spawn((
+                            Sprite::default(),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, -4.0, -0.000038),
+                            Visibility::Hidden,
+                            p0_ui::NpcEliteAura {
+                                npc_id: n.id,
+                                elite,
+                                t: phase,
+                            },
+                        ));
+                    }
                     if let Some(a) = anim {
                         parent.spawn((
                             Sprite::default(),
@@ -2906,9 +3212,14 @@ fn show_npcs(
                         } else {
                             Visibility::Hidden
                         };
+                        let (bar_w, bar_color) = match elite {
+                            2 => (62.0, Color::srgb(1.0, 0.74, 0.12)),
+                            1 => (50.0, Color::srgb(0.24, 0.68, 1.0)),
+                            _ => (42.0, Color::srgb(0.88, 0.16, 0.16)),
+                        };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
-                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(bar_w + 2.0, 5.0)),
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, label_y - 11.0, 148.0),
                             hp_vis,
@@ -2916,17 +3227,17 @@ fn show_npcs(
                         ));
                         parent.spawn((
                             Sprite::from_color(
-                                Color::srgb(0.88, 0.16, 0.16),
-                                Vec2::new((42.0 * init_ratio).max(1.0), 3.0),
+                                bar_color,
+                                Vec2::new((bar_w * init_ratio).max(1.0), 3.0),
                             ),
                             bevy::sprite::Anchor::CENTER_LEFT,
-                            Transform::from_xyz(-21.0, label_y - 11.0, 149.0),
+                            Transform::from_xyz(-bar_w * 0.5, label_y - 11.0, 149.0),
                             if n.action != NpcAction::Dead && n.hp > 0 {
                                 Visibility::Inherited
                             } else {
                                 Visibility::Hidden
                             },
-                            NpcHpFill { id: n.id, max_w: 42.0 },
+                            NpcHpFill { id: n.id, max_w: bar_w },
                         ));
                     }
                     parent.spawn((
@@ -2943,9 +3254,9 @@ fn show_npcs(
         }
     }
 
-    let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize)> = root_q
+    let state_by_id: HashMap<u32, (i32, i32, NpcAction, i16, i32, i32, usize, u8)> = root_q
         .iter()
-        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.render_pos.x as i32, m.render_pos.y as i32, m.template)))
+        .map(|(m, _)| (m.id, (m.hp, m.hp_max, m.action, m.kind, m.render_pos.x as i32, m.render_pos.y as i32, m.template, m.elite)))
         .collect();
 
     ui_state.target = targeted_id.or(hovered_id).and_then(|tid| {
@@ -2961,7 +3272,7 @@ fn show_npcs(
     });
 
     for (lbl, _t, mut color) in &mut label_q {
-        let Some(&(_, _, action, kind, _, _, _)) = state_by_id.get(&lbl.id) else { continue };
+        let Some(&(_, _, action, kind, _, _, _, elite)) = state_by_id.get(&lbl.id) else { continue };
         color.0 = if action == NpcAction::Dead {
             Color::srgba(0.65, 0.65, 0.65, 0.7)
         } else if targeted_id == Some(lbl.id) || hovered_id == Some(lbl.id) {
@@ -2971,20 +3282,24 @@ fn show_npcs(
                 Color::srgb(0.55, 1.0, 0.55)
             }
         } else if kind == 0 {
-            Color::srgb(1.0, 0.72, 0.72)
+            match elite {
+                2 => Color::srgb(1.0, 0.86, 0.22),
+                1 => Color::srgb(0.35, 0.80, 1.0),
+                _ => Color::srgb(1.0, 0.72, 0.72),
+            }
         } else {
             Color::srgb(1.0, 1.0, 0.6)
         };
     }
 
     for (bg, mut vis) in &mut hp_bg_q {
-        if let Some(&(_, _, action, _, _, _, _)) = state_by_id.get(&bg.0) {
+        if let Some(&(_, _, action, _, _, _, _, _)) = state_by_id.get(&bg.0) {
             let show = action != NpcAction::Dead;
             *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
         }
     }
     for (fill, mut sp, mut vis) in &mut hp_fill_q {
-        if let Some(&(hp, hp_max, action, _, _, _, _)) = state_by_id.get(&fill.id) {
+        if let Some(&(hp, hp_max, action, _, _, _, _, _)) = state_by_id.get(&fill.id) {
             let show = action != NpcAction::Dead;
             *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
             let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
@@ -2992,46 +3307,61 @@ fn show_npcs(
         }
     }
 
-    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color| {
+    // Authentic `vt_blood.ini` floating damage/Miss popups (bold shadowed text, rises ~80px over 1.6s).
+    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color, px: f32| {
+        // Drop shadow for crisp legibility over bright skill VFX
+        commands.spawn((
+            Text2d::new(msg.clone()),
+            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
+            TextColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            Transform::from_xyz(wx + 1.5, wy - 1.5, 209.5),
+            FloatingText { ttl: 1.6, max_ttl: 1.6 },
+        ));
         commands.spawn((
             Text2d::new(msg),
             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(15.0), ..default() },
+            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
             TextColor(color),
             Transform::from_xyz(wx, wy, 210.0),
-            FloatingText { ttl: 1.1, max_ttl: 1.1 },
+            FloatingText { ttl: 1.6, max_ttl: 1.6 },
         ));
     };
 
     for ev in sync.combat_events.drain(..) {
         match ev {
             CombatEvent::Hit { id, dmg } => {
-                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
                     actions
                         .pending_hit_impacts
                         .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, format!("-{dmg}"), Color::srgb(1.0, 0.92, 0.25));
+                    let (col, px) = if dmg >= 400 {
+                        (Color::srgb(1.0, 0.42, 0.12), 21.0)
+                    } else {
+                        (Color::srgb(1.0, 0.92, 0.25), 18.0)
+                    };
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 }
             }
             CombatEvent::Miss { id } => {
-                if let Some(&(_, _, _, _, nx, ny, _)) = state_by_id.get(&id) {
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 65.0, "MISS".into(), Color::srgb(0.85, 0.85, 0.85));
+                if let Some(&(_, _, _, _, nx, ny, _, _)) = state_by_id.get(&id) {
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, "Miss".into(), Color::srgb(0.92, 0.92, 0.92), 16.0);
                 }
             }
             CombatEvent::Kill { id, exp, levels } => {
-                if let Some(&(_, _, _, _, nx, ny, tpl)) = state_by_id.get(&id) {
+                if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Dead);
                     }
                     if exp > 0 {
-                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 84.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45));
+                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 15.5);
                     }
                 }
                 if levels > 0 {
-                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 100.0, "LEVEL UP!".into(), Color::srgb(1.0, 0.88, 0.2));
+                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 104.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 22.0);
                 }
             }
             CombatEvent::PlayerHit { npc_id, dmg } => {
@@ -3040,20 +3370,20 @@ fn show_npcs(
                     p.sitting = false;
                 }
                 audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, format!("-{dmg}"), Color::srgb(1.0, 0.25, 0.25));
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18.0);
             }
             CombatEvent::PlayerMiss { npc_id } => {
-                if let Some(&(_, _, _, _, _, _, tpl)) = state_by_id.get(&npc_id) {
+                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 80.0, "MISS".into(), Color::srgb(0.75, 0.85, 0.95));
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16.0);
             }
         }
     }
@@ -3082,7 +3412,7 @@ fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
     if hovered {
         Color::srgb(1.0, 1.0, 0.35)
     } else if is_money || quality >= 2 {
-        Color::srgb(1.0, 0.84, 0.25)
+        Color::srgb(1.0, 0.86, 0.22)
     } else if quality > 0 {
         Color::srgb(0.45, 0.82, 1.0)
     } else {
@@ -3111,8 +3441,10 @@ fn sync_ground_drops(
             }
         });
         loot.positions.clear();
+        loot.meta.clear();
         for d in &list {
             loot.positions.insert(d.id, Vec2::new(d.x as f32, d.y as f32));
+            loot.meta.insert(d.id, (d.is_money, d.quality));
         }
 
         for d in &list {
@@ -3264,8 +3596,9 @@ fn animate_floating_text(
         if ft.ttl <= 0.0 {
             commands.entity(e).despawn();
         } else {
-            tf.translation.y += 28.0 * dt;
-            let a = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
+            tf.translation.y += 50.0 * dt;
+            let u = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
+            let a = (u * 2.2).min(1.0);
             color.0 = color.0.with_alpha(a);
         }
     }

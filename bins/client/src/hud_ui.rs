@@ -104,6 +104,9 @@ pub struct SkillMeta {
     #[allow(dead_code)]
     pub is_melee: bool,
     pub is_aura: bool,
+    pub target_self: bool,
+    pub target_ally: bool,
+    pub target_enemy: bool,
     pub attack_radius: i32,
     #[allow(dead_code)]
     pub missles_form: i32,
@@ -111,17 +114,69 @@ pub struct SkillMeta {
     pub cost_type: i32,
     pub base_cost: i32,
     pub time_per_cast: i32,
+    pub time_per_cast_on_horse: i32,
+    #[allow(dead_code)]
+    pub wait_time: i32,
+    pub param1: i32,
+    #[allow(dead_code)]
+    pub param2: i32,
+    #[allow(dead_code)]
+    pub relative_pos_type: i32,
     pub child_skill_num: i32,
     pub req_level: i32,
     pub max_level: i32,
     pub horse_limit: i32,
+    pub eqt_limit: i32,
+    pub char_anim_id: i32,
+    pub state_special_id: u16,
+    pub pre_cast_spr: String,
+    pub start_skill_id: u16,
+    pub fly_skill_id: u16,
+    pub fly_event_time: i32,
+    pub colide_skill_id: u16,
+    pub vanished_skill_id: u16,
     pub man_cast_snd: String,
     pub fm_cast_snd: String,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
 
+/// Vietnamese label for Kingsoft `Skills.txt` `EqtLimit` (`-2` = any weapon).
+pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
+    match eqt_limit {
+        -1 => Some("Tay không (không cầm vũ khí)"),
+        0 => Some("Kiếm"),
+        1 => Some("Đao"),
+        2 => Some("Côn / Bổng"),
+        3 => Some("Thương"),
+        4 => Some("Chùy"),
+        5 => Some("Song Đao"),
+        100 => Some("Phi Tiêu (Ám khí)"),
+        101 => Some("Phi Đao (Ám khí)"),
+        102 => Some("Tụ Tiễn / Nỏ (Ám khí)"),
+        _ => None,
+    }
+}
+
 impl SkillMeta {
+    pub fn check_weapon(&self, weapon_code: i32) -> Result<(), &'static str> {
+        if self.eqt_limit == -2 {
+            return Ok(());
+        }
+        if self.eqt_limit == weapon_code {
+            return Ok(());
+        }
+        Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí phù hợp"))
+    }
+
+    pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
+        match self.horse_limit {
+            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Ok(()),
+        }
+    }
+
     pub fn cast_snd(&self, sex: i32) -> &str {
         let primary = if sex != 0 {
             &self.fm_cast_snd
@@ -135,6 +190,156 @@ impl SkillMeta {
         } else {
             &self.fm_cast_snd
         }
+    }
+
+    /// Authentic VLTK 1 cast/attack pose matching Kingsoft `KNpc::CastSkill` (`KNpc.cpp:1754-1797`)
+    /// and `Skills.txt` `CharAnimId` (`9` = `cdo_attack` / `攻击1`, `10` = `cdo_attack1` / `攻击2`,
+    /// `11` = `cdo_magic` / `魔法`).
+    pub fn cast_action(&self, equipped_ranged: bool, swing_seq: u32) -> crate::npcres::PlayerAction {
+        use crate::npcres::PlayerAction;
+        if self.is_aura || matches!(self.skill_style, 2 | 3) {
+            return PlayerAction::Magic;
+        }
+        // Đường Môn hidden-weapon skills (Phi Tiêu / Phi Đao / Tụ Tiễn) use `攻击1`/`攻击2` -> `暗器投掷` (MG01)
+        let is_ranged_throw = matches!(self.eqt_limit, 100..=102)
+            || (equipped_ranged
+                && self.skill_style == 0
+                && self.char_anim_id != 14
+                && (self.is_physical || matches!(self.id, 1 | 2 | 53 | 45 | 54 | 249 | 250)));
+        if is_ranged_throw {
+            return if swing_seq % 3 == 2 {
+                PlayerAction::Attack2
+            } else {
+                PlayerAction::Attack
+            };
+        }
+        match self.char_anim_id {
+            9 => {
+                if swing_seq % 3 == 2 {
+                    PlayerAction::Attack2
+                } else {
+                    PlayerAction::Attack
+                }
+            }
+            10 => {
+                if swing_seq % 3 == 2 {
+                    PlayerAction::Attack
+                } else {
+                    PlayerAction::Attack2
+                }
+            }
+            _ => {
+                // Weapon-bound ngoại công martial skills (e.g. Vô Tướng Trảm, Huyền Âm Trảm,
+                // Thiên Hạ Vô Cẩu, Ngạo Tuyết Tiêu Phong, Bổng Đả Ác Cẩu, Phong Hoa Tuyết Nguyệt)
+                // execute `cdo_attack`/`cdo_attack1` per `KNpc.cpp:1775` (`IsPhysical` in VoLam_Client).
+                let weapon_strike = self.eqt_limit >= 0
+                    && matches!(self.skill_style, 0 | 1)
+                    && (self.is_physical
+                        || matches!(self.eqt_limit, 1..=5 | 100..=102)
+                        || matches!(self.id, 85 | 155));
+                if weapon_strike {
+                    if swing_seq % 3 == 2 {
+                        PlayerAction::Attack2
+                    } else {
+                        PlayerAction::Attack
+                    }
+                } else {
+                    PlayerAction::Magic
+                }
+            }
+        }
+    }
+
+    pub fn is_self_cast(&self) -> bool {
+        self.skill_style == 2 || self.is_aura || ((self.target_self || self.target_ally) && !self.target_enemy)
+    }
+
+    /// Authentic VLOFFLINE per-skill cooldown in seconds (`TimePerCast` / `TimePerCastOnHorse` at 18 FPS).
+    pub fn cooldown_secs(&self, on_horse: bool) -> f32 {
+        let ticks = if on_horse && self.time_per_cast_on_horse > 0 {
+            self.time_per_cast_on_horse
+        } else {
+            self.time_per_cast
+        };
+        if ticks > 0 {
+            ticks as f32 / GAME_FPS
+        } else {
+            0.0
+        }
+    }
+
+    /// `SkillStyle == 1` (`SKILL_SS_Melee`) with `MisslesForm == 12` (`Melee_ManyAttack`) and
+    /// `ChildSkillNum > 1` (e.g. `323` Truy Tinh 5 hits, `325` Truy Phong 3 hits, `318` Đạt Ma 2 hits,
+    /// `35` Dương Quan 3 hits, `41` Huyết Chiến 4 hits).
+    pub fn is_melee_many_attack(&self) -> bool {
+        self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1
+    }
+
+    /// Time between rapid consecutive strikes during a `Melee_ManyAttack` combo.
+    pub fn melee_combo_interval_secs(&self) -> f32 {
+        let ticks = if self.param1 > 0 { self.param1 } else { 9 }.clamp(5, 12);
+        (ticks as f32 / GAME_FPS) * 0.42
+    }
+
+    /// VLOFFLINE Lua-exact `skill_misslenum_v` scaling by skill level.
+    pub fn effective_missile_count(&self, skill_level: i32) -> usize {
+        let lv = skill_level.max(1);
+        let n = match self.id {
+            // Phi Long Tại Thiên (gaibang.lua): 1..11 -> 1, 12..15 -> 2, 16..19 -> 3, 20+ -> 4
+            357 => {
+                if lv >= 20 { 4 } else if lv >= 16 { 3 } else if lv >= 12 { 2 } else { 1 }
+            }
+            // Thiên Hạ Vô Cẩu (gaibang.lua): 1 -> 1, 20+ -> 3
+            359 => {
+                if lv >= 18 { 3 } else if lv >= 10 { 2 } else { 1 }
+            }
+            // Băng Tung Vô Ảnh (cuiyan.lua): 1..5 -> 1, linear to 5 at Lv.20
+            336 => {
+                if lv <= 5 { 1 } else { (1 + ((lv - 5) * 4 + 7) / 15).min(5) }
+            }
+            // Thiên La Địa Võng (tangmen.lua): scales up to 5 homing blades
+            58 => (1 + (lv / 4)).min(5),
+            // Kháng Long Hữu Hối (gaibang.lua): 1..10 -> 1, scales up to 15 at Lv.20 (cap 12 for clarity)
+            128 => {
+                if lv <= 10 { 1 } else { (1 + ((lv - 10) * 14) / 10).min(12) }
+            }
+            // Vô Ngã Vô Kiếm (wudang.lua): 1 -> 1, scales to 8 at Lv.20
+            165 => (1 + ((lv - 1) * 7) / 19).clamp(1, 8),
+            // Phong Sương Toái Ảnh petals (emei.lua): 1..10 -> 2, 11..19 -> 3, 20+ -> 4
+            331 => {
+                if lv >= 20 { 4 } else if lv >= 11 { 3 } else { 2 }
+            }
+            _ => self.child_skill_num.max(1),
+        };
+        n.clamp(1, 16) as usize
+    }
+
+    /// VLOFFLINE Lua `skill_collideevent` + `Skills.txt` `ColideSkillId` (including 9x hidden burst sub-skills).
+    pub fn effective_collide_skill(&self, skill_level: i32) -> u16 {
+        let lv = skill_level.max(1);
+        match self.id {
+            // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (cuiyan.lua: Lv >= 10)
+            336 if lv >= 10 => 382,
+            // Phi Long Tại Thiên -> Long Chiến Vu Dã (gaibang.lua: Lv >= 10)
+            357 if lv >= 10 => 389,
+            // Nhân Kiếm Hợp Nhất -> Huyền Nhất Vô Tượng (wudang.lua: Lv >= 15)
+            368 if lv >= 15 => 162,
+            // Ngạo Tuyết Tiêu Phong -> Khiếu Phong Tam Liên Kích (kunlun.lua: Lv >= 10)
+            372 if lv >= 10 => 373,
+            _ => self.colide_skill_id,
+        }
+    }
+
+    pub fn effective_start_skill(&self, _skill_level: i32) -> u16 {
+        self.start_skill_id
+    }
+
+    pub fn effective_fly_skill(&self, _skill_level: i32) -> u16 {
+        self.fly_skill_id
+    }
+
+    pub fn effective_vanish_skill(&self, _skill_level: i32) -> u16 {
+        self.vanished_skill_id
     }
 }
 
@@ -323,16 +528,37 @@ impl SkillCatalog {
         let c_phys = col("IsPhysical");
         let c_melee = col("IsMelee");
         let c_aura = col("IsAura");
+        let c_target_self = col("TargetSelf");
+        let c_target_ally = col("TargetAlly");
+        let c_target_enemy = col("TargetEnemy");
         let c_radius = col("AttackRadius");
         let c_mform = col("MisslesForm");
         let c_child_id = col("ChildSkillId");
         let c_cost_type = col("SkillCostType");
         let c_cost_val = col("CostValue");
         let c_cast_time = col("TimePerCast");
+        let c_cast_time_horse = col("TimePerCastOnHorse");
+        let c_wait_time = col("WaitTime");
+        let c_param1 = col("Param1");
+        let c_param2 = col("Param2");
+        let c_rel_pos = col("RelativePosType");
         let c_child_num = col("ChildSkillNum");
         let c_req_lv = col("ReqLevel");
         let c_max_lv = col("MaxLevel");
         let c_horse = col("HorseLimit");
+        let c_eqt = col("EqtLimit");
+        let c_char_anim = col("CharAnimId");
+        let c_state_id = col("StateSpecialId");
+        let c_pre_cast = col("PreCastSpr");
+        let c_start_ev = col("StartEvent");
+        let c_start_id = col("StartSkillId");
+        let c_fly_ev = col("FlyEvent");
+        let c_fly_id = col("FlySkillId");
+        let c_fly_time = col("FlyEventTime");
+        let c_colide_ev = col("ColideEvent").or_else(|| col("CollideEvent"));
+        let c_colide_id = col("ColideSkillId").or_else(|| col("CollidSkillId"));
+        let c_vanish_ev = col("VanishedEvent");
+        let c_vanish_id = col("VanishedSkillId");
         let c_man_snd = col("ManCastSnd");
         let c_fm_snd = col("FMCastSnd");
         let c_script = col("LvlSetScript");
@@ -349,6 +575,11 @@ impl SkillCatalog {
             idx.and_then(|i| cells.get(i))
                 .and_then(|s| s.trim().parse::<i32>().ok())
                 .unwrap_or(0)
+        };
+        let cell_i32_or = |cells: &[&str], idx: Option<usize>, default: i32| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(default)
         };
 
         for line in lines {
@@ -390,16 +621,49 @@ impl SkillCatalog {
                     is_physical: cell_i32(&cells, c_phys) != 0,
                     is_melee: cell_i32(&cells, c_melee) != 0,
                     is_aura: cell_i32(&cells, c_aura) != 0,
+                    target_self: cell_i32(&cells, c_target_self) != 0,
+                    target_ally: cell_i32(&cells, c_target_ally) != 0,
+                    target_enemy: cell_i32_or(&cells, c_target_enemy, 1) != 0,
                     attack_radius: cell_i32(&cells, c_radius),
                     missles_form: cell_i32(&cells, c_mform),
                     child_skill_id: cell_i32(&cells, c_child_id).max(0) as u16,
                     cost_type: cell_i32(&cells, c_cost_type),
                     base_cost: cell_i32(&cells, c_cost_val),
                     time_per_cast: cell_i32(&cells, c_cast_time),
+                    time_per_cast_on_horse: cell_i32(&cells, c_cast_time_horse),
+                    wait_time: cell_i32(&cells, c_wait_time),
+                    param1: cell_i32(&cells, c_param1),
+                    param2: cell_i32(&cells, c_param2),
+                    relative_pos_type: cell_i32(&cells, c_rel_pos),
                     child_skill_num: cell_i32(&cells, c_child_num),
                     req_level: cell_i32(&cells, c_req_lv),
                     max_level: cell_i32(&cells, c_max_lv),
                     horse_limit: cell_i32(&cells, c_horse),
+                    eqt_limit: cell_i32_or(&cells, c_eqt, -2),
+                    char_anim_id: cell_i32_or(&cells, c_char_anim, 11),
+                    state_special_id: cell_i32(&cells, c_state_id).max(0) as u16,
+                    pre_cast_spr: clean_asset_path(&cell_str(&cells, c_pre_cast)),
+                    start_skill_id: if cell_i32(&cells, c_start_ev) != 0 {
+                        cell_i32(&cells, c_start_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    fly_skill_id: if cell_i32(&cells, c_fly_ev) != 0 {
+                        cell_i32(&cells, c_fly_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    fly_event_time: cell_i32(&cells, c_fly_time),
+                    colide_skill_id: if cell_i32(&cells, c_colide_ev) != 0 {
+                        cell_i32(&cells, c_colide_id).max(0) as u16
+                    } else {
+                        0
+                    },
+                    vanished_skill_id: if cell_i32(&cells, c_vanish_ev) != 0 {
+                        cell_i32(&cells, c_vanish_id).max(0) as u16
+                    } else {
+                        0
+                    },
                     man_cast_snd: clean_asset_path(&cell_str(&cells, c_man_snd)),
                     fm_cast_snd: clean_asset_path(&cell_str(&cells, c_fm_snd)),
                     lvl_set_script: cell_str(&cells, c_script),
@@ -460,6 +724,7 @@ pub struct PlayerStats {
     pub cur_camp: i32,
     pub cash: i32,
     pub ranged_weapon: bool,
+    pub long_melee_weapon: bool,
     pub left_skill: u16,
     pub right_skill: Option<u16>,
     pub quick_keys: [Option<u16>; QUICK_KEY_COUNT],
@@ -469,6 +734,7 @@ pub struct PlayerStats {
     pub quick_potions: [Option<(u8, i32)>; 3],
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
+    pub portals: i32,
 }
 
 impl Default for PlayerStats {
@@ -512,6 +778,7 @@ impl Default for PlayerStats {
             cur_camp: 0,
             cash: 0,
             ranged_weapon: false,
+            long_melee_weapon: false,
             left_skill: 53,
             right_skill: None,
             quick_keys: [None; QUICK_KEY_COUNT],
@@ -521,6 +788,7 @@ impl Default for PlayerStats {
             quick_potions: [Some((0, 1)), Some((1, 1)), Some((2, 1))],
             hp_pot_frames: 0,
             mp_pot_frames: 0,
+            portals: 5,
         }
     }
 }
@@ -612,6 +880,7 @@ impl PlayerStats {
                 "pot3" => self.potions[2] = val.max(0),
                 "hpot" => self.hp_pot_frames = val.max(0),
                 "mpot" => self.mp_pot_frames = val.max(0),
+                "portals" => self.portals = val.max(0),
                 _ => {}
             }
         }
@@ -656,12 +925,27 @@ impl PlayerStats {
         }
     }
 
-    /// Basic attack skill matching the currently equipped weapon (`2` for ranged/phi tiêu, `53` for melee).
+    /// Basic attack skill matching `VLOFFLINE/Client/settings/ClientWeaponSkill.txt`:
+    /// `2` = Ám khí (detail 1), `1` = Trường binh Côn/Thương (detail 0, particular 2/3), `53` = Đoản/Song binh/Tay không.
     pub fn basic_skill_id(&self) -> u16 {
-        if self.ranged_weapon { 2 } else { 53 }
+        if self.ranged_weapon {
+            2
+        } else if self.long_melee_weapon {
+            1
+        } else {
+            53
+        }
     }
 
-    /// Skills shown in the Võ công window: shows only the basic attack matching the equipped weapon (`2` or `53`).
+    pub fn skill_level(&self, skill_id: u16) -> i32 {
+        self.skills
+            .iter()
+            .find(|s| s.id == skill_id)
+            .map(|s| s.level)
+            .unwrap_or(1)
+    }
+
+    /// Skills shown in the Võ công window: shows only the basic attack matching the equipped weapon (`1`, `2`, or `53`).
     pub fn visible_skills(&self) -> Vec<SkillEntry> {
         let active_basic = self.basic_skill_id();
         self.skills
@@ -671,9 +955,10 @@ impl PlayerStats {
             .collect()
     }
 
-    /// Update weapon mode when inventory syncs; auto-switches basic attack between `53` (melee) and `2` (ranged).
-    pub fn set_ranged_weapon(&mut self, ranged: bool) {
+    /// Update weapon mode when inventory syncs; auto-switches basic attack between `53` (short melee), `1` (long melee), and `2` (ranged).
+    pub fn set_weapon_mode(&mut self, ranged: bool, long_melee: bool) {
         self.ranged_weapon = ranged;
+        self.long_melee_weapon = !ranged && long_melee;
         let basic = self.basic_skill_id();
         if matches!(self.left_skill, 1 | 2 | 53) {
             self.left_skill = basic;
@@ -690,6 +975,11 @@ impl PlayerStats {
                 }
             }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_ranged_weapon(&mut self, ranged: bool) {
+        self.set_weapon_mode(ranged, false);
     }
 
     /// Learned skills (`level >= 1`) that can be placed into Left/Right hotbar slots or bound to `F2`..`F8`.
@@ -778,6 +1068,7 @@ pub struct HudActions {
     pub use_potion: Option<u8>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
     pub pending_hit_impacts: Vec<(u16, Vec2)>,
+    pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,
@@ -2131,8 +2422,8 @@ fn spawn_skills_panel(
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let skill_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\skill_grid.spr", 0));
+    // Crop out the bottom baked-in "trang 1 trang 2" strip (y >= 242) so it never bleeds behind Row 5
+    let skill_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0, 0, 0, 191, 240);
     let mut panel_ent = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -2146,14 +2437,14 @@ fn spawn_skills_panel(
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.09, 0.09, 0.08, 0.96)),
+        BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.97)),
         BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
         GlobalZIndex(20),
         UiBlocker,
         SkillsPanel,
     ));
     if let Some(h) = skill_bg {
-        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.42, 0.40, 0.36, 0.32)));
+        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.28, 0.28, 0.26, 0.24)));
     }
     panel_ent.with_children(|panel| {
             if let Some(h) = top_scroll {
@@ -3082,7 +3373,9 @@ pub fn sync_skills_panel(
     for (icon, mut img) in &mut row_icons {
         let Some(entry) = visible.get(icon.0) else { continue };
         let Some(meta) = catalog.0.get(&entry.id) else { continue };
-        if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
+        let h = load_icon(&files, &mut images, &mut icon_cache, &meta.icon)
+            .or_else(|| load_icon(&files, &mut images, &mut icon_cache, r"\spr\Ui\技能图标\icon_sk_ty_ap.spr"));
+        if let Some(h) = h {
             if img.image != h {
                 img.image = h;
             }

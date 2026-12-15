@@ -59,13 +59,14 @@ fn main() -> ExitCode {
         .and_then(|s| s.parse().ok())
         .unwrap_or(5001);
 
-    let store = match RoleStore::open(&db_dir) {
+    let mut store = match RoleStore::open(&db_dir) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("goddess: failed to open {db_dir}: {err}");
             return ExitCode::from(1);
         }
     };
+    store.seed_ten_sect_accounts();
     let (accts, roles) = store.counts();
     println!("goddess: opened {db_dir} ({accts} accounts, {roles} roles)");
 

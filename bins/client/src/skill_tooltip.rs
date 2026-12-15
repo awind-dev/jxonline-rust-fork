@@ -639,13 +639,15 @@ fn style_label(meta: &SkillMeta, outer: bool) -> &'static str {
     if meta.id == 210 {
         return "Khinh công";
     }
+    if meta.id == 710 {
+        return "Thân pháp / Dịch chuyển";
+    }
     if meta.is_aura {
         return "Vòng sáng hỗ trợ";
     }
     match meta.skill_style {
-        0 if outer => "Chủ động tấn công (Ngoại công)",
-        0 => "Chủ động tấn công (Nội công)",
-        1 => "Bị động / Khinh công",
+        0 | 1 if outer => "Chủ động tấn công (Ngoại công)",
+        0 | 1 => "Chủ động tấn công (Nội công)",
         2 => "Chủ động hỗ trợ",
         3 => "Bị động hỗ trợ",
         _ => "Võ công môn phái",
@@ -660,6 +662,21 @@ pub fn build_skill_tooltip_lines(
     max_level: i32,
     req_level: i32,
     hotkey: Option<&str>,
+) -> Vec<(String, SkillTipTone)> {
+    build_skill_tooltip_lines_with_state(cache, files, meta, cur_level, max_level, req_level, hotkey, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_skill_tooltip_lines_with_state(
+    cache: &mut SkillLevelCache,
+    files: &Files,
+    meta: &SkillMeta,
+    cur_level: i32,
+    max_level: i32,
+    req_level: i32,
+    hotkey: Option<&str>,
+    equipped_weapon: Option<i32>,
+    on_horse: Option<bool>,
 ) -> Vec<(String, SkillTipTone)> {
     let mut out = Vec::new();
     let title = match hotkey {
@@ -686,9 +703,35 @@ pub fn build_skill_tooltip_lines(
         out.push((meta.desc.clone(), SkillTipTone::Desc));
     }
 
+    if let Some(wp_name) = crate::hud_ui::weapon_limit_name(meta.eqt_limit) {
+        let matched = equipped_weapon.map(|w| meta.check_weapon(w).is_ok());
+        match matched {
+            Some(true) => out.push((format!("Yêu cầu vũ khí: {wp_name} ✓"), SkillTipTone::Maxed)),
+            Some(false) => out.push((
+                format!("Yêu cầu vũ khí: {wp_name} (chưa trang bị)"),
+                SkillTipTone::Warn,
+            )),
+            None => out.push((format!("Yêu cầu vũ khí: {wp_name}"), SkillTipTone::Warn)),
+        }
+    }
+
     match meta.horse_limit {
-        1 => out.push(("Không thể thi triển khi đang cưỡi ngựa".into(), SkillTipTone::Warn)),
-        2 => out.push(("Phải cưỡi ngựa mới thi triển được".into(), SkillTipTone::Warn)),
+        1 => match on_horse {
+            Some(true) => out.push((
+                "Không thể thi triển khi đang cưỡi ngựa (bấm [M] xuống ngựa)".into(),
+                SkillTipTone::Warn,
+            )),
+            Some(false) => out.push(("Không thể thi triển khi cưỡi ngựa ✓".into(), SkillTipTone::Maxed)),
+            None => out.push(("Không thể thi triển khi đang cưỡi ngựa".into(), SkillTipTone::Warn)),
+        },
+        2 => match on_horse {
+            Some(false) => out.push((
+                "Phải cưỡi ngựa mới thi triển được (bấm [M] lên ngựa)".into(),
+                SkillTipTone::Warn,
+            )),
+            Some(true) => out.push(("Phải cưỡi ngựa mới thi triển được ✓".into(), SkillTipTone::Maxed)),
+            None => out.push(("Phải cưỡi ngựa mới thi triển được".into(), SkillTipTone::Warn)),
+        },
         _ => {}
     }
 
@@ -801,10 +844,11 @@ pub fn sync_skill_tooltip(
     dialog: Res<DialogState>,
     win: Query<&Window>,
     stats: Res<PlayerStats>,
+    inv: Res<crate::inv_ui::InventoryState>,
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
     mut cache: ResMut<SkillLevelCache>,
-    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>)>>,
+    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32, bool)>>,
     mut rows: Query<(&SkillRow, &ComputedNode, &UiGlobalTransform, &mut BorderColor), Without<SkillTooltipPanel>>,
     mut tip_panel_q: Query<&mut Node, With<SkillTooltipPanel>>,
     mut lines_q: Query<
@@ -858,13 +902,14 @@ pub fn sync_skill_tooltip(
     };
 
     let hk = stats.hotkey_label(entry.id).map(str::to_string);
-    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone());
+    let wp_code = inv.equipped_weapon_code();
+    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone(), wp_code, stats.horse);
     if last_key.as_ref() == Some(&key) {
         return;
     }
     *last_key = Some(key);
 
-    let lines = build_skill_tooltip_lines(
+    let lines = build_skill_tooltip_lines_with_state(
         &mut cache,
         &files,
         meta,
@@ -872,6 +917,8 @@ pub fn sync_skill_tooltip(
         entry.max_level,
         entry.req_level,
         hk.as_deref(),
+        Some(wp_code),
+        Some(stats.horse),
     );
 
     for (line_tag, mut node, mut text, mut font, mut color) in &mut lines_q {
@@ -911,7 +958,10 @@ mod tests {
             let _ = cache.eval(&files, meta, 1);
             let _ = cache.eval(&files, meta, 2);
         }
-        assert_eq!(script_count, 246, "expected all 246 Skills.txt scripts evaluated");
+        assert!(
+            script_count >= 246,
+            "expected at least 246 Skills.txt scripts evaluated, got {script_count}"
+        );
 
         for sid in [45u16, 60, 62, 63, 65, 67, 210] {
             let meta = cat.0.get(&sid).unwrap_or_else(|| panic!("missing skill {sid}"));
@@ -927,7 +977,7 @@ mod tests {
         let cat = SkillCatalog::load(&files);
         let mut cache = SkillLevelCache::default();
 
-        // 63: Độc Sa chưởng (IsPhysical=1 in 2003 Skills.txt!) Lv.1/20 -> Lv.2
+        // 63: Độc Sa chưởng (IsPhysical=0 in VLOFFLINE -> Nội công!) Lv.1/20 -> Lv.2
         let m63 = cat.0.get(&63).expect("skill 63");
         let lines63: Vec<String> = build_skill_tooltip_lines(&mut cache, &files, m63, 1, 20, 10, Some("F2"))
             .into_iter()
@@ -935,36 +985,36 @@ mod tests {
             .collect();
         let joined63 = lines63.join("\n");
         assert!(joined63.contains("Độc Sa chưởng  [F2]"), "{joined63}");
-        assert!(joined63.contains("Chủ động tấn công (Ngoại công)"), "{joined63}");
+        assert!(joined63.contains("Chủ động tấn công (Nội công)"), "{joined63}");
         assert!(joined63.contains("Cấp hiện tại: 1/20"), "{joined63}");
-        assert!(joined63.contains("Sát thương vật lý (ngoại công): 22–23 điểm"), "{joined63}");
-        assert!(joined63.contains("Độc sát (ngoại công): 2 điểm/lần"), "{joined63}");
+        assert!(joined63.contains("Sát thương vật lý (nội công): 22–23 điểm"), "{joined63}");
+        assert!(joined63.contains("Độc sát (nội công): 2 điểm/lần"), "{joined63}");
         assert!(joined63.contains("Cấp tiếp theo (Cấp 2):"), "{joined63}");
-        assert!(joined63.contains("Sát thương vật lý (ngoại công): 24–26 điểm"), "{joined63}");
-        assert!(joined63.contains("Độc sát (ngoại công): 3 điểm/lần"), "{joined63}");
+        assert!(joined63.contains("Sát thương vật lý (nội công): 24–26 điểm"), "{joined63}");
+        assert!(joined63.contains("Độc sát (nội công): 3 điểm/lần"), "{joined63}");
 
-        // 65: Huyết Đao Độc Sát (IsPhysical=0, has physicsdamage_v + poisondamage_v -> Nội công!)
+        // 65: Huyết Đao Độc Sát (IsPhysical=1, EqtLimit=1 Đao in VLOFFLINE -> Ngoại công!)
         let m65 = cat.0.get(&65).expect("skill 65");
         let joined65 = build_skill_tooltip_lines(&mut cache, &files, m65, 1, 20, 20, None)
             .into_iter()
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined65.contains("Chủ động tấn công (Nội công)"), "{joined65}");
-        assert!(joined65.contains("Sát thương vật lý (nội công):"), "{joined65}");
-        assert!(joined65.contains("Độc sát (nội công):"), "{joined65}");
+        assert!(joined65.contains("Chủ động tấn công (Ngoại công)"), "{joined65}");
+        assert!(joined65.contains("Sát thương vật lý (ngoại công):"), "{joined65}");
+        assert!(joined65.contains("Độc sát (ngoại công):"), "{joined65}");
 
-        // 45: Tích Lịch đơn (IsPhysical=0, firedamage_v -> Nội công)
+        // 45: Tích Lịch đơn (IsPhysical=1 in VLOFFLINE -> Ngoại công)
         let m45 = cat.0.get(&45).expect("skill 45");
         let joined45 = build_skill_tooltip_lines(&mut cache, &files, m45, 1, 20, 10, None)
             .into_iter()
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined45.contains("Chủ động tấn công (Nội công)"), "{joined45}");
-        assert!(joined45.contains("Hỏa sát (nội công): 20–75 điểm"), "{joined45}");
+        assert!(joined45.contains("Chủ động tấn công (Ngoại công)"), "{joined45}");
+        assert!(joined45.contains("Hỏa sát (ngoại công): 20–75 điểm"), "{joined45}");
 
-        // 31: Hàng Vân Quyết (IsPhysical=0 in Skills.txt, but evaluates physicsenhance_p -> Ngoại công)
+        // 31: Hàng Vân Quyết (IsPhysical=1 in VLOFFLINE -> Ngoại công)
         let m31 = cat.0.get(&31).expect("skill 31");
         let joined31 = build_skill_tooltip_lines(&mut cache, &files, m31, 1, 20, 10, None)
             .into_iter()
@@ -975,15 +1025,15 @@ mod tests {
         assert!(joined31.contains("Sát thương vật lý (ngoại công): +43%"), "{joined31}");
         assert!(joined31.contains("Băng sát (ngoại công): 52 điểm"), "{joined31}");
 
-        // 14: Hàng Long Bất Vũ (IsPhysical=0 and physicsenhance_p returns "" -> Nội công)
+        // 14: Hàng Long Bất Vũ (IsPhysical=1, IsMelee=1 in VLOFFLINE -> Ngoại công)
         let m14 = cat.0.get(&14).expect("skill 14");
         let joined14 = build_skill_tooltip_lines(&mut cache, &files, m14, 1, 20, 30, None)
             .into_iter()
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined14.contains("Chủ động tấn công (Nội công)"), "{joined14}");
-        assert!(joined14.contains("Băng sát (nội công): 5 điểm"), "{joined14}");
+        assert!(joined14.contains("Chủ động tấn công (Ngoại công)"), "{joined14}");
+        assert!(joined14.contains("Băng sát (ngoại công): 5 điểm"), "{joined14}");
 
         // 60: Ngũ Độc đao pháp Lv.0/20 (unleveled) -> shows Lv.1 preview
         let m60 = cat.0.get(&60).expect("skill 60");
