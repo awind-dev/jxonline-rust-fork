@@ -1489,6 +1489,7 @@ pub struct MissleDef {
     pub height: i32,
     pub speed: i32,
     pub z_speed: i32,
+    pub z_acc: i32,
     pub life_time: i32,
     pub loop_play: bool,
     pub start_spr: String,
@@ -1528,6 +1529,7 @@ impl MissleCatalog {
         let c_h = col("MissleHeight");
         let c_spd = col("Speed");
         let c_zspd = col("Zspeed");
+        let c_zacc = col("Zacc");
         let c_lt = col("LifeTime");
         let c_loop = col("LoopPlay");
         let c_a1 = col("AnimFile1");
@@ -1567,6 +1569,7 @@ impl MissleCatalog {
                     height: cell_i32(&cells, c_h),
                     speed: cell_i32(&cells, c_spd),
                     z_speed: cell_i32(&cells, c_zspd),
+                    z_acc: cell_i32(&cells, c_zacc),
                     life_time: cell_i32(&cells, c_lt),
                     loop_play: cell_i32(&cells, c_loop) != 0,
                     start_spr: clean_asset_path(&cell_str(&cells, c_a1)),
@@ -1712,6 +1715,7 @@ pub struct SkillMissile {
     pub dir_vec: Vec2,
     pub height: i32,
     pub z_speed: i32,
+    pub z_acc: i32,
     pub move_kind: i32,
     pub motion: MissileMotion,
     pub delay: f32,
@@ -1728,6 +1732,7 @@ pub struct SkillMissile {
     pub fly_timer: f32,
     pub fly_emitted: u8,
     pub end_skill_id: u16,
+    pub skill_level: i32,
     pub depth: u8,
 }
 
@@ -1735,9 +1740,11 @@ pub struct SkillMissile {
 pub struct ImpactBurst {
     pub scene_pos: Vec2,
     pub height: i32,
+    pub delay: f32,
     pub t: f32,
     pub duration: f32,
     pub spr_path: String,
+    pub snd_path: String,
 }
 
 /// Rotate a scene-space vector by `angle_rad` in isometric 2:1 screen space so
@@ -1816,13 +1823,15 @@ fn burst_duration(files: &Files, spr_path: &str, info: AnimInfo) -> f32 {
     (ticks as f32 / GAME_FPS).clamp(0.18, 1.2)
 }
 
-fn spawn_impact_burst(
+fn spawn_impact_burst_delayed(
     commands: &mut Commands,
     files: &Files,
     spr_path: &str,
     info: AnimInfo,
+    snd_path: &str,
     scene_pos: Vec2,
     height: i32,
+    delay: f32,
 ) {
     if spr_path.is_empty() {
         return;
@@ -1840,11 +1849,24 @@ fn spawn_impact_burst(
         ImpactBurst {
             scene_pos,
             height,
+            delay,
             t: 0.0,
             duration,
             spr_path: spr_path.to_string(),
+            snd_path: snd_path.to_string(),
         },
     ));
+}
+
+fn spawn_impact_burst(
+    commands: &mut Commands,
+    files: &Files,
+    spr_path: &str,
+    info: AnimInfo,
+    scene_pos: Vec2,
+    height: i32,
+) {
+    spawn_impact_burst_delayed(commands, files, spr_path, info, "", scene_pos, height, 0.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1857,8 +1879,10 @@ fn spawn_skill_visuals(
     audio: &Audio,
     sex: i32,
     skill_id: u16,
+    skill_level: i32,
     from_scene: Vec2,
     to_scene: Vec2,
+    base_delay: f32,
     depth: u8,
 ) {
     if depth > 2 {
@@ -1867,7 +1891,7 @@ fn spawn_skill_visuals(
     let Some(meta) = skills.0.get(&skill_id) else {
         return;
     };
-    if depth == 0 {
+    if depth == 0 && base_delay <= 0.0 {
         audio.play_skill_sfx(meta.cast_snd(sex));
         if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
             spawn_impact_burst(
@@ -1891,7 +1915,8 @@ fn spawn_skill_visuals(
             }
         }
     }
-    if meta.start_skill_id > 0 && meta.start_skill_id != skill_id && depth < 2 {
+    let start_skill_id = meta.effective_start_skill(skill_level);
+    if start_skill_id > 0 && start_skill_id != skill_id && depth < 2 {
         // Target-zone skills (MisslesForm == 6, e.g. 380 Phong Sương Toái Ảnh -> 331, 82 Tứ Tượng Đồng Quy -> 243)
         // anchor their StartSkillId at `to_scene` (around the target) instead of the caster!
         let start_from = if meta.missles_form == 6 { to_scene } else { from_scene };
@@ -1903,33 +1928,47 @@ fn spawn_skill_visuals(
             states,
             audio,
             sex,
-            meta.start_skill_id,
+            start_skill_id,
+            skill_level,
             start_from,
             to_scene,
+            base_delay,
             depth + 1,
         );
     }
 
     // Melee (SkillStyle == 1) and buff/debuff (SkillStyle == 2) skills delegate to their
     // sub-skill's MisslesForm & ChildSkillNum (e.g. 318->317, 322->326, 323->327, 324->407, 325->408).
+    // For `Melee_ManyAttack` (`MisslesForm == 12, ChildSkillNum > 1`, e.g. Truy Tinh 5 hits, Truy Phong 3 hits,
+    // Đạt Ma 2 hits, Dương Quan 3 hits, Huyết Chiến 4 hits), emit staggered multi-hit waves!
     if matches!(meta.skill_style, 1 | 2)
         && meta.child_skill_id > 0
         && meta.child_skill_id != skill_id
         && skills.0.contains_key(&meta.child_skill_id)
     {
-        spawn_skill_visuals(
-            commands,
-            files,
-            skills,
-            missles,
-            states,
-            audio,
-            sex,
-            meta.child_skill_id,
-            from_scene,
-            to_scene,
-            depth + 1,
-        );
+        let waves = if meta.is_melee_many_attack() {
+            meta.child_skill_num.clamp(1, 6) as usize
+        } else {
+            1
+        };
+        let step_s = meta.melee_combo_interval_secs();
+        for w in 0..waves {
+            spawn_skill_visuals(
+                commands,
+                files,
+                skills,
+                missles,
+                states,
+                audio,
+                sex,
+                meta.child_skill_id,
+                skill_level,
+                from_scene,
+                to_scene,
+                base_delay + w as f32 * step_s,
+                depth + 1,
+            );
+        }
         return;
     }
 
@@ -1937,20 +1976,35 @@ fn spawn_skill_visuals(
         return;
     };
     if !def.start_spr.is_empty() {
-        spawn_impact_burst(commands, files, &def.start_spr, def.start_info, from_scene, def.height);
-        audio.play_skill_sfx(&def.start_snd);
+        spawn_impact_burst_delayed(
+            commands,
+            files,
+            &def.start_spr,
+            def.start_info,
+            &def.start_snd,
+            from_scene,
+            def.height,
+            base_delay,
+        );
+        if base_delay <= 0.0 {
+            audio.play_skill_sfx(&def.start_snd);
+        }
     }
 
-    let end_skill_id = if meta.vanished_skill_id > 0 && meta.vanished_skill_id != skill_id {
-        meta.vanished_skill_id
-    } else if meta.colide_skill_id > 0 && meta.colide_skill_id != skill_id {
-        meta.colide_skill_id
+    let vanish_sid = meta.effective_vanish_skill(skill_level);
+    let collide_sid = meta.effective_collide_skill(skill_level);
+    let end_skill_id = if vanish_sid > 0 && vanish_sid != skill_id {
+        vanish_sid
+    } else if collide_sid > 0 && collide_sid != skill_id {
+        collide_sid
     } else {
         0
     };
 
     if def.fly_spr.is_empty() || files.spr(&def.fly_spr).is_none() {
-        audio.play_skill_sfx(&def.fly_snd);
+        if base_delay <= 0.0 {
+            audio.play_skill_sfx(&def.fly_snd);
+        }
         // Target curse/debuff skills (e.g. Ngũ Độc/Thiên Nhẫn/Côn Lôn bùa chú) use StateSpecialId with empty M20 fly_spr!
         if meta.state_special_id > 0 && meta.skill_style != 2 && !meta.is_aura && from_scene.distance_squared(to_scene) > 4.0 {
             if let Some(st) = states.0.get(&meta.state_special_id) {
@@ -1975,9 +2029,10 @@ fn spawn_skill_visuals(
                             dir_vec: Vec2::new(0.0, 1.0),
                             height: h,
                             z_speed: 0,
+                            z_acc: 0,
                             move_kind: 0,
                             motion: MissileMotion::Stationary,
-                            delay: 0.0,
+                            delay: base_delay,
                             t: 0.0,
                             duration: 2.6,
                             loop_play: true,
@@ -1991,13 +2046,15 @@ fn spawn_skill_visuals(
                             fly_timer: 1.0,
                             fly_emitted: 0,
                             end_skill_id: 0,
+                            skill_level,
                             depth: depth + 1,
                         },
                     ));
                 }
             }
         }
-        // Skills with no flight sprite (e.g. 249 Tiểu Lý Phi Đao) still show their hit/vanish burst cleanly.
+        // Skills with no flight sprite (e.g. 322->326 Phá Thiên Trảm 3-slash wall, 323->327 Truy Tinh 5-hit,
+        // 249 Tiểu Lý Phi Đao) still show their full formation hit/vanish bursts cleanly!
         if !matches!(skill_id, 1 | 2 | 53) {
             let (burst_spr, burst_info, burst_snd) = if !def.collide_spr.is_empty() {
                 (&def.collide_spr, def.collide_info, &def.collide_snd)
@@ -2005,8 +2062,48 @@ fn spawn_skill_visuals(
                 (&def.vanish_spr, def.vanish_info, &def.vanish_snd)
             };
             if !burst_spr.is_empty() {
-                spawn_impact_burst(commands, files, burst_spr, burst_info, to_scene, def.height);
-                audio.play_skill_sfx(burst_snd);
+                let burst_count = meta.effective_missile_count(skill_level).min(5);
+                if burst_count > 1 && meta.missles_form == 0 {
+                    let aim = {
+                        let d = to_scene - from_scene;
+                        if d.length_squared() > 1.0 { d.normalize() } else { Vec2::new(0.0, 1.0) }
+                    };
+                    let perp = rotate_iso(aim, std::f32::consts::FRAC_PI_2);
+                    let perp_norm = if perp.length_squared() > 0.001 {
+                        perp / (perp.x * perp.x + (perp.y * 0.5) * (perp.y * 0.5)).sqrt().max(0.001)
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    for i in 0..burst_count {
+                        let offset_idx = i as f32 - (burst_count as f32 - 1.0) * 0.5;
+                        let pos = to_scene + perp_norm * (offset_idx * 26.0);
+                        let snd = if i == 0 { burst_snd.as_str() } else { "" };
+                        spawn_impact_burst_delayed(
+                            commands,
+                            files,
+                            burst_spr,
+                            burst_info,
+                            snd,
+                            pos,
+                            def.height,
+                            base_delay + i as f32 * 0.04,
+                        );
+                    }
+                } else {
+                    spawn_impact_burst_delayed(
+                        commands,
+                        files,
+                        burst_spr,
+                        burst_info,
+                        burst_snd,
+                        to_scene,
+                        def.height,
+                        base_delay,
+                    );
+                }
+                if base_delay <= 0.0 {
+                    audio.play_skill_sfx(burst_snd);
+                }
             }
         }
         if end_skill_id > 0 && depth < 2 {
@@ -2019,18 +2116,20 @@ fn spawn_skill_visuals(
                 audio,
                 sex,
                 end_skill_id,
+                skill_level,
                 to_scene,
                 to_scene,
+                base_delay,
                 depth + 1,
             );
         }
         return;
     }
 
-    audio.play_skill_sfx(&def.fly_snd);
-    let base_count = meta.child_skill_num.clamp(1, 16) as usize;
-    // Thiên La Địa Võng (58) scales to 5 homing golden knives at Lv.20 via Lua.
-    let count = if skill_id == 58 { 5 } else { base_count };
+    if base_delay <= 0.0 {
+        audio.play_skill_sfx(&def.fly_snd);
+    }
+    let count = meta.effective_missile_count(skill_level);
     let aim = {
         let d = to_scene - from_scene;
         if d.length_squared() > 1.0 {
@@ -2283,8 +2382,9 @@ fn spawn_skill_visuals(
         }
     }
 
-    let fly_skill_id = if meta.fly_skill_id > 0 && meta.fly_skill_id != skill_id && depth < 2 {
-        meta.fly_skill_id
+    let fly_sid = meta.effective_fly_skill(skill_level);
+    let fly_skill_id = if fly_sid > 0 && fly_sid != skill_id && depth < 2 {
+        fly_sid
     } else {
         0
     };
@@ -2362,9 +2462,10 @@ fn spawn_skill_visuals(
                 dir_vec,
                 height: def.height,
                 z_speed: def.z_speed,
+                z_acc: def.z_acc,
                 move_kind: def.move_kind,
                 motion,
-                delay,
+                delay: base_delay + delay,
                 t: 0.0,
                 duration,
                 loop_play: def.loop_play
@@ -2380,6 +2481,7 @@ fn spawn_skill_visuals(
                 fly_timer: 0.06,
                 fly_emitted: 0,
                 end_skill_id: emit_end,
+                skill_level,
                 depth,
             },
         ));
@@ -2405,6 +2507,7 @@ pub fn tick_skill_missiles(
     >,
 ) {
     for (skill_id, from_scene, to_scene) in actions.pending_missiles.drain(..) {
+        let lv = stats.skill_level(skill_id);
         spawn_skill_visuals(
             &mut commands,
             &files,
@@ -2414,8 +2517,10 @@ pub fn tick_skill_missiles(
             &audio,
             stats.sex,
             skill_id,
+            lv,
             from_scene,
             to_scene,
+            0.0,
             0,
         );
     }
@@ -2424,21 +2529,21 @@ pub fn tick_skill_missiles(
         let Some(def) = missles.for_skill(&skills, skill_id) else {
             continue;
         };
-        if def.fly_spr.is_empty() && !def.collide_spr.is_empty() && matches!(skill_id, 1 | 2 | 53 | 63) {
-            spawn_impact_burst(
-                &mut commands,
-                &files,
-                &def.collide_spr,
-                def.collide_info,
-                target_scene,
-                def.height,
-            );
-            audio.play_skill_sfx(&def.collide_snd);
+        if def.fly_spr.is_empty() && matches!(skill_id, 1 | 2 | 53) {
+            let (spr, info, snd) = if !def.collide_spr.is_empty() {
+                (&def.collide_spr, def.collide_info, &def.collide_snd)
+            } else {
+                (&def.vanish_spr, def.vanish_info, &def.vanish_snd)
+            };
+            if !spr.is_empty() {
+                spawn_impact_burst(&mut commands, &files, spr, info, target_scene, def.height);
+                audio.play_skill_sfx(snd);
+            }
         }
     }
 
     let dt = time.delta_secs();
-    let mut deferred_spawns: Vec<(u16, Vec2, Vec2, u8)> = Vec::new();
+    let mut deferred_spawns: Vec<(u16, i32, Vec2, Vec2, u8)> = Vec::new();
 
     for (e, mut tf, mut sp, mut vis, mut m) in &mut missiles {
         if m.delay > 0.0 {
@@ -2467,8 +2572,9 @@ pub fn tick_skill_missiles(
         let is_sky_drop =
             m.height >= 200 && (m.z_speed < 0 || matches!(m.motion, MissileMotion::Stationary));
         let cur_height = if m.move_kind == 7 {
-            // Parabolic lob (e.g. 45 Phích Lịch Đơn)
-            let arc = (m.z_speed.abs() as f32 / 140.0).clamp(48.0, 96.0);
+            // Parabolic lob (e.g. 45 Phích Lịch Đơn, M9 Zacc=40960 in VLOFFLINE)
+            let boost = if m.z_acc > 10_000 { 1.15 } else { 1.0 };
+            let arc = ((m.z_speed.abs() as f32 / 140.0) * boost).clamp(52.0, 108.0);
             m.height + (arc * 4.0 * u * (1.0 - u)).round() as i32
         } else if is_sky_drop {
             // Sky-drop falling meteor / ice rain (105 Vũ Đả Lê Hoa, 108 Mục Dã Lưu Tinh, 362 Thiên Ngoại Lưu Tinh)
@@ -2482,7 +2588,7 @@ pub fn tick_skill_missiles(
             if m.fly_timer <= 0.0 {
                 m.fly_emitted += 1;
                 m.fly_timer = m.fly_interval;
-                deferred_spawns.push((m.fly_skill_id, scene_pos, m.target_scene, m.depth + 1));
+                deferred_spawns.push((m.fly_skill_id, m.skill_level, scene_pos, m.target_scene, m.depth + 1));
             }
         }
 
@@ -2519,6 +2625,7 @@ pub fn tick_skill_missiles(
             let tp = m.target_scene;
             let end_h = if is_sky_drop { 10 } else { m.height };
             let end_sid = m.end_skill_id;
+            let end_lv = m.skill_level;
             let next_depth = m.depth + 1;
             commands.entity(e).despawn();
             if !end_spr.is_empty() {
@@ -2526,12 +2633,12 @@ pub fn tick_skill_missiles(
                 audio.play_skill_sfx(&end_snd);
             }
             if end_sid > 0 && next_depth <= 2 {
-                deferred_spawns.push((end_sid, tp, tp, next_depth));
+                deferred_spawns.push((end_sid, end_lv, tp, tp, next_depth));
             }
         }
     }
 
-    for (sid, from_s, to_s, d) in deferred_spawns {
+    for (sid, slv, from_s, to_s, d) in deferred_spawns {
         spawn_skill_visuals(
             &mut commands,
             &files,
@@ -2541,13 +2648,23 @@ pub fn tick_skill_missiles(
             &audio,
             stats.sex,
             sid,
+            slv,
             from_s,
             to_s,
+            0.0,
             d,
         );
     }
 
     for (e, mut tf, mut sp, mut vis, mut b) in &mut bursts {
+        if b.delay > 0.0 {
+            b.delay -= dt;
+            if b.delay <= 0.0 && !b.snd_path.is_empty() {
+                audio.play_skill_sfx(&b.snd_path);
+            }
+            *vis = Visibility::Hidden;
+            continue;
+        }
         b.t += dt;
         let u = (b.t / b.duration).clamp(0.0, 1.0);
         if let Some(spr) = files.spr(&b.spr_path) {
@@ -2736,10 +2853,11 @@ mod tests {
         assert_eq!(m2.fly_info.dirs, 16);
         assert!(files.spr(&m2.fly_spr).is_some());
 
-        // 63 (Độc Sa Chưởng) -> M30, không fly_spr, trúng đòn nổ bz_du1_爆炸.spr
+        // 63 (Độc Sa Chưởng) -> M30, VLOFFLINE 16-dir flying poison orb 玄冥吸星.spr + hit burst bz_du1_爆炸.spr
         let m63 = missles.for_skill(&skills, 63).expect("skill 63 missle");
         assert_eq!(m63.id, 30);
-        assert!(m63.fly_spr.is_empty());
+        assert!(m63.fly_spr.ends_with("玄冥吸星.spr"), "got {}", m63.fly_spr);
+        assert!(files.spr(&m63.fly_spr).is_some());
         assert!(m63.collide_spr.ends_with("bz_du1_爆炸.spr"));
         assert!(files.spr(&m63.collide_spr).is_some());
 
@@ -2950,7 +3068,6 @@ mod tests {
             (15, 52),        // Bất Động Minh Vương (Thiếu Lâm)
             (273, 53),       // Như Lai Thiên Diệp (Thiếu Lâm)
             (33, 46),        // Tĩnh Tâm Quyết (Thiên Vương)
-            (36, 47),        // Thiên Vương Chiến Ý (Thiên Vương)
             (42, 49),        // Kim Chung Tráo (Thiên Vương)
             (69, 6),         // Vô Hình Cổ (Ngũ Độc)
             (86, 39),        // Lưu Thủy (Nga Mi)
@@ -2961,7 +3078,7 @@ mod tests {
             (712, 41),       // Bế Nguyệt Phất Trần (Nga Mi)
             (100, 31),       // Hộ Thể Hàn Băng (Thúy Yên)
             (109, 33),       // Tuyết Ảnh (Thúy Yên)
-            (124, 57),       // Hoạt Bất Lưu Thủ (Cái Bang)
+            (277, 57),       // Hoạt Bất Lưu Thủ (Cái Bang)
             (130, 43),       // Túy Điệp Cuồng Vũ (Cái Bang)
             (150, 30),       // Thiên Ma Giải Thể (Thiên Nhẫn)
             (157, 19),       // Tọa Vọng Vô Ngã (Võ Đang)
@@ -2997,5 +3114,52 @@ mod tests {
             assert_eq!(skills.0[&horse_ok_sid].horse_limit, 0, "skill {horse_ok_sid} works on horseback");
             assert!(skills.0[&horse_ok_sid].check_horse(true).is_ok());
         }
+
+        // Authentic VLOFFLINE 9x hidden Lua collide chains + extracted SPR verification
+        for (sid, lv, expect_sub, expect_mid) in [
+            (336u16, 20, 382u16, 188u16), // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (冰心雪莲爆炸.spr)
+            (357, 20, 389, 195),          // Phi Long Tại Thiên -> Long Chiến Vu Dã
+            (368, 20, 162, 27),           // Nhân Kiếm Hợp Nhất -> Huyền Nhất Vô Tượng
+            (372, 20, 373, 179),          // Ngạo Tuyết Tiêu Phong -> Khiếu Phong Tam Liên Kích (傲雪萧风.spr)
+            (375, 20, 387, 193),          // Lôi Động Cửu Thiên -> 387
+        ] {
+            let sub = skills.0[&sid].effective_collide_skill(lv);
+            assert_eq!(sub, expect_sub, "skill {sid} Lv.{lv} collide sub-skill");
+            let m = missles.for_skill(&skills, sub).unwrap_or_else(|| panic!("missing missle for sub {sub}"));
+            assert_eq!(m.id, expect_mid);
+            let spr = if !m.fly_spr.is_empty() { &m.fly_spr } else { &m.collide_spr };
+            assert!(files.spr(spr).is_some(), "missing SPR for VLOFFLINE sub-skill {sub}: {spr}");
+        }
+
+        // VLOFFLINE Melee_ManyAttack multi-hit combos & TimePerCast cooldowns & level scaling
+        assert!(skills.0[&323].is_melee_many_attack() && skills.0[&323].child_skill_num == 5);
+        assert!(skills.0[&325].is_melee_many_attack() && skills.0[&325].child_skill_num == 3);
+        assert!(skills.0[&318].is_melee_many_attack() && skills.0[&318].child_skill_num == 2);
+        assert!(skills.0[&35].is_melee_many_attack() && skills.0[&35].child_skill_num == 3);
+        assert!(skills.0[&41].is_melee_many_attack() && skills.0[&41].child_skill_num == 4);
+        assert!((skills.0[&20].cooldown_secs(false) - 3.0).abs() < 0.05, "Sư Tử Hống 3s CD");
+        assert!((skills.0[&40].cooldown_secs(false) - 1.5).abs() < 0.05, "Đoạn Hồn Thích 1.5s CD");
+        assert_eq!(skills.0[&357].effective_missile_count(1), 1);
+        assert_eq!(skills.0[&357].effective_missile_count(12), 2);
+        assert_eq!(skills.0[&357].effective_missile_count(16), 3);
+        assert_eq!(skills.0[&357].effective_missile_count(20), 4);
+        assert_eq!(skills.0[&336].effective_missile_count(1), 1);
+        assert_eq!(skills.0[&336].effective_missile_count(20), 5);
+        // VLOFFLINE enemy-targeted curses (Bùa Ngũ Độc/Thiên Nhẫn/Côn Lôn) must NOT self-cast!
+        for curse_sid in [20u16, 64, 67, 70, 72, 73, 90, 136, 137, 140, 143, 174, 175, 181] {
+            assert!(!skills.0[&curse_sid].is_self_cast(), "curse {curse_sid} must target enemies");
+        }
+        // VLOFFLINE self/ally buffs & heals must self-cast
+        for buff_sid in [15u16, 93, 171, 173, 178, 269, 277, 712, 713, 715, 716] {
+            assert!(skills.0[&buff_sid].is_self_cast(), "buff {buff_sid} must self-cast");
+        }
+        // ClientWeaponSkill.txt basic attacks: 53 short melee, 1 long melee (Côn/Thương), 2 ranged (Ám khí)
+        let mut st = PlayerStats::default();
+        st.set_weapon_mode(false, false);
+        assert_eq!(st.basic_skill_id(), 53);
+        st.set_weapon_mode(false, true);
+        assert_eq!(st.basic_skill_id(), 1);
+        st.set_weapon_mode(true, false);
+        assert_eq!(st.basic_skill_id(), 2);
     }
 }

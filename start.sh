@@ -16,7 +16,7 @@ JX_LOG_DIR="${JX_LOG_DIR:-logs}"
 JX_RUN_DIR="${JX_RUN_DIR:-.run}"
 JX_RELEASE="${JX_RELEASE:-0}"
 if [[ -z "${JX_PAK_ROOT:-}" ]]; then
-    for cand in "$ROOT/VoLam_Client" "$HOME/Downloads/VoLam_Client"; do
+    for cand in "$ROOT/VLOFFLINE/Client" "$HOME/Downloads/VLOFFLINE/Client" "$ROOT/VoLam_Client" "$HOME/Downloads/VoLam_Client"; do
         if [[ -f "$cand/package.ini" || -f "$cand/Package.ini" ]]; then
             export JX_PAK_ROOT="$cand"
             break
