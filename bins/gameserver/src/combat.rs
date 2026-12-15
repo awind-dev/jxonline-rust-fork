@@ -328,17 +328,22 @@ impl NpcInstance {
 
 fn load_npc_names_vi(root: &DataRoot) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let Ok(txt) = root.read_text(r"\settings\npc_names_vi.txt") else {
+    let Ok(txt) = root.read_text(r"\settings\vi_dict.tsv") else {
         return out;
     };
-    for raw in txt.lines().skip(1) {
+    for raw in txt.lines() {
         let line = raw.trim_end_matches('\r');
-        if let Some((zh, vi)) = line.split_once('\t') {
-            let zh = zh.trim();
-            let vi = vi.trim();
-            if !zh.is_empty() && !vi.is_empty() {
-                out.insert(zh.to_string(), vi.to_string());
-            }
+        let mut cols = line.splitn(3, '\t');
+        let (Some(kind), Some(zh), Some(vi)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        if kind.trim() != "npc" {
+            continue;
+        }
+        let zh = zh.trim();
+        let vi = vi.trim();
+        if !zh.is_empty() && !vi.is_empty() {
+            out.insert(zh.to_string(), vi.to_string());
         }
     }
     out

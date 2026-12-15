@@ -15,12 +15,13 @@ use jx_spr::Spr;
 
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
-use crate::hud_ui::{load_icon, HudActions, InGameUiState, PlayerStats, SkillCatalog};
+use crate::hud_ui::{load_icon, HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{
     grid_can_place_items, grid_used_cells, item_grid_pos, ClientItem, HeldItem, HeldOrigin,
     InventoryState, BAG_GRID_H, BAG_GRID_W,
 };
 use crate::jx_features::ChatState;
+use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
 const PANEL_BORDER: Color = Color::srgb(0.68, 0.54, 0.28);
@@ -162,7 +163,7 @@ pub struct P0State {
     pub hovered_box_uid: Option<u32>,
     pub datau: DaTauState,
     pub ui_dirty: bool,
-    pub bar_sig: (bool, i32, bool, i32, bool),
+    pub bar_sig: (bool, bool),
 }
 
 impl P0State {
@@ -390,14 +391,21 @@ pub struct P0BarRoot;
 pub struct P0PanelRoot;
 
 #[derive(Component)]
+pub struct AutoSettingsPanelRoot;
+
+#[derive(Component)]
+pub struct StoreBoxPanelRoot;
+
+#[derive(Component)]
+pub struct DaTauPanelRoot;
+
+#[derive(Component)]
 pub struct StoreBoxCell(pub u8, pub u8);
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum P0Btn {
     ToggleAuto,
     OpenAutoSettings,
-    OpenDaTau,
-    UsePortal,
     CloseModals,
     // Auto settings
     AutoCycleRadius,
@@ -460,7 +468,6 @@ fn spawn_btn(
 pub fn rebuild_p0_bar(
     mut commands: Commands,
     font: Res<crate::CjkFont>,
-    stats: Res<PlayerStats>,
     mut p0: ResMut<P0State>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0BarRoot>>,
@@ -471,13 +478,7 @@ pub fn rebuild_p0_bar(
         }
         return;
     }
-    let sig = (
-        p0.auto.enabled,
-        stats.portals,
-        p0.datau.reward_ready || p0.datau.is_completable(stats.cash),
-        p0.datau.streak,
-        p0.box_open,
-    );
+    let sig = (p0.auto.enabled, p0.auto.settings_open);
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
         return;
     }
@@ -492,43 +493,31 @@ pub fn rebuild_p0_bar(
     } else {
         "[Z] Auto: Tắt"
     };
-    let datau_bg = if p0.datau.reward_ready || p0.datau.is_completable(stats.cash) {
-        BTN_GOLD
-    } else {
-        BTN_BG
-    };
-    let datau_lbl = if p0.datau.reward_ready {
-        "[U] Dã Tẩu ★".to_string()
-    } else {
-        format!("[U] Dã Tẩu ({})", p0.datau.streak)
-    };
-    let portal_lbl = format!("[H] Thổ Địa Phù ({})", stats.portals);
+    let cfg_bg = if p0.auto.settings_open { BTN_GOLD } else { BTN_BG };
 
     commands
         .spawn((
             P0BarRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(44.0),
-                left: Val::Px(8.0),
-                width: Val::Px(142.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Stretch,
-                row_gap: Val::Px(4.0),
-                padding: UiRect::all(Val::Px(5.0)),
+                top: Val::Px(21.0),
+                left: Val::Px(6.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(4.0),
+                padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
                 border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(5.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.06, 0.05, 0.03, 0.84)),
-            BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.8)),
-            GlobalZIndex(45),
+            BackgroundColor(Color::srgba(0.06, 0.05, 0.03, 0.86)),
+            BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.82)),
+            GlobalZIndex(UiLayer::HUD_QUICKBAR),
+            UiSurface::new(UiSurfaceKind::AutoBar, UiLayer::HUD_QUICKBAR),
         ))
-        .with_children(|col| {
-            spawn_btn(col, &font.0, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 12.0);
-            spawn_btn(col, &font.0, "Cài đặt Auto", P0Btn::OpenAutoSettings, BTN_BG, TEXT_GOLD, 12.0);
-            spawn_btn(col, &font.0, datau_lbl, P0Btn::OpenDaTau, datau_bg, TEXT_GOLD, 12.0);
-            spawn_btn(col, &font.0, portal_lbl, P0Btn::UsePortal, BTN_BG, Color::srgb(0.55, 0.92, 1.0), 12.0);
+        .with_children(|row| {
+            spawn_btn(row, &font.0, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 11.5);
+            spawn_btn(row, &font.0, "Cài đặt", P0Btn::OpenAutoSettings, cfg_bg, TEXT_GOLD, 11.5);
         });
 }
 
@@ -689,6 +678,7 @@ pub fn rebuild_p0_panels(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     stats: Res<PlayerStats>,
     inv: Res<InventoryState>,
+    layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
@@ -711,16 +701,17 @@ pub fn rebuild_p0_panels(
         return;
     }
 
-    // 1. Auto-Play Settings Panel
+    // 1. Auto-Play Settings Panel (Left Dock)
     if p0.auto.settings_open {
         let a = p0.auto.clone();
         commands
             .spawn((
                 P0PanelRoot,
+                AutoSettingsPanelRoot,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(64.0),
-                    left: Val::Px(160.0),
+                    top: Val::Px(layout.left_dock_top),
+                    left: Val::Px(layout.left_dock_left),
                     width: Val::Px(370.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
@@ -731,7 +722,8 @@ pub fn rebuild_p0_panels(
                 },
                 BackgroundColor(PANEL_BG),
                 BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(70),
+                GlobalZIndex(UiLayer::DOCK_LEFT),
+                UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
             ))
             .with_children(|col| {
                 col.spawn((
@@ -801,10 +793,11 @@ pub fn rebuild_p0_panels(
         commands
             .spawn((
                 P0PanelRoot,
+                StoreBoxPanelRoot,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(54.0),
-                    right: Val::Px(490.0),
+                    top: Val::Px(layout.right_dock_top),
+                    right: Val::Px(layout.storebox_right),
                     width: Val::Px(224.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
@@ -815,7 +808,8 @@ pub fn rebuild_p0_panels(
                 },
                 BackgroundColor(PANEL_BG),
                 BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(72),
+                GlobalZIndex(UiLayer::DOCK_RIGHT_AUX),
+                UiSurface::new(UiSurfaceKind::StoreBoxPanel, UiLayer::DOCK_RIGHT_AUX),
             ))
             .with_children(|col| {
                 col.spawn((
@@ -953,10 +947,11 @@ pub fn rebuild_p0_panels(
         commands
             .spawn((
                 P0PanelRoot,
+                DaTauPanelRoot,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(64.0),
-                    left: Val::Px(160.0),
+                    top: Val::Px(layout.left_dock_top),
+                    left: Val::Px(layout.left_dock_left),
                     width: Val::Px(430.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(8.0),
@@ -967,7 +962,8 @@ pub fn rebuild_p0_panels(
                 },
                 BackgroundColor(PANEL_BG),
                 BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(74),
+                GlobalZIndex(UiLayer::DOCK_LEFT),
+                UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
             ))
             .with_children(|col| {
                 col.spawn((
@@ -1100,20 +1096,54 @@ pub fn sync_storebox_grid_preview(
     }
 }
 
+fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfaceKind> {
+    match btn {
+        P0Btn::ToggleAuto | P0Btn::OpenAutoSettings => {
+            // ToggleAuto appears both on AutoBar and inside AutoSettingsPanel.
+            if btn == P0Btn::ToggleAuto && top == Some(UiSurfaceKind::AutoSettingsPanel) {
+                Some(UiSurfaceKind::AutoSettingsPanel)
+            } else {
+                Some(UiSurfaceKind::AutoBar)
+            }
+        }
+        P0Btn::CloseModals => match top {
+            Some(UiSurfaceKind::AutoSettingsPanel)
+            | Some(UiSurfaceKind::StoreBoxPanel)
+            | Some(UiSurfaceKind::DaTauPanel) => top,
+            _ => None,
+        },
+        P0Btn::AutoCycleRadius
+        | P0Btn::AutoCycleHpPct
+        | P0Btn::AutoCycleMpPct
+        | P0Btn::AutoToggleBuff
+        | P0Btn::AutoCyclePickup
+        | P0Btn::AutoToggleReturn
+        | P0Btn::AutoTogglePortal => Some(UiSurfaceKind::AutoSettingsPanel),
+        P0Btn::BoxTab(_)
+        | P0Btn::BoxCashInput
+        | P0Btn::BoxDeposit
+        | P0Btn::BoxWithdraw
+        | P0Btn::BoxCell(_, _)
+        | P0Btn::BoxItem(_) => Some(UiSurfaceKind::StoreBoxPanel),
+        P0Btn::DaTauAccept
+        | P0Btn::DaTauComplete
+        | P0Btn::DaTauCancel
+        | P0Btn::DaTauReward(_) => Some(UiSurfaceKind::DaTauPanel),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn handle_p0_buttons_and_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut kb: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     audio: Res<Audio>,
     mut p0: ResMut<P0State>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
-    mut ui_state: ResMut<InGameUiState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     net: Res<crate::Net>,
     player_q: Query<&crate::Player>,
-    panel_q: Query<(&ComputedNode, &UiGlobalTransform), Or<(With<P0BarRoot>, With<P0PanelRoot>)>>,
     btn_q: Query<(&P0Btn, &ComputedNode, &UiGlobalTransform)>,
 ) {
     let Ok(player) = player_q.single() else {
@@ -1158,76 +1188,39 @@ pub fn handle_p0_buttons_and_keys(
         kb.clear();
     }
 
-    // Hotkeys (disabled while typing in chat or StoreBox cash input)
-    if !chat.typing && !p0.blocks_keyboard() {
+    // Hotkeys (disabled while typing in chat, StoreBox cash input, or when a modal is active)
+    if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         if keys.just_pressed(KeyCode::KeyZ) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
-        if keys.just_pressed(KeyCode::KeyU) {
-            if p0.datau.open {
-                p0.datau.open = false;
-                p0.ui_dirty = true;
-            } else {
-                if p0.box_open {
-                    let _ = net.tx.send("box_close".into());
-                }
-                p0.auto.settings_open = false;
-                p0.box_open = false;
-                p0.cash_focused = false;
-                p0.cash_input.clear();
-                p0.hovered_box_cell = None;
-                p0.hovered_box_uid = None;
-                if inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
-                    inv.held = None;
-                }
-                let _ = net.tx.send("datau_open".into());
-            }
-        }
-        if keys.just_pressed(KeyCode::KeyH) {
-            p0.auto.enabled = false;
-            let _ = net.tx.send("use_portal".into());
-            p0.ui_dirty = true;
-        }
-        if keys.just_pressed(KeyCode::Escape) {
-            if inv.held.is_some() {
-                inv.held = None;
-                p0.ui_dirty = true;
-                audio.play_ui(UiSound::PickPutItem);
-            } else if p0.any_modal_open() {
-                if p0.box_open {
-                    let _ = net.tx.send("box_close".into());
-                }
-                p0.close_modals();
-            }
-        }
     }
 
-    let Some(cursor) = win.iter().next().and_then(|w| w.physical_cursor_position()) else {
+    let Some(cursor) = ui_pointer.cursor_phys else {
         p0.hovered_box_cell = None;
         p0.hovered_box_uid = None;
         return;
     };
-    for (node, gt) in &panel_q {
-        if node.contains_point(*gt, cursor) {
-            ui_state.pointer_over_ui = true;
-        }
-    }
 
-    // Track StoreBox hover cell & item every frame (drives green/red preview & shared tooltip)
-    let mut hovered_other: Option<P0Btn> = None;
+    // Track hovered buttons strictly within the top-most UiSurface under the cursor.
+    let mut hovered_other: Option<(P0Btn, UiSurfaceKind)> = None;
     let mut hovered_item: Option<u32> = None;
     let mut hovered_cell: Option<(u8, u8)> = None;
     for (btn, node, gt) in &btn_q {
-        if node.contains_point(*gt, cursor) {
-            ui_state.pointer_over_ui = true;
+        let Some(surf) = surface_for_p0_btn(*btn, ui_pointer.top_surface) else {
+            continue;
+        };
+        if !ui_pointer.allows(surf) {
+            continue;
+        }
+        if node.size.x > 0.0 && node.contains_point(*gt, cursor) {
             match *btn {
                 P0Btn::BoxItem(uid) => hovered_item = Some(uid),
                 P0Btn::BoxCell(gx, gy) => hovered_cell = Some((gx, gy)),
-                other => hovered_other = Some(other),
+                other => hovered_other = Some((other, surf)),
             }
         }
     }
-    if p0.box_open {
+    if p0.box_open && ui_pointer.allows(UiSurfaceKind::StoreBoxPanel) {
         p0.hovered_box_cell = hovered_cell;
         p0.hovered_box_uid = hovered_item;
     } else {
@@ -1240,7 +1233,7 @@ pub fn handle_p0_buttons_and_keys(
     if (left_click || right_click)
         && p0.cash_focused
         && !matches!(
-            hovered_other,
+            hovered_other.map(|(b, _)| b),
             Some(P0Btn::BoxCashInput | P0Btn::BoxDeposit | P0Btn::BoxWithdraw)
         )
     {
@@ -1252,62 +1245,54 @@ pub fn handle_p0_buttons_and_keys(
     }
 
     if right_click {
-        if inv.held.is_some() {
-            inv.held = None;
-            p0.ui_dirty = true;
-            audio.play_ui(UiSound::PickPutItem);
-        } else if p0.box_open {
-            if let Some(uid) = hovered_item {
+        if p0.box_open && ui_pointer.allows_right(UiSurfaceKind::StoreBoxPanel) {
+            if inv.held.is_some() {
+                inv.held = None;
+                p0.ui_dirty = true;
+                ui_pointer.consume_right();
+                audio.play_ui(UiSound::PickPutItem);
+            } else if let Some(uid) = hovered_item {
                 let _ = net.tx.send(format!("box_take {uid}"));
+                ui_pointer.consume_right();
                 audio.play_ui(UiSound::PickPutItem);
             }
+        } else if inv.held.is_some() && !ui_pointer.right_consumed {
+            inv.held = None;
+            p0.ui_dirty = true;
+            ui_pointer.consume_right();
+            audio.play_ui(UiSound::PickPutItem);
         }
         return;
     }
 
-    if let Some(btn) = hovered_other {
+    if let Some((btn, surf)) = hovered_other {
+        if !ui_pointer.allows_left(surf) {
+            return;
+        }
+        ui_pointer.consume_left();
         match btn {
             P0Btn::ToggleAuto => toggle_auto(&mut p0, player.pos, &mut chat),
             P0Btn::OpenAutoSettings => {
-                let open = !p0.auto.settings_open;
-                if p0.box_open {
-                    let _ = net.tx.send("box_close".into());
-                    if inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
-                        inv.held = None;
-                    }
-                }
-                p0.close_modals();
-                p0.auto.settings_open = open;
-                p0.ui_dirty = true;
-            }
-            P0Btn::OpenDaTau => {
-                if p0.datau.open {
-                    p0.datau.open = false;
-                    p0.ui_dirty = true;
-                } else {
-                    if p0.box_open {
-                        let _ = net.tx.send("box_close".into());
-                        if inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
-                            inv.held = None;
-                        }
-                    }
-                    p0.close_modals();
-                    let _ = net.tx.send("datau_open".into());
-                }
-            }
-            P0Btn::UsePortal => {
-                p0.auto.enabled = false;
-                let _ = net.tx.send("use_portal".into());
+                p0.auto.settings_open = !p0.auto.settings_open;
                 p0.ui_dirty = true;
             }
             P0Btn::CloseModals => {
-                if p0.box_open {
+                if surf == UiSurfaceKind::StoreBoxPanel && p0.box_open {
                     let _ = net.tx.send("box_close".into());
+                    p0.box_open = false;
+                    p0.cash_focused = false;
+                    p0.cash_input.clear();
+                    p0.hovered_box_cell = None;
+                    p0.hovered_box_uid = None;
                     if inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
                         inv.held = None;
                     }
+                } else if surf == UiSurfaceKind::AutoSettingsPanel {
+                    p0.auto.settings_open = false;
+                } else if surf == UiSurfaceKind::DaTauPanel {
+                    p0.datau.open = false;
                 }
-                p0.close_modals();
+                p0.ui_dirty = true;
             }
             P0Btn::AutoCycleRadius => {
                 p0.auto.radius = match p0.auto.radius as i32 {
@@ -1403,11 +1388,12 @@ pub fn handle_p0_buttons_and_keys(
         return;
     }
 
-    if !p0.box_open {
+    if !p0.box_open || !ui_pointer.allows_left(UiSurfaceKind::StoreBoxPanel) {
         return;
     }
 
     if let Some(held) = inv.held {
+        ui_pointer.consume_left();
         if let Some((gx, gy)) = hovered_cell {
             let dst_tab = p0.box_active_tab.min(BOX_TABS - 1);
             match held.origin {

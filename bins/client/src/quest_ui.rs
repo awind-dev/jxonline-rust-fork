@@ -8,6 +8,7 @@ use crate::hud_ui::{
     txt_nowrap, HudActions, UiBlocker, BG_CARD, BG_CLOSE, BG_HEADER, BG_PANEL, BORDER_DIM,
     BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED,
 };
+use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{CjkFont, Form};
 
 const BG_CLOSE_HI: Color = Color::srgb_u8(154, 48, 38);
@@ -95,8 +96,9 @@ pub fn spawn_quest_panel(commands: &mut Commands, font: Handle<Font>) {
             },
             BackgroundColor(BG_PANEL),
             BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(35),
+            GlobalZIndex(UiLayer::DOCK_LEFT),
             UiBlocker,
+            UiSurface::new(UiSurfaceKind::QuestPanel, UiLayer::DOCK_LEFT),
             QuestPanel,
         ))
         .with_children(|root| {
@@ -170,13 +172,13 @@ pub fn spawn_quest_panel(commands: &mut Commands, font: Handle<Font>) {
 pub fn update_quest_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     f: Res<Form>,
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
     chat: Res<crate::jx_features::ChatState>,
     mut actions: ResMut<HudActions>,
     mut state: ResMut<QuestJournalState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     audio: Res<Audio>,
     mut close_q: Query<(&mut QuestCloseBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>,
 ) {
@@ -187,7 +189,7 @@ pub fn update_quest_input(
         return;
     }
 
-    let allow_keys = !chat.typing && !minimap.blocks_keyboard();
+    let allow_keys = !chat.typing && !minimap.blocks_keyboard() && ui_pointer.active_modal.is_none();
     if (allow_keys && keys.just_pressed(KeyCode::F12)) || std::mem::take(&mut actions.toggle_quests) {
         state.open = !state.open;
         if state.open {
@@ -195,13 +197,13 @@ pub fn update_quest_input(
         }
         audio.play_ui(UiSound::WndOpenClose);
     }
-    if allow_keys && state.open && keys.just_pressed(KeyCode::Escape) {
-        state.open = false;
-        audio.play_ui(UiSound::WndOpenClose);
-    }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let released = mouse.just_released(MouseButton::Left);
+    let phys_cursor = if ui_pointer.allows(UiSurfaceKind::QuestPanel) {
+        ui_pointer.cursor_phys
+    } else {
+        None
+    };
+    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
     for (mut btn, cn, tf, mut bg, mut border) in &mut close_q {
         let hot = state.open
             && cn.size.x > 0.0
@@ -214,6 +216,7 @@ pub fn update_quest_input(
         *border = BorderColor::all(if hot { BORDER_GOLD_HI } else { BORDER_GOLD });
         if hot && released {
             state.open = false;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
         }
     }

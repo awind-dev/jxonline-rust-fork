@@ -15,6 +15,9 @@ use crate::hud_ui::{
     InGameUiState, PlayerStats, SkillCatalog, SkillMeta, SkillRow, BORDER_DIM, BORDER_GOLD,
     BORDER_GOLD_HI, TEXT_GOLD, TEXT_JADE, TEXT_MAIN, TEXT_MUTED,
 };
+use crate::ui_manager::{
+    place_tooltip_near_cursor, UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind,
+};
 use crate::Form;
 
 const LUA_TNUMBER: c_int = 3;
@@ -809,7 +812,7 @@ pub fn spawn_skill_tooltip(commands: &mut Commands, font: Handle<Font>) {
             },
             BackgroundColor(BG_SKILL_TOOLTIP),
             BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(30),
+            GlobalZIndex(UiLayer::TOOLTIP),
             SkillTooltipPanel,
         ))
         .with_children(|tip| {
@@ -842,11 +845,12 @@ pub fn sync_skill_tooltip(
     f: Res<Form>,
     ui_state: Res<InGameUiState>,
     dialog: Res<DialogState>,
-    win: Query<&Window>,
     stats: Res<PlayerStats>,
     inv: Res<crate::inv_ui::InventoryState>,
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
+    ui_pointer: Res<UiPointerState>,
+    layout: Res<UiLayoutMetrics>,
     mut cache: ResMut<SkillLevelCache>,
     mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32, bool)>>,
     mut rows: Query<(&SkillRow, &ComputedNode, &UiGlobalTransform, &mut BorderColor), Without<SkillTooltipPanel>>,
@@ -856,13 +860,13 @@ pub fn sync_skill_tooltip(
         (Without<SkillTooltipPanel>, Without<SkillRow>),
     >,
 ) {
-    let active = f.in_game && ui_state.skills_open && !dialog.open && !dialog.dead;
+    let active = f.in_game
+        && ui_state.skills_open
+        && !dialog.open
+        && !dialog.dead
+        && ui_pointer.allows(UiSurfaceKind::SkillsPanel);
     let visible = stats.visible_skills();
-    let phys_cursor = if active {
-        win.iter().next().and_then(|w| w.physical_cursor_position())
-    } else {
-        None
-    };
+    let phys_cursor = if active { ui_pointer.cursor_phys } else { None };
 
     let mut hovered_row: Option<usize> = None;
     for (row, cn, tf, mut border) in &mut rows {
@@ -889,6 +893,18 @@ pub fn sync_skill_tooltip(
         };
         if node.display != want {
             node.display = want;
+        }
+        if show_panel {
+            if let Some(cur) = ui_pointer.cursor_logical {
+                let pos = place_tooltip_near_cursor(
+                    cur,
+                    Vec2::new(324.0, 260.0),
+                    Vec2::new(layout.win_w, layout.win_h),
+                );
+                node.left = Val::Px(pos.x);
+                node.top = Val::Px(pos.y);
+                node.right = Val::Auto;
+            }
         }
     }
 

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::hud_ui::InGameUiState;
+use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
 const MAX_OPT_ROWS: usize = 6;
@@ -154,7 +154,8 @@ pub fn spawn_dialog_ui(
                 display: Display::None,
                 ..default()
             },
-            GlobalZIndex(30),
+            GlobalZIndex(UiLayer::MODAL_DIALOG),
+            UiSurface::new(UiSurfaceKind::DialogModal, UiLayer::MODAL_DIALOG),
             DialogOverlay,
         ))
         .with_children(|root| {
@@ -308,7 +309,8 @@ pub fn spawn_dialog_ui(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.03, 0.01, 0.01, 0.55)),
-            GlobalZIndex(35),
+            GlobalZIndex(UiLayer::MODAL_DEATH),
+            UiSurface::new(UiSurfaceKind::DeathModal, UiLayer::MODAL_DEATH),
             DeathOverlay,
         ))
         .with_children(|root| {
@@ -404,11 +406,10 @@ pub fn spawn_dialog_ui(
 pub fn update_dialog_ui(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     f: Res<Form>,
     audio: Res<Audio>,
     mut dialog: ResMut<DialogState>,
-    mut ui_state: ResMut<InGameUiState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DialogCloseBtn>, Without<DeathReviveBtn>)>,
     opt_q: Query<(&DialogOptBtn, &ComputedNode, &UiGlobalTransform), (Without<DialogCloseBtn>, Without<DeathReviveBtn>)>,
     revive_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
@@ -420,24 +421,27 @@ pub fn update_dialog_ui(
         return;
     }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let phys_cursor = ui_pointer.cursor_phys;
 
     if dialog.dead {
-        ui_state.pointer_over_ui = true;
         dialog.open = false;
         dialog.hovered = None;
         dialog.close_hovered = false;
-        let rev_hot = phys_cursor.is_some_and(|pt| {
-            revive_q
-                .iter()
-                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
-        });
+        let rev_hot = ui_pointer.allows(UiSurfaceKind::DeathModal)
+            && phys_cursor.is_some_and(|pt| {
+                revive_q
+                    .iter()
+                    .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+            });
         if rev_hot && !dialog.revive_hovered {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
         dialog.revive_hovered = rev_hot;
-        if (rev_hot && mouse.just_released(MouseButton::Left)) || keys.just_pressed(KeyCode::Enter) {
+        if (rev_hot && mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::DeathModal))
+            || keys.just_pressed(KeyCode::Enter)
+        {
             audio.play_ui(UiSound::WndOpenClose);
+            ui_pointer.consume_left();
             dialog.pending_revive = true;
         }
         return;
@@ -450,49 +454,49 @@ pub fn update_dialog_ui(
         return;
     }
 
-    ui_state.pointer_over_ui = true;
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::DialogModal);
+    let left_rel = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::DialogModal);
 
-    if keys.just_pressed(KeyCode::Escape) {
-        dialog.open = false;
-        dialog.hovered = None;
-        dialog.close_hovered = false;
-        audio.play_ui(UiSound::WndOpenClose);
-        return;
-    }
-
-    let close_hot = phys_cursor.is_some_and(|pt| {
-        close_q
-            .iter()
-            .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
-    });
+    let close_hot = allow_ptr
+        && phys_cursor.is_some_and(|pt| {
+            close_q
+                .iter()
+                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+        });
     if close_hot && !dialog.close_hovered {
         audio.play_ui(UiSound::OverOutgameBtn);
     }
     dialog.close_hovered = close_hot;
 
-    if close_hot && mouse.just_released(MouseButton::Left) {
+    if close_hot && left_rel {
         dialog.open = false;
         dialog.hovered = None;
         dialog.close_hovered = false;
+        ui_pointer.consume_left();
         audio.play_ui(UiSound::WndOpenClose);
         return;
     }
 
     let shown_count = dialog.options.len().clamp(1, MAX_OPT_ROWS);
     let prev_hover = dialog.hovered;
-    dialog.hovered = phys_cursor.and_then(|pt| {
-        opt_q.iter().find_map(|(opt, cn, tf)| {
-            (opt.0 < shown_count && cn.size.x > 0.0 && cn.contains_point(*tf, pt)).then_some(opt.0)
+    dialog.hovered = if allow_ptr {
+        phys_cursor.and_then(|pt| {
+            opt_q.iter().find_map(|(opt, cn, tf)| {
+                (opt.0 < shown_count && cn.size.x > 0.0 && cn.contains_point(*tf, pt)).then_some(opt.0)
+            })
         })
-    });
+    } else {
+        None
+    };
     if dialog.hovered.is_some() && dialog.hovered != prev_hover {
         audio.play_ui(UiSound::OverOutgameBtn);
     }
 
     let mut chosen: Option<usize> = None;
-    if mouse.just_released(MouseButton::Left) {
+    if left_rel {
         if let Some(i) = dialog.hovered {
             chosen = Some(i);
+            ui_pointer.consume_left();
         }
     }
     let key_map = [
