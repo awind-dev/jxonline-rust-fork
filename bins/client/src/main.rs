@@ -1163,10 +1163,15 @@ fn network(
                     | ["ok", "revive"]
                     | ["ok", "cast"]
                     | ["ok", "box_open"]
+                    | ["ok", "box_close"]
                     | ["ok", "box_put"]
                     | ["ok", "box_take"]
+                    | ["ok", "box_move"]
+                    | ["ok", "bag_move"]
                     | ["ok", "box_deposit"]
                     | ["ok", "box_withdraw"]
+                    | ["ok", "shop_close"]
+                    | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
                     | ["ok", "buy_portal"]
                     | ["ok", "datau_open"]
@@ -1627,6 +1632,9 @@ fn send_actions(
     }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
+    }
+    if let Some((uid, gx, gy)) = inv.pending_bag_move.take() {
+        let _ = net.tx.send(format!("bag_move {uid} {gx} {gy}"));
     }
     if let Some((slot, detail, level)) = inv.pending_bind_potion.take() {
         let _ = net.tx.send(format!("bindpotion {slot} {detail} {level}"));

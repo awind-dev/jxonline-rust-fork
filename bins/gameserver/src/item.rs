@@ -3,10 +3,46 @@
 use jx_data::{DataRoot, TabFile};
 
 pub const EQUIP_SLOT_COUNT: usize = 11;
-pub const BAG_CAPACITY: usize = 30;
+/// Authentic VLTK 1 `EQUIPMENT_ROOM_WIDTH` × `EQUIPMENT_ROOM_HEIGHT` (6×10 = 60 cells).
+pub const BAG_GRID_W: usize = 6;
+pub const BAG_GRID_H: usize = 10;
+#[allow(dead_code)]
+pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
+/// Authentic VLTK 1 `REPOSITORY_ROOM_WIDTH` × `REPOSITORY_ROOM_HEIGHT` (6×10 = 60 cells).
+pub const STORE_BOX_GRID_W: usize = 6;
+pub const STORE_BOX_GRID_H: usize = 10;
 pub const ITEM_GENRE_EQUIP: u8 = 0;
 pub const ITEM_GENRE_MEDICINE: u8 = 1;
 pub const POTION_MAX_STACK: u16 = 99;
+
+/// Authentic fallback `(width, height)` in grid cells from VLTK 1 `settings/item/*.txt` (`宽度`, `高度`).
+pub fn default_item_dims(genre: u8, detail: u8, particular: u8) -> (u8, u8) {
+    if genre == ITEM_GENRE_MEDICINE {
+        return (1, 1);
+    }
+    match detail {
+        0 => match particular {
+            0 | 1 => (1, 3), // Kiếm, Đao
+            2 | 3 => (1, 4), // Côn, Thương
+            4 | 5 => (2, 3), // Chùy, Song Đao
+            _ => (1, 3),
+        },
+        1 => match particular {
+            2 => (2, 2), // Tụ Tiễn (Nỏ)
+            _ => (1, 1), // Phi Tiêu, Phi Đao
+        },
+        2 => (2, 3),  // Áo
+        3 => (1, 1),  // Nhẫn
+        4 => (2, 1),  // Dây chuyền
+        5 => (2, 2),  // Giày
+        6 => (2, 1),  // Đai lưng
+        7 => (2, 2),  // Mũ
+        8 => (1, 2),  // Bao tay
+        9 => (1, 2),  // Ngọc bội
+        10 => (2, 3), // Ngựa
+        _ => (1, 1),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PotionEffect {
@@ -115,6 +151,9 @@ pub struct ItemTemplate {
     pub defense: i32,
     /// `Durability` column in `settings/item/*.txt` (`0` for rings/amulets/pendants/horses that don't wear).
     pub max_durability: i32,
+    /// Grid footprint (`宽度` × `高度`) in 6×10 Bag & StoreBox.
+    pub width: u8,
+    pub height: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +180,12 @@ pub struct ItemInstance {
     pub durability: i32,
     /// Maximum durability from `settings/item/*.txt` (`0` = no durability system on this slot).
     pub max_durability: i32,
+    /// Grid footprint (`1..=6` × `1..=10`) from `settings/item/*.txt` (`宽度` × `高度`).
+    pub width: u8,
+    pub height: u8,
+    /// Top-left cell coordinate in 6×10 Bag or StoreBox (`u8::MAX` if unassigned / worn).
+    pub grid_x: u8,
+    pub grid_y: u8,
     /// Up to 6 magic attributes: even indices (0, 2, 4) = dòng hiện, odd indices (1, 3, 5) = dòng ẩn.
     pub magic: Vec<MagicLine>,
     /// Parallel frame durations for medicine attributes; empty for equipment.
@@ -154,6 +199,10 @@ impl ItemInstance {
 
     pub fn is_broken(&self) -> bool {
         self.genre == ITEM_GENRE_EQUIP && self.max_durability > 0 && self.durability == 0
+    }
+
+    pub fn dims(&self) -> (usize, usize) {
+        (self.width.max(1) as usize, self.height.max(1) as usize)
     }
 
     pub fn protocol_fields(&self, active_count: u8) -> String {
@@ -180,8 +229,10 @@ impl ItemInstance {
         };
         let name = self.name.replace(' ', "_");
         let req_sex = self.req_sex.map(|s| s as i32).unwrap_or(-1);
+        let w = self.width.max(1);
+        let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -201,9 +252,157 @@ impl ItemInstance {
             self.count,
             self.durability,
             self.max_durability,
+            w,
+            h,
+            self.grid_x,
+            self.grid_y,
             name
         )
     }
+}
+
+/// Check whether an item of size `(w, h)` can be placed at `(gx, gy)` inside a `grid_w × grid_h` room
+/// without going out of bounds or overlapping any existing item (optionally ignoring `ignore_uid`).
+pub fn grid_can_place(
+    items: &[ItemInstance],
+    grid_w: usize,
+    grid_h: usize,
+    gx: usize,
+    gy: usize,
+    w: usize,
+    h: usize,
+    ignore_uid: Option<u32>,
+) -> bool {
+    if w == 0 || h == 0 || gx + w > grid_w || gy + h > grid_h {
+        return false;
+    }
+    for it in items {
+        if ignore_uid == Some(it.uid) {
+            continue;
+        }
+        if it.grid_x == u8::MAX || it.grid_y == u8::MAX {
+            continue;
+        }
+        let ix = it.grid_x as usize;
+        let iy = it.grid_y as usize;
+        let (iw, ih) = it.dims();
+        let overlap_x = gx < ix + iw && ix < gx + w;
+        let overlap_y = gy < iy + ih && iy < gy + h;
+        if overlap_x && overlap_y {
+            return false;
+        }
+    }
+    true
+}
+
+/// Find the first top-left `(x, y)` (scanning row-by-row, left-to-right, matching `KItemRoom::FindRoom`)
+/// that fits an item of size `(w, h)` in `grid_w × grid_h`.
+pub fn grid_find_first_fit(
+    items: &[ItemInstance],
+    grid_w: usize,
+    grid_h: usize,
+    w: usize,
+    h: usize,
+    ignore_uid: Option<u32>,
+) -> Option<(u8, u8)> {
+    if w == 0 || h == 0 || w > grid_w || h > grid_h {
+        return None;
+    }
+    for gy in 0..=(grid_h - h) {
+        for gx in 0..=(grid_w - w) {
+            if grid_can_place(items, grid_w, grid_h, gx, gy, w, h, ignore_uid) {
+                return Some((gx as u8, gy as u8));
+            }
+        }
+    }
+    None
+}
+
+/// Ensure every item in `items` has a valid non-overlapping `(grid_x, grid_y)` inside `grid_w × grid_h`.
+/// Preserves existing valid coordinates and assigns first-fit slots for legacy/unplaced items.
+pub fn grid_ensure_all_placed(items: &mut [ItemInstance], grid_w: usize, grid_h: usize) {
+    let mut occ = vec![false; grid_w * grid_h];
+    let mut need_place = Vec::new();
+    for (idx, it) in items.iter_mut().enumerate() {
+        let (w, h) = it.dims();
+        let gx = it.grid_x as usize;
+        let gy = it.grid_y as usize;
+        let mut ok = it.grid_x != u8::MAX && it.grid_y != u8::MAX && gx + w <= grid_w && gy + h <= grid_h;
+        if ok {
+            'chk: for dy in 0..h {
+                for dx in 0..w {
+                    if occ[(gy + dy) * grid_w + (gx + dx)] {
+                        ok = false;
+                        break 'chk;
+                    }
+                }
+            }
+        }
+        if ok {
+            for dy in 0..h {
+                for dx in 0..w {
+                    occ[(gy + dy) * grid_w + (gx + dx)] = true;
+                }
+            }
+        } else {
+            it.grid_x = u8::MAX;
+            it.grid_y = u8::MAX;
+            need_place.push(idx);
+        }
+    }
+    for idx in need_place {
+        let (w, h) = items[idx].dims();
+        let mut placed = false;
+        'search: for gy in 0..=grid_h.saturating_sub(h) {
+            for gx in 0..=grid_w.saturating_sub(w) {
+                let mut fits = true;
+                'chk2: for dy in 0..h {
+                    for dx in 0..w {
+                        if occ[(gy + dy) * grid_w + (gx + dx)] {
+                            fits = false;
+                            break 'chk2;
+                        }
+                    }
+                }
+                if fits {
+                    for dy in 0..h {
+                        for dx in 0..w {
+                            occ[(gy + dy) * grid_w + (gx + dx)] = true;
+                        }
+                    }
+                    items[idx].grid_x = gx as u8;
+                    items[idx].grid_y = gy as u8;
+                    placed = true;
+                    break 'search;
+                }
+            }
+        }
+        if !placed {
+            items[idx].grid_x = 0;
+            items[idx].grid_y = 0;
+        }
+    }
+}
+
+/// Count how many 1×1 cells are still free in `grid_w × grid_h`.
+pub fn grid_free_cells(items: &[ItemInstance], grid_w: usize, grid_h: usize) -> usize {
+    let mut occ = vec![false; grid_w * grid_h];
+    for it in items {
+        if it.grid_x == u8::MAX || it.grid_y == u8::MAX {
+            continue;
+        }
+        let gx = it.grid_x as usize;
+        let gy = it.grid_y as usize;
+        let (w, h) = it.dims();
+        for dy in 0..h {
+            for dx in 0..w {
+                if gx + dx < grid_w && gy + dy < grid_h {
+                    occ[(gy + dy) * grid_w + (gx + dx)] = true;
+                }
+            }
+        }
+    }
+    occ.into_iter().filter(|&used| !used).count()
 }
 
 #[derive(Clone, Debug)]
@@ -362,6 +561,9 @@ impl ItemCatalog {
                     }
                 }
                 let req_level = req_level.unwrap_or_else(|| if level <= 1 { 1 } else { (level - 1) * 7 });
+                let (def_w, def_h) = default_item_dims(ITEM_GENRE_EQUIP, detail, particular);
+                let width = tab.get_int(row, "宽度", def_w as i32).clamp(1, BAG_GRID_W as i32) as u8;
+                let height = tab.get_int(row, "高度", def_h as i32).clamp(1, BAG_GRID_H as i32) as u8;
 
                 templates.push(ItemTemplate {
                     name,
@@ -377,6 +579,8 @@ impl ItemCatalog {
                     max_dmg,
                     defense,
                     max_durability,
+                    width,
+                    height,
                 });
             }
         }
@@ -542,6 +746,10 @@ impl ItemCatalog {
             defense: 0,
             durability: -1,
             max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
             magic: tpl
                 .effects
                 .iter()
@@ -556,26 +764,31 @@ impl ItemCatalog {
 
     pub fn hydrate_item(&self, it: &mut ItemInstance) {
         if it.genre == ITEM_GENRE_MEDICINE {
+            it.width = 1;
+            it.height = 1;
             self.hydrate_medicine(it);
             return;
         }
-        if it.genre == ITEM_GENRE_EQUIP && it.max_durability == 0 && it.detail < 10 {
-            let tpl = self
-                .templates
-                .iter()
-                .find(|t| t.detail == it.detail && t.name == it.name)
-                .or_else(|| {
-                    self.templates.iter().find(|t| {
-                        t.detail == it.detail && t.particular == it.particular && t.level == it.level
+        if it.genre == ITEM_GENRE_EQUIP {
+            let tpl = if it.detail < 10 {
+                self.templates
+                    .iter()
+                    .find(|t| t.detail == it.detail && t.name == it.name)
+                    .or_else(|| {
+                        self.templates.iter().find(|t| {
+                            t.detail == it.detail && t.particular == it.particular && t.level == it.level
+                        })
                     })
-                })
-                .or_else(|| {
-                    self.templates
-                        .iter()
-                        .find(|t| t.detail == it.detail && t.level == it.level)
-                });
+                    .or_else(|| {
+                        self.templates
+                            .iter()
+                            .find(|t| t.detail == it.detail && t.level == it.level)
+                    })
+            } else {
+                None
+            };
             if let Some(tpl) = tpl {
-                if tpl.max_durability > 0 {
+                if it.max_durability == 0 && tpl.max_durability > 0 {
                     it.max_durability = tpl.max_durability;
                     if it.durability < 0 {
                         it.durability = if it.is_indestructible() {
@@ -587,7 +800,18 @@ impl ItemCatalog {
                         it.durability = it.durability.min(it.max_durability);
                     }
                 }
+                if it.width <= 1 && it.height <= 1 && (tpl.width > 1 || tpl.height > 1) {
+                    it.width = tpl.width;
+                    it.height = tpl.height;
+                }
             }
+            if it.width <= 1 && it.height <= 1 {
+                let (dw, dh) = default_item_dims(it.genre, it.detail, it.particular);
+                it.width = dw;
+                it.height = dh;
+            }
+            it.width = it.width.clamp(1, BAG_GRID_W as u8);
+            it.height = it.height.clamp(1, BAG_GRID_H as u8);
         }
     }
 
@@ -632,6 +856,10 @@ impl ItemCatalog {
             defense: 0,
             durability: -1,
             max_durability: 0,
+            width: 2,
+            height: 3,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
             price: 50000,
             obj_idx: 40,
             icon: icon.to_string(),
@@ -677,6 +905,10 @@ impl ItemCatalog {
                 defense: 120,
                 durability: -1, // Có dòng 43: Không thể phá hủy
                 max_durability: 25,
+                width: 2,
+                height: 2,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 200 },  // Sinh lực tối đa +200
                     MagicLine { attr_id: 114, val: 15 },  // Kháng tất cả +15%
@@ -705,6 +937,10 @@ impl ItemCatalog {
                 defense: 260,
                 durability: 60,
                 max_durability: 60,
+                width: 2,
+                height: 3,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 260 },  // Sinh lực tối đa +260
                     MagicLine { attr_id: 114, val: 20 },  // Kháng tất cả +20%
@@ -733,6 +969,10 @@ impl ItemCatalog {
                 defense: 0,
                 durability: 80,
                 max_durability: 80,
+                width: 1,
+                height: 3,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 115, val: 30 },  // Tốc độ xuất chiêu +30%
                     MagicLine { attr_id: 126, val: 120 }, // Sát thương vật lý +120%
@@ -763,6 +1003,10 @@ impl ItemCatalog {
                 defense: 0,
                 durability: -1,
                 max_durability: 0,
+                width: 2,
+                height: 1,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 114, val: 25 },  // Kháng tất cả +25%
                     MagicLine { attr_id: 85, val: 180 },  // Sinh lực tối đa +180
@@ -791,6 +1035,10 @@ impl ItemCatalog {
                 defense: 0,
                 durability: -1,
                 max_durability: 0,
+                width: 1,
+                height: 1,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 150 },  // Sinh lực tối đa +150
                     MagicLine { attr_id: 102, val: 30 },  // Kháng hỏa +30%
@@ -819,6 +1067,10 @@ impl ItemCatalog {
                 defense: 95,
                 durability: 50,
                 max_durability: 50,
+                width: 2,
+                height: 2,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
                 magic: vec![
                     MagicLine { attr_id: 111, val: 40 },  // Tốc độ di chuyển +40%
                     MagicLine { attr_id: 150, val: 25 },  // Né tránh +25%
@@ -832,35 +1084,42 @@ impl ItemCatalog {
 
     /// Build sect-specific Hoàng Kim weapons matching authentic VLTK 1 `EqtLimit` requirements.
     pub fn make_sect_gold_weapons(faction: &str, alloc_uid: &mut impl FnMut() -> u32) -> Vec<ItemInstance> {
-        let mk = |uid: u32, name: &str, detail: u8, particular: u8, series: u8, icon: &str| ItemInstance {
-            uid,
-            genre: 0,
-            count: 1,
-            name: name.to_string(),
-            detail,
-            particular,
-            series,
-            level: 10,
-            req_level: 1,
-            req_sex: None,
-            quality: 2,
-            price: 1_200_000,
-            icon: icon.to_string(),
-            obj_idx: 4,
-            min_dmg: 85,
-            max_dmg: 145,
-            defense: 0,
-            durability: 80,
-            max_durability: 80,
-            magic: vec![
-                MagicLine { attr_id: 115, val: 30 },
-                MagicLine { attr_id: 126, val: 120 },
-                MagicLine { attr_id: 123, val: 65 },
-                MagicLine { attr_id: 136, val: 8 },
-                MagicLine { attr_id: 137, val: 6 },
-                MagicLine { attr_id: 139, val: 2 },
-            ],
-            magic_times: Vec::new(),
+        let mk = |uid: u32, name: &str, detail: u8, particular: u8, series: u8, icon: &str| {
+            let (width, height) = default_item_dims(0, detail, particular);
+            ItemInstance {
+                uid,
+                genre: 0,
+                count: 1,
+                name: name.to_string(),
+                detail,
+                particular,
+                series,
+                level: 10,
+                req_level: 1,
+                req_sex: None,
+                quality: 2,
+                price: 1_200_000,
+                icon: icon.to_string(),
+                obj_idx: 4,
+                min_dmg: 85,
+                max_dmg: 145,
+                defense: 0,
+                durability: 80,
+                max_durability: 80,
+                width,
+                height,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
+                magic: vec![
+                    MagicLine { attr_id: 115, val: 30 },
+                    MagicLine { attr_id: 126, val: 120 },
+                    MagicLine { attr_id: 123, val: 65 },
+                    MagicLine { attr_id: 136, val: 8 },
+                    MagicLine { attr_id: 137, val: 6 },
+                    MagicLine { attr_id: 139, val: 2 },
+                ],
+                magic_times: Vec::new(),
+            }
         };
         match faction {
             "唐门" => vec![
@@ -928,6 +1187,10 @@ impl ItemCatalog {
             defense: 80,
             durability: 40,
             max_durability: 40,
+            width: 2,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
             magic: vec![
                 MagicLine { attr_id: 85, val: 180 },
                 MagicLine { attr_id: 101, val: 30 },
@@ -956,6 +1219,10 @@ impl ItemCatalog {
             defense: 0,
             durability: -1,
             max_durability: 0,
+            width: 1,
+            height: 2,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
             magic: vec![
                 MagicLine { attr_id: 85, val: 160 },
                 MagicLine { attr_id: 103, val: 30 },
@@ -1090,6 +1357,10 @@ impl ItemCatalog {
             defense: tpl.defense,
             durability,
             max_durability,
+            width: tpl.width,
+            height: tpl.height,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
             magic,
             magic_times: Vec::new(),
         })
@@ -1228,7 +1499,7 @@ mod tests {
         let stack = cat.make_potion(500, 2, 5, 5).expect("make_potion");
         let fields = stack.protocol_fields(0);
         assert!(fields.contains("153:500:100,154:500:100"));
-        assert!(fields.contains(" g1:5:-1:0 "));
+        assert!(fields.contains(" g1:5:-1:0:1:1:255:255 "));
 
         // Verify base attribute type 31 (durability) loads for melee/range/armor/helm/belt/boot/cuff
         for d in [0u8, 1, 2, 5, 6, 7, 8] {

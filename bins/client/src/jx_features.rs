@@ -631,7 +631,7 @@ pub struct ShopCloseBtn;
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ShopInputParams<'w> {
     dialog: Res<'w, DialogState>,
-    chat: Res<'w, ChatState>,
+    chat: ResMut<'w, ChatState>,
     minimap: Res<'w, crate::minimap::MinimapState>,
     actions: ResMut<'w, HudActions>,
     shop: ResMut<'w, ShopState>,
@@ -809,7 +809,7 @@ pub fn spawn_shop_ui(
                     ))
                     .with_children(|hdr| {
                         hdr.spawn((
-                            Text::new("Hiệu Thuốc & Tiệm Tạp Hóa [B]"),
+                            Text::new("Hiệu Thuốc & Tiệm Tạp Hóa"),
                             nowrap(),
                             TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
                             TextColor(TEXT_GOLD),
@@ -1017,15 +1017,21 @@ pub fn update_shop_ui(
         return;
     }
     if std::mem::take(&mut inp.actions.open_shop) {
-        inp.shop.open = !inp.shop.open;
-        audio.play_ui(UiSound::WndOpenClose);
+        if inp.shop.open {
+            inp.shop.open = false;
+            let _ = net.tx.send("shop_close".into());
+            audio.play_ui(UiSound::WndOpenClose);
+        } else if stats.fight_state != 0 {
+            inp.chat.push_sys("Chỉ có thể mở Kỳ Trân Các trong thành hoặc thôn trấn (khu vực an toàn)!");
+        } else {
+            let _ = net.tx.send("ktc_open".into());
+            audio.play_ui(UiSound::WndOpenClose);
+        }
     }
     if !inp.chat.typing && !inp.minimap.blocks_keyboard() && !inp.dialog.open {
-        if keys.just_pressed(KeyCode::KeyB) {
-            inp.shop.open = !inp.shop.open;
-            audio.play_ui(UiSound::WndOpenClose);
-        } else if keys.just_pressed(KeyCode::Escape) && inp.shop.open {
+        if keys.just_pressed(KeyCode::Escape) && inp.shop.open {
             inp.shop.open = false;
+            let _ = net.tx.send("shop_close".into());
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
@@ -1048,6 +1054,7 @@ pub fn update_shop_ui(
         if let Some(pt) = cursor {
             if close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
                 inp.shop.open = false;
+                let _ = net.tx.send("shop_close".into());
                 audio.play_ui(UiSound::WndOpenClose);
                 return;
             }
@@ -1133,7 +1140,7 @@ impl Default for ChatState {
                 },
                 ChatEntry {
                     channel: "other".into(),
-                    text: "[Phím tắt] Enter: Chat · H: Lên ngựa · G: Bản đồ TG · B: Cửa hàng · 1/2/3: Uống thuốc".into(),
+                    text: "[Phím tắt] Enter: Chat · H: Lên ngựa · G: Bản đồ TG · I: Hành trang · 1/2/3: Uống thuốc".into(),
                     color: TEXT_JADE,
                 },
             ],

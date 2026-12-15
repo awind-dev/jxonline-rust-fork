@@ -4,8 +4,10 @@ use jx_data::{DataRoot, IniFile, TabFile};
 use jx_role::QuickPotionRef;
 
 use crate::item::{
-    accrues, equip_slots_for_detail, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY,
-    BAG_CAPACITY, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, POTION_MAX_STACK,
+    accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit,
+    grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
+    BAG_GRID_W, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, POTION_MAX_STACK, STORE_BOX_GRID_H,
+    STORE_BOX_GRID_W,
 };
 
 #[derive(Clone, Debug)]
@@ -506,6 +508,7 @@ impl PotionState {
     }
 }
 
+#[allow(dead_code)]
 pub const STORE_BOX_CAPACITY: usize = 60;
 
 #[derive(Clone, Debug)]
@@ -963,7 +966,95 @@ impl CharacterStats {
         (changed, notices)
     }
 
+    pub fn ensure_grids_placed(&mut self) {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+    }
+
+    pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8), ItemInstance> {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        let (w, h) = item.dims();
+        let Some((gx, gy)) = grid_find_first_fit(&self.bag, BAG_GRID_W, BAG_GRID_H, w, h, None) else {
+            return Err(item);
+        };
+        item.grid_x = gx;
+        item.grid_y = gy;
+        self.bag.push(item);
+        Ok((gx, gy))
+    }
+
+    pub fn move_in_bag(&mut self, uid: u32, gx: u8, gy: u8) -> Result<(), &'static str> {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        let idx = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let (w, h) = self.bag[idx].dims();
+        if !grid_can_place(&self.bag, BAG_GRID_W, BAG_GRID_H, gx as usize, gy as usize, w, h, Some(uid)) {
+            return Err("no_space");
+        }
+        self.bag[idx].grid_x = gx;
+        self.bag[idx].grid_y = gy;
+        Ok(())
+    }
+
+    pub fn put_in_store_box(&mut self, uid: u32, target: Option<(u8, u8)>) -> Result<String, &'static str> {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+        let pos = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let (w, h) = self.bag[pos].dims();
+        let (gx, gy) = match target {
+            Some((tx, ty)) => {
+                if !grid_can_place(&self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H, tx as usize, ty as usize, w, h, None) {
+                    return Err("box_no_space");
+                }
+                (tx, ty)
+            }
+            None => grid_find_first_fit(&self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H, w, h, None)
+                .ok_or("box_full")?,
+        };
+        let mut item = self.bag.remove(pos);
+        let name = item.name.clone();
+        item.grid_x = gx;
+        item.grid_y = gy;
+        self.store_box.push(item);
+        Ok(name)
+    }
+
+    pub fn take_from_store_box(&mut self, uid: u32, target: Option<(u8, u8)>) -> Result<String, &'static str> {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+        let pos = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let (w, h) = self.store_box[pos].dims();
+        let (gx, gy) = match target {
+            Some((tx, ty)) => {
+                if !grid_can_place(&self.bag, BAG_GRID_W, BAG_GRID_H, tx as usize, ty as usize, w, h, None) {
+                    return Err("bag_no_space");
+                }
+                (tx, ty)
+            }
+            None => grid_find_first_fit(&self.bag, BAG_GRID_W, BAG_GRID_H, w, h, None)
+                .ok_or("bag_full")?,
+        };
+        let mut item = self.store_box.remove(pos);
+        let name = item.name.clone();
+        item.grid_x = gx;
+        item.grid_y = gy;
+        self.bag.push(item);
+        Ok(name)
+    }
+
+    pub fn move_in_store_box(&mut self, uid: u32, gx: u8, gy: u8) -> Result<(), &'static str> {
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+        let idx = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let (w, h) = self.store_box[idx].dims();
+        if !grid_can_place(&self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H, gx as usize, gy as usize, w, h, Some(uid)) {
+            return Err("box_no_space");
+        }
+        self.store_box[idx].grid_x = gx;
+        self.store_box[idx].grid_y = gy;
+        Ok(())
+    }
+
     pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
         let idx = self
             .bag
             .iter()
@@ -988,9 +1079,33 @@ impl CharacterStats {
             .or_else(|| slots.first())
             .ok_or("invalid_slot")?;
 
-        let new_item = self.bag.remove(idx);
+        // Check if swapping out an existing worn item will fit in the bag after removing `uid`.
+        let swap_pos = if let Some(old_item) = &self.equipped[slot] {
+            let (ow, oh) = old_item.dims();
+            let pref = (item.grid_x, item.grid_y);
+            if pref.0 != u8::MAX
+                && pref.1 != u8::MAX
+                && grid_can_place(&self.bag, BAG_GRID_W, BAG_GRID_H, pref.0 as usize, pref.1 as usize, ow, oh, Some(uid))
+            {
+                Some(pref)
+            } else {
+                Some(
+                    grid_find_first_fit(&self.bag, BAG_GRID_W, BAG_GRID_H, ow, oh, Some(uid))
+                        .ok_or("bag_full")?,
+                )
+            }
+        } else {
+            None
+        };
+
+        let mut new_item = self.bag.remove(idx);
+        new_item.grid_x = u8::MAX;
+        new_item.grid_y = u8::MAX;
         let name = new_item.name.clone();
-        if let Some(old_item) = self.equipped[slot].replace(new_item) {
+        if let Some(mut old_item) = self.equipped[slot].replace(new_item) {
+            let (gx, gy) = swap_pos.unwrap_or((0, 0));
+            old_item.grid_x = gx;
+            old_item.grid_y = gy;
             self.bag.insert(idx, old_item);
         }
         self.recalc_equip_bonuses(tables);
@@ -1001,14 +1116,18 @@ impl CharacterStats {
         if slot >= EQUIP_SLOT_COUNT {
             return Err("invalid_slot");
         }
-        if self.equipped[slot].is_none() {
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        let Some(ref worn) = self.equipped[slot] else {
             return Err("empty_slot");
-        }
-        if self.bag.len() >= BAG_CAPACITY {
+        };
+        let (w, h) = worn.dims();
+        let Some((gx, gy)) = grid_find_first_fit(&self.bag, BAG_GRID_W, BAG_GRID_H, w, h, None) else {
             return Err("bag_full");
-        }
-        let item = self.equipped[slot].take().unwrap();
+        };
+        let mut item = self.equipped[slot].take().unwrap();
         let name = item.name.clone();
+        item.grid_x = gx;
+        item.grid_y = gy;
         self.bag.push(item);
         self.recalc_equip_bonuses(tables);
         Ok(name)
@@ -1093,7 +1212,8 @@ impl CharacterStats {
             .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail && i.level == level)
             .map(|i| POTION_MAX_STACK.saturating_sub(i.count) as usize)
             .sum();
-        let free_slots = BAG_CAPACITY.saturating_sub(self.bag.len());
+        grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
+        let free_slots = grid_free_cells(&self.bag, BAG_GRID_W, BAG_GRID_H);
         if existing_space + free_slots * (POTION_MAX_STACK as usize) < qty as usize {
             return Err("bag_full");
         }
@@ -1116,7 +1236,9 @@ impl CharacterStats {
         while rem > 0 {
             let chunk = rem.min(POTION_MAX_STACK);
             if let Some(stack) = catalog.make_potion(next_uid(), detail, level, chunk) {
-                self.bag.push(stack);
+                if self.add_to_bag(stack).is_err() {
+                    return Err("bag_full");
+                }
             }
             rem -= chunk;
         }
@@ -1584,6 +1706,10 @@ mod tests {
             defense: 0,
             durability: 20,
             max_durability: 20,
+            width: 1,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
             magic: vec![MagicLine { attr_id: 85, val: 15 }],
             magic_times: Vec::new(),
         });
@@ -1607,6 +1733,10 @@ mod tests {
             defense: 12,
             durability: 20,
             max_durability: 20,
+            width: 2,
+            height: 2,
+            grid_x: 1,
+            grid_y: 0,
             magic: vec![MagicLine { attr_id: 111, val: 15 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
         });
@@ -1664,6 +1794,10 @@ mod tests {
             defense: 40,
             durability: 15,
             max_durability: 15,
+            width: 2,
+            height: 3,
+            grid_x: 0,
+            grid_y: 0,
             magic: vec![
                 MagicLine { attr_id: 85, val: 20 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
                 MagicLine { attr_id: 101, val: 15 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
@@ -1693,6 +1827,10 @@ mod tests {
             defense: 5,
             durability: 15,
             max_durability: 15,
+            width: 2,
+            height: 1,
+            grid_x: 2,
+            grid_y: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1717,6 +1855,10 @@ mod tests {
             defense: 0,
             durability: -1,
             max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: 4,
+            grid_y: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1740,6 +1882,10 @@ mod tests {
             defense: 0,
             durability: -1,
             max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: 5,
+            grid_y: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1794,6 +1940,10 @@ mod tests {
             defense: 5,
             durability: -1,
             max_durability: 0,
+            width: 2,
+            height: 1,
+            grid_x: 0,
+            grid_y: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1817,6 +1967,10 @@ mod tests {
             defense: 10,
             durability: 15,
             max_durability: 15,
+            width: 2,
+            height: 3,
+            grid_x: 2,
+            grid_y: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1858,6 +2012,10 @@ mod tests {
             defense: 0,
             durability: 1,
             max_durability: 20,
+            width: 1,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
             magic: vec![MagicLine { attr_id: 85, val: 50 }],
             magic_times: Vec::new(),
         });
@@ -2007,6 +2165,10 @@ mod tests {
             defense: 0,
             durability: 20,
             max_durability: 20,
+            width: 1,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
             magic: vec![MagicLine { attr_id: 100, val: 10 }],
             magic_times: Vec::new(),
         });

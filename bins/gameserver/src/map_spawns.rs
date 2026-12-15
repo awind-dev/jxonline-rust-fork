@@ -782,6 +782,10 @@ pub fn populate_missing_spawns(maps: &mut [LoadedMap]) {
                     map, &mut placed, sx, sy, 0, 240, 247, "Lễ Quan",
                     r"\script\global\路人_礼官.lua",
                 );
+                add_npc_if_walkable(
+                    map, &mut placed, sx, sy, -120, 220, 226, "Rương Chứa Đồ",
+                    r"\script\两湖区\巴陵县\obj\巴陵县-储物箱1.lua",
+                );
                 if spec.is_kunlun_hq {
                     add_npc_if_walkable(
                         map, &mut placed, sx, sy, -120, -260, 92, "Tuyền Cơ Tử",
