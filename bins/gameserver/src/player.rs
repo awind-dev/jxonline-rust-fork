@@ -586,6 +586,7 @@ pub struct EquipBonuses {
     pub str_b: i32,
     pub dex_b: i32,
     pub vit_b: i32,
+    pub eng_b: i32,
     pub ar: i32,
     pub speed_pct: i32,
     pub dmg_pct: i32,
@@ -784,6 +785,7 @@ impl CharacterStats {
                     97 => b.str_b += line.val,
                     98 => b.dex_b += line.val,
                     99 => b.vit_b += line.val,
+                    100 => b.eng_b += line.val,
                     101 => b.rpois += line.val,
                     102 => b.rfire += line.val,
                     103 => b.rlight += line.val,
@@ -837,18 +839,34 @@ impl CharacterStats {
         b
     }
 
+    /// True when wielding a non-broken ranged weapon (`detail == 1`: phi tiêu, phi đao, tụ tiễn).
+    pub fn has_ranged_weapon(&self) -> bool {
+        self.equipped[2]
+            .as_ref()
+            .is_some_and(|w| !w.is_broken() && w.detail == 1)
+    }
+
     pub fn damage_min(&self) -> i32 {
         let eb = self.compute_equip_bonuses();
-        let eff_str = self.strength + eb.str_b;
+        // Mirrors KPlayer::SetNpcPhysicsDamage(): ranged weapons scale with Dexterity / 5, melee & unarmed with Strength / 5.
+        let scaling_stat = if self.has_ranged_weapon() {
+            self.dexterity + eb.dex_b
+        } else {
+            self.strength + eb.str_b
+        };
         let eq = (eb.base_min_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
-        eff_str / 5 + 1 + eq
+        scaling_stat / 5 + 1 + eq
     }
 
     pub fn damage_max(&self) -> i32 {
         let eb = self.compute_equip_bonuses();
-        let eff_str = self.strength + eb.str_b;
+        let scaling_stat = if self.has_ranged_weapon() {
+            self.dexterity + eb.dex_b
+        } else {
+            self.strength + eb.str_b
+        };
         let eq = (eb.base_max_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
-        eff_str / 5 + 1 + eq
+        scaling_stat / 5 + 1 + eq
     }
 
     pub fn attack_rating(&self) -> i32 {
@@ -880,7 +898,7 @@ impl CharacterStats {
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();
         let new_hp = eb.hp + eb.vit_b * g.life_per_vitality;
-        let new_mp = eb.mp;
+        let new_mp = eb.mp + eb.eng_b * g.mana_per_energy;
         let new_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
         let new_ws = if eb.speed_pct > 0 {
             (tables.walk_speed * eb.speed_pct / 100).max(1)
@@ -1322,6 +1340,7 @@ impl CharacterStats {
         let eff_str = self.strength + eb.str_b;
         let eff_dex = self.dexterity + eb.dex_b;
         let eff_vit = self.vitality + eb.vit_b;
+        let eff_eng = self.energy + eb.eng_b;
         let run = if self.move_state == MoveState::Run && (self.fight_state == 0 || self.stamina > 0) { 1 } else { 0 };
         let sit = if self.move_state == MoveState::Sit { 1 } else { 0 };
         let faction = if self.faction.is_empty() {
@@ -1350,7 +1369,7 @@ impl CharacterStats {
             eff_str,
             eff_dex,
             eff_vit,
-            self.energy,
+            eff_eng,
             self.attr_points,
             self.skill_points,
             self.walk_speed,
@@ -1955,5 +1974,63 @@ mod tests {
         stats.tick_potions();
         assert_eq!(stats.life_potion.remaining_frames, 0);
         assert_eq!(stats.mana_potion.remaining_frames, 0);
+    }
+
+    #[test]
+    fn ranged_weapon_scales_with_dexterity_and_energy_gear_scales_mana() {
+        use crate::item::MagicLine;
+
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        // Wood starter: str=20 (20/5=4), dex=35 (35/5=7), eng=25, mana_max=38, mana_per_energy=3
+        assert_eq!(stats.damage_min(), 20 / 5 + 1);
+        assert_eq!(stats.mana_max, 38);
+
+        // Equip ranged weapon (detail = 1, phi tiêu) with min=10, max=14 and +10 Nội công (attr 100)
+        stats.bag.push(ItemInstance {
+            uid: 501,
+            name: "飞镖".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: 1, // ranged weapon -> slot 2
+            particular: 0,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 9,
+            min_dmg: 10,
+            max_dmg: 14,
+            defense: 0,
+            durability: 20,
+            max_durability: 20,
+            magic: vec![MagicLine { attr_id: 100, val: 10 }],
+            magic_times: Vec::new(),
+        });
+        stats.equip_from_bag(501, &tables).unwrap();
+
+        assert!(stats.has_ranged_weapon());
+        // Ranged weapon scales with dex / 5 (= 7), not str / 5 (= 4)
+        assert_eq!(stats.damage_min(), 35 / 5 + 1 + 10);
+        assert_eq!(stats.damage_max(), 35 / 5 + 1 + 14);
+        // +10 Nội công -> +30 mana_max for Wood (mana_per_energy = 3) and eng=35 in stat_line
+        assert_eq!(stats.mana_max, 38 + 30);
+        assert!(stats.stat_line(&tables).contains("eng=35 "));
+
+        // Adding 5 dex points increases ranged damage by +1 (5 / 5)
+        stats.attr_points = 5;
+        stats.add_stat(StatKind::Dexterity, 5, &tables).unwrap();
+        assert_eq!(stats.damage_min(), 40 / 5 + 1 + 10);
+        assert_eq!(stats.damage_max(), 40 / 5 + 1 + 14);
+
+        // Unequip reverts to unarmed (str / 5) and base mana_max
+        stats.unequip_slot(2, &tables).unwrap();
+        assert!(!stats.has_ranged_weapon());
+        assert_eq!(stats.damage_min(), 20 / 5 + 1);
+        assert_eq!(stats.mana_max, 38);
+        assert!(stats.stat_line(&tables).contains("eng=25 "));
     }
 }
