@@ -559,6 +559,19 @@ pub struct CharacterStats {
     pub stamina_potion: PotionState,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AbradeKind {
+    Attack,
+    Defend,
+}
+
+fn abrade_hash(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct EquipBonuses {
     pub base_min_dmg: i32,
@@ -731,10 +744,13 @@ impl CharacterStats {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
             return 0;
         };
+        if item.is_broken() {
+            return 0;
+        }
         let mut count = u8::from(accrues(self.series, item.series));
         for &act_slot in &ACTIVATED_BY[slot] {
             if let Some(other) = self.equipped.get(act_slot).and_then(Option::as_ref) {
-                if accrues(other.series, item.series) {
+                if !other.is_broken() && accrues(other.series, item.series) {
                     count += 1;
                 }
             }
@@ -746,6 +762,9 @@ impl CharacterStats {
         let mut b = EquipBonuses::default();
         for (slot, item_opt) in self.equipped.iter().enumerate() {
             let Some(item) = item_opt else { continue };
+            if item.is_broken() {
+                continue;
+            }
             let active = self.equip_active_count(slot) as usize;
             b.base_min_dmg += item.min_dmg;
             b.base_max_dmg += item.max_dmg.max(item.min_dmg);
@@ -888,6 +907,42 @@ impl CharacterStats {
         self.equip_sp_bonus = new_sp;
         self.equip_ws_bonus = new_ws;
         self.equip_speed_bonus = new_rs;
+    }
+
+    /// Abrade worn equipment matching original `KItemSet.cpp` (`Attack`: Weapon 1/256;
+    /// `Defend`: Head/Body/Belt/Cuff/Foot 1/64). Returns `(changed, notices)`.
+    pub fn abrade_equipped(&mut self, kind: AbradeKind, seed: u64) -> (bool, Vec<String>) {
+        let slots: &[(usize, u64)] = match kind {
+            AbradeKind::Attack => &[(2, 256)],
+            AbradeKind::Defend => &[(0, 64), (3, 64), (4, 64), (5, 64), (9, 64)],
+        };
+        let mut changed = false;
+        let mut notices = Vec::new();
+        for &(slot, range) in slots {
+            let Some(item) = self.equipped.get_mut(slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            if item.max_durability <= 0 || item.durability <= 0 || item.is_indestructible() {
+                continue;
+            }
+            let roll = abrade_hash(seed ^ ((slot as u64).wrapping_add(1).wrapping_mul(0x517C_C1B7)));
+            if roll % range == 0 {
+                item.durability = (item.durability - 1).max(0);
+                changed = true;
+                if item.durability == 0 {
+                    notices.push(format!(
+                        "Trang bị [{}] đã hỏng (độ bền 0/{})!",
+                        item.name, item.max_durability
+                    ));
+                } else if item.durability <= 3 {
+                    notices.push(format!(
+                        "Trang bị [{}] sắp hỏng (độ bền {}/{})!",
+                        item.name, item.durability, item.max_durability
+                    ));
+                }
+            }
+        }
+        (changed, notices)
     }
 
     pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
@@ -1508,6 +1563,8 @@ mod tests {
             min_dmg: 4,
             max_dmg: 7,
             defense: 0,
+            durability: 20,
+            max_durability: 20,
             magic: vec![MagicLine { attr_id: 85, val: 15 }],
             magic_times: Vec::new(),
         });
@@ -1529,6 +1586,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 12,
+            durability: 20,
+            max_durability: 20,
             magic: vec![MagicLine { attr_id: 111, val: 15 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
         });
@@ -1584,6 +1643,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 40,
+            durability: 15,
+            max_durability: 15,
             magic: vec![
                 MagicLine { attr_id: 85, val: 20 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
                 MagicLine { attr_id: 101, val: 15 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
@@ -1611,6 +1672,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 5,
+            durability: 15,
+            max_durability: 15,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1633,6 +1696,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            durability: -1,
+            max_durability: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1654,6 +1719,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            durability: -1,
+            max_durability: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1706,6 +1773,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 5,
+            durability: -1,
+            max_durability: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1727,6 +1796,8 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 10,
+            durability: 15,
+            max_durability: 15,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -1737,6 +1808,59 @@ mod tests {
 
         assert_eq!(stats.equip_from_bag(302, &tables), Ok("沙弥服".to_string()));
         assert!(stats.equipped[3].is_some());
+    }
+
+    #[test]
+    fn equipment_durability_abrades_and_broken_gear_loses_bonuses() {
+        use crate::item::MagicLine;
+
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        let base_dmg = stats.damage_min();
+        let base_hp = stats.life_max;
+
+        stats.bag.push(ItemInstance {
+            uid: 401,
+            name: "铁匕首".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: 0,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 9,
+            min_dmg: 10,
+            max_dmg: 15,
+            defense: 0,
+            durability: 1,
+            max_durability: 20,
+            magic: vec![MagicLine { attr_id: 85, val: 50 }],
+            magic_times: Vec::new(),
+        });
+        stats.equip_from_bag(401, &tables).unwrap();
+        assert_eq!(stats.damage_min(), base_dmg + 10);
+        assert_eq!(stats.life_max, base_hp + 50);
+
+        // Abrade until weapon durability hits 0 (1/256 per attack)
+        let mut broke = false;
+        for seed in 0..5000u64 {
+            let (changed, notices) = stats.abrade_equipped(AbradeKind::Attack, seed);
+            if changed {
+                broke = notices.iter().any(|n| n.contains("đã hỏng"));
+                break;
+            }
+        }
+        assert!(broke, "expected weapon to abrade to 0 durability");
+        assert_eq!(stats.equipped[2].as_ref().unwrap().durability, 0);
+        assert!(stats.equipped[2].as_ref().unwrap().is_broken());
+        stats.recalc_equip_bonuses(&tables);
+        assert_eq!(stats.damage_min(), base_dmg);
+        assert_eq!(stats.life_max, base_hp);
     }
 
     #[test]

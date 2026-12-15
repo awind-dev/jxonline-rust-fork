@@ -3416,7 +3416,7 @@ fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
     } else if quality > 0 {
         Color::srgb(0.45, 0.82, 1.0)
     } else {
-        Color::srgb(0.95, 0.95, 0.95)
+        Color::WHITE
     }
 }
 

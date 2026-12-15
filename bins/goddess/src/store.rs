@@ -639,6 +639,8 @@ mod tests {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 90,
+                durability: 20,
+                max_durability: 20,
                 magic: vec![MagicLineData { attr_id: 85, val: 20 }],
             });
             let crc = role_crc32(&role);

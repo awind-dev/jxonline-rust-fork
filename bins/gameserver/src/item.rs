@@ -113,6 +113,8 @@ pub struct ItemTemplate {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    /// `Durability` column in `settings/item/*.txt` (`0` for rings/amulets/pendants/horses that don't wear).
+    pub max_durability: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +137,10 @@ pub struct ItemInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    /// Current durability (`-1` = indestructible / non-wearing; `0` = broken when `max_durability > 0`).
+    pub durability: i32,
+    /// Maximum durability from `settings/item/*.txt` (`0` = no durability system on this slot).
+    pub max_durability: i32,
     /// Up to 6 magic attributes: even indices (0, 2, 4) = dòng hiện, odd indices (1, 3, 5) = dòng ẩn.
     pub magic: Vec<MagicLine>,
     /// Parallel frame durations for medicine attributes; empty for equipment.
@@ -142,6 +148,14 @@ pub struct ItemInstance {
 }
 
 impl ItemInstance {
+    pub fn is_indestructible(&self) -> bool {
+        self.magic.iter().any(|m| m.attr_id == 43) || (self.max_durability > 0 && self.durability < 0)
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.genre == ITEM_GENRE_EQUIP && self.max_durability > 0 && self.durability == 0
+    }
+
     pub fn protocol_fields(&self, active_count: u8) -> String {
         let magic_csv = if self.magic.is_empty() {
             "none".to_string()
@@ -167,7 +181,7 @@ impl ItemInstance {
         let name = self.name.replace(' ', "_");
         let req_sex = self.req_sex.map(|s| s as i32).unwrap_or(-1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -185,6 +199,8 @@ impl ItemInstance {
             icon,
             self.genre,
             self.count,
+            self.durability,
+            self.max_durability,
             name
         )
     }
@@ -310,7 +326,8 @@ impl ItemCatalog {
                 let mut min_dmg = 0;
                 let mut max_dmg = 0;
                 let mut defense = 0;
-                for i in 1..=3 {
+                let mut max_durability = 0;
+                for i in 1..=7 {
                     let ty = tab.get_int(row, &format!("基础属性{i}类型"), 0);
                     let vmin = tab.get_int(row, &format!("基础属性{i}最小值"), 0);
                     let vmax = tab.get_int(row, &format!("基础属性{i}最大值"), vmin).max(vmin);
@@ -319,6 +336,7 @@ impl ItemCatalog {
                         28 => min_dmg += avg.max(0),
                         29 => max_dmg += avg.max(0),
                         30 => defense += avg.max(0),
+                        31 => max_durability += avg.max(0),
                         _ => {}
                     }
                 }
@@ -358,6 +376,7 @@ impl ItemCatalog {
                     min_dmg,
                     max_dmg,
                     defense,
+                    max_durability,
                 });
             }
         }
@@ -521,6 +540,8 @@ impl ItemCatalog {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            durability: -1,
+            max_durability: 0,
             magic: tpl
                 .effects
                 .iter()
@@ -531,6 +552,43 @@ impl ItemCatalog {
                 .collect(),
             magic_times: tpl.effects.iter().map(|e| e.frames).collect(),
         })
+    }
+
+    pub fn hydrate_item(&self, it: &mut ItemInstance) {
+        if it.genre == ITEM_GENRE_MEDICINE {
+            self.hydrate_medicine(it);
+            return;
+        }
+        if it.genre == ITEM_GENRE_EQUIP && it.max_durability == 0 && it.detail < 10 {
+            let tpl = self
+                .templates
+                .iter()
+                .find(|t| t.detail == it.detail && t.name == it.name)
+                .or_else(|| {
+                    self.templates.iter().find(|t| {
+                        t.detail == it.detail && t.particular == it.particular && t.level == it.level
+                    })
+                })
+                .or_else(|| {
+                    self.templates
+                        .iter()
+                        .find(|t| t.detail == it.detail && t.level == it.level)
+                });
+            if let Some(tpl) = tpl {
+                if tpl.max_durability > 0 {
+                    it.max_durability = tpl.max_durability;
+                    if it.durability < 0 {
+                        it.durability = if it.is_indestructible() {
+                            -1
+                        } else {
+                            tpl.max_durability
+                        };
+                    } else {
+                        it.durability = it.durability.min(it.max_durability);
+                    }
+                }
+            }
+        }
     }
 
     pub fn hydrate_medicine(&self, it: &mut ItemInstance) {
@@ -572,6 +630,8 @@ impl ItemCatalog {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            durability: -1,
+            max_durability: 0,
             price: 50000,
             obj_idx: 40,
             icon: icon.to_string(),
@@ -615,6 +675,8 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 120,
+                durability: -1, // Có dòng 43: Không thể phá hủy
+                max_durability: 25,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 200 },  // Sinh lực tối đa +200
                     MagicLine { attr_id: 114, val: 15 },  // Kháng tất cả +15%
@@ -641,6 +703,8 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 260,
+                durability: 60,
+                max_durability: 60,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 260 },  // Sinh lực tối đa +260
                     MagicLine { attr_id: 114, val: 20 },  // Kháng tất cả +20%
@@ -667,6 +731,8 @@ impl ItemCatalog {
                 min_dmg: 85,
                 max_dmg: 145,
                 defense: 0,
+                durability: 80,
+                max_durability: 80,
                 magic: vec![
                     MagicLine { attr_id: 115, val: 30 },  // Tốc độ xuất chiêu +30%
                     MagicLine { attr_id: 126, val: 120 }, // Sát thương vật lý +120%
@@ -695,6 +761,8 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 0,
+                durability: -1,
+                max_durability: 0,
                 magic: vec![
                     MagicLine { attr_id: 114, val: 25 },  // Kháng tất cả +25%
                     MagicLine { attr_id: 85, val: 180 },  // Sinh lực tối đa +180
@@ -721,6 +789,8 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 0,
+                durability: -1,
+                max_durability: 0,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 150 },  // Sinh lực tối đa +150
                     MagicLine { attr_id: 102, val: 30 },  // Kháng hỏa +30%
@@ -747,6 +817,8 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 95,
+                durability: 50,
+                max_durability: 50,
                 magic: vec![
                     MagicLine { attr_id: 111, val: 40 },  // Tốc độ di chuyển +40%
                     MagicLine { attr_id: 150, val: 25 },  // Né tránh +25%
@@ -778,6 +850,8 @@ impl ItemCatalog {
             min_dmg: 85,
             max_dmg: 145,
             defense: 0,
+            durability: 80,
+            max_durability: 80,
             magic: vec![
                 MagicLine { attr_id: 115, val: 30 },
                 MagicLine { attr_id: 126, val: 120 },
@@ -852,6 +926,8 @@ impl ItemCatalog {
             min_dmg: 0,
             max_dmg: 0,
             defense: 80,
+            durability: 40,
+            max_durability: 40,
             magic: vec![
                 MagicLine { attr_id: 85, val: 180 },
                 MagicLine { attr_id: 101, val: 30 },
@@ -878,6 +954,8 @@ impl ItemCatalog {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            durability: -1,
+            max_durability: 0,
             magic: vec![
                 MagicLine { attr_id: 85, val: 160 },
                 MagicLine { attr_id: 103, val: 30 },
@@ -984,6 +1062,13 @@ impl ItemCatalog {
         }
         let quality = if magic.is_empty() { 0 } else { 1 };
         let price = tpl.price.saturating_mul(1 + (magic.len() as i32 + 1) / 2);
+        let max_durability = tpl.max_durability;
+        let indestructible = magic.iter().any(|m| m.attr_id == 43);
+        let durability = if max_durability > 0 && !indestructible {
+            max_durability
+        } else {
+            -1
+        };
 
         Some(ItemInstance {
             uid,
@@ -1003,6 +1088,8 @@ impl ItemCatalog {
             min_dmg: tpl.min_dmg,
             max_dmg: tpl.max_dmg,
             defense: tpl.defense,
+            durability,
+            max_durability,
             magic,
             magic_times: Vec::new(),
         })
@@ -1141,6 +1228,14 @@ mod tests {
         let stack = cat.make_potion(500, 2, 5, 5).expect("make_potion");
         let fields = stack.protocol_fields(0);
         assert!(fields.contains("153:500:100,154:500:100"));
-        assert!(fields.contains(" g1:5 "));
+        assert!(fields.contains(" g1:5:-1:0 "));
+
+        // Verify base attribute type 31 (durability) loads for melee/range/armor/helm/belt/boot/cuff
+        for d in [0u8, 1, 2, 5, 6, 7, 8] {
+            assert!(
+                cat.templates.iter().any(|t| t.detail == d && t.max_durability > 0),
+                "expected positive max_durability for detail {d}"
+            );
+        }
     }
 }

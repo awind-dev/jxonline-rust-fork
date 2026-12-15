@@ -36,6 +36,10 @@ fn default_item_count() -> u16 {
     1
 }
 
+fn default_durability() -> i32 {
+    -1
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuickPotionRef {
     pub detail: u8,
@@ -65,6 +69,10 @@ pub struct ItemData {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    #[serde(default = "default_durability")]
+    pub durability: i32,
+    #[serde(default)]
+    pub max_durability: i32,
     pub magic: Vec<MagicLineData>,
 }
 
