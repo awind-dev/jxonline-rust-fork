@@ -16,6 +16,8 @@ pub struct NpcSpawn {
     pub template: i32,
     pub x: i32,
     pub y: i32,
+    /// `KSPNpc::bSpecialNpc` (byte 12): marks spawn points eligible for `KNpcGold` (Quái Xanh / Tinh Anh).
+    pub special: bool,
     pub name: String,
     pub level: i16,
     pub cur_frame: i16,
@@ -230,6 +232,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         let template = i32::from_le_bytes(blob[pos..pos + 4].try_into().unwrap());
         let x = i32::from_le_bytes(blob[pos + 4..pos + 8].try_into().unwrap());
         let y = i32::from_le_bytes(blob[pos + 8..pos + 12].try_into().unwrap());
+        let special = blob[pos + 12] != 0;
         let name = text_field(&blob[pos + 16..pos + 48]);
         let level = i16::from_le_bytes(blob[pos + 48..pos + 50].try_into().unwrap());
         let cur_frame = i16::from_le_bytes(blob[pos + 50..pos + 52].try_into().unwrap());
@@ -245,6 +248,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
             template,
             x,
             y,
+            special,
             name,
             level,
             cur_frame,

@@ -3055,9 +3055,17 @@ fn show_npcs(
     };
 
     if let Some(list) = sync.fresh.take() {
-        let wanted: HashSet<u32> = list.iter().map(|n| n.id).collect();
+        let by_id: HashMap<u32, &NetNpc> = list.iter().map(|n| (n.id, n)).collect();
+        let mut mutated_ids: HashSet<u32> = HashSet::new();
+        for (mark, _) in &root_q {
+            if let Some(n) = by_id.get(&mark.id) {
+                if mark.name != n.name || mark.elite != p0_ui::elite_rank_of(&n.name) {
+                    mutated_ids.insert(mark.id);
+                }
+            }
+        }
         registry.active.retain(|id, e| {
-            if wanted.contains(id) {
+            if by_id.contains_key(id) && !mutated_ids.contains(id) {
                 true
             } else {
                 commands.entity(*e).despawn();
@@ -3065,7 +3073,6 @@ fn show_npcs(
             }
         });
 
-        let by_id: HashMap<u32, &NetNpc> = list.iter().map(|n| (n.id, n)).collect();
         let mut moved_dir: HashMap<u32, usize> = HashMap::new();
 
         for (mut mark, mut tf) in &mut root_q {

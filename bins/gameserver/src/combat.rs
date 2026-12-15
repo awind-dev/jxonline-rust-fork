@@ -10,6 +10,69 @@ use crate::listen::Account;
 use crate::lua_vm::{NpcComputedStats, NpcFormulaParams, NpcLevelScriptEvaluator};
 use crate::region::LoadedMap;
 
+/// Authentic Minh Phụng `defNPC_GOLD_RATE` (`KNpcGold.cpp:16`): 20% chance on revive for `bSpecialNpc` spots.
+pub const NPC_GOLD_RATE: i32 = 20;
+
+#[derive(Clone, Debug)]
+pub struct NpcGoldTemplate {
+    pub exp_mul: i32,
+    pub life_mul: i32,
+    pub ar_mul: i32,
+    pub def_mul: i32,
+    pub min_dmg_mul: i32,
+    pub max_dmg_mul: i32,
+    pub walk_speed_add: i32,
+    pub fire_res: i32,
+    pub cold_res: i32,
+    pub light_res: i32,
+    pub poison_res: i32,
+    pub phys_res: i32,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct NpcGoldTemplateTable {
+    pub rows: Vec<NpcGoldTemplate>,
+}
+
+impl NpcGoldTemplateTable {
+    pub fn load(root: &DataRoot) -> Self {
+        let Ok(txt) = root.read_text(r"\settings\npc\NpcGoldTemplate.txt") else {
+            return Self::default();
+        };
+        let tab = TabFile::parse(&txt);
+        let mut rows = Vec::with_capacity(tab.data_rows());
+        for row in 2..=tab.height() {
+            let label = tab.get(row, "类型").unwrap_or("").trim();
+            if label.is_empty() {
+                continue;
+            }
+            rows.push(NpcGoldTemplate {
+                exp_mul: tab.get_int(row, "Exp", 1).max(1),
+                life_mul: tab.get_int(row, "Life", 1).max(1),
+                ar_mul: tab.get_int(row, "AttackRating", 1).max(1),
+                def_mul: tab.get_int(row, "Defense", 1).max(1),
+                min_dmg_mul: tab.get_int(row, "MinDamage", 1).max(1),
+                max_dmg_mul: tab.get_int(row, "MaxDamage", 1).max(1),
+                walk_speed_add: tab.get_int(row, "WalkSpeed", 0),
+                fire_res: tab.get_int(row, "FireResist", 0),
+                cold_res: tab.get_int(row, "ColdResist", 0),
+                light_res: tab.get_int(row, "LightingResist", 0),
+                poison_res: tab.get_int(row, "PoisonResist", 0),
+                phys_res: tab.get_int(row, "PhycicsResist", 0),
+            });
+        }
+        Self { rows }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NpcTemplate {
     pub kind: i16,
@@ -126,11 +189,16 @@ pub struct NpcInstance {
     pub world: i32,
     pub template: i32,
     pub name: String,
+    pub base_name: String,
     pub script: String,
     pub kind: i16,
     pub level: i16,
-    /// `0` = normal, `1` = Quái Tinh Anh (xanh), `2` = Boss Hoàng Kim / Thủ Lĩnh (vàng).
+    /// `0` = normal, `1` = Quái Tinh Anh (xanh, `KNpcGold`), `2` = Boss Hoàng Kim / Thủ Lĩnh (vàng).
     pub elite: u8,
+    /// Mirrors `KNpcGold::m_nIsGold` (set from `KSPNpc::bSpecialNpc`).
+    pub can_be_gold: bool,
+    /// Mirrors `KNpcGold::m_nIsGolding` + `m_nGoldType` (index into `NpcGoldTemplateTable`).
+    pub gold_type: Option<usize>,
     pub cur_frame: i16,
     pub spawn_x: i32,
     pub spawn_y: i32,
@@ -144,6 +212,19 @@ pub struct NpcInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub walk_speed: i32,
+    pub phys_res: i32,
+    pub fire_res: i32,
+    pub cold_res: i32,
+    pub light_res: i32,
+    pub poison_res: i32,
+    pub base_hp_max: i32,
+    pub base_exp: i32,
+    pub base_ar: i32,
+    pub base_def: i32,
+    pub base_min_dmg: i32,
+    pub base_max_dmg: i32,
+    pub base_walk_speed: i32,
+    pub base_has_drops: bool,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub state: NpcState,
@@ -167,6 +248,81 @@ impl NpcInstance {
             }
             _ => true,
         }
+    }
+
+    /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1).
+    pub fn apply_resist(&self, raw_dmg: i32, elem: Option<crate::player::SkillElement>) -> i32 {
+        let res = match elem {
+            Some(crate::player::SkillElement::Fire) => self.fire_res,
+            Some(crate::player::SkillElement::Cold) => self.cold_res,
+            Some(crate::player::SkillElement::Light) => self.light_res,
+            Some(crate::player::SkillElement::Poison) => self.poison_res,
+            None => self.phys_res,
+        }
+        .clamp(-100, 90);
+        ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+    }
+
+    /// Mirrors `KNpcGold::RecoverBackData()` (`KNpc.cpp:1076`): revert elite/gold monster back to base stats on death.
+    pub fn recover_gold_data(&mut self) {
+        if !self.can_be_gold || self.gold_type.is_none() {
+            return;
+        }
+        self.gold_type = None;
+        self.elite = 0;
+        self.name = self.base_name.clone();
+        self.hp_max = self.base_hp_max;
+        self.exp = self.base_exp;
+        self.ar = self.base_ar;
+        self.def = self.base_def;
+        self.min_dmg = self.base_min_dmg;
+        self.max_dmg = self.base_max_dmg;
+        self.walk_speed = self.base_walk_speed;
+        self.has_drops = self.base_has_drops;
+        self.phys_res = 0;
+        self.fire_res = 0;
+        self.cold_res = 0;
+        self.light_res = 0;
+        self.poison_res = 0;
+    }
+
+    /// Apply a specific `NpcGoldTemplate` row to this NPC (`KNpcGold::RandChangeGold`).
+    pub fn apply_gold_template(&mut self, tpl_idx: usize, tpl: &NpcGoldTemplate) {
+        self.gold_type = Some(tpl_idx);
+        self.elite = 1;
+        self.name = format!("[Tinh Anh] {}", self.base_name);
+        self.exp = self.base_exp.saturating_mul(tpl.exp_mul).max(1);
+        self.hp_max = self.base_hp_max.saturating_mul(tpl.life_mul).max(1);
+        self.hp = self.hp_max;
+        self.ar = self.base_ar.saturating_mul(tpl.ar_mul).max(1);
+        self.def = self.base_def.saturating_mul(tpl.def_mul).max(1);
+        self.min_dmg = self.base_min_dmg.saturating_mul(tpl.min_dmg_mul);
+        self.max_dmg = self.base_max_dmg.saturating_mul(tpl.max_dmg_mul);
+        self.walk_speed = (self.base_walk_speed + tpl.walk_speed_add).max(1);
+        self.fire_res = tpl.fire_res;
+        self.cold_res = tpl.cold_res;
+        self.light_res = tpl.light_res;
+        self.poison_res = tpl.poison_res;
+        self.phys_res = tpl.phys_res;
+        self.has_drops = true;
+    }
+
+    /// Mirrors `KNpcGold::RandChangeGold()` (`KNpc.cpp:5059`): 20% chance on revive for `bSpecialNpc` spawns.
+    pub fn rand_change_gold(&mut self, seed: u64, gold_templates: &NpcGoldTemplateTable) -> bool {
+        if !self.can_be_gold || self.gold_type.is_some() || self.elite == 2 || gold_templates.is_empty() {
+            return false;
+        }
+        if rng_percent(seed) >= NPC_GOLD_RATE {
+            return false;
+        }
+        let mut z = seed ^ 0x474F_4C44_5450_4C01;
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let tpl_idx = (z as usize) % gold_templates.len();
+        self.apply_gold_template(tpl_idx, &gold_templates.rows[tpl_idx]);
+        true
     }
 }
 
@@ -230,15 +386,23 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                     max_dmg: 0,
                 }
             };
+            let resolved_name = vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone());
+            let walk_speed = tpl.map(|t| t.walk_speed).unwrap_or(4);
+            let has_drops = tpl.is_some_and(|t| t.has_drops);
+            // Mirrors KNpcSet::Add (`KNpcSet.cpp:324`): only `bSpecialNpc` spawns get `m_cGold.SetGoldTypeAndBackData()`
+            let can_be_gold = s.special && kind == 0 && walk_speed > 0 && s.script.is_empty();
             out.push(NpcInstance {
                 id: next_id,
                 world: map.id,
                 template: s.template,
-                name: vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone()),
+                name: resolved_name.clone(),
+                base_name: resolved_name,
                 script: s.script.clone(),
                 kind,
                 level: lv,
                 elite: 0,
+                can_be_gold,
+                gold_type: None,
                 cur_frame: s.cur_frame,
                 spawn_x: s.x,
                 spawn_y: s.y,
@@ -251,9 +415,22 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 def: stats.def,
                 min_dmg: stats.min_dmg,
                 max_dmg: stats.max_dmg,
-                walk_speed: tpl.map(|t| t.walk_speed).unwrap_or(4),
+                walk_speed,
+                phys_res: 0,
+                fire_res: 0,
+                cold_res: 0,
+                light_res: 0,
+                poison_res: 0,
+                base_hp_max: stats.hp_max,
+                base_exp: stats.exp,
+                base_ar: stats.ar,
+                base_def: stats.def,
+                base_min_dmg: stats.min_dmg,
+                base_max_dmg: stats.max_dmg,
+                base_walk_speed: walk_speed,
+                base_has_drops: has_drops,
                 revive_ticks: tpl.map(|t| t.revive_ticks).unwrap_or(960),
-                has_drops: tpl.is_some_and(|t| t.has_drops),
+                has_drops,
                 state: NpcState::Stand,
                 aggro: None,
                 next_attack_tick: 0,
@@ -267,55 +444,42 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             });
             next_id += 1;
         }
-        // Deterministically promote ~8% of wild monsters (without quest scripts) to Quái Tinh Anh (blue, elite=1)
-        // and 1-2 per combat map (lv >= 12) to Boss Hoàng Kim / Thủ Lĩnh (gold, elite=2).
-        let eligible: Vec<usize> = (map_start..out.len())
+        // Promote 1-2 monsters per combat map (lv >= 12) to Boss Hoàng Kim / Thủ Lĩnh (gold, elite=2).
+        // Quái Tinh Anh (blue, elite=1) follows authentic Minh Phụng `KNpcGold`: `bSpecialNpc` spawns start
+        // as normal monsters and roll a 20% chance (`NPC_GOLD_RATE`) on each revive via `NpcGoldTemplate.txt`.
+        let boss_candidates: Vec<usize> = (map_start..out.len())
             .filter(|&idx| {
                 let n = &out[idx];
-                n.kind == 0 && n.walk_speed > 0 && n.script.is_empty() && n.level >= 5
+                n.kind == 0 && n.walk_speed > 0 && n.script.is_empty() && n.level >= 12
             })
             .collect();
-        if eligible.len() >= 12 {
-            let boss_candidates: Vec<usize> = eligible
-                .iter()
-                .copied()
-                .filter(|&idx| out[idx].level >= 12)
-                .collect();
+        if boss_candidates.len() >= 40 {
             let mut boss_indices = HashSet::new();
-            if boss_candidates.len() >= 40 {
-                let b1 = boss_candidates[boss_candidates.len() / 3];
-                boss_indices.insert(b1);
-                if boss_candidates.len() >= 140 {
-                    let b2 = boss_candidates[(boss_candidates.len() * 2) / 3];
-                    boss_indices.insert(b2);
-                }
+            boss_indices.insert(boss_candidates[boss_candidates.len() / 3]);
+            if boss_candidates.len() >= 140 {
+                boss_indices.insert(boss_candidates[(boss_candidates.len() * 2) / 3]);
             }
-            for (ei, &idx) in eligible.iter().enumerate() {
+            for idx in boss_indices {
                 let n = &mut out[idx];
-                if boss_indices.contains(&idx) {
-                    n.elite = 2;
-                    if !n.name.starts_with("[Boss]") {
-                        n.name = format!("[Boss] {}", n.name);
-                    }
-                    n.hp_max = n.hp_max.saturating_mul(12).max(1200);
-                    n.hp = n.hp_max;
-                    n.exp = n.exp.saturating_mul(12).max(1500);
-                    n.min_dmg = ((n.min_dmg as f32) * 1.65) as i32;
-                    n.max_dmg = ((n.max_dmg as f32) * 1.65) as i32;
-                    n.has_drops = true;
-                    n.revive_ticks = 1800;
-                } else if ei % 12 == 5 {
-                    n.elite = 1;
-                    if !n.name.starts_with("[Tinh Anh]") {
-                        n.name = format!("[Tinh Anh] {}", n.name);
-                    }
-                    n.hp_max = n.hp_max.saturating_mul(4).max(300);
-                    n.hp = n.hp_max;
-                    n.exp = n.exp.saturating_mul(4).max(300);
-                    n.min_dmg = ((n.min_dmg as f32) * 1.30) as i32;
-                    n.max_dmg = ((n.max_dmg as f32) * 1.30) as i32;
-                    n.has_drops = true;
+                n.elite = 2;
+                n.can_be_gold = false;
+                if !n.name.starts_with("[Boss]") {
+                    n.name = format!("[Boss] {}", n.base_name);
                 }
+                n.hp_max = n.hp_max.saturating_mul(12).max(1200);
+                n.hp = n.hp_max;
+                n.exp = n.exp.saturating_mul(12).max(1500);
+                n.ar = n.ar.saturating_mul(3).max(1);
+                n.def = n.def.saturating_mul(3).max(1);
+                n.min_dmg = ((n.min_dmg as f32) * 1.65) as i32;
+                n.max_dmg = ((n.max_dmg as f32) * 1.65) as i32;
+                n.phys_res = 60;
+                n.fire_res = 60;
+                n.cold_res = 60;
+                n.light_res = 60;
+                n.poison_res = 60;
+                n.has_drops = true;
+                n.revive_ticks = 1800;
             }
         }
     }
@@ -398,6 +562,7 @@ pub fn tick_npcs(
     now: u64,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
+    gold_templates: &NpcGoldTemplateTable,
     ground_items: &mut Vec<GroundItem>,
     next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
@@ -407,6 +572,8 @@ pub fn tick_npcs(
         match npc.state {
             NpcState::Dead { revive_at, .. } => {
                 if now >= revive_at {
+                    // Ensure gold/elite data is reverted before rolling fresh KNpcGold::RandChangeGold()
+                    npc.recover_gold_data();
                     npc.hp = npc.hp_max;
                     npc.x = npc.spawn_x;
                     npc.y = npc.spawn_y;
@@ -417,6 +584,8 @@ pub fn tick_npcs(
                     npc.stun_until = 0;
                     npc.poison_ticks = 0;
                     npc.state = NpcState::Stand;
+                    let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    npc.rand_change_gold(seed, gold_templates);
                 }
                 continue;
             }
@@ -438,7 +607,8 @@ pub fn tick_npcs(
         if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
             npc.poison_ticks -= 1;
             npc.next_poison_tick = now + 18;
-            npc.hp = (npc.hp - npc.poison_dmg).max(1);
+            let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
+            npc.hp = (npc.hp - pdmg).max(1);
         }
         // Five-Elements Lightning Stun (Lôi sát choáng)
         if now < npc.stun_until {
@@ -649,6 +819,77 @@ mod tests {
         }
         for want in ["Võ Sư", "Hươu Sao", "Đường Môn Thị Vệ", "Thiên Nhẫn Tử Sĩ"] {
             assert!(npcs.iter().any(|n| n.name == want), "missing translated NPC {want}");
+        }
+    }
+
+    #[test]
+    fn gold_npc_templates_load_and_follow_minhphung_defense_and_revive_lifecycle() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let gold_templates = NpcGoldTemplateTable::load(&root);
+        assert_eq!(gold_templates.len(), 12, "expected 12 rows in NpcGoldTemplate.txt");
+        for tpl in &gold_templates.rows {
+            assert!(tpl.def_mul >= 2, "gold defense multiplier should be >= 2");
+            assert!(tpl.ar_mul >= 2, "gold AR multiplier should be >= 2");
+            assert!(tpl.phys_res >= 50, "gold physical resist should be >= 50%");
+            assert!(tpl.fire_res >= 50 && tpl.cold_res >= 50 && tpl.light_res >= 50 && tpl.poison_res >= 50);
+        }
+
+        let slots = crate::world::load_worlds(&root);
+        let slot = slots.iter().find(|s| s.id == 53).expect("Ba Lăng Huyện");
+        let map = crate::region::load_map(&root, slot).expect("load map 53");
+        let templates = NpcTemplateTable::load(&root);
+        let mut npcs = build_npcs(&root, &[map], &templates);
+
+        // Authentic Minh Phụng: bSpecialNpc spawns start as normal (elite == 0), NOT pre-promoted
+        let special_count = npcs.iter().filter(|n| n.can_be_gold).count();
+        assert_eq!(special_count, 2, "Ba Lăng Huyện has 2 bSpecialNpc spawns");
+        assert!(
+            npcs.iter().all(|n| n.elite != 1),
+            "no monster should be pre-promoted to elite=1 before revive"
+        );
+
+        // Apply a gold template to a special spawn: defense doubles, 50%+ resist halves damage
+        let idx = npcs.iter().position(|n| n.can_be_gold).unwrap();
+        let base_def = npcs[idx].def;
+        let base_hp = npcs[idx].hp_max;
+        let base_name = npcs[idx].name.clone();
+        assert_eq!(npcs[idx].apply_resist(100, None), 100);
+
+        npcs[idx].apply_gold_template(0, &gold_templates.rows[0]);
+        assert_eq!(npcs[idx].elite, 1);
+        assert_eq!(npcs[idx].name, format!("[Tinh Anh] {base_name}"));
+        assert_eq!(npcs[idx].def, base_def * gold_templates.rows[0].def_mul);
+        assert_eq!(npcs[idx].hp_max, base_hp * gold_templates.rows[0].life_mul);
+        assert_eq!(npcs[idx].apply_resist(100, None), 50);
+        assert_eq!(npcs[idx].apply_resist(100, Some(crate::player::SkillElement::Fire)), 50);
+
+        // On death, RecoverBackData() reverts to normal stats
+        npcs[idx].recover_gold_data();
+        assert_eq!(npcs[idx].elite, 0);
+        assert_eq!(npcs[idx].gold_type, None);
+        assert_eq!(npcs[idx].name, base_name);
+        assert_eq!(npcs[idx].def, base_def);
+        assert_eq!(npcs[idx].hp_max, base_hp);
+        assert_eq!(npcs[idx].apply_resist(100, None), 100);
+
+        // Across 200 revives, a bSpecialNpc spawn rolls ~20% elite (never 100% continuous)
+        let mut gold_hits = 0usize;
+        for trial in 1..=200u64 {
+            npcs[idx].recover_gold_data();
+            if npcs[idx].rand_change_gold(trial * 7919, &gold_templates) {
+                gold_hits += 1;
+            }
+        }
+        assert!(
+            (20..=65).contains(&gold_hits),
+            "expected ~20% (40/200) gold revives, got {gold_hits}/200"
+        );
+
+        // Non-special spawns never turn elite on revive
+        let normal_idx = npcs.iter().position(|n| n.kind == 0 && !n.can_be_gold && n.elite == 0).unwrap();
+        for trial in 1..=50u64 {
+            assert!(!npcs[normal_idx].rand_change_gold(trial * 7919, &gold_templates));
         }
     }
 }

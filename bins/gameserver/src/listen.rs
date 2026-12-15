@@ -15,8 +15,8 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcInstance, NpcState,
-    NpcTemplateTable,
+    build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcGoldTemplateTable,
+    NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate, BAG_CAPACITY,
@@ -359,6 +359,7 @@ struct World {
     default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     npcs: Mutex<Vec<NpcInstance>>,
+    gold_templates: NpcGoldTemplateTable,
     item_catalog: ItemCatalog,
     ground_items: Mutex<Vec<GroundItem>>,
     next_uid: AtomicU32,
@@ -656,6 +657,7 @@ pub fn serve(
 ) -> std::io::Result<()> {
     let (spawn_world, spawn_x, spawn_y) = spawn_of(maps);
     let templates = NpcTemplateTable::load(&root);
+    let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
     let npc_instances = build_npcs(&root, maps, &templates);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
@@ -756,6 +758,7 @@ pub fn serve(
         toggle_gate_tids,
         quest_guide,
         npcs: Mutex::new(npc_instances),
+        gold_templates,
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
@@ -824,6 +827,7 @@ pub fn serve(
                     now,
                     &mut accounts,
                     &mut npcs,
+                    &world.gold_templates,
                     &mut ground,
                     &world.next_uid,
                     &world.obstacles,
@@ -2544,7 +2548,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             sdef.map(|d| d.scaled_damage(base_dmg, skill_lv))
                                 .unwrap_or(base_dmg + skill_lv * 8)
                         };
-                        let dmg = apply_elem(npc, raw_dmg).max(1);
+                        let mitigated = npc.apply_resist(raw_dmg, elem);
+                        let dmg = apply_elem(npc, mitigated).max(1);
                         npc.hp = (npc.hp - dmg).max(0);
                         if npc.hp <= 0 {
                             npc.state = NpcState::Dead {
@@ -2552,7 +2557,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 revive_at: now + npc.revive_ticks,
                             };
                             npc.aggro = None;
-                            CombatStep::Kill {
+                            let kill_step = CombatStep::Kill {
                                 dmg,
                                 hp_max: npc.hp_max,
                                 exp: npc.exp,
@@ -2565,7 +2570,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 has_drops: npc.has_drops,
                                 script: npc.script.clone(),
                                 prev_temps,
-                            }
+                            };
+                            // Mirrors KNpc.cpp:1076 (`m_cGold.RecoverBackData()` on death)
+                            npc.recover_gold_data();
+                            kill_step
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.state = NpcState::Hurt { until: now + 4 };
@@ -2607,7 +2615,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         if scene_dist(other.x, other.y, tx, ty) > aoe_radius {
                             continue;
                         }
-                        let sdmg = apply_elem(other, splash_base).max(1);
+                        let smitigated = other.apply_resist(splash_base, elem);
+                        let sdmg = apply_elem(other, smitigated).max(1);
                         other.hp = (other.hp - sdmg).max(0);
                         if other.hp <= 0 {
                             other.state = NpcState::Dead {
@@ -2616,6 +2625,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             };
                             other.aggro = None;
                             let exp_gain = other.exp;
+                            let hp_max = other.hp_max;
+                            other.recover_gold_data();
                             let levels = if exp_gain > 0 {
                                 role.stats
                                     .add_combat_exp(exp_gain, other.level as i32, &world.player_tables)
@@ -2624,7 +2635,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 0
                             };
                             role.pending_events
-                                .push(format!("hit {} {} 0 {}", other.id, sdmg, other.hp_max));
+                                .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
                             role.pending_events
                                 .push(format!("kill {} {} {}", other.id, exp_gain, levels));
                             let mut dt_ev = String::new();
