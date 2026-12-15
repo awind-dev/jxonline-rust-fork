@@ -17,6 +17,7 @@ use crate::hud_ui::{
     clean_asset_path, HudActions, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog,
     SkillCatalog, UiBlocker, GAME_FPS,
 };
+use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net, Player};
 
 const BG_MODAL: Color = Color::srgba(0.09, 0.07, 0.05, 0.94);
@@ -165,7 +166,8 @@ pub fn spawn_world_map_ui(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
-            GlobalZIndex(28),
+            GlobalZIndex(UiLayer::MODAL_MAP),
+            UiSurface::new(UiSurfaceKind::WorldMapModal, UiLayer::MODAL_MAP),
             WorldMapOverlay,
         ))
         .with_children(|root| {
@@ -437,13 +439,13 @@ pub fn update_world_map(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
     minimap: Res<crate::minimap::MinimapState>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut wm: ResMut<WorldMapState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     mut q: WorldMapQueries,
 ) {
     if !f.in_game {
@@ -452,12 +454,9 @@ pub fn update_world_map(
     if let Some((wid, _, _)) = f.spawn {
         wm.current_world = wid;
     }
-    if !chat.typing && !minimap.blocks_keyboard() && !dialog.open {
+    if !chat.typing && !minimap.blocks_keyboard() && !dialog.open && ui_pointer.active_modal.is_none() {
         if keys.just_pressed(KeyCode::KeyG) {
             wm.open = !wm.open;
-            audio.play_ui(UiSound::WndOpenClose);
-        } else if keys.just_pressed(KeyCode::Escape) && wm.open {
-            wm.open = false;
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
@@ -469,9 +468,10 @@ pub fn update_world_map(
         return;
     }
 
-    let cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let pressed = mouse.pressed(MouseButton::Left);
-    let released = mouse.just_released(MouseButton::Left);
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::WorldMapModal);
+    let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
+    let pressed = mouse.pressed(MouseButton::Left) && allow_ptr;
+    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::WorldMapModal);
 
     // Close if user clicks outside the 752x576 world map canvas
     if released {
@@ -482,6 +482,7 @@ pub fn update_world_map(
                 .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
             if !in_canvas {
                 wm.open = false;
+                ui_pointer.consume_left();
                 audio.play_ui(UiSound::WndOpenClose);
                 return;
             }
@@ -507,6 +508,7 @@ pub fn update_world_map(
         }
         if hot && released {
             wm.open = false;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -546,6 +548,7 @@ pub fn update_world_map(
         if released {
             let _ = net.tx.send(format!("warp {}", btn.world_id));
             wm.open = false;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -588,22 +591,89 @@ pub fn update_world_map(
 // 2. UiShop — NPC Shop (`Sale()` in Lua or `B`)
 // ============================================================================
 
-pub const SHOP_GEAR_CATALOG: &[(&str, &str, &str, i32)] = &[
-    ("horse", "Chiến Mã (Xích Thố)", "Trang bị ô Ngựa · Nhấn [H] để lên/xuống ngựa", 500),
-    ("gold_set", "Rương Trang Bị Hoàng Kim", "Nhận ngẫu nhiên 1 món An Bang / Định Quốc · Kích hoạt Vòng sáng Hoàng Kim", 10_000),
-    ("weapon", "Vũ khí ngẫu nhiên", "Rèn vũ khí theo cấp hiện tại vào hành trang", 100),
-    ("armor", "Y phục ngẫu nhiên", "May y phục theo cấp hiện tại vào hành trang", 120),
-    ("boot", "Giày ngẫu nhiên", "Chế tác giày tăng tốc chạy vào hành trang", 80),
-    ("belt", "Đai lưng ngẫu nhiên", "Chế tác đai lưng vào hành trang", 80),
-    ("ring", "Nhẫn ngẫu nhiên", "Chế tác nhẫn ngũ hành vào hành trang", 150),
-];
+#[derive(Clone, Debug)]
+pub struct ShopEntryView {
+    buy_key: String,
+    name: String,
+    subtitle: String,
+    price: i32,
+    icon_spr: Option<String>,
+}
 
-const SHOP_TABS: &[&str] = &["Thuốc Đỏ", "Thuốc Xanh", "Bình Vàng & Thể lực", "Trang bị"];
+#[derive(Resource, Default)]
+pub struct ShopCatalog {
+    /// `shop_id` (1-based line in `settings/buysell.txt`) -> entries resolved from `goods.txt` + `potion.txt`
+    pub shops: std::collections::HashMap<i32, Vec<ShopEntryView>>,
+}
+
+impl ShopCatalog {
+    pub fn load(files: &Files, potions: &PotionCatalog) -> Self {
+        let mut shops = std::collections::HashMap::new();
+        let Some(bs_txt) = files.text("settings/buysell.txt") else {
+            return Self { shops };
+        };
+        let Some(g_txt) = files.text("settings/goods.txt") else {
+            return Self { shops };
+        };
+
+        // `goods.txt`: 1-based item index -> (genre, detail, particular, series, level)
+        let mut goods_rows: Vec<(u8, u8, u8, u8, i32)> = vec![(0, 0, 0, 0, 0)];
+        for raw in g_txt.lines().skip(1) {
+            let line = raw.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+            let g = cols.first().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let d = cols.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let p = cols.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let s = cols.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let lv = cols.get(4).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+            goods_rows.push((g, d, p, s, lv));
+        }
+
+        // `buysell.txt`: row 0 is header; each subsequent row defines a shop (`shop_id` = 1-based data row index)
+        let mut shop_idx: i32 = 0;
+        for raw in bs_txt.lines().skip(1) {
+            let line = raw.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                continue;
+            }
+            shop_idx += 1;
+            let mut entries = Vec::new();
+            for cell in line.split('\t') {
+                let Ok(g_id) = cell.trim().parse::<usize>() else {
+                    continue;
+                };
+                let Some(&(genre, detail, _part, _series, level)) = goods_rows.get(g_id) else {
+                    continue;
+                };
+                if genre == 1 {
+                    if let Some(pot) = potions.0.get(&(detail, level)) {
+                        entries.push(ShopEntryView {
+                            buy_key: format!("pot_{detail}_{level}"),
+                            name: crate::vi::item_name(&pot.name),
+                            subtitle: pot.effect_summary(),
+                            price: pot.price,
+                            icon_spr: Some(pot.icon.clone()),
+                        });
+                    }
+                }
+            }
+            if !entries.is_empty() {
+                shops.insert(shop_idx, entries);
+            }
+        }
+
+        Self { shops }
+    }
+}
 
 #[derive(Resource, Default)]
 pub struct ShopState {
     pub open: bool,
     pub shop_id: i32,
+    pub loaded_shop_id: i32,
     pub tab: usize,
 }
 
@@ -611,13 +681,16 @@ pub struct ShopState {
 pub struct ShopOverlay;
 
 #[derive(Component)]
+pub struct ShopTitleText;
+
+#[derive(Component)]
 pub struct ShopCashText;
 
 #[derive(Component)]
-pub struct ShopTabBtn(pub usize);
+pub struct ShopItemsContainer;
 
 #[derive(Component)]
-pub struct ShopTabPage(pub usize);
+pub struct ShopTabBtn(pub usize);
 
 #[derive(Component)]
 pub struct ShopBuyBtn {
@@ -635,20 +708,57 @@ pub struct ShopInputParams<'w> {
     minimap: Res<'w, crate::minimap::MinimapState>,
     actions: ResMut<'w, HudActions>,
     shop: ResMut<'w, ShopState>,
+    catalog: Res<'w, ShopCatalog>,
+    files: Res<'w, Files>,
+    images: ResMut<'w, Assets<Image>>,
+    font: Res<'w, crate::CjkFont>,
 }
 
-fn spawn_potion_shop_row(
+fn shop_tabs_for_id(shop_id: i32) -> &'static [&'static str] {
+    match shop_id {
+        12 => &["Tất cả", "Sinh lực", "Nội lực", "Hỗ trợ & Giải độc"],
+        _ => &["Tất cả"],
+    }
+}
+
+fn shop_heading_for_id(shop_id: i32) -> String {
+    match shop_id {
+        12 => "Hiệu Thuốc Phượng Tường (Sale 12)".to_string(),
+        id if id > 0 => format!("Cửa Hàng (Sale {id})"),
+        _ => "Cửa Hàng".to_string(),
+    }
+}
+
+fn entry_matches_tab(shop_id: i32, tab: usize, entry: &ShopEntryView) -> bool {
+    if shop_id == 12 {
+        let detail = entry
+            .buy_key
+            .strip_prefix("pot_")
+            .and_then(|s| s.split_once('_'))
+            .and_then(|(d, _)| d.parse::<u8>().ok());
+        match tab {
+            0 => true,
+            1 => matches!(detail, Some(0) | Some(2)),
+            2 => matches!(detail, Some(1) | Some(2)),
+            3 => matches!(detail, Some(3) | Some(4)),
+            _ => true,
+        }
+    } else {
+        true
+    }
+}
+
+fn spawn_shop_entry_row(
     page: &mut ChildSpawnerCommands,
     files: &Files,
     images: &mut Assets<Image>,
     font: &Handle<Font>,
-    detail: u8,
-    level: i32,
-    pot: &crate::hud_ui::ClientPotionDef,
+    entry: &ShopEntryView,
 ) {
-    let pot_icon = crate::ui::load_spr_frame(files, images, &pot.icon, 0);
-    let summary = pot.effect_summary();
-    let buy_key = format!("pot_{detail}_{level}");
+    let icon = entry
+        .icon_spr
+        .as_deref()
+        .and_then(|spr| crate::ui::load_spr_frame(files, images, spr, 0));
     page.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -672,7 +782,7 @@ fn spawn_potion_shop_row(
             ..default()
         })
         .with_children(|left| {
-            if let Some(h) = pot_icon {
+            if let Some(h) = icon {
                 left.spawn((
                     ImageNode::new(h),
                     Node {
@@ -689,7 +799,7 @@ fn spawn_potion_shop_row(
             })
             .with_children(|col| {
                 col.spawn((
-                    Text::new(format!("{} ({}l)", pot.name, pot.price)),
+                    Text::new(format!("{} ({}l)", entry.name, entry.price)),
                     nowrap(),
                     TextFont {
                         font: font.clone().into(),
@@ -698,16 +808,18 @@ fn spawn_potion_shop_row(
                     },
                     TextColor(TEXT_MAIN),
                 ));
-                col.spawn((
-                    Text::new(summary),
-                    nowrap(),
-                    TextFont {
-                        font: font.clone().into(),
-                        font_size: FontSize::Px(10.0),
-                        ..default()
-                    },
-                    TextColor(TEXT_MUTED),
-                ));
+                if !entry.subtitle.is_empty() {
+                    col.spawn((
+                        Text::new(entry.subtitle.clone()),
+                        nowrap(),
+                        TextFont {
+                            font: font.clone().into(),
+                            font_size: FontSize::Px(10.0),
+                            ..default()
+                        },
+                        TextColor(TEXT_MUTED),
+                    ));
+                }
             });
         });
         row.spawn(Node {
@@ -717,7 +829,7 @@ fn spawn_potion_shop_row(
         })
         .with_children(|btns| {
             for qty in [1u16, 5u16] {
-                let total = pot.price * qty as i32;
+                let total = entry.price.saturating_mul(qty as i32);
                 btns.spawn((
                     Node {
                         padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
@@ -728,7 +840,7 @@ fn spawn_potion_shop_row(
                     BackgroundColor(BG_BTN),
                     BorderColor::all(BORDER_GOLD),
                     ShopBuyBtn {
-                        key: buy_key.clone(),
+                        key: entry.buy_key.clone(),
                         qty,
                     },
                 ))
@@ -749,11 +861,97 @@ fn spawn_potion_shop_row(
     });
 }
 
+fn rebuild_shop_contents(
+    commands: &mut Commands,
+    container_entity: Entity,
+    shop_id: i32,
+    tab: usize,
+    catalog: &ShopCatalog,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: &Handle<Font>,
+) {
+    commands.entity(container_entity).despawn_related::<Children>();
+    let tabs = shop_tabs_for_id(shop_id);
+    let active_tab = tab.min(tabs.len().saturating_sub(1));
+    let all_entries = catalog.shops.get(&shop_id).cloned().unwrap_or_default();
+    let visible_entries: Vec<ShopEntryView> = all_entries
+        .into_iter()
+        .filter(|e| entry_matches_tab(shop_id, active_tab, e))
+        .collect();
+
+    commands.entity(container_entity).with_children(|panel| {
+        panel
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(5.0),
+                ..default()
+            })
+            .with_children(|trow| {
+                for (idx, &label) in tabs.iter().enumerate() {
+                    let is_active = idx == active_tab;
+                    trow.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(if is_active { BG_BTN_HI } else { BG_BTN }),
+                        BorderColor::all(if is_active { BORDER_GOLD } else { BORDER_DIM }),
+                        ShopTabBtn(idx),
+                    ))
+                    .with_children(|tb| {
+                        tb.spawn((
+                            Text::new(label),
+                            nowrap(),
+                            TextFont {
+                                font: font.clone().into(),
+                                font_size: FontSize::Px(11.5),
+                                ..default()
+                            },
+                            TextColor(TEXT_GOLD),
+                        ));
+                    });
+                }
+            });
+
+        panel
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(5.0),
+                ..default()
+            })
+            .with_children(|list| {
+                if visible_entries.is_empty() {
+                    list.spawn((
+                        Text::new("Không có vật phẩm nào trong quầy này."),
+                        nowrap(),
+                        TextFont {
+                            font: font.clone().into(),
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(TEXT_MUTED),
+                    ));
+                } else {
+                    for entry in &visible_entries {
+                        spawn_shop_entry_row(list, files, images, font, entry);
+                    }
+                }
+            });
+    });
+}
+
 pub fn spawn_shop_ui(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
-    potions: &PotionCatalog,
     font: Handle<Font>,
 ) {
     let shop_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\shop_panel.spr", 0)
@@ -778,7 +976,7 @@ pub fn spawn_shop_ui(
         .with_children(|root| {
             let mut panel_ent = root.spawn((
                 Node {
-                    width: Val::Px(540.0),
+                    width: Val::Px(560.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
                     padding: UiRect::all(Val::Px(12.0)),
@@ -794,12 +992,12 @@ pub fn spawn_shop_ui(
                 panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.65, 0.58, 0.48, 0.96)));
             }
             panel_ent.with_children(|panel| {
-                // Header
                 panel
                     .spawn((
                         Node {
                             width: Val::Percent(100.0),
                             padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                            column_gap: Val::Px(12.0),
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             border_radius: BorderRadius::all(Val::Px(5.0)),
@@ -809,197 +1007,77 @@ pub fn spawn_shop_ui(
                     ))
                     .with_children(|hdr| {
                         hdr.spawn((
-                            Text::new("Hiệu Thuốc & Tiệm Tạp Hóa"),
+                            Text::new("Cửa Hàng"),
                             nowrap(),
                             TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
                             TextColor(TEXT_GOLD),
+                            ShopTitleText,
                         ));
-                        hdr.spawn((
-                            Text::new("Ngân lượng: 500 lượng"),
-                            nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(TEXT_JADE),
-                            ShopCashText,
-                        ));
-                        hdr.spawn((
-                            Node {
-                                width: Val::Px(26.0),
-                                height: Val::Px(24.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.45, 0.14, 0.12)),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopCloseBtn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                Text::new("×"),
+                        hdr.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(10.0),
+                            ..default()
+                        })
+                        .with_children(|right| {
+                            right.spawn((
+                                Text::new("Ngân lượng: 0 lượng"),
                                 nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
-                                TextColor(Color::WHITE),
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                                TextColor(TEXT_JADE),
+                                ShopCashText,
                             ));
-                        });
-                    });
-
-                // Category tabs
-                panel
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(5.0),
-                        ..default()
-                    })
-                    .with_children(|trow| {
-                        for (idx, &label) in SHOP_TABS.iter().enumerate() {
-                            trow.spawn((
+                            right.spawn((
                                 Node {
-                                    flex_grow: 1.0,
-                                    padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
+                                    width: Val::Px(26.0),
+                                    height: Val::Px(24.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
                                     border: UiRect::all(Val::Px(1.0)),
                                     border_radius: BorderRadius::all(Val::Px(4.0)),
                                     ..default()
                                 },
-                                BackgroundColor(if idx == 0 { BG_BTN_HI } else { BG_BTN }),
-                                BorderColor::all(if idx == 0 { BORDER_GOLD } else { BORDER_DIM }),
-                                ShopTabBtn(idx),
+                                BackgroundColor(Color::srgb(0.45, 0.14, 0.12)),
+                                BorderColor::all(BORDER_GOLD),
+                                ShopCloseBtn,
                             ))
-                            .with_children(|tb| {
-                                tb.spawn((
-                                    Text::new(label),
+                            .with_children(|b| {
+                                b.spawn((
+                                    Text::new("×"),
                                     nowrap(),
-                                    TextFont {
-                                        font: font.clone().into(),
-                                        font_size: FontSize::Px(11.5),
-                                        ..default()
-                                    },
-                                    TextColor(TEXT_GOLD),
+                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
+                                    TextColor(Color::WHITE),
                                 ));
                             });
-                        }
-                    });
-
-                // Pages 0, 1, 2 (Potions) + Page 3 (Gear & Horse)
-                let potion_pages: &[&[(u8, i32)]] = &[
-                    &[(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
-                    &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5)],
-                    &[(2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (3, 1), (3, 4)],
-                ];
-                for (page_idx, entries) in potion_pages.iter().enumerate() {
-                    panel
-                        .spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(5.0),
-                                display: if page_idx == 0 { Display::Flex } else { Display::None },
-                                ..default()
-                            },
-                            ShopTabPage(page_idx),
-                        ))
-                        .with_children(|page| {
-                            for &(d, lv) in *entries {
-                                if let Some(pot) = potions.0.get(&(d, lv)) {
-                                    spawn_potion_shop_row(page, files, images, &font, d, lv, pot);
-                                }
-                            }
                         });
-                }
-
-                // Page 3: Gear & Horse
-                panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(5.0),
-                            display: Display::None,
-                            ..default()
-                        },
-                        ShopTabPage(3),
-                    ))
-                    .with_children(|page| {
-                        for &(key, name, desc, price) in SHOP_GEAR_CATALOG {
-                            page.spawn((
-                                Node {
-                                    width: Val::Percent(100.0),
-                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                                    flex_direction: FlexDirection::Row,
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(5.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(BG_CARD),
-                                BorderColor::all(BORDER_DIM),
-                            ))
-                            .with_children(|row| {
-                                row.spawn(Node {
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(2.0),
-                                    ..default()
-                                })
-                                .with_children(|col| {
-                                    col.spawn((
-                                        Text::new(name),
-                                        nowrap(),
-                                        TextFont { font: font.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                                        TextColor(TEXT_MAIN),
-                                    ));
-                                    col.spawn((
-                                        Text::new(desc),
-                                        nowrap(),
-                                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                                        TextColor(TEXT_MUTED),
-                                    ));
-                                });
-                                row.spawn((
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(BG_BTN),
-                                    BorderColor::all(BORDER_GOLD),
-                                    ShopBuyBtn {
-                                        key: key.to_string(),
-                                        qty: 1,
-                                    },
-                                ))
-                                .with_children(|b| {
-                                    b.spawn((
-                                        Text::new(format!("Mua ({price}l)")),
-                                        nowrap(),
-                                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                                        TextColor(TEXT_GOLD),
-                                    ));
-                                });
-                            });
-                        }
                     });
+
+                panel.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(6.0),
+                        ..default()
+                    },
+                    ShopItemsContainer,
+                ));
             });
         });
 }
 
 pub fn update_shop_ui(
+    mut commands: Commands,
     f: Res<Form>,
-    keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     stats: Res<PlayerStats>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut inp: ShopInputParams,
-    mut overlay_q: Query<&mut Node, (With<ShopOverlay>, Without<ShopTabPage>)>,
-    mut page_q: Query<(&ShopTabPage, &mut Node), Without<ShopOverlay>>,
-    mut cash_q: Query<&mut Text, With<ShopCashText>>,
+    mut ui_pointer: ResMut<UiPointerState>,
+    mut overlay_q: Query<&mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
+    container_q: Query<Entity, With<ShopItemsContainer>>,
+    mut title_q: Query<&mut Text, (With<ShopTitleText>, Without<ShopCashText>)>,
+    mut cash_q: Query<&mut Text, (With<ShopCashText>, Without<ShopTitleText>)>,
     close_q: Query<
         (&ComputedNode, &UiGlobalTransform),
         (With<ShopCloseBtn>, Without<ShopTabBtn>, Without<ShopBuyBtn>),
@@ -1028,13 +1106,6 @@ pub fn update_shop_ui(
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
-    if !inp.chat.typing && !inp.minimap.blocks_keyboard() && !inp.dialog.open {
-        if keys.just_pressed(KeyCode::Escape) && inp.shop.open {
-            inp.shop.open = false;
-            let _ = net.tx.send("shop_close".into());
-            audio.play_ui(UiSound::WndOpenClose);
-        }
-    }
 
     for mut n in &mut overlay_q {
         n.display = if inp.shop.open { Display::Flex } else { Display::None };
@@ -1043,17 +1114,25 @@ pub fn update_shop_ui(
         return;
     }
 
+    let shop_heading = shop_heading_for_id(inp.shop.shop_id);
+    for mut t in &mut title_q {
+        if t.0 != shop_heading {
+            t.0 = shop_heading.clone();
+        }
+    }
     for mut t in &mut cash_q {
         t.0 = format!("Ngân lượng: {} lượng", stats.cash);
     }
 
-    let cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let released = mouse.just_released(MouseButton::Left);
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::ShopModal);
+    let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
+    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::ShopModal);
 
     if released {
         if let Some(pt) = cursor {
             if close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
                 inp.shop.open = false;
+                ui_pointer.consume_left();
                 let _ = net.tx.send("shop_close".into());
                 audio.play_ui(UiSound::WndOpenClose);
                 return;
@@ -1061,10 +1140,13 @@ pub fn update_shop_ui(
         }
     }
 
+    let mut tab_changed = false;
     for (tab_btn, cn, tf, mut bg, mut border) in &mut tabs_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
         if hot && released && inp.shop.tab != tab_btn.0 {
             inp.shop.tab = tab_btn.0;
+            tab_changed = true;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
         }
         let active = inp.shop.tab == tab_btn.0;
@@ -1072,25 +1154,35 @@ pub fn update_shop_ui(
         *border = BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM });
     }
 
-    for (page, mut node) in &mut page_q {
-        let want = if page.0 == inp.shop.tab {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != want {
-            node.display = want;
+    let mut rebuilt = false;
+    if inp.shop.loaded_shop_id != inp.shop.shop_id || tab_changed {
+        if let Ok(container_ent) = container_q.single() {
+            rebuild_shop_contents(
+                &mut commands,
+                container_ent,
+                inp.shop.shop_id,
+                inp.shop.tab,
+                &inp.catalog,
+                &inp.files,
+                &mut inp.images,
+                &inp.font.0,
+            );
+            inp.shop.loaded_shop_id = inp.shop.shop_id;
+            rebuilt = true;
         }
     }
 
-    for (btn, cn, tf, mut bg) in &mut btns_q {
-        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
-        if hot && released {
-            if btn.qty > 1 {
-                let _ = net.tx.send(format!("buy {} {}", btn.key, btn.qty));
-            } else {
-                let _ = net.tx.send(format!("buy {}", btn.key));
+    if !rebuilt {
+        for (btn, cn, tf, mut bg) in &mut btns_q {
+            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+            bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
+            if hot && released {
+                ui_pointer.consume_left();
+                if btn.qty > 1 {
+                    let _ = net.tx.send(format!("buy {} {}", btn.key, btn.qty));
+                } else {
+                    let _ = net.tx.send(format!("buy {}", btn.key));
+                }
             }
         }
     }
@@ -1200,7 +1292,8 @@ pub fn spawn_chat_ui(commands: &mut Commands, font: Handle<Font>) {
             },
             BackgroundColor(Color::srgba(0.03, 0.03, 0.02, 0.58)),
             BorderColor::all(Color::srgba(0.55, 0.45, 0.25, 0.45)),
-            GlobalZIndex(14),
+            GlobalZIndex(UiLayer::HUD_CHAT),
+            UiSurface::new(UiSurfaceKind::Chat, UiLayer::HUD_CHAT),
         ))
         .with_children(|panel| {
             // Message lines
@@ -1281,13 +1374,13 @@ pub fn update_chat_ui(
     f: Res<Form>,
     mut kb: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
     p0: Res<crate::p0_ui::P0State>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut chat: ResMut<ChatState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     mut tab_q: Query<(&ChatTabBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor)>,
     mut line_q: Query<(&ChatLineSlot, &mut Text, &mut TextColor), Without<ChatInputText>>,
     mut input_box_q: Query<&mut Node, With<ChatInputBox>>,
@@ -1298,12 +1391,14 @@ pub fn update_chat_ui(
     }
 
     // Channel tab clicks
-    let cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let released = mouse.just_released(MouseButton::Left);
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::Chat);
+    let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
+    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::Chat);
     for (tab, cn, tf, mut bg) in &mut tab_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
         if hot && released {
             chat.active_channel = tab.0;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::OverOutgameBtn);
         }
         bg.0 = if chat.active_channel == tab.0 {
@@ -1316,7 +1411,7 @@ pub fn update_chat_ui(
     }
 
     // Enter to toggle chat typing & capture characters (skip while minimap or StoreBox input is active)
-    if !dialog.open && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !dialog.open && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         for ev in kb.read() {
             if !ev.state.is_pressed() {
                 continue;
@@ -1337,10 +1432,6 @@ pub fn update_chat_ui(
                     } else {
                         chat.typing = true;
                     }
-                }
-                Key::Escape if chat.typing => {
-                    chat.draft.clear();
-                    chat.typing = false;
                 }
                 Key::Backspace if chat.typing => {
                     chat.draft.pop();

@@ -7,6 +7,9 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::{full_frame_image, Files};
+use crate::ui_manager::{
+    UiLayer, UiSurface, UiSurfaceKind, KTC_RIGHT, KTC_TOP, LEFT_DOCK_LEFT, LEFT_DOCK_TOP,
+};
 use crate::Form;
 use crate::Player;
 
@@ -1084,6 +1087,9 @@ pub struct UiBlocker;
 pub struct TargetPanel;
 
 #[derive(Component)]
+pub struct KtcButtonRoot;
+
+#[derive(Component)]
 pub struct StatusPanel;
 
 #[derive(Component)]
@@ -1116,6 +1122,7 @@ pub struct SkillPickerTitle;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PanelKind {
     Always,
+    KtcButton,
     Status,
     Skills,
     SkillPicker,
@@ -1318,6 +1325,19 @@ pub(crate) fn load_icon(
     Some(h)
 }
 
+const TOP_BAR_SCALE: f32 = 1.24;
+const TOP_BAR_W: f32 = 550.0 * TOP_BAR_SCALE;
+const TOP_BAR_H: f32 = 27.0 * TOP_BAR_SCALE;
+
+fn bold_text_font(font: &Handle<Font>, font_size: f32) -> TextFont {
+    TextFont {
+        font: font.clone().into(),
+        font_size: FontSize::Px(font_size),
+        weight: FontWeight::BOLD,
+        ..default()
+    }
+}
+
 fn spawn_bar_row(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -1359,7 +1379,7 @@ fn spawn_bar_row(
             track.spawn((
                 Text::new(initial_text),
                 txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(font_size), ..default() },
+                bold_text_font(font, font_size),
                 TextColor(Color::WHITE),
                 HudTextTag(text_kind),
             ));
@@ -1404,7 +1424,7 @@ pub fn spawn_in_game_ui(
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
 
-    // 1. Authentic Vietnamese Top Vitals Bar (`top_hud_bar.spr` 550x27 "Cấp ... Hạng" + 4 gradient fills)
+    // 1. Authentic Vietnamese Top Vitals Bar (scaled cleanly for clear legibility + bold numerals)
     let top_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\top_hud_bar.spr", 0)
         .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\新血条面板.spr", 0));
     let sp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_3.spr", 0)
@@ -1416,6 +1436,7 @@ pub fn spawn_in_game_ui(
     let exp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_2.spr", 0)
         .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\经验条.spr", 0));
 
+    let s = TOP_BAR_SCALE;
     commands
         .spawn((
             Node {
@@ -1428,18 +1449,17 @@ pub fn spawn_in_game_ui(
                 row_gap: Val::Px(0.0),
                 ..default()
             },
-            GlobalZIndex(10),
+            GlobalZIndex(UiLayer::HUD_BASE),
         ))
         .with_children(|top_wrap| {
-            // Authentic 550x27 Vietnamese top bar sprite with carved ornament
             let mut bar_ent = top_wrap.spawn((
                 Node {
-                    width: Val::Px(550.0),
-                    height: Val::Px(27.0),
+                    width: Val::Px(TOP_BAR_W),
+                    height: Val::Px(TOP_BAR_H),
                     position_type: PositionType::Relative,
                     ..default()
                 },
-                UiBlocker,
+                UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
             ));
             if let Some(h) = top_bg {
                 bar_ent.insert(ImageNode::new(h));
@@ -1447,14 +1467,14 @@ pub fn spawn_in_game_ui(
                 bar_ent.insert(BackgroundColor(BG_PANEL));
             }
             bar_ent.with_children(|tb| {
-                // Level number right after baked "Cấp"
+                // Level number aligned on the same top track band as baked "Cấp" (4.0 * s .. 14.0 * s), no hardcoded pixel/font offset
                 tb.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(54.0),
-                        top: Val::Px(2.0),
-                        width: Val::Px(28.0),
-                        height: Val::Px(14.0),
+                        left: Val::Px(54.0 * s),
+                        top: Val::Px(4.0 * s),
+                        width: Val::Px(28.0 * s),
+                        height: Val::Px(10.0 * s),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         ..default()
@@ -1464,26 +1484,28 @@ pub fn spawn_in_game_ui(
                     lv.spawn((
                         Text::new("1"),
                         txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
+                        bold_text_font(&font, 10.5),
                         TextColor(Color::srgb_u8(55, 231, 63)),
                         HudTextTag(HudTextKind::Level),
                     ));
                 });
 
                 // 4 authentic gradient bar fills inside tracks: Stamina(87), Life(182), Mana(277), Exp(372)
-                for (left, kind, spr_h, fallback_col) in [
-                    (87.0, BarKind::Stamina, sp_img, BAR_SP),
-                    (182.0, BarKind::Life, hp_img, BAR_HP),
-                    (277.0, BarKind::Mana, mp_img, BAR_MP),
-                    (372.0, BarKind::Exp, exp_img, BAR_EXP),
+                for (left, kind, spr_h, fallback_col, tag, init) in [
+                    (87.0, BarKind::Stamina, sp_img, BAR_SP, HudTextKind::SpText, "100/100"),
+                    (182.0, BarKind::Life, hp_img, BAR_HP, HudTextKind::HpText, "41/41"),
+                    (277.0, BarKind::Mana, mp_img, BAR_MP, HudTextKind::MpText, "38/38"),
+                    (372.0, BarKind::Exp, exp_img, BAR_EXP, HudTextKind::ExpText, "0.00%"),
                 ] {
                     tb.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(left),
-                            top: Val::Px(4.0),
-                            width: Val::Px(91.0),
-                            height: Val::Px(10.0),
+                            left: Val::Px(left * s),
+                            top: Val::Px(4.0 * s),
+                            width: Val::Px(91.0 * s),
+                            height: Val::Px(10.0 * s),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
                             overflow: Overflow::clip(),
                             ..default()
                         },
@@ -1491,8 +1513,11 @@ pub fn spawn_in_game_ui(
                     .with_children(|slot| {
                         let mut fill = slot.spawn((
                             Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                bottom: Val::Px(0.0),
                                 width: Val::Percent(if matches!(kind, BarKind::Exp) { 0.0 } else { 100.0 }),
-                                height: Val::Percent(100.0),
                                 overflow: Overflow::clip(),
                                 ..default()
                             },
@@ -1503,101 +1528,31 @@ pub fn spawn_in_game_ui(
                         } else {
                             fill.insert(BackgroundColor(fallback_col));
                         }
+                        slot.spawn((
+                            Text::new(init),
+                            txt_nowrap(),
+                            bold_text_font(&font, 10.5),
+                            TextColor(Color::WHITE),
+                            HudTextTag(tag),
+                        ));
                     });
                 }
             });
-
-            // Clean numeric readout directly beneath each 91px bar
-            top_wrap
-                .spawn((
-                    Node {
-                        width: Val::Px(550.0),
-                        height: Val::Px(14.0),
-                        position_type: PositionType::Relative,
-                        ..default()
-                    },
-                ))
-                .with_children(|nums| {
-                    nums.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(22.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(60.0),
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|n| {
-                        n.spawn((
-                            Text::new(role_name),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                            TextColor(TEXT_GOLD),
-                            HudTextTag(HudTextKind::Name),
-                        ));
-                    });
-                    for (left, tag, init) in [
-                        (87.0, HudTextKind::SpText, "100/100"),
-                        (182.0, HudTextKind::HpText, "41/41"),
-                        (277.0, HudTextKind::MpText, "38/38"),
-                        (372.0, HudTextKind::ExpText, "0.00%"),
-                    ] {
-                        nums.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(left),
-                                top: Val::Px(0.0),
-                                width: Val::Px(91.0),
-                                justify_content: JustifyContent::Center,
-                                ..default()
-                            },
-                        ))
-                        .with_children(|cell| {
-                            cell.spawn((
-                                Text::new(init),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                                TextColor(Color::WHITE),
-                                HudTextTag(tag),
-                            ));
-                        });
-                    }
-                    nums.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(468.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(74.0),
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|r| {
-                        r.spawn((
-                            Text::new("Mộc"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                            TextColor(TEXT_JADE),
-                            HudTextTag(HudTextKind::Title),
-                        ));
-                    });
-                });
         });
 
-    // 2. Top-Center Target Monster Plate (below the top bar)
+    // 2. Top-Center Target Monster Plate (right below the enlarged top bar)
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
-                top: Val::Px(46.0),
+                top: Val::Px(TOP_BAR_H + 6.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::FlexStart,
                 ..default()
             },
-            GlobalZIndex(10),
+            GlobalZIndex(UiLayer::HUD_BASE),
         ))
         .with_children(|wrap| {
             wrap.spawn((
@@ -1613,7 +1568,7 @@ pub fn spawn_in_game_ui(
                 },
                 BackgroundColor(BG_PANEL),
                 BorderColor::all(TEXT_RED),
-                UiBlocker,
+                UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
                 TargetPanel,
             ))
             .with_children(|tp| {
@@ -1641,8 +1596,8 @@ pub fn spawn_in_game_ui(
             align_items: AlignItems::Center,
             ..default()
         },
-        GlobalZIndex(11),
-        UiBlocker,
+        GlobalZIndex(UiLayer::HUD_BASE),
+        UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
     ));
     if let Some(h) = top_left_bg {
         tl_ent.insert(ImageNode::new(h));
@@ -1673,7 +1628,7 @@ pub fn spawn_in_game_ui(
                 align_items: AlignItems::End,
                 ..default()
             },
-            GlobalZIndex(15),
+            GlobalZIndex(UiLayer::HUD_BOTTOM),
         ))
         .with_children(|wrap| {
             let mut bar_ent = wrap.spawn((
@@ -1683,7 +1638,7 @@ pub fn spawn_in_game_ui(
                     position_type: PositionType::Relative,
                     ..default()
                 },
-                UiBlocker,
+                UiSurface::new(UiSurfaceKind::BottomHud, UiLayer::HUD_BOTTOM),
             ));
             if let Some(h) = bottom_bg {
                 bar_ent.insert(ImageNode::new(h));
@@ -2092,7 +2047,7 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
                 align_items: AlignItems::End,
                 ..default()
             },
-            GlobalZIndex(25),
+            GlobalZIndex(UiLayer::POPUP),
         ))
         .with_children(|wrap| {
             wrap.spawn((
@@ -2107,7 +2062,7 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
                 },
                 BackgroundColor(BG_PANEL),
                 BorderColor::all(BORDER_GOLD),
-                UiBlocker,
+                UiSurface::new(UiSurfaceKind::SkillPicker, UiLayer::POPUP),
                 SkillPickerPanel,
             ))
             .with_children(|panel| {
@@ -2194,39 +2149,54 @@ fn spawn_status_panel(
     let face_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_female.spr", 0);
     let rank_badge = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\rank_daituong.spr", 0);
 
-    // Authentic VLTK 1 "Kỳ Trân Các" medallion button on top-right edge (safe-zone only)
+    // Authentic VLTK 1 "Kỳ Trân Các" medallion button tucked cleanly beneath the Minimap
     let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
         .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
     if let Some(ktc_img) = ktc_img {
-        commands.spawn((
-            ImageNode::new(ktc_img),
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(194.0),
-                top: Val::Px(5.0),
-                width: Val::Px(45.0),
-                height: Val::Px(43.0),
-                ..default()
-            },
-            GlobalZIndex(16),
-            UiBlocker,
-            HudBtn::new(PanelKind::Always, HudBtnAction::OpenShop),
-        ));
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(KTC_RIGHT),
+                    top: Val::Px(KTC_TOP),
+                    width: Val::Px(45.0),
+                    height: Val::Px(43.0),
+                    ..default()
+                },
+                GlobalZIndex(UiLayer::HUD_MINIMAP),
+                UiSurface::new(UiSurfaceKind::KtcButton, UiLayer::HUD_MINIMAP),
+                KtcButtonRoot,
+            ))
+            .with_children(|wrap| {
+                wrap.spawn((
+                    ImageNode::new(ktc_img),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                    HudBtn::new(PanelKind::KtcButton, HudBtnAction::OpenShop),
+                ));
+            });
     }
 
     let mut root = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(6.0),
-            top: Val::Px(54.0),
+            left: Val::Px(LEFT_DOCK_LEFT),
+            top: Val::Px(LEFT_DOCK_TOP),
             width: Val::Px(302.0),
             height: Val::Px(449.0),
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
         BackgroundColor(if frame_img.is_some() { Color::NONE } else { Color::srgba(0.08, 0.08, 0.07, 0.96) }),
-        GlobalZIndex(20),
-        UiBlocker,
+        GlobalZIndex(UiLayer::DOCK_LEFT),
+        UiSurface::new(UiSurfaceKind::StatusPanel, UiLayer::DOCK_LEFT),
         StatusPanel,
     ));
     if let Some(h) = frame_img {
@@ -2804,6 +2774,7 @@ pub fn update_ui_input(
     for (mut btn, cn, tf, mut bg, mut border, spr_opt) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => true,
+            PanelKind::KtcButton => !ui_state.inventory_open && !ui_state.skills_open,
             PanelKind::Status => ui_state.status_open,
             PanelKind::Skills => ui_state.skills_open,
             PanelKind::SkillPicker => ui_state.skill_picker.is_some(),

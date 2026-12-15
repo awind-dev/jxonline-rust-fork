@@ -15,8 +15,8 @@ use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
-use crate::hud_ui::UiBlocker;
 use crate::npcres::NpcAction;
+use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::world::MapView;
 use crate::{Form, NpcMark, Player};
 
@@ -177,6 +177,9 @@ pub struct MinimapPathDot(pub usize);
 
 #[derive(Component)]
 pub struct MinimapFooter;
+
+#[derive(Component)]
+pub struct MinimapCoordRow;
 
 #[derive(Component)]
 pub struct MinimapCoordBox;
@@ -412,7 +415,7 @@ pub fn spawn_minimap_ui(
                 align_items: AlignItems::Center,
                 ..default()
             },
-            GlobalZIndex(12),
+            GlobalZIndex(UiLayer::HUD_MINIMAP),
             MinimapWrap,
         ))
         .with_children(|wrap| {
@@ -428,7 +431,7 @@ pub fn spawn_minimap_ui(
                 },
                 BackgroundColor(BG_PANEL),
                 BorderColor::all(BORDER_GOLD),
-                UiBlocker,
+                UiSurface::new(UiSurfaceKind::Minimap, UiLayer::HUD_MINIMAP),
                 MinimapRoot,
             ))
             .with_children(|root| {
@@ -650,6 +653,7 @@ pub fn spawn_minimap_ui(
                         align_items: AlignItems::Center,
                         ..default()
                     },
+                    MinimapCoordRow,
                 ))
                 .with_children(|row| {
                     row.spawn((
@@ -797,13 +801,13 @@ pub fn update_minimap_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut key_ev: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
     f: Res<Form>,
     dialog: Res<DialogState>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     audio: Res<Audio>,
     mut state: ResMut<MinimapState>,
     mut wm: ResMut<crate::jx_features::WorldMapState>,
+    mut ui_pointer: ResMut<UiPointerState>,
     mut toggle_q: Query<
         (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
         (
@@ -861,13 +865,16 @@ pub fn update_minimap_input(
         state.coord_focused = false;
         state.coord_box_hot = false;
         state.go_was_hot = false;
+        state.toggle_was_hot = false;
         for _ in key_ev.read() {}
         return;
     }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    // Only treat cursor as hovering/clicking minimap when Minimap is the top-most UiSurface.
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::Minimap);
+    let phys_cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
     let pressed = mouse.just_pressed(MouseButton::Left);
-    let released = mouse.just_released(MouseButton::Left);
+    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::Minimap);
 
     let box_hot = coord_box_q
         .single()
@@ -903,6 +910,7 @@ pub fn update_minimap_input(
     if go_hot && released {
         try_submit_coord(&mut state, &mut chat, &audio);
         state.coord_consumed_key = true;
+        ui_pointer.consume_left();
     }
 
     if state.coord_focused {
@@ -937,11 +945,10 @@ pub fn update_minimap_input(
         }
     } else {
         for _ in key_ev.read() {}
-        if keys.just_pressed(KeyCode::Tab) {
+        if keys.just_pressed(KeyCode::Tab)
+            && matches!(ui_pointer.active_modal, None | Some(UiSurfaceKind::Minimap))
+        {
             state.expanded = !state.expanded;
-            audio.play_ui(UiSound::WndOpenClose);
-        } else if keys.just_pressed(KeyCode::Escape) && state.expanded {
-            state.expanded = false;
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
@@ -951,6 +958,7 @@ pub fn update_minimap_input(
         bg.0 = if hot { BG_BTN_HOVER } else { BG_BTN };
         if hot && released {
             wm.open = !wm.open;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -966,6 +974,7 @@ pub fn update_minimap_input(
         *border = BorderColor::all(if hot || state.expanded { BORDER_GOLD_HI } else { BORDER_DIM });
         if hot && released {
             state.expanded = !state.expanded;
+            ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
@@ -978,8 +987,9 @@ pub fn update_minimap_input(
             let local = Vec2::new(frac.x * state.vp_w, frac.y * state.vp_h);
             if let Some(scene_pos) = state.viewport_local_to_scene(local) {
                 state.hover_coords = Some((scene_pos.x as i32, scene_pos.y as i32));
-                if released {
+                if released && ui_pointer.allows_left(UiSurfaceKind::Minimap) {
                     state.pending_move_target = Some(scene_pos);
+                    ui_pointer.consume_left();
                 }
             }
         }
@@ -1024,7 +1034,7 @@ pub fn sync_minimap_coord_ui(
 /// Sync minimap container layout (compact corner vs expanded center), image crop/scale, and markers.
 pub fn sync_minimap_ui(
     f: Res<Form>,
-    win: Query<&Window>,
+    layout: Res<UiLayoutMetrics>,
     view: Res<MapView>,
     mut state: ResMut<MinimapState>,
     player_q: Query<&Player>,
@@ -1040,6 +1050,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
         ),
     >,
     mut root_q: Query<
@@ -1054,6 +1065,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
             Without<MinimapPoiLabel>,
         ),
     >,
@@ -1069,6 +1081,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
             Without<MinimapPoiLabel>,
         ),
     >,
@@ -1083,6 +1096,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
         ),
     >,
     mut player_dot_q: Query<
@@ -1096,6 +1110,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
         ),
     >,
     mut target_dot_q: Query<
@@ -1109,6 +1124,7 @@ pub fn sync_minimap_ui(
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
         ),
     >,
     mut npc_dots_q: Query<
@@ -1121,14 +1137,15 @@ pub fn sync_minimap_ui(
             Without<MinimapTargetDot>,
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
+            Without<MinimapCoordRow>,
         ),
     >,
     mut title_q: Query<&mut Text, (With<MinimapTitle>, Without<MinimapToggleLabel>)>,
     mut toggle_lbl_q: Query<&mut Text, (With<MinimapToggleLabel>, Without<MinimapTitle>)>,
-    mut footer_q: Query<
-        &mut Node,
+    mut aux_q: Query<
+        (&mut Node, Option<&MinimapFooter>, Option<&MinimapCoordRow>),
         (
-            With<MinimapFooter>,
+            Or<(With<MinimapFooter>, With<MinimapCoordRow>)>,
             Without<MinimapWrap>,
             Without<MinimapRoot>,
             Without<MinimapViewport>,
@@ -1145,11 +1162,8 @@ pub fn sync_minimap_ui(
         return;
     }
     let Ok(player) = player_q.single() else { return };
-    let (win_w, win_h) = win
-        .iter()
-        .next()
-        .map(|w| (w.width(), w.height()))
-        .unwrap_or((800.0, 600.0));
+    let (win_w, win_h) = (layout.win_w, layout.win_h);
+    let collapsed = !state.expanded && layout.minimap_auto_collapsed;
 
     let (vp_w, vp_h, scale, ox, oy) = state.compute_layout(win_w, win_h, player.pos);
     state.vp_w = vp_w;
@@ -1166,7 +1180,7 @@ pub fn sync_minimap_ui(
             node.bottom = Val::Px(0.0);
             node.width = Val::Percent(100.0);
             node.height = Val::Percent(100.0);
-            z.0 = 26;
+            z.0 = UiLayer::MODAL_MAP;
         } else {
             node.left = Val::Auto;
             node.right = Val::Px(4.0);
@@ -1174,7 +1188,7 @@ pub fn sync_minimap_ui(
             node.bottom = Val::Auto;
             node.width = Val::Auto;
             node.height = Val::Auto;
-            z.0 = 12;
+            z.0 = UiLayer::HUD_MINIMAP;
         }
     }
 
@@ -1185,6 +1199,7 @@ pub fn sync_minimap_ui(
     for mut node in &mut vp_q {
         node.width = Val::Px(vp_w);
         node.height = Val::Px(vp_h);
+        node.display = if collapsed { Display::None } else { Display::Flex };
     }
 
     for (mut img, mut node, mut vis) in &mut img_q {
@@ -1284,12 +1299,12 @@ pub fn sync_minimap_ui(
             String::new()
         };
     }
-    for mut node in &mut footer_q {
-        node.display = if state.expanded {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    for (mut node, is_footer, is_coord) in &mut aux_q {
+        if is_footer.is_some() {
+            node.display = if state.expanded { Display::Flex } else { Display::None };
+        } else if is_coord.is_some() {
+            node.display = if collapsed { Display::None } else { Display::Flex };
+        }
     }
 }
 

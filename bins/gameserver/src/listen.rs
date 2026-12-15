@@ -71,7 +71,7 @@ impl Role {
         let Some((w, x, y)) = self.open_box_at else {
             return false;
         };
-        w == self.world && scene_dist(self.x, self.y, x, y) <= 420.0
+        w == self.world && scene_dist(self.x, self.y, x, y) <= 220.0
     }
 
     pub(crate) fn is_near_open_shop(&self) -> bool {
@@ -377,6 +377,66 @@ struct SaveJob {
     reply: Option<mpsc::SyncSender<Result<(), String>>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct MapObjInstance {
+    pub id: u32,
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+    pub data_id: i32,
+    pub dir: i16,
+    pub name: String,
+    pub script: String,
+}
+
+fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
+    let mut obj_names: HashMap<i32, String> = HashMap::new();
+    if let Ok(txt) = root.read_text(r"\settings\obj\ObjData.txt") {
+        let mut lines = txt.lines();
+        if let Some(hdr_line) = lines.next() {
+            let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+            let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+            if let (Some(c_id), Some(c_name)) = (col("DataID"), col("Name")) {
+                for line in lines {
+                    let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+                    let Ok(id) = cols.get(c_id).map(|s| s.trim()).unwrap_or("").parse::<i32>() else {
+                        continue;
+                    };
+                    let nm = cols.get(c_name).map(|s| s.trim()).unwrap_or("");
+                    if !nm.is_empty() {
+                        obj_names.insert(id, nm.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut next_id = 1u32;
+    for m in maps {
+        for o in &m.objs {
+            if o.script.trim().is_empty() {
+                continue;
+            }
+            let name = obj_names
+                .get(&o.data_id)
+                .cloned()
+                .unwrap_or_default();
+            out.push(MapObjInstance {
+                id: next_id,
+                world: m.id,
+                x: o.x,
+                y: o.y,
+                data_id: o.data_id,
+                dir: o.dir,
+                name,
+                script: o.script.clone(),
+            });
+            next_id += 1;
+        }
+    }
+    out
+}
+
 struct World {
     accounts: Mutex<HashMap<String, Account>>,
     spawn_world: i32,
@@ -399,6 +459,7 @@ struct World {
     default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
     npcs: Mutex<Vec<NpcInstance>>,
+    map_objs: Vec<MapObjInstance>,
     gold_templates: NpcGoldTemplateTable,
     item_catalog: ItemCatalog,
     ground_items: Mutex<Vec<GroundItem>>,
@@ -700,6 +761,7 @@ pub fn serve(
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
     let npc_instances = build_npcs(&root, maps, &templates);
+    let map_objs = build_map_objs(&root, maps);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);
     let trap_scripts = index_trap_scripts(&root);
@@ -798,6 +860,7 @@ pub fn serve(
         toggle_gate_tids,
         quest_guide,
         npcs: Mutex::new(npc_instances),
+        map_objs,
         gold_templates,
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
@@ -2325,6 +2388,55 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             save_account_snapshot(world, &name);
             out
         }
+        // useobj <obj_id>
+        "useobj" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(obj_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail useobj <obj_id>\n".to_string();
+            };
+            let script = {
+                let accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                let Some(obj) = world.map_objs.iter().find(|o| o.id == obj_id && o.world == role.world) else {
+                    return "fail no_obj\n".to_string();
+                };
+                if scene_dist(obj.x, obj.y, role.x, role.y) > 400.0 {
+                    return "fail too_far\n".to_string();
+                }
+                if obj.script.is_empty() {
+                    return "ok useobj\n".to_string();
+                }
+                obj.script.clone()
+            };
+            let (outcome, snap) = match run_role_script(world, &name, &script, "main") {
+                Ok(r) => r,
+                Err(e) => return format!("fail lua {}\n", clean_line(&e)),
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                role.world = snap.world;
+                role.x = snap.x;
+                role.y = snap.y;
+                role.stats = snap.stats;
+                let _ = sync_zone_fight_state(&world.safe_zones, role);
+                let mut out = String::new();
+                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
+                out.push_str("ok useobj\n");
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
         // choose <idx>
         "choose" => {
             let Some(name) = account.clone() else {
@@ -2957,6 +3069,20 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
             }
             out.push_str("drops_end\n");
+            for obj in &world.map_objs {
+                if obj.world == role_world && (obj.x - cx).abs() <= rx && (obj.y - cy).abs() <= ry {
+                    out.push_str(&format!(
+                        "mapobj {} {} {} {} {} {}\n",
+                        obj.id,
+                        obj.x,
+                        obj.y,
+                        obj.data_id,
+                        obj.dir,
+                        obj.name.replace(' ', "_")
+                    ));
+                }
+            }
+            out.push_str("mapobjs_end\n");
             for (acct_name, acct) in accounts.iter() {
                 if acct_name == &name {
                     continue;

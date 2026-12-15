@@ -16,6 +16,7 @@ mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
 mod ui;
+mod ui_manager;
 mod vi;
 mod world;
 
@@ -118,6 +119,7 @@ pub(crate) struct Player {
     last_attack_skill: u16,
     pub(crate) talk_target: Option<u32>,
     pub(crate) pickup_target: Option<u32>,
+    pub(crate) obj_target: Option<u32>,
     attack_cd: f32,
     skill_cds: HashMap<u16, f32>,
     attack_anim_t: f32,
@@ -197,19 +199,49 @@ struct NetDrop {
     name: String,
 }
 
+#[derive(Clone, Debug)]
+struct NetMapObj {
+    id: u32,
+    x: i32,
+    y: i32,
+    data_id: i32,
+    dir: i16,
+    name: String,
+}
+
+#[derive(Component)]
+struct MapObjRoot;
+
+#[derive(Component)]
+struct MapObjLabel {
+    id: u32,
+}
+
+#[derive(Resource, Default)]
+struct MapObjs {
+    incoming: Vec<NetMapObj>,
+    fresh: Option<Vec<NetMapObj>>,
+    active: HashMap<u32, Entity>,
+    positions: HashMap<u32, Vec2>,
+    hovered_obj: Option<u32>,
+}
+
 #[derive(Resource, Default)]
 struct ObjCatalog {
     images: HashMap<i32, String>,
+    heights: HashMap<i32, f32>,
 }
 
 impl ObjCatalog {
     fn load(files: &Files) -> Self {
         let mut images = HashMap::new();
+        let mut heights = HashMap::new();
         if let Some(txt) = files.text("settings/obj/ObjData.txt") {
             let mut lines = txt.lines();
             if let Some(hdr_line) = lines.next() {
                 let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
                 let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+                let c_height = col("Height");
                 if let (Some(c_id), Some(c_img)) = (col("DataID"), col("ImageName")) {
                     for line in lines {
                         let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
@@ -220,12 +252,19 @@ impl ObjCatalog {
                         if !img.is_empty() {
                             images.insert(id, img.to_string());
                         }
+                        if let Some(h) = c_height
+                            .and_then(|ci| cols.get(ci))
+                            .and_then(|s| s.trim().parse::<f32>().ok())
+                            .filter(|&v| v > 0.0)
+                        {
+                            heights.insert(id, h);
+                        }
                     }
                 }
             }
         }
         info!("loaded {} ground object definitions", images.len());
-        Self { images }
+        Self { images, heights }
     }
 }
 
@@ -455,6 +494,7 @@ fn main() {
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
         .insert_resource(hud_ui::PotionCatalog::default())
+        .insert_resource(jx_features::ShopCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(jx_features::StateGraphicCatalog::default())
         .insert_resource(skill_tooltip::SkillLevelCache::default())
@@ -465,6 +505,7 @@ fn main() {
         .insert_resource(pathfind::PathGrid::default())
         .insert_resource(inv_ui::InventoryState::default())
         .insert_resource(ObjCatalog::default())
+        .insert_resource(MapObjs::default())
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(quest_ui::QuestJournalState::default())
@@ -473,6 +514,8 @@ fn main() {
         .insert_resource(jx_features::ChatState::default())
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
+        .insert_resource(ui_manager::UiPointerState::default())
+        .insert_resource(ui_manager::UiLayoutMetrics::default())
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
@@ -494,20 +537,26 @@ fn main() {
                 refresh,
                 enter_game,
                 (
+                    ui_manager::resolve_ui_pointer,
                     (
                         handle_warp,
                         minimap::sync_minimap_asset,
                         pathfind::sync_path_grid,
                         dialog_ui::update_dialog_ui,
-                        minimap::update_minimap_input,
+                        jx_features::update_shop_ui,
+                        jx_features::update_world_map,
+                        p0_ui::handle_p0_buttons_and_keys,
+                        quest_ui::update_quest_input,
+                        inv_ui::update_inventory_ui,
                         hud_ui::sync_button_states,
                         hud_ui::update_ui_input,
+                        minimap::update_minimap_input,
+                        jx_features::update_chat_ui,
+                        ui_manager::handle_escape_key,
                     )
                         .chain(),
                     (
-                        inv_ui::update_inventory_ui,
-                        quest_ui::update_quest_input,
-                        p0_ui::handle_p0_buttons_and_keys,
+                        ui_manager::enforce_window_exclusivity,
                         p0_ui::tick_auto_play,
                         walk,
                         sync_ground_target_marker,
@@ -520,6 +569,7 @@ fn main() {
                         p0_ui::rebuild_p0_panels,
                         p0_ui::animate_elite_auras,
                     ),
+                    ui_manager::sync_responsive_dock_layout,
                     (
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_skill_picker,
@@ -535,6 +585,7 @@ fn main() {
                         minimap::sync_minimap_ui,
                         minimap::sync_minimap_coord_ui,
                         minimap::sync_minimap_path_dots,
+                        minimap::sync_minimap_pois,
                         dialog_ui::sync_dialog_ui,
                         quest_ui::sync_quest_ui,
                     )
@@ -543,10 +594,6 @@ fn main() {
                     .chain(),
                 inv_ui::sync_equip_silhouette,
                 (
-                    minimap::sync_minimap_pois,
-                    jx_features::update_world_map,
-                    jx_features::update_shop_ui,
-                    jx_features::update_chat_ui,
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
                     jx_features::tick_player_buff_effects,
@@ -555,7 +602,7 @@ fn main() {
                 animate_player,
                 sync_player_hp_bar,
                 report,
-                (show_npcs, interpolate_npcs, animate_npcs, sync_ground_drops, sync_remote_players, animate_remote_players).chain(),
+                (show_npcs, interpolate_npcs, animate_npcs, sync_map_objs, sync_ground_drops, sync_remote_players, animate_remote_players).chain(),
                 animate_floating_text,
                 world::stream,
                 (autologin, shot).chain(),
@@ -627,7 +674,10 @@ fn setup(
     commands.insert_resource(PlayerRes::load(&files));
     let skill_catalog = hud_ui::SkillCatalog::load(&files);
     commands.insert_resource(skill_catalog);
-    commands.insert_resource(hud_ui::PotionCatalog::load(&files));
+    let potion_catalog = hud_ui::PotionCatalog::load(&files);
+    let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
+    commands.insert_resource(potion_catalog);
+    commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
@@ -764,6 +814,8 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                     let forward = l.starts_with("npc ")
                         || l.starts_with("drop ")
                         || l == "drops_end"
+                        || l.starts_with("mapobj ")
+                        || l == "mapobjs_end"
                         || l.starts_with("eq ")
                         || l.starts_with("bag ")
                         || l == "inv_end"
@@ -823,6 +875,7 @@ fn network(
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut inv: ResMut<inv_ui::InventoryState>,
     mut loot: ResMut<GroundLoot>,
+    mut map_objs: ResMut<MapObjs>,
     mut dialog: ResMut<dialog_ui::DialogState>,
     mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
@@ -937,6 +990,22 @@ fn network(
         }
         if msg == "drops_end" {
             loot.fresh = Some(std::mem::take(&mut loot.incoming));
+            continue;
+        }
+        if parts.first() == Some(&"mapobj") && parts.len() >= 7 {
+            let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            map_objs.incoming.push(NetMapObj {
+                id: n(1) as u32,
+                x: n(2),
+                y: n(3),
+                data_id: n(4),
+                dir: n(5) as i16,
+                name: parts[6..].join(" ").replace('_', " "),
+            });
+            continue;
+        }
+        if msg == "mapobjs_end" {
+            map_objs.fresh = Some(std::mem::take(&mut map_objs.incoming));
             continue;
         }
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
@@ -1098,7 +1167,10 @@ fn network(
         if !msg.starts_with("ok move ")
             && !msg.starts_with("ok jump ")
             && !msg.starts_with("npc ")
+            && !msg.starts_with("mapobj ")
+            && msg != "mapobjs_end"
             && !msg.starts_with("ok npcs ")
+            && !msg.starts_with("ok useobj")
             && !msg.starts_with("ok attack ")
             && !msg.starts_with("ok pickup ")
             && !msg.starts_with("ok equip ")
@@ -1377,7 +1449,7 @@ fn enter_game(
     mut audio: ResMut<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
-    potions: Res<hud_ui::PotionCatalog>,
+    _potions: Res<hud_ui::PotionCatalog>,
 ) {
     if !f.in_game || f.started {
         return;
@@ -1433,7 +1505,7 @@ fn enter_game(
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
     quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
-    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, &potions, font.0.clone());
+    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
@@ -1467,6 +1539,7 @@ fn enter_game(
                 last_attack_skill: 53,
                 talk_target: None,
                 pickup_target: None,
+                obj_target: None,
                 attack_cd: 0.0,
                 skill_cds: HashMap::new(),
                 attack_anim_t: 0.0,
@@ -1536,6 +1609,16 @@ fn enter_game(
     ));
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct WarpQueries<'w, 's> {
+    win: Query<'w, 's, &'static Window>,
+    npcs_q: Query<'w, 's, Entity, (With<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
+    drops_q: Query<'w, 's, Entity, (With<GroundDropRoot>, Without<NpcMark>, Without<MapObjRoot>)>,
+    objs_q: Query<'w, 's, Entity, (With<MapObjRoot>, Without<NpcMark>, Without<GroundDropRoot>)>,
+    player: Query<'w, 's, (&'static mut Player, &'static mut Transform), (Without<Camera2d>, Without<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
+    cam: Query<'w, 's, &'static mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
+}
+
 fn handle_warp(
     mut commands: Commands,
     net: Res<Net>,
@@ -1547,12 +1630,9 @@ fn handle_warp(
     mut audio: ResMut<audio::Audio>,
     mut registry: ResMut<NpcRegistry>,
     mut loot: ResMut<GroundLoot>,
+    mut map_objs: ResMut<MapObjs>,
     mut minimap_state: ResMut<minimap::MinimapState>,
-    win: Query<&Window>,
-    npcs_q: Query<Entity, (With<NpcMark>, Without<GroundDropRoot>)>,
-    drops_q: Query<Entity, (With<GroundDropRoot>, Without<NpcMark>)>,
-    mut player: Query<(&mut Player, &mut Transform), (Without<Camera2d>, Without<NpcMark>, Without<GroundDropRoot>)>,
-    mut cam: Query<&mut Transform, (With<Camera2d>, Without<Player>, Without<NpcMark>, Without<GroundDropRoot>)>,
+    mut q: WarpQueries,
 ) {
     let Some((wid, x, y)) = sync.pending_warp.take() else { return };
     if !f.in_game {
@@ -1563,7 +1643,7 @@ fn handle_warp(
     let new_pos = Vec2::new(x as f32, y as f32);
     let cam_x = x as f32;
     let cam_y = -(y as f32) / 2.0;
-    if let Ok((mut p, mut pt)) = player.single_mut() {
+    if let Ok((mut p, mut pt)) = q.player.single_mut() {
         let prev_pos = p.pos;
         let old_goal = p.path_goal;
         p.pos = new_pos;
@@ -1575,6 +1655,7 @@ fn handle_warp(
         p.attack_target = None;
         p.talk_target = None;
         p.pickup_target = None;
+        p.obj_target = None;
         p.moving = false;
         p.sitting = false;
         if !world_changed && (new_pos - prev_pos).length() <= 512.0 {
@@ -1584,16 +1665,16 @@ fn handle_warp(
         }
         pt.translation = Vec3::new(cam_x, cam_y, world::depth(-cam_y) + 0.0001);
     }
-    if let Ok(mut ct) = cam.single_mut() {
+    if let Ok(mut ct) = q.cam.single_mut() {
         ct.translation.x = cam_x;
         ct.translation.y = cam_y;
     }
     if world_changed {
-        for e in &npcs_q {
+        for e in &q.npcs_q {
             commands.entity(e).despawn();
         }
         registry.active.clear();
-        for e in &drops_q {
+        for e in &q.drops_q {
             commands.entity(e).despawn();
         }
         loot.active.clear();
@@ -1601,9 +1682,17 @@ fn handle_warp(
         loot.hovered_drop = None;
         loot.fresh = None;
         loot.incoming.clear();
+        for e in &q.objs_q {
+            commands.entity(e).despawn();
+        }
+        map_objs.active.clear();
+        map_objs.positions.clear();
+        map_objs.hovered_obj = None;
+        map_objs.fresh = None;
+        map_objs.incoming.clear();
         view.reset_for_warp(&mut commands);
         view.dir = world::map_dir(&files, wid);
-        let (win_w, win_h) = win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
+        let (win_w, win_h) = q.win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((W, H));
         world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
         audio.play_map_music(wid);
         let _ = net.tx.send("quests".into());
@@ -1728,6 +1817,7 @@ struct NavParams<'w> {
     path_grid: ResMut<'w, pathfind::PathGrid>,
     dialog: Res<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
+    map_objs: ResMut<'w, MapObjs>,
     chat: ResMut<'w, jx_features::ChatState>,
     p0: Res<'w, p0_ui::P0State>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
@@ -1827,6 +1917,7 @@ fn walk(
     time: Res<Time>,
     mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
+    ui_pointer: Res<crate::ui_manager::UiPointerState>,
     mut player: Query<
         (&mut Player, &mut Transform),
         (Without<Camera2d>, Without<NpcMark>, Without<GroundTargetMarker>),
@@ -1846,7 +1937,7 @@ fn walk(
     if !f.in_game || nav.chat.typing {
         return;
     }
-    if ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
+    if ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
         f.mouse_armed = false;
     } else if !f.mouse_armed && !mouse.pressed(MouseButton::Left) {
         f.mouse_armed = true;
@@ -1857,7 +1948,7 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
-    if nav.dialog.dead || stats.hp <= 0 {
+    if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open {
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -1932,6 +2023,7 @@ fn walk(
         p.attack_target = None;
         p.talk_target = None;
         p.pickup_target = None;
+        p.obj_target = None;
         p.last_click_cell = None;
         if let Some(goal) = p.path_goal {
             let rc = pathfind::scene_to_cell(rejected);
@@ -1963,6 +2055,7 @@ fn walk(
         p.attack_target = None;
         p.talk_target = None;
         p.pickup_target = None;
+        p.obj_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
         plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
@@ -1977,7 +2070,7 @@ fn walk(
             Vec2::new(sx, sy)
         }));
 
-    p.hovered_npc = if ui_state.pointer_over_ui {
+    p.hovered_npc = if ui_pointer.pointer_over_ui {
         None
     } else {
         cursor_screen.and_then(|sc| {
@@ -2006,9 +2099,34 @@ fn walk(
         })
     };
 
-    nav.loot.hovered_drop = if ui_state.pointer_over_ui || p.hovered_npc.is_some() {
+    nav.map_objs.hovered_obj = if ui_pointer.pointer_over_ui || p.hovered_npc.is_some() {
         None
     } else {
+        cursor_screen.and_then(|sc| {
+            let mut best: Option<(u32, i32, f32)> = None;
+            for (&id, &pos) in &nav.map_objs.positions {
+                let oy = pos.y as i32;
+                let dx = (sc.x - pos.x).abs();
+                let dy = sc.y - pos.y * 0.5;
+                if dx <= 44.0 && (-92.0..=24.0).contains(&dy) {
+                    let dist2 = dx * dx + (dy + 24.0) * (dy + 24.0);
+                    let replace = match best {
+                        None => true,
+                        Some((_, by, bdist)) => oy > by || (oy == by && dist2 < bdist),
+                    };
+                    if replace {
+                        best = Some((id, oy, dist2));
+                    }
+                }
+            }
+            best.map(|(id, _, _)| id)
+        })
+    };
+
+    nav.loot.hovered_drop =
+        if ui_pointer.pointer_over_ui || p.hovered_npc.is_some() || nav.map_objs.hovered_obj.is_some() {
+            None
+        } else {
         cursor_screen.and_then(|sc| {
             let mut best: Option<(u32, f32)> = None;
             for (&id, &pos) in &nav.loot.positions {
@@ -2026,7 +2144,7 @@ fn walk(
     };
 
     if !nav.dialog.open && p.jump.is_none() {
-        let right_click = !ui_state.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
+        let right_click = !ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
         let quick_cast = actions.cast_skill.take();
         let space_jump = (allow_keys && keys.just_pressed(KeyCode::Space))
             || std::mem::take(&mut actions.trigger_jump);
@@ -2074,11 +2192,13 @@ fn walk(
                             || keys.just_pressed(KeyCode::Space)
                             || quick_cast.is_some()
                         {
-                            if let Some(sc) = cursor_screen.filter(|_| !ui_state.pointer_over_ui) {
-                                Vec2::new(sc.x, sc.y * 2.0)
-                            } else {
-                                p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
-                            }
+                            if let Some(sc) = cursor_screen
+                            .filter(|_| !ui_pointer.pointer_over_ui)
+                        {
+                            Vec2::new(sc.x, sc.y * 2.0)
+                        } else {
+                            p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
+                        }
                         } else {
                             p.pos + scene_dir_from_dir8(p.dir) * fallback_dist
                         };
@@ -2108,6 +2228,7 @@ fn walk(
                             p.talk_target = None;
                             p.attack_target = None;
                             p.pickup_target = None;
+                            p.obj_target = None;
                             p.dir = dir8_from_screen(end.x - start.x, (end.y - start.y) * 0.5);
                             p.anim_t = 0.0;
                             p.jump_cd = cd;
@@ -2211,7 +2332,7 @@ fn walk(
                     })
                     .or_else(|| {
                         let ref_scene = cursor_screen
-                            .filter(|_| !ui_state.pointer_over_ui)
+                            .filter(|_| !ui_pointer.pointer_over_ui)
                             .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
                             .unwrap_or(p.pos);
                         npcs_q
@@ -2230,6 +2351,7 @@ fn walk(
                     p.attack_skill = sid;
                     p.talk_target = None;
                     p.pickup_target = None;
+                    p.obj_target = None;
                     p.target = None;
                     p.path.clear();
                     p.path_goal = None;
@@ -2240,7 +2362,7 @@ fn walk(
         }
     }
 
-    if !ui_state.pointer_over_ui && f.mouse_armed && !nav.dialog.open && p.jump.is_none() {
+    if !ui_pointer.pointer_over_ui && f.mouse_armed && !nav.dialog.open && p.jump.is_none() {
         if mouse.just_pressed(MouseButton::Left) {
             ui_state.skill_picker = None;
             let mut picked_npc = false;
@@ -2251,6 +2373,7 @@ fn walk(
                         p.talk_target = Some(nid);
                         p.attack_target = None;
                         p.pickup_target = None;
+                        p.obj_target = None;
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
@@ -2268,6 +2391,7 @@ fn walk(
                         };
                         p.talk_target = None;
                         p.pickup_target = None;
+                        p.obj_target = None;
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
@@ -2280,11 +2404,28 @@ fn walk(
             }
             let mut picked_entity = picked_npc;
             if !picked_entity {
+                if let Some(oid) = nav.map_objs.hovered_obj {
+                    p.sitting = false;
+                    p.obj_target = Some(oid);
+                    p.talk_target = None;
+                    p.attack_target = None;
+                    p.pickup_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.hold_replan_cd = 0.0;
+                    f.mouse_armed = false;
+                    picked_entity = true;
+                }
+            }
+            if !picked_entity {
                 if let Some(did) = nav.loot.hovered_drop {
                     p.sitting = false;
                     p.pickup_target = Some(did);
                     p.attack_target = None;
                     p.talk_target = None;
+                    p.obj_target = None;
                     p.target = None;
                     p.path.clear();
                     p.path_goal = None;
@@ -2299,6 +2440,7 @@ fn walk(
                     p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
+                    p.obj_target = None;
                     p.path_retries = 0;
                     let goal = Vec2::new(sc.x, sc.y * 2.0);
                     let goal_cell = pathfind::scene_to_cell(goal);
@@ -2331,6 +2473,7 @@ fn walk(
                     p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
+                    p.obj_target = None;
                     p.target = None;
                     p.path.clear();
                     p.path_goal = None;
@@ -2339,6 +2482,7 @@ fn walk(
                     p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
+                    p.obj_target = None;
                     p.sitting = false;
                     p.path.clear();
                     p.path_goal = Some(goal);
@@ -2350,6 +2494,7 @@ fn walk(
                     p.pickup_target = None;
                     p.attack_target = None;
                     p.talk_target = None;
+                    p.obj_target = None;
                     p.sitting = false;
                     p.hold_replan_cd = 0.15;
                     p.last_click_cell = Some(goal_cell);
@@ -2419,8 +2564,61 @@ fn walk(
             p.attack_target = None;
             p.talk_target = None;
             p.pickup_target = None;
+            p.obj_target = None;
             let scene_dir = Vec2::new(d.x, d.y * 2.0);
             delta = hud_ui::scene_step(scene_dir, cur_speed, dt);
+        } else if let Some(oid) = p.obj_target {
+            if let Some(goal) = nav.map_objs.positions.get(&oid).copied() {
+                let to = goal - p.pos;
+                if to.length() <= 220.0 {
+                    p.obj_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    if to.length_squared() > 1.0 {
+                        p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                    }
+                    let _ = net.tx.send(format!("useobj {oid}"));
+                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.target = None;
+                    delta = hud_ui::scene_step(to, cur_speed, dt);
+                } else {
+                    let goal_cell = pathfind::scene_to_cell(goal);
+                    let mut ok = true;
+                    if (p.target.is_none() && p.path.is_empty())
+                        || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                    {
+                        p.hold_replan_cd = 0.25;
+                        p.last_click_cell = Some(goal_cell);
+                        p.path_retries = 0;
+                        ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
+                        if !ok {
+                            p.obj_target = None;
+                            p.last_click_cell = None;
+                            if to.length() <= 360.0 {
+                                if to.length_squared() > 1.0 {
+                                    p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                                }
+                                let _ = net.tx.send(format!("useobj {oid}"));
+                            } else {
+                                nav.chat.push_sys("Không tìm thấy đường đi tới vật thể này.");
+                            }
+                        }
+                    }
+                    if ok {
+                        delta = step_along_target(&mut p, cur_speed, dt);
+                    }
+                }
+            } else {
+                p.obj_target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.target = None;
+                p.last_click_cell = None;
+            }
         } else if let Some(tid) = p.talk_target {
             if let Some(npc) = npcs_q.iter().find(|n| n.id == tid) {
                 let goal = npc.render_pos;
@@ -3469,6 +3667,118 @@ fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)
             -mark.render_pos.y * 0.5,
             world::depth(mark.render_pos.y * 0.5),
         );
+    }
+}
+
+fn map_obj_label_color(hovered: bool) -> Color {
+    if hovered {
+        Color::srgb(0.55, 1.0, 0.55)
+    } else {
+        Color::srgb(1.0, 0.94, 0.55)
+    }
+}
+
+fn sync_map_objs(
+    mut commands: Commands,
+    mut map_objs: ResMut<MapObjs>,
+    obj_cat: Res<ObjCatalog>,
+    files: Res<Files>,
+    font: Res<CjkFont>,
+    mut cache: ResMut<AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut label_q: Query<(&MapObjLabel, &mut TextColor)>,
+) {
+    if let Some(list) = map_objs.fresh.take() {
+        let wanted: HashSet<u32> = list.iter().map(|o| o.id).collect();
+        map_objs.active.retain(|id, e| {
+            if wanted.contains(id) {
+                true
+            } else {
+                commands.entity(*e).despawn();
+                false
+            }
+        });
+        map_objs.positions.clear();
+        for o in &list {
+            map_objs.positions.insert(o.id, Vec2::new(o.x as f32, o.y as f32));
+        }
+
+        for o in &list {
+            if map_objs.active.contains_key(&o.id) {
+                continue;
+            }
+            let base_color = map_obj_label_color(map_objs.hovered_obj == Some(o.id));
+            let spr_info = obj_cat
+                .images
+                .get(&o.data_id)
+                .and_then(|p| files.spr(p).map(|spr| (p.clone(), spr)));
+            let label_y = spr_info
+                .as_ref()
+                .and_then(|(_, spr)| {
+                    let dirs = (spr.directions as usize).max(1);
+                    let fpd = (spr.frames.len() / dirs).max(1);
+                    let dir_idx = (o.dir.max(0) as usize) % dirs;
+                    let frame_idx = (dir_idx * fpd).min(spr.frames.len().saturating_sub(1));
+                    let (_, cy) = spr.ref_spot();
+                    let f = spr.frame(frame_idx)?;
+                    Some(((cy - f.offset_y as i32) as f32 + 12.0).clamp(55.0, 120.0))
+                })
+                .or_else(|| obj_cat.heights.get(&o.data_id).copied())
+                .unwrap_or(75.0);
+            let e = commands
+                .spawn((
+                    Transform::from_xyz(
+                        o.x as f32,
+                        -(o.y as f32) * 0.5,
+                        world::depth(o.y as f32 * 0.5) - 0.0001,
+                    ),
+                    Visibility::Visible,
+                    MapObjRoot,
+                ))
+                .with_children(|parent| {
+                    if let Some((ref path, spr)) = spr_info {
+                        let dirs = (spr.directions as usize).max(1);
+                        let fpd = (spr.frames.len() / dirs).max(1);
+                        let dir_idx = (o.dir.max(0) as usize) % dirs;
+                        let frame_idx = (dir_idx * fpd).min(spr.frames.len().saturating_sub(1));
+                        let mut sp = Sprite::default();
+                        let mut tf = Transform::default();
+                        let mut vis = Visibility::Hidden;
+                        apply_spr_frame(
+                            &spr,
+                            path,
+                            frame_idx,
+                            0.0,
+                            &mut cache,
+                            &mut images,
+                            &mut sp,
+                            &mut tf,
+                            &mut vis,
+                        );
+                        parent.spawn((sp, bevy::sprite::Anchor::TOP_LEFT, tf, vis));
+                    } else {
+                        parent.spawn((
+                            Sprite::from_color(base_color, Vec2::new(16.0, 16.0)),
+                            bevy::sprite::Anchor::CENTER,
+                            Transform::from_xyz(0.0, 8.0, 0.0),
+                        ));
+                    }
+                    parent.spawn((
+                        Text2d::new(o.name.clone()),
+                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
+                        TextColor(base_color),
+                        Transform::from_xyz(0.0, label_y, 148.0),
+                        MapObjLabel { id: o.id },
+                    ));
+                })
+                .id();
+            map_objs.active.insert(o.id, e);
+        }
+    }
+
+    for (lbl, mut color) in &mut label_q {
+        color.0 = map_obj_label_color(map_objs.hovered_obj == Some(lbl.id));
     }
 }
 

@@ -28,6 +28,16 @@ pub struct NpcSpawn {
     pub script: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct MapObjSpawn {
+    pub data_id: i32,
+    pub x: i32,
+    pub y: i32,
+    pub dir: i16,
+    pub script: String,
+}
+
 #[derive(Debug)]
 pub struct LoadedMap {
     pub id: i32,
@@ -35,6 +45,7 @@ pub struct LoadedMap {
     pub indoor: bool,
     pub cells: usize,
     pub npcs: Vec<NpcSpawn>,
+    pub objs: Vec<MapObjSpawn>,
     pub spawn_x: i32,
     pub spawn_y: i32,
     /// obstacle kinds per region, keyed by (region x, region y)
@@ -84,6 +95,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         return None;
     };
     let mut npcs = Vec::new();
+    let mut objs = Vec::new();
     let mut cells = 0usize;
     let mut obstacles = std::collections::HashMap::new();
     let mut real_regions = std::collections::HashSet::new();
@@ -112,7 +124,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                                 cells += 1;
                                 if let Ok(bytes) = fs::read(&path) {
                                     npcs.extend(npcs_in_region(&bytes));
-                                    npcs.extend(storebox_objs_in_region(&bytes));
+                                    objs.extend(objs_in_region(&bytes));
                                     if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
                                         real_regions.insert((rx, ry));
                                         if let Some(grid) = jx_data::obstacles_of(&bytes) {
@@ -199,6 +211,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         indoor,
         cells,
         npcs,
+        objs,
         spawn_x,
         spawn_y,
         obstacles,
@@ -263,9 +276,9 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
     npcs
 }
 
-/// Parse `OBJ_SECTION` (`KSPObj` records in `Region_S.dat`) and expose authentic StoreBox objects
-/// (`储物箱` scripts calling `OpenBox()`) as interactive friendly NPCs (`kind = 3`, template `226`).
-pub fn storebox_objs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
+/// Parse `OBJ_SECTION` (`KSPObj` records in `Region_S.dat`) into dedicated `MapObjSpawn`
+/// records without casting objects into `NpcSpawn`.
+pub fn objs_in_region(bytes: &[u8]) -> Vec<MapObjSpawn> {
     let Some(blob) = section(bytes, OBJ_SECTION) else {
         return Vec::new();
     };
@@ -274,13 +287,15 @@ pub fn storebox_objs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
     }
     let count = u32::from_le_bytes(blob[0..4].try_into().unwrap()) as usize;
     let mut pos = 12;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         if pos + OBJ_FIXED > blob.len() {
             break;
         }
+        let data_id = i32::from_le_bytes(blob[pos..pos + 4].try_into().unwrap());
         let x = i32::from_le_bytes(blob[pos + 8..pos + 12].try_into().unwrap());
         let y = i32::from_le_bytes(blob[pos + 12..pos + 16].try_into().unwrap());
+        let dir = i16::from_le_bytes(blob[pos + 16..pos + 18].try_into().unwrap());
         let script_len = u16::from_le_bytes(blob[pos + 22..pos + 24].try_into().unwrap()) as usize;
         pos += OBJ_FIXED;
         if script_len > 256 || pos + script_len > blob.len() {
@@ -288,19 +303,13 @@ pub fn storebox_objs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         }
         let script = text_field(&blob[pos..pos + script_len]);
         pos += script_len;
-        if script.contains("储物箱") {
-            out.push(NpcSpawn {
-                template: 226,
-                x,
-                y,
-                special: false,
-                name: "Rương Chứa Đồ".to_string(),
-                level: 1,
-                cur_frame: 0,
-                kind: 3,
-                script,
-            });
-        }
+        out.push(MapObjSpawn {
+            data_id,
+            x,
+            y,
+            dir,
+            script,
+        });
     }
     out
 }
@@ -432,6 +441,45 @@ mod tests {
     }
 
     #[test]
+    fn reads_objects_from_obj_section_without_npc_casting() {
+        let script = b"\\script\\test\\obj\\box.lua\0";
+        let mut obj_blob = Vec::new();
+        obj_blob.extend_from_slice(&1u32.to_le_bytes());
+        obj_blob.extend_from_slice(&0u32.to_le_bytes());
+        obj_blob.extend_from_slice(&0u32.to_le_bytes());
+        let mut body = [0u8; OBJ_FIXED];
+        body[0..4].copy_from_slice(&1i32.to_le_bytes());
+        body[8..12].copy_from_slice(&53247i32.to_le_bytes());
+        body[12..16].copy_from_slice(&100481i32.to_le_bytes());
+        body[16..18].copy_from_slice(&8i16.to_le_bytes());
+        body[22..24].copy_from_slice(&(script.len() as u16).to_le_bytes());
+        obj_blob.extend_from_slice(&body);
+        obj_blob.extend_from_slice(script);
+
+        let mut file = Vec::new();
+        file.extend_from_slice(&4u32.to_le_bytes());
+        for index in 0..4 {
+            let (offset, length) = if index == OBJ_SECTION {
+                (0u32, obj_blob.len() as u32)
+            } else {
+                (0, 0)
+            };
+            file.extend_from_slice(&offset.to_le_bytes());
+            file.extend_from_slice(&length.to_le_bytes());
+        }
+        file.extend_from_slice(&obj_blob);
+
+        let found = objs_in_region(&file);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].data_id, 1);
+        assert_eq!(found[0].x, 53247);
+        assert_eq!(found[0].y, 100481);
+        assert_eq!(found[0].dir, 8);
+        assert_eq!(found[0].script, "\\script\\test\\obj\\box.lua");
+        assert!(npcs_in_region(&file).is_empty());
+    }
+
+    #[test]
     fn baling_loads_its_npcs() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else {
@@ -458,9 +506,9 @@ mod tests {
         };
         let slots = crate::world::load_worlds(&root);
         let cases = [
-            (99i32, 904usize, 894usize, 200usize, [(52160, 102368), (52928, 104608)]),
-            (100i32, 782usize, 1335usize, 300usize, [(51616, 101920), (54496, 102848)]),
-            (101i32, 708usize, 895usize, 400usize, [(54048, 100896), (50976, 104256)]),
+            (99i32, 904usize, 892usize, 200usize, [(52160, 102368), (52928, 104608)]),
+            (100i32, 782usize, 1333usize, 300usize, [(51616, 101920), (54496, 102848)]),
+            (101i32, 708usize, 893usize, 400usize, [(54048, 100896), (50976, 104256)]),
         ];
         for (wid, exp_cells, exp_npcs, min_traps, rev_pts) in cases {
             let slot = slots
