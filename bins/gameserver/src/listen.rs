@@ -2365,8 +2365,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             }
             role.stats.mana -= mana_cost;
             let msg = match skill_id {
-                // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
-                93 | 332 | 712 => {
+                // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
+                93 | 269 | 332 | 712 => {
                     let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
                     role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
                     format!("Thi triển võ công hồi phục +{heal} Sinh lực!")

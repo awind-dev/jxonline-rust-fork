@@ -119,11 +119,15 @@ pub(crate) struct Player {
     pub(crate) talk_target: Option<u32>,
     pub(crate) pickup_target: Option<u32>,
     attack_cd: f32,
+    skill_cds: HashMap<u16, f32>,
     attack_anim_t: f32,
     attack_anim_dur: f32,
     attack_anim_init: bool,
     attack_anim_action: Option<PlayerAction>,
     attack_swing_seq: u32,
+    melee_combo_left: u8,
+    melee_combo_timer: f32,
+    melee_combo_interval: f32,
     hurt_flash_t: f32,
     stealth_t: f32,
     pending_oneshot_sfx: Option<PlayerAction>,
@@ -880,7 +884,10 @@ fn network(
             inv.equipped = std::mem::take(&mut inv.incoming_eq);
             inv.bag = std::mem::take(&mut inv.incoming_bag);
             let ranged = inv.equipped[2].as_ref().is_some_and(|it| it.detail == 1);
-            stats.set_ranged_weapon(ranged);
+            let long_melee = inv.equipped[2]
+                .as_ref()
+                .is_some_and(|it| it.detail == 0 && matches!(it.particular, 2 | 3));
+            stats.set_weapon_mode(ranged, long_melee);
             continue;
         }
         if parts.first() == Some(&"player") && parts.len() >= 18 {
@@ -1446,11 +1453,15 @@ fn enter_game(
                 talk_target: None,
                 pickup_target: None,
                 attack_cd: 0.0,
+                skill_cds: HashMap::new(),
                 attack_anim_t: 0.0,
                 attack_anim_dur: 12.0 / 18.0,
                 attack_anim_init: false,
                 attack_anim_action: None,
                 attack_swing_seq: 0,
+                melee_combo_left: 0,
+                melee_combo_timer: 0.0,
+                melee_combo_interval: 0.2,
                 hurt_flash_t: 0.0,
                 stealth_t: 0.0,
                 pending_oneshot_sfx: None,
@@ -1803,6 +1814,7 @@ fn walk(
         p.attack_anim_t = 0.0;
         p.attack_anim_init = false;
         p.attack_anim_action = None;
+        p.melee_combo_left = 0;
         p.hovered_npc = None;
         nav.loot.hovered_drop = None;
         p.anim_t += dt;
@@ -2074,10 +2086,12 @@ fn walk(
                 .catalog
                 .0
                 .get(&sid)
-                .is_some_and(|m| m.skill_style == 2 || m.is_aura)
-                || matches!(sid, 15 | 20 | 36 | 93 | 124 | 171 | 173 | 175 | 277 | 712 | 713 | 715 | 716)
+                .is_some_and(|m| m.is_self_cast())
             {
-                if let Some(Err(horse_msg)) = nav
+                let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                if rem_cd > 0.05 {
+                    nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                } else if let Some(Err(horse_msg)) = nav
                     .catalog
                     .0
                     .get(&sid)
@@ -2096,6 +2110,15 @@ fn walk(
                 } else {
                     if sid == 713 {
                         p.stealth_t = 15.0;
+                    }
+                    let cd_s = nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .map(|m| m.cooldown_secs(stats.horse))
+                        .unwrap_or(0.0);
+                    if cd_s > 0.0 {
+                        p.skill_cds.insert(sid, cd_s);
                     }
                     actions.pending_buffs.push(sid);
                     actions.pending_missiles.push((sid, p.pos, p.pos));
@@ -2289,8 +2312,30 @@ fn walk(
     }
 
     p.attack_cd = (p.attack_cd - dt).max(0.0);
+    p.skill_cds.retain(|_, cd| {
+        *cd -= dt;
+        *cd > 0.0
+    });
+    if p.melee_combo_left > 0 {
+        p.melee_combo_timer -= dt;
+        if p.melee_combo_timer <= 0.0 {
+            p.melee_combo_left -= 1;
+            p.melee_combo_timer = p.melee_combo_interval;
+            let next_act = match p.attack_anim_action {
+                Some(PlayerAction::Attack) => PlayerAction::Attack2,
+                _ => PlayerAction::Attack,
+            };
+            let swing_dur = (p.melee_combo_interval * 1.15).clamp(0.20, 0.42);
+            p.attack_anim_action = Some(next_act);
+            p.attack_anim_t = swing_dur;
+            p.attack_anim_dur = swing_dur;
+            p.attack_anim_init = false;
+            p.pending_oneshot_sfx = Some(next_act);
+            p.anim_t = 0.0;
+        }
+    }
     p.attack_anim_t = (p.attack_anim_t - dt).max(0.0);
-    if p.attack_anim_t <= 0.0 {
+    if p.attack_anim_t <= 0.0 && p.melee_combo_left == 0 {
         p.attack_anim_action = None;
     }
 
@@ -2401,7 +2446,9 @@ fn walk(
                         if to.length_squared() > 1.0 {
                             p.dir = dir8_from_screen(to.x, to.y * 0.5);
                         }
-                        if p.attack_cd <= 0.0 {
+                        if p.attack_cd <= 0.0
+                            && p.skill_cds.get(&use_skill).copied().unwrap_or(0.0) <= 0.0
+                        {
                             if let Some(Err(horse_msg)) = nav
                                 .catalog
                                 .0
@@ -2424,8 +2471,32 @@ fn walk(
                                 ));
                             } else {
                                 p.stealth_t = 0.0;
-                                p.attack_cd = 0.65;
-                                // Đoạn Hồn Thích (40): dash straight into melee range on strike!
+                                let meta_opt = nav.catalog.0.get(&use_skill);
+                                let skill_cd = meta_opt
+                                    .map(|m| m.cooldown_secs(stats.horse))
+                                    .unwrap_or(0.0);
+                                if skill_cd > 0.0 {
+                                    p.skill_cds.insert(use_skill, skill_cd);
+                                }
+                                let is_many = meta_opt.is_some_and(|m| m.is_melee_many_attack());
+                                let combo_hits = if is_many {
+                                    meta_opt.map(|m| m.child_skill_num.clamp(2, 6) as u8).unwrap_or(1)
+                                } else {
+                                    1
+                                };
+                                let combo_step = meta_opt
+                                    .map(|m| m.melee_combo_interval_secs())
+                                    .unwrap_or(0.20);
+                                // Authentic cadence: multi-hit melee finishes its combo before next cast;
+                                // standard melee (~0.56s) vs spell (~0.62s).
+                                p.attack_cd = if combo_hits > 1 {
+                                    (combo_hits as f32 * combo_step + 0.16).clamp(0.65, 1.35)
+                                } else if meta_opt.is_some_and(|m| m.is_physical) {
+                                    0.56
+                                } else {
+                                    0.62
+                                };
+                                // Đoạn Hồn Thích (40, Melee_RunAndAttack): dash straight into melee range on strike!
                                 if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
                                     let stop_at = goal - to.normalize() * 48.0;
                                     if let Some(end) = nav.path_grid.map.compute_jump_landing(
@@ -2448,23 +2519,28 @@ fn walk(
                                         ));
                                     }
                                 }
-                                let act = nav
-                                    .catalog
-                                    .0
-                                    .get(&use_skill)
+                                let act = meta_opt
                                     .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
                                     .unwrap_or(PlayerAction::Attack);
                                 p.attack_swing_seq = p.attack_swing_seq.wrapping_add(1);
                                 p.last_attack_skill = use_skill;
                                 p.attack_anim_action = Some(act);
-                                p.attack_anim_t = 12.0 / 18.0;
-                                p.attack_anim_dur = 12.0 / 18.0;
-                                p.attack_anim_init = true;
+                                if combo_hits > 1 {
+                                    let first_dur = (combo_step * 1.15).clamp(0.20, 0.42);
+                                    p.attack_anim_t = first_dur;
+                                    p.attack_anim_dur = first_dur;
+                                    p.attack_anim_init = false;
+                                    p.melee_combo_left = combo_hits - 1;
+                                    p.melee_combo_interval = combo_step;
+                                    p.melee_combo_timer = combo_step;
+                                } else {
+                                    p.attack_anim_t = 12.0 / 18.0;
+                                    p.attack_anim_dur = 12.0 / 18.0;
+                                    p.attack_anim_init = true;
+                                    p.melee_combo_left = 0;
+                                }
                                 p.anim_t = 0.0;
-                                let has_cast_snd = nav
-                                    .catalog
-                                    .0
-                                    .get(&use_skill)
+                                let has_cast_snd = meta_opt
                                     .is_some_and(|m| !m.cast_snd(stats.sex).is_empty());
                                 if matches!(act, PlayerAction::Attack | PlayerAction::Attack2) || !has_cast_snd {
                                     p.pending_oneshot_sfx = Some(act);

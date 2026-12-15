@@ -59,6 +59,13 @@ pub struct SkillDef {
     pub horse_limit: i32,
     pub skill_style: i32,
     pub missles_form: i32,
+    pub child_skill_num: i32,
+    #[allow(dead_code)]
+    pub is_physical: bool,
+    #[allow(dead_code)]
+    pub time_per_cast: i32,
+    #[allow(dead_code)]
+    pub time_per_cast_on_horse: i32,
     pub is_aura: bool,
     pub target_self: bool,
     pub target_ally: bool,
@@ -122,6 +129,7 @@ impl SkillDef {
                     170.0
                 }
             }
+            7 => 160.0,
             _ if self.req_level >= 150 => 220.0,
             _ if self.req_level >= 80 => 180.0,
             _ => 0.0,
@@ -167,23 +175,30 @@ impl SkillDef {
         } else {
             lv * 8
         };
-        ((base_dmg * tier_pct) / 100 + flat).max(1)
+        let combo_mult = if self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1 {
+            100 + ((self.child_skill_num - 1).min(3) * 15)
+        } else {
+            100
+        };
+        ((((base_dmg * tier_pct) / 100 + flat) * combo_mult) / 100).max(1)
     }
 
     pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
         match skill_id {
-            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng)
-            56 | 57 | 80 | 82 | 88 | 91 | 99..=111 | 328 | 336 | 337 | 380 | 1061..=1065 => {
+            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng, Côn Lôn bùa làm chậm)
+            56 | 57 | 80 | 82 | 88 | 90 | 91 | 99..=111 | 174 | 175 | 328 | 336 | 337 | 345 | 380 | 1061..=1065 => {
                 Some(SkillElement::Cold)
             }
-            // Poison / DoT (Ngũ Độc, Đường Môn độc)
-            45 | 54 | 55 | 63..=76 | 302 | 351 | 353 | 355 | 390 | 1066 | 1067 | 1069..=1072 => {
+            // Poison / DoT (Ngũ Độc & bùa Ngũ Độc, Đường Môn độc)
+            45 | 54 | 55 | 63..=76 | 302 | 303 | 351 | 353 | 355 | 384 | 390 | 1066 | 1067 | 1069..=1072 => {
                 Some(SkillElement::Poison)
             }
-            // Lightning / Stun (Võ Đang, Côn Lôn)
-            153..=190 | 365 | 368 | 372 | 375 | 394 | 1078..=1081 => Some(SkillElement::Light),
-            // Fire / Burn (Cái Bang, Thiên Nhẫn)
-            116..=150 | 357 | 359 | 361 | 362 | 1073..=1077 => Some(SkillElement::Fire),
+            // Lightning / Stun (Thiếu Lâm Sư Tử Hống, Thiên Vương Đoạn Hồn Thích, Võ Đang, Côn Lôn, Đường Môn lôi)
+            20 | 40 | 153..=190 | 349 | 365 | 368 | 372 | 375 | 392 | 393 | 394 | 1078..=1081 => {
+                Some(SkillElement::Light)
+            }
+            // Fire / Burn (Cái Bang, Thiên Nhẫn & bùa Thiên Nhẫn, Đường Môn hỏa)
+            116..=150 | 347 | 357 | 359 | 361 | 362 | 364 | 391 | 1073..=1077 => Some(SkillElement::Fire),
             _ => None,
         }
     }
@@ -264,6 +279,10 @@ impl PlayerTables {
                 let horse_limit = tab.get_int(row, "HorseLimit", 0);
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
+                let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
+                let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
+                let time_per_cast = tab.get_int(row, "TimePerCast", 0);
+                let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
@@ -282,6 +301,10 @@ impl PlayerTables {
                         horse_limit,
                         skill_style,
                         missles_form,
+                        child_skill_num,
+                        is_physical,
+                        time_per_cast,
+                        time_per_cast_on_horse,
                         is_aura,
                         target_self,
                         target_ally,
