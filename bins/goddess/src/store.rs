@@ -641,6 +641,11 @@ mod tests {
                 defense: 90,
                 durability: 20,
                 max_durability: 20,
+                width: 2,
+                height: 3,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
+                grid_tab: 0,
                 magic: vec![MagicLineData { attr_id: 85, val: 20 }],
             });
             let crc = role_crc32(&role);

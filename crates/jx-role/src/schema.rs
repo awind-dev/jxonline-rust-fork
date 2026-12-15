@@ -89,6 +89,8 @@ pub struct ItemData {
     pub grid_x: u8,
     #[serde(default = "default_grid_unplaced")]
     pub grid_y: u8,
+    #[serde(default)]
+    pub grid_tab: u8,
     pub magic: Vec<MagicLineData>,
 }
 

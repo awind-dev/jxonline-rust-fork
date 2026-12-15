@@ -111,6 +111,7 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         height: it.height.max(1),
         grid_x: it.grid_x,
         grid_y: it.grid_y,
+        grid_tab: it.grid_tab,
         magic: it
             .magic
             .iter()
@@ -147,6 +148,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         height: d.height.max(1),
         grid_x: d.grid_x,
         grid_y: d.grid_y,
+        grid_tab: d.grid_tab,
         magic: d
             .magic
             .iter()
@@ -3333,19 +3335,23 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let (Some(uid), Some(gx), Some(gy)) = (
-                parts.next().and_then(|v| v.parse::<u32>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-            ) else {
-                return "fail bag_move <uid> <gx> <gy>\n".to_string();
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail bag_move <uid> [tab] <gx> <gy>\n".to_string();
+            };
+            let p1 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p2 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p3 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let (tab, gx, gy) = match (p1, p2, p3) {
+                (Some(t), Some(x), Some(y)) => (t, x, y),
+                (Some(x), Some(y), None) => (0, x, y),
+                _ => return "fail bag_move <uid> [tab] <gx> <gy>\n".to_string(),
             };
             let out = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
-                match role.stats.move_in_bag(uid, gx, gy) {
+                match role.stats.move_in_bag(uid, tab, gx, gy) {
                     Ok(()) => format!("{}ok bag_move {uid}\n", role.stats.inv_lines()),
                     Err("no_space") => return "msg Không thể đặt vật phẩm vào vị trí này!\nfail no_space\n".to_string(),
                     Err(e) => return format!("fail {e}\n"),
@@ -3359,13 +3365,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail login first\n".to_string();
             };
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return "fail box_put <uid> [gx gy]\n".to_string();
+                return "fail box_put <uid> [[tab] gx gy]\n".to_string();
             };
-            let target = match (
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-            ) {
-                (Some(gx), Some(gy)) => Some((gx, gy)),
+            let p1 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p2 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p3 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let target = match (p1, p2, p3) {
+                (Some(t), Some(x), Some(y)) => Some((t, x, y)),
+                (Some(x), Some(y), None) => Some((0, x, y)),
                 _ => None,
             };
             let out = {
@@ -3399,13 +3406,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail login first\n".to_string();
             };
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return "fail box_take <uid> [gx gy]\n".to_string();
+                return "fail box_take <uid> [[tab] gx gy]\n".to_string();
             };
-            let target = match (
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-            ) {
-                (Some(gx), Some(gy)) => Some((gx, gy)),
+            let p1 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p2 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p3 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let target = match (p1, p2, p3) {
+                (Some(t), Some(x), Some(y)) => Some((t, x, y)),
+                (Some(x), Some(y), None) => Some((0, x, y)),
                 _ => None,
             };
             let out = {
@@ -3438,12 +3446,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let (Some(uid), Some(gx), Some(gy)) = (
-                parts.next().and_then(|v| v.parse::<u32>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-                parts.next().and_then(|v| v.parse::<u8>().ok()),
-            ) else {
-                return "fail box_move <uid> <gx> <gy>\n".to_string();
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail box_move <uid> [tab] <gx> <gy>\n".to_string();
+            };
+            let p1 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p2 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let p3 = parts.next().and_then(|v| v.parse::<u8>().ok());
+            let (tab, gx, gy) = match (p1, p2, p3) {
+                (Some(t), Some(x), Some(y)) => (t, x, y),
+                (Some(x), Some(y), None) => (0, x, y),
+                _ => return "fail box_move <uid> [tab] <gx> <gy>\n".to_string(),
             };
             let out = {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -3454,7 +3466,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     role.open_box_at = None;
                     return "msg Hãy đến gặp Rương Chứa Đồ trong thành!\nfail need_npc\n".to_string();
                 }
-                match role.stats.move_in_store_box(uid, gx, gy) {
+                match role.stats.move_in_store_box(uid, tab, gx, gy) {
                     Ok(()) => {
                         let mut out = String::new();
                         emit_store_box_lines(role, &mut out);
@@ -4278,6 +4290,7 @@ mod tests {
             height: 3,
             grid_x: 0,
             grid_y: 0,
+            grid_tab: 0,
             magic: vec![MagicLine { attr_id: 85, val: 25 }],
             magic_times: Vec::new(),
         }).unwrap();

@@ -18,6 +18,7 @@ use crate::Form;
 pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_GRID_W: usize = 6;
 pub const BAG_GRID_H: usize = 10;
+pub const BAG_TABS: u8 = 2;
 pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 
 const BAG_CELL_PX: f32 = 25.0;
@@ -191,6 +192,7 @@ pub struct ClientItem {
     pub height: u8,
     pub grid_x: u8,
     pub grid_y: u8,
+    pub grid_tab: u8,
     pub magic: Vec<(u16, i32)>,
     pub magic_times: Vec<i32>,
     pub icon: String,
@@ -271,7 +273,7 @@ impl ClientItem {
         } else {
             icon_raw.to_string()
         };
-        let (genre, count, durability, max_durability, width, height, grid_x, grid_y, name_start) =
+        let (genre, count, durability, max_durability, width, height, grid_x, grid_y, grid_tab, name_start) =
             if let Some(rest) = p[15].strip_prefix('g') {
                 let segs: Vec<&str> = rest.split(':').collect();
                 if segs.len() >= 2 {
@@ -290,15 +292,16 @@ impl ClientItem {
                             .clamp(1, BAG_GRID_H as u8);
                         let gx = segs.get(6).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
                         let gy = segs.get(7).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
-                        (g, c.max(1), dur, max_dur, w, h, gx, gy, 16usize)
+                        let gtab = segs.get(8).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                        (g, c.max(1), dur, max_dur, w, h, gx, gy, gtab, 16usize)
                     } else {
-                        (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 15usize)
+                        (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
                     }
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
             };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -327,6 +330,7 @@ impl ClientItem {
             height,
             grid_x,
             grid_y,
+            grid_tab,
             magic,
             magic_times,
             icon,
@@ -415,6 +419,7 @@ pub fn grid_used_cells(items: &[ClientItem]) -> usize {
 
 pub fn grid_can_place_items(
     items: &[ClientItem],
+    tab: u8,
     grid_w: usize,
     grid_h: usize,
     gx: usize,
@@ -427,7 +432,7 @@ pub fn grid_can_place_items(
         return false;
     }
     for (idx, it) in items.iter().enumerate() {
-        if ignore_uid == Some(it.uid) {
+        if it.grid_tab != tab || ignore_uid == Some(it.uid) {
             continue;
         }
         let (ix, iy) = item_grid_pos(it, idx, grid_w, grid_h);
@@ -476,6 +481,7 @@ pub enum InvSlotRef {
 pub struct InventoryState {
     pub equipped: [Option<ClientItem>; EQUIP_SLOT_COUNT],
     pub bag: Vec<ClientItem>,
+    pub active_tab: u8,
     pub incoming_eq: [Option<ClientItem>; EQUIP_SLOT_COUNT],
     pub incoming_bag: Vec<ClientItem>,
     pub hovered: Option<InvSlotRef>,
@@ -488,9 +494,9 @@ pub struct InventoryState {
     pub pending_unequip: Option<usize>,
     pub pending_drop: Option<u32>,
     pub pending_use_item: Option<u32>,
-    pub pending_bag_move: Option<(u32, u8, u8)>,
-    pub pending_box_put: Option<(u32, Option<(u8, u8)>)>,
-    pub pending_box_take: Option<(u32, Option<(u8, u8)>)>,
+    pub pending_bag_move: Option<(u32, u8, u8, u8)>,
+    pub pending_box_put: Option<(u32, Option<(u8, u8, u8)>)>,
+    pub pending_box_take: Option<(u32, Option<(u8, u8, u8)>)>,
     pub pending_bind_potion: Option<(u8, u8, i32)>,
 }
 
@@ -536,6 +542,9 @@ pub struct InvEquipSilhouette {
 
 #[derive(Component)]
 pub struct InvEquipSlotBtn(pub usize);
+
+#[derive(Component)]
+pub struct InvBagTabBtn(pub u8);
 
 #[derive(Component)]
 pub struct InvBagCell(pub u8, pub u8);
@@ -784,12 +793,47 @@ pub fn spawn_inventory_panel(
                                     ));
                                 }
                                 hdr.spawn((
-                                    Text::new("Hành trang (0/60 ô) · 0 lượng"),
+                                    Text::new("Hành trang (0/120 ô) · 0 lượng"),
                                     txt_nowrap(),
                                     TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
                                     TextColor(TEXT_GOLD),
                                     InvTextTag(InvTextKind::BagHeader),
                                 ));
+                            });
+
+                        // 2 Bag tabs: Trang 1 / Trang 2
+                        right
+                            .spawn(Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|trow| {
+                                for (t_idx, t_lbl) in [(0u8, "Trang 1"), (1u8, "Trang 2")] {
+                                    trow.spawn((
+                                        Node {
+                                            flex_grow: 1.0,
+                                            height: Val::Px(20.0),
+                                            justify_content: JustifyContent::Center,
+                                            align_items: AlignItems::Center,
+                                            border: UiRect::all(Val::Px(1.0)),
+                                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(if t_idx == 0 { BG_BTN_HOVER } else { BG_BTN }),
+                                        BorderColor::all(if t_idx == 0 { BORDER_GOLD_HI } else { BORDER_DIM }),
+                                        InvBagTabBtn(t_idx),
+                                    ))
+                                    .with_children(|tb| {
+                                        tb.spawn((
+                                            Text::new(t_lbl),
+                                            txt_nowrap(),
+                                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                                            TextColor(if t_idx == 0 { TEXT_GOLD } else { TEXT_MAIN }),
+                                        ));
+                                    });
+                                }
                             });
 
                         // 60 bag cells: 10 rows x 6 cols with multi-cell item overlay layer
@@ -1158,11 +1202,12 @@ pub fn update_inventory_ui(
     mut p0: ResMut<P0State>,
     mut ui_state: ResMut<InGameUiState>,
     mut inv: ResMut<InventoryState>,
-    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
-    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>)>,
-    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
-    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
-    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvDropBtn>)>,
+    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
+    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
+    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
 ) {
     inv.click_consumed = false;
 
@@ -1192,6 +1237,10 @@ pub fn update_inventory_ui(
     }
 
     let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let hovered_tab = tab_q
+        .iter()
+        .find(|(_, cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(**tf, pt)))
+        .map(|(t, _, _)| t.0);
     let mut new_hover = None;
     for (slot, cn, tf) in &eq_q {
         if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
@@ -1201,12 +1250,14 @@ pub fn update_inventory_ui(
     }
     if new_hover.is_none() {
         for (slot, cn, tf) in &bag_q {
-            if slot.0 < inv.bag.len()
-                && cn.size.x > 0.0
-                && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt))
-            {
-                new_hover = Some(InvSlotRef::Bag(slot.0));
-                break;
+            if let Some(it) = inv.bag.get(slot.0) {
+                if it.grid_tab == inv.active_tab
+                    && cn.size.x > 0.0
+                    && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt))
+                {
+                    new_hover = Some(InvSlotRef::Bag(slot.0));
+                    break;
+                }
             }
         }
     }
@@ -1237,6 +1288,12 @@ pub fn update_inventory_ui(
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
+        if let Some(t_idx) = hovered_tab {
+            inv.active_tab = t_idx.min(BAG_TABS - 1);
+            inv.click_consumed = true;
+            audio.play_ui(UiSound::PickPutItem);
+            return;
+        }
         if let Some(uid) = inv.selected_bag_uid {
             if drop_btn_q
                 .iter()
@@ -1265,19 +1322,20 @@ pub fn update_inventory_ui(
                 p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
             } else if let Some((gx, gy)) = inv.hovered_bag_cell {
+                let dst_tab = inv.active_tab;
                 match held.origin {
                     HeldOrigin::Bag => {
                         let same_pos = inv
                             .bag
                             .iter()
                             .find(|i| i.uid == held.uid)
-                            .is_some_and(|i| i.grid_x == gx && i.grid_y == gy);
+                            .is_some_and(|i| i.grid_tab == dst_tab && i.grid_x == gx && i.grid_y == gy);
                         if !same_pos {
-                            inv.pending_bag_move = Some((held.uid, gx, gy));
+                            inv.pending_bag_move = Some((held.uid, dst_tab, gx, gy));
                         }
                     }
                     HeldOrigin::StoreBox => {
-                        inv.pending_box_take = Some((held.uid, Some((gx, gy))));
+                        inv.pending_box_take = Some((held.uid, Some((dst_tab, gx, gy))));
                     }
                 }
                 inv.held = None;
@@ -1379,9 +1437,10 @@ pub fn sync_inventory_ui(
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
-    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
+    mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut eq_labels: Query<(&InvEquipLabel, &mut Text, &mut TextColor), (Without<InvTextTag>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
@@ -1409,6 +1468,12 @@ pub fn sync_inventory_ui(
     }
     if !ui_state.inventory_open {
         return;
+    }
+
+    for (tbtn, mut bg, mut border) in &mut tab_btns {
+        let active = tbtn.0 == inv.active_tab;
+        bg.0 = if active { BG_BTN_HOVER } else { BG_BTN };
+        *border = BorderColor::all(if active { BORDER_GOLD_HI } else { BORDER_DIM });
     }
 
     for (btn, mut bg, mut border) in &mut eq_btns {
@@ -1460,6 +1525,7 @@ pub fn sync_inventory_ui(
         };
         let ok = grid_can_place_items(
             &inv.bag,
+            inv.active_tab,
             BAG_GRID_W,
             BAG_GRID_H,
             hx as usize,
@@ -1495,6 +1561,12 @@ pub fn sync_inventory_ui(
             }
             continue;
         };
+        if it.grid_tab != inv.active_tab {
+            if node.display != Display::None {
+                node.display = Display::None;
+            }
+            continue;
+        }
         let (gx, gy) = item_grid_pos(it, btn.0, BAG_GRID_W, BAG_GRID_H);
         let (w, h) = it.dims();
         let px_w = w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX;
@@ -1555,7 +1627,7 @@ pub fn sync_inventory_ui(
     }
 
     for (icon, mut node, mut img, mut vis) in &mut bag_icons {
-        let item = inv.bag.get(icon.0);
+        let item = inv.bag.get(icon.0).filter(|it| it.grid_tab == inv.active_tab);
         if let Some(it) = item {
             let (w, h) = it.dims();
             let px_w = (w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX - 4.0).max(16.0);
@@ -1610,15 +1682,20 @@ pub fn sync_inventory_ui(
             }),
     };
     let used_cells = grid_used_cells(&inv.bag);
+    let total_cells = BAG_CAPACITY * BAG_TABS as usize;
 
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
             InvTextKind::BagHeader => {
-                t.0 = format!("Hành trang ({used_cells}/{BAG_CAPACITY} ô) · {} lượng", stats.cash);
+                t.0 = format!(
+                    "Hành trang T{} ({used_cells}/{total_cells} ô) · {} lượng",
+                    inv.active_tab + 1,
+                    stats.cash
+                );
                 color.0 = TEXT_GOLD;
             }
             InvTextKind::BagCount(idx) => {
-                if let Some(it) = inv.bag.get(idx) {
+                if let Some(it) = inv.bag.get(idx).filter(|i| i.grid_tab == inv.active_tab) {
                     if it.genre == 1 || it.count > 1 {
                         t.0 = format!("x{}", it.count);
                         color.0 = Color::WHITE;
@@ -1963,7 +2040,11 @@ mod tests {
         assert_eq!(sword.durability_line().unwrap().0, "Độ bền: 18 / 25");
         assert!(!sword.is_broken());
         assert_eq!(grid_used_cells(&[sword.clone()]), 3);
-        assert!(!grid_can_place_items(&[sword.clone()], BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
-        assert!(grid_can_place_items(&[sword], BAG_GRID_W, BAG_GRID_H, 3, 4, 2, 2, None));
+        assert!(!grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
+        assert!(grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 3, 4, 2, 2, None));
+        let mut sword_t1 = sword;
+        sword_t1.grid_tab = 1;
+        assert!(!grid_can_place_items(&[sword_t1.clone()], 1, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
+        assert!(grid_can_place_items(&[sword_t1], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
     }
 }

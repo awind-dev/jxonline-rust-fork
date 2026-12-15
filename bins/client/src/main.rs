@@ -1660,13 +1660,13 @@ fn send_actions(
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
     }
-    if let Some((uid, gx, gy)) = inv.pending_bag_move.take() {
-        let _ = net.tx.send(format!("bag_move {uid} {gx} {gy}"));
+    if let Some((uid, tab, gx, gy)) = inv.pending_bag_move.take() {
+        let _ = net.tx.send(format!("bag_move {uid} {tab} {gx} {gy}"));
     }
     if let Some((uid, pos)) = inv.pending_box_put.take() {
         match pos {
-            Some((gx, gy)) => {
-                let _ = net.tx.send(format!("box_put {uid} {gx} {gy}"));
+            Some((tab, gx, gy)) => {
+                let _ = net.tx.send(format!("box_put {uid} {tab} {gx} {gy}"));
             }
             None => {
                 let _ = net.tx.send(format!("box_put {uid}"));
@@ -1675,8 +1675,8 @@ fn send_actions(
     }
     if let Some((uid, pos)) = inv.pending_box_take.take() {
         match pos {
-            Some((gx, gy)) => {
-                let _ = net.tx.send(format!("box_take {uid} {gx} {gy}"));
+            Some((tab, gx, gy)) => {
+                let _ = net.tx.send(format!("box_take {uid} {tab} {gx} {gy}"));
             }
             None => {
                 let _ = net.tx.send(format!("box_take {uid}"));

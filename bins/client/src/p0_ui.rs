@@ -152,6 +152,7 @@ impl DaTauState {
 pub struct P0State {
     pub auto: AutoPlayConfig,
     pub box_open: bool,
+    pub box_active_tab: u8,
     pub store_cash: i32,
     pub cash_input: String,
     pub cash_focused: bool,
@@ -407,6 +408,7 @@ pub enum P0Btn {
     AutoToggleReturn,
     AutoTogglePortal,
     // StoreBox
+    BoxTab(u8),
     BoxCashInput,
     BoxDeposit,
     BoxWithdraw,
@@ -533,6 +535,7 @@ pub fn rebuild_p0_bar(
 const BOX_CELL_PX: f32 = 25.0;
 const BOX_GAP_PX: f32 = 2.0;
 const BOX_PAD_PX: f32 = 3.0;
+const BOX_TABS: u8 = 3;
 const BOX_GRID_W_PX: f32 =
     BAG_GRID_W as f32 * BOX_CELL_PX + (BAG_GRID_W - 1) as f32 * BOX_GAP_PX + BOX_PAD_PX * 2.0 + 2.0;
 const BOX_GRID_H_PX: f32 =
@@ -546,6 +549,7 @@ fn spawn_storebox_grid(
     images: &mut Assets<Image>,
     icon_cache: &mut HashMap<String, Handle<Image>>,
     items: &[ClientItem],
+    active_tab: u8,
     held: Option<HeldItem>,
 ) {
     parent
@@ -586,6 +590,9 @@ fn spawn_storebox_grid(
             }
             // Multi-cell item tiles
             for (idx, it) in items.iter().enumerate() {
+                if it.grid_tab != active_tab {
+                    continue;
+                }
                 let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
                 let (w, h) = it.dims();
                 let left = BOX_PAD_PX + gx as f32 * (BOX_CELL_PX + BOX_GAP_PX);
@@ -779,11 +786,13 @@ pub fn rebuild_p0_panels(
             });
     }
 
-    // 2. Rương Chứa Đồ Panel (single 6×10 StoreBox grid docked left of InventoryPanel [I])
+    // 2. Rương Chứa Đồ Panel (3 tabs × 6×10 StoreBox grid docked left of InventoryPanel [I])
     if p0.box_open {
         let store_cash = p0.store_cash;
+        let active_tab = p0.box_active_tab.min(BOX_TABS - 1);
         let box_items = p0.box_items.clone();
         let box_used = grid_used_cells(&box_items);
+        let total_box_cells = BAG_GRID_W * BAG_GRID_H * BOX_TABS as usize;
         let held = inv.held;
         let held_label = inv.find_held_item(&box_items).map(|i| {
             let (w, h) = i.dims();
@@ -820,11 +829,33 @@ pub fn rebuild_p0_panels(
                 ))
                 .with_children(|h| {
                     h.spawn((
-                        Text::new(format!("Rương Đồ ({box_used}/60 ô)")),
-                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                        Text::new(format!("Rương T{} ({box_used}/{total_box_cells} ô)", active_tab + 1)),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
                         TextColor(TEXT_GOLD),
                     ));
                     spawn_btn(h, &font.0, "Đóng", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.0);
+                });
+
+                // 3 StoreBox tabs: Rương 1 / Rương 2 / Rương 3
+                col.spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|trow| {
+                    for (t_idx, t_lbl) in [(0u8, "Rương 1"), (1u8, "Rương 2"), (2u8, "Rương 3")] {
+                        let is_sel = t_idx == active_tab;
+                        spawn_btn(
+                            trow,
+                            &font.0,
+                            t_lbl,
+                            P0Btn::BoxTab(t_idx),
+                            if is_sel { BTN_GOLD } else { BTN_BG },
+                            if is_sel { TEXT_MAIN } else { TEXT_MUTED },
+                            10.5,
+                        );
+                    }
                 });
 
                 // Cash row: display + single numeric input + Nạp / Rút
@@ -892,7 +923,7 @@ pub fn rebuild_p0_panels(
                     spawn_btn(r, &font.0, "Rút", P0Btn::BoxWithdraw, BTN_GOLD, TEXT_MAIN, 11.0);
                 });
 
-                // Single 6×10 StoreBox grid
+                // Active tab 6×10 StoreBox grid
                 spawn_storebox_grid(
                     col,
                     &font.0,
@@ -900,6 +931,7 @@ pub fn rebuild_p0_panels(
                     &mut images,
                     &mut icon_cache,
                     &box_items,
+                    active_tab,
                     held,
                 );
 
@@ -1034,6 +1066,7 @@ pub fn sync_storebox_grid_preview(
         };
         let ok = grid_can_place_items(
             &p0.box_items,
+            p0.box_active_tab.min(BOX_TABS - 1),
             BAG_GRID_W,
             BAG_GRID_H,
             hx as usize,
@@ -1316,6 +1349,13 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.auto_portal = !p0.auto.auto_portal;
                 p0.ui_dirty = true;
             }
+            P0Btn::BoxTab(t_idx) => {
+                p0.box_active_tab = t_idx.min(BOX_TABS - 1);
+                p0.hovered_box_cell = None;
+                p0.hovered_box_uid = None;
+                p0.ui_dirty = true;
+                audio.play_ui(UiSound::PickPutItem);
+            }
             P0Btn::BoxCashInput => {
                 p0.cash_focused = true;
                 p0.ui_dirty = true;
@@ -1369,19 +1409,20 @@ pub fn handle_p0_buttons_and_keys(
 
     if let Some(held) = inv.held {
         if let Some((gx, gy)) = hovered_cell {
+            let dst_tab = p0.box_active_tab.min(BOX_TABS - 1);
             match held.origin {
                 HeldOrigin::StoreBox => {
                     let same_pos = p0
                         .box_items
                         .iter()
                         .find(|i| i.uid == held.uid)
-                        .is_some_and(|i| i.grid_x == gx && i.grid_y == gy);
+                        .is_some_and(|i| i.grid_tab == dst_tab && i.grid_x == gx && i.grid_y == gy);
                     if !same_pos {
-                        let _ = net.tx.send(format!("box_move {} {gx} {gy}", held.uid));
+                        let _ = net.tx.send(format!("box_move {} {dst_tab} {gx} {gy}", held.uid));
                     }
                 }
                 HeldOrigin::Bag => {
-                    let _ = net.tx.send(format!("box_put {} {gx} {gy}", held.uid));
+                    let _ = net.tx.send(format!("box_put {} {dst_tab} {gx} {gy}", held.uid));
                 }
             }
         }
