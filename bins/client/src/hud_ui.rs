@@ -2721,6 +2721,7 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
+    p0: Res<crate::p0_ui::P0State>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
     dialog: Res<DialogState>,
@@ -2753,7 +2754,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
         if keys.just_pressed(KeyCode::KeyC) {
             ui_state.status_open = !ui_state.status_open;
             audio.play_ui(UiSound::WndOpenClose);

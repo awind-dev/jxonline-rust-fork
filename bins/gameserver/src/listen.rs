@@ -3101,8 +3101,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail login first\n".to_string();
             };
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return "fail equip <uid>\n".to_string();
+                return "fail equip <uid> [slot]\n".to_string();
             };
+            let target_slot = parts.next().and_then(|v| v.parse::<usize>().ok());
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -3111,7 +3112,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                match role.stats.equip_from_bag(uid, &world.player_tables) {
+                match role.stats.equip_from_bag_slot(uid, target_slot, &world.player_tables) {
                     Ok(iname) => {
                         role.stat_dirty = false;
                         format!(
@@ -3461,6 +3462,43 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         out
                     }
                     Err("box_no_space") => return "msg Vị trí trong Rương đã bị chiếm hoặc không đủ ô!\nfail box_no_space\n".to_string(),
+                    Err(e) => return format!("fail {e}\n"),
+                }
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "box_equip" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail box_equip <uid> [slot]\n".to_string();
+            };
+            let target_slot = parts.next().and_then(|v| v.parse::<usize>().ok());
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                if !role.is_near_open_box() {
+                    role.open_box_at = None;
+                    return "msg Hãy đến gặp Rương Chứa Đồ trong thành!\nfail need_npc\n".to_string();
+                }
+                match role.stats.equip_from_store_box(uid, target_slot, &world.player_tables) {
+                    Ok(iname) => {
+                        role.stat_dirty = false;
+                        let mut out = format!("msg Đã trang bị [{iname}] từ Rương!\n");
+                        out.push_str(&role.stats.stat_line(&world.player_tables));
+                        out.push_str(&role.stats.inv_lines());
+                        emit_store_box_lines(role, &mut out);
+                        out.push_str(&format!("ok box_equip {uid}\n"));
+                        out
+                    }
+                    Err("box_full") => return "msg Rương chứa đồ không đủ chỗ trống để đổi trang bị!\nfail box_full\n".to_string(),
                     Err(e) => return format!("fail {e}\n"),
                 }
             };

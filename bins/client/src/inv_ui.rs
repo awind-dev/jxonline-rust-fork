@@ -12,6 +12,7 @@ use crate::hud_ui::{
     BG_CLOSE, BG_HEADER, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
     TEXT_MUTED,
 };
+use crate::p0_ui::P0State;
 use crate::Form;
 
 pub const EQUIP_SLOT_COUNT: usize = 11;
@@ -453,6 +454,18 @@ pub fn item_grid_pos(it: &ClientItem, fallback_idx: usize, grid_w: usize, grid_h
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldOrigin {
+    Bag,
+    StoreBox,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HeldItem {
+    pub origin: HeldOrigin,
+    pub uid: u32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InvSlotRef {
     Equip(usize),
@@ -468,16 +481,28 @@ pub struct InventoryState {
     pub hovered: Option<InvSlotRef>,
     pub hovered_bag_cell: Option<(u8, u8)>,
     pub selected_bag_uid: Option<u32>,
-    pub held_bag_uid: Option<u32>,
-    pub pending_equip: Option<u32>,
+    pub held: Option<HeldItem>,
+    pub click_consumed: bool,
+    pub pending_equip: Option<(u32, Option<usize>)>,
+    pub pending_box_equip: Option<(u32, Option<usize>)>,
     pub pending_unequip: Option<usize>,
     pub pending_drop: Option<u32>,
     pub pending_use_item: Option<u32>,
     pub pending_bag_move: Option<(u32, u8, u8)>,
+    pub pending_box_put: Option<(u32, Option<(u8, u8)>)>,
+    pub pending_box_take: Option<(u32, Option<(u8, u8)>)>,
     pub pending_bind_potion: Option<(u8, u8, i32)>,
 }
 
 impl InventoryState {
+    pub fn find_held_item<'a>(&'a self, box_items: &'a [ClientItem]) -> Option<&'a ClientItem> {
+        let held = self.held?;
+        match held.origin {
+            HeldOrigin::Bag => self.bag.iter().find(|i| i.uid == held.uid),
+            HeldOrigin::StoreBox => box_items.iter().find(|i| i.uid == held.uid),
+        }
+    }
+
     pub fn hovered_is_medicine(&self) -> bool {
         matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| i.genre == 1))
     }
@@ -1042,13 +1067,13 @@ pub fn spawn_inventory_panel(
                 });
         });
 
-    // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel)
+    // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel / StoreBox)
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(414.0),
-                top: Val::Px(160.0),
+                right: Val::Px(490.0),
+                top: Val::Px(120.0),
                 width: Val::Px(268.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
@@ -1060,7 +1085,7 @@ pub fn spawn_inventory_panel(
             },
             BackgroundColor(BG_TOOLTIP),
             BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(30),
+            GlobalZIndex(80),
             InvTooltipPanel,
         ))
         .with_children(|tip| {
@@ -1130,6 +1155,7 @@ pub fn update_inventory_ui(
     f: Res<Form>,
     audio: Res<Audio>,
     dialog: Res<DialogState>,
+    mut p0: ResMut<P0State>,
     mut ui_state: ResMut<InGameUiState>,
     mut inv: ResMut<InventoryState>,
     close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
@@ -1138,20 +1164,30 @@ pub fn update_inventory_ui(
     bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
     bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvDropBtn>)>,
 ) {
+    inv.click_consumed = false;
+
+    if let Some(held) = inv.held {
+        let valid = match held.origin {
+            HeldOrigin::Bag => ui_state.inventory_open && inv.bag.iter().any(|it| it.uid == held.uid),
+            HeldOrigin::StoreBox => p0.box_open && p0.box_items.iter().any(|it| it.uid == held.uid),
+        };
+        if !valid {
+            inv.held = None;
+        }
+    }
+
     if !f.in_game || !ui_state.inventory_open || dialog.open {
         inv.hovered = None;
         inv.hovered_bag_cell = None;
-        inv.held_bag_uid = None;
+        if !p0.box_open {
+            inv.held = None;
+        }
         return;
     }
 
-    if let Some(uid) = inv.held_bag_uid {
-        if !inv.bag.iter().any(|it| it.uid == uid) {
-            inv.held_bag_uid = None;
-        }
-    }
-    if keys.just_pressed(KeyCode::Escape) && inv.held_bag_uid.is_some() {
-        inv.held_bag_uid = None;
+    if keys.just_pressed(KeyCode::Escape) && inv.held.is_some() {
+        inv.held = None;
+        p0.ui_dirty = true;
         audio.play_ui(UiSound::PickPutItem);
     }
 
@@ -1194,7 +1230,10 @@ pub fn update_inventory_ui(
             .any(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)))
         {
             ui_state.inventory_open = false;
-            inv.held_bag_uid = None;
+            if inv.held.is_some_and(|h| h.origin == HeldOrigin::Bag) {
+                inv.held = None;
+            }
+            inv.click_consumed = true;
             audio.play_ui(UiSound::WndOpenClose);
             return;
         }
@@ -1205,40 +1244,66 @@ pub fn update_inventory_ui(
             {
                 inv.pending_drop = Some(uid);
                 inv.selected_bag_uid = None;
-                inv.held_bag_uid = None;
+                inv.held = None;
+                inv.click_consumed = true;
                 audio.play_ui(UiSound::PickPutItem);
                 return;
             }
         }
-        if let Some(held_uid) = inv.held_bag_uid {
-            if let Some(InvSlotRef::Equip(_)) = inv.hovered {
-                inv.pending_equip = Some(held_uid);
-                inv.held_bag_uid = None;
+        if let Some(held) = inv.held {
+            if let Some(InvSlotRef::Equip(slot)) = inv.hovered {
+                match held.origin {
+                    HeldOrigin::Bag => {
+                        inv.pending_equip = Some((held.uid, Some(slot)));
+                    }
+                    HeldOrigin::StoreBox => {
+                        inv.pending_box_equip = Some((held.uid, Some(slot)));
+                    }
+                }
+                inv.held = None;
+                inv.click_consumed = true;
+                p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
             } else if let Some((gx, gy)) = inv.hovered_bag_cell {
-                let same_pos = inv
-                    .bag
-                    .iter()
-                    .find(|i| i.uid == held_uid)
-                    .is_some_and(|i| i.grid_x == gx && i.grid_y == gy);
-                if !same_pos {
-                    inv.pending_bag_move = Some((held_uid, gx, gy));
+                match held.origin {
+                    HeldOrigin::Bag => {
+                        let same_pos = inv
+                            .bag
+                            .iter()
+                            .find(|i| i.uid == held.uid)
+                            .is_some_and(|i| i.grid_x == gx && i.grid_y == gy);
+                        if !same_pos {
+                            inv.pending_bag_move = Some((held.uid, gx, gy));
+                        }
+                    }
+                    HeldOrigin::StoreBox => {
+                        inv.pending_box_take = Some((held.uid, Some((gx, gy))));
+                    }
                 }
-                inv.held_bag_uid = None;
+                inv.held = None;
+                inv.click_consumed = true;
+                p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
-            } else {
-                inv.held_bag_uid = None;
+            } else if !p0.box_open {
+                inv.held = None;
+                inv.click_consumed = true;
             }
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Equip(slot)) if inv.equipped.get(slot).and_then(Option::as_ref).is_some() => {
                     inv.pending_unequip = Some(slot);
+                    inv.click_consumed = true;
                     audio.play_ui(UiSound::PickPutItem);
                 }
                 Some(InvSlotRef::Bag(idx)) => {
                     if let Some(uid) = inv.bag.get(idx).map(|item| item.uid) {
                         inv.selected_bag_uid = Some(uid);
-                        inv.held_bag_uid = Some(uid);
+                        inv.held = Some(HeldItem {
+                            origin: HeldOrigin::Bag,
+                            uid,
+                        });
+                        inv.click_consumed = true;
+                        p0.ui_dirty = true;
                         audio.play_ui(UiSound::PickPutItem);
                     }
                 }
@@ -1246,45 +1311,71 @@ pub fn update_inventory_ui(
             }
         }
     } else if right_click {
-        if inv.held_bag_uid.is_some() {
-            inv.held_bag_uid = None;
+        if inv.held.is_some() {
+            inv.held = None;
+            inv.click_consumed = true;
+            p0.ui_dirty = true;
             audio.play_ui(UiSound::PickPutItem);
-        } else if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-            if let Some((uid, genre)) = inv.bag.get(idx).map(|item| (item.uid, item.genre)) {
-                inv.selected_bag_uid = Some(uid);
-                if genre == 1 {
-                    inv.pending_use_item = Some(uid);
-                } else {
-                    inv.pending_equip = Some(uid);
+        } else {
+            match inv.hovered {
+                Some(InvSlotRef::Bag(idx)) => {
+                    if let Some((uid, genre)) = inv.bag.get(idx).map(|item| (item.uid, item.genre)) {
+                        inv.selected_bag_uid = Some(uid);
+                        inv.click_consumed = true;
+                        if p0.box_open {
+                            inv.pending_box_put = Some((uid, None));
+                            audio.play_ui(UiSound::PickPutItem);
+                        } else if genre == 1 {
+                            inv.pending_use_item = Some(uid);
+                        } else {
+                            inv.pending_equip = Some((uid, None));
+                            audio.play_ui(UiSound::PickPutItem);
+                        }
+                    }
+                }
+                Some(InvSlotRef::Equip(slot))
+                    if !p0.box_open && inv.equipped.get(slot).and_then(Option::as_ref).is_some() =>
+                {
+                    inv.pending_unequip = Some(slot);
+                    inv.click_consumed = true;
                     audio.play_ui(UiSound::PickPutItem);
                 }
+                _ => {}
             }
         }
     }
 
-    if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-        if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
-            for (key, slot_num) in [
-                (KeyCode::Digit1, 1u8),
-                (KeyCode::Digit2, 2u8),
-                (KeyCode::Digit3, 3u8),
-            ] {
-                if keys.just_pressed(key) {
-                    inv.pending_bind_potion = Some((slot_num, detail, level));
-                    audio.play_ui(UiSound::PickPutItem);
+    if !p0.blocks_keyboard() {
+        if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
+            if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
+                for (key, slot_num) in [
+                    (KeyCode::Digit1, 1u8),
+                    (KeyCode::Digit2, 2u8),
+                    (KeyCode::Digit3, 3u8),
+                ] {
+                    if keys.just_pressed(key) {
+                        inv.pending_bind_potion = Some((slot_num, detail, level));
+                        audio.play_ui(UiSound::PickPutItem);
+                    }
                 }
             }
         }
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct InvSyncRes<'w> {
+    f: Res<'w, Form>,
+    ui_state: Res<'w, InGameUiState>,
+    stats: Res<'w, PlayerStats>,
+    inv: Res<'w, InventoryState>,
+    p0: Res<'w, P0State>,
+    files: Res<'w, Files>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sync_inventory_ui(
-    f: Res<Form>,
-    ui_state: Res<InGameUiState>,
-    stats: Res<PlayerStats>,
-    inv: Res<InventoryState>,
-    files: Res<Files>,
+    res: InvSyncRes,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
@@ -1297,6 +1388,12 @@ pub fn sync_inventory_ui(
     mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipLabel>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
     mut drop_btn_vis: Query<&mut Visibility, (With<InvDropBtn>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
 ) {
+    let f = &res.f;
+    let ui_state = &res.ui_state;
+    let stats = &res.stats;
+    let inv = &res.inv;
+    let p0 = &res.p0;
+    let files = &res.files;
     if !f.in_game {
         return;
     }
@@ -1351,11 +1448,16 @@ pub fn sync_inventory_ui(
         });
     }
 
-    // Highlight target placement footprint on 6x10 background cells while holding an item
-    let held_preview = inv.held_bag_uid.and_then(|uid| {
-        let it = inv.bag.iter().find(|i| i.uid == uid)?;
+    // Highlight target placement footprint on 6x10 background cells while holding an item (from Bag or StoreBox)
+    let held_preview = inv.held.and_then(|held| {
+        let it = inv.find_held_item(&p0.box_items)?;
         let (hx, hy) = inv.hovered_bag_cell?;
         let (w, h) = it.dims();
+        let ignore = if held.origin == HeldOrigin::Bag {
+            Some(held.uid)
+        } else {
+            None
+        };
         let ok = grid_can_place_items(
             &inv.bag,
             BAG_GRID_W,
@@ -1364,7 +1466,7 @@ pub fn sync_inventory_ui(
             hy as usize,
             w,
             h,
-            Some(uid),
+            ignore,
         );
         Some((hx as usize, hy as usize, w, h, ok))
     });
@@ -1405,7 +1507,11 @@ pub fn sync_inventory_ui(
 
         let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
         let selected = Some(it.uid) == inv.selected_bag_uid;
-        let held = Some(it.uid) == inv.held_bag_uid;
+        let held = inv.held
+            == Some(HeldItem {
+                origin: HeldOrigin::Bag,
+                uid: it.uid,
+            });
         bg.0 = if held {
             Color::srgba(0.42, 0.34, 0.10, 0.72)
         } else if hot {
@@ -1493,10 +1599,15 @@ pub fn sync_inventory_ui(
     let inspected = match inv.hovered {
         Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref),
         Some(InvSlotRef::Bag(i)) => inv.bag.get(i),
-        None => inv
-            .held_bag_uid
-            .or(inv.selected_bag_uid)
-            .and_then(|uid| inv.bag.iter().find(|i| i.uid == uid)),
+        None => p0
+            .hovered_box_uid
+            .filter(|_| p0.box_open)
+            .and_then(|uid| p0.box_items.iter().find(|i| i.uid == uid))
+            .or_else(|| inv.find_held_item(&p0.box_items))
+            .or_else(|| {
+                inv.selected_bag_uid
+                    .and_then(|uid| inv.bag.iter().find(|i| i.uid == uid))
+            }),
     };
     let used_cells = grid_used_cells(&inv.bag);
 
@@ -1524,7 +1635,7 @@ pub fn sync_inventory_ui(
                         t.0 = format!("{} (Cấp {}) x{}", it.name, it.level, it.count);
                         color.0 = TEXT_JADE;
                     } else {
-                        let prefix = if inv.held_bag_uid == Some(it.uid) {
+                        let prefix = if inv.held.is_some_and(|h| h.uid == it.uid) {
                             "[Đang cầm] "
                         } else if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
                             "[Đang mặc] "
@@ -1550,14 +1661,21 @@ pub fn sync_inventory_ui(
                 }
             }
             InvTextKind::TipStats => {
-                if inv.held_bag_uid.is_some() {
-                    t.0 = "Click trái vào ô trống để đặt · Click vào khung mặc để trang bị · Esc hủy".to_string();
+                if inv.held.is_some() {
+                    t.0 = if p0.box_open {
+                        "Click trái vào ô trống (Hành trang hoặc Rương) để đặt · Chuột phải/Esc hủy".to_string()
+                    } else {
+                        "Click trái vào ô trống để đặt · Click khung mặc để trang bị · Chuột phải/Esc hủy".to_string()
+                    };
                     color.0 = TEXT_JADE;
                 } else if let Some(it) = inspected {
                     t.0 = it.stats_summary();
                     color.0 = TEXT_GOLD;
+                } else if p0.box_open {
+                    t.0 = "Trái: Nhấc/Đặt ô (Hành trang ↔ Rương) · Phải: Cất/Lấy nhanh".to_string();
+                    color.0 = TEXT_MUTED;
                 } else {
-                    t.0 = "Click trái: Nhấc/Đặt ô · Click phải: Mặc/Uống".to_string();
+                    t.0 = "Trái: Nhấc/Đặt ô · Phải: Mặc/Đổi đồ · Uống thuốc".to_string();
                     color.0 = TEXT_MUTED;
                 }
             }
@@ -1597,17 +1715,29 @@ pub fn sync_inventory_tooltip(
     ui_state: Res<InGameUiState>,
     stats: Res<PlayerStats>,
     inv: Res<InventoryState>,
+    p0: Res<P0State>,
     mut tip_panel_q: Query<&mut Node, With<InvTooltipPanel>>,
     mut lines_q: Query<(&InvTipLine, &mut Node, &mut Text, &mut TextColor), Without<InvTooltipPanel>>,
 ) {
     let show_tip_env = std::env::var_os("JX_SHOW_TIP").is_some();
-    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game && ui_state.inventory_open {
-        let by_cursor = match inv.hovered {
-            Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref).map(|it| (it, Some(s))),
-            Some(InvSlotRef::Bag(i)) => inv.bag.get(i).map(|it| (it, None)),
-            None => None,
+    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game && (ui_state.inventory_open || p0.box_open) {
+        let by_inv = if ui_state.inventory_open {
+            match inv.hovered {
+                Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref).map(|it| (it, Some(s))),
+                Some(InvSlotRef::Bag(i)) => inv.bag.get(i).map(|it| (it, None)),
+                None => None,
+            }
+        } else {
+            None
         };
-        by_cursor.or_else(|| {
+        let by_box = if by_inv.is_none() && p0.box_open {
+            p0.hovered_box_uid
+                .and_then(|uid| p0.box_items.iter().find(|it| it.uid == uid))
+                .map(|it| (it, None))
+        } else {
+            None
+        };
+        by_inv.or(by_box).or_else(|| {
             if !show_tip_env {
                 return None;
             }
@@ -1629,6 +1759,13 @@ pub fn sync_inventory_tooltip(
     for mut node in &mut tip_panel_q {
         if node.display != want_disp {
             node.display = want_disp;
+        }
+        if p0.box_open {
+            node.left = Val::Px(8.0);
+            node.right = Val::Auto;
+        } else {
+            node.left = Val::Auto;
+            node.right = Val::Px(490.0);
         }
     }
 

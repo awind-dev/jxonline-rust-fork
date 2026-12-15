@@ -1054,6 +1054,15 @@ impl CharacterStats {
     }
 
     pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
+        self.equip_from_bag_slot(uid, None, tables)
+    }
+
+    pub fn equip_from_bag_slot(
+        &mut self,
+        uid: u32,
+        target_slot: Option<usize>,
+        tables: &PlayerTables,
+    ) -> Result<String, &'static str> {
         grid_ensure_all_placed(&mut self.bag, BAG_GRID_W, BAG_GRID_H);
         let idx = self
             .bag
@@ -1073,11 +1082,18 @@ impl CharacterStats {
             }
         }
         let slots = equip_slots_for_detail(item.detail);
-        let &slot = slots
-            .iter()
-            .find(|&&s| self.equipped[s].is_none())
-            .or_else(|| slots.first())
-            .ok_or("invalid_slot")?;
+        let slot = if let Some(req_slot) = target_slot {
+            if !slots.contains(&req_slot) {
+                return Err("wrong_slot");
+            }
+            req_slot
+        } else {
+            *slots
+                .iter()
+                .find(|&&s| self.equipped[s].is_none())
+                .or_else(|| slots.first())
+                .ok_or("invalid_slot")?
+        };
 
         // Check if swapping out an existing worn item will fit in the bag after removing `uid`.
         let swap_pos = if let Some(old_item) = &self.equipped[slot] {
@@ -1107,6 +1123,85 @@ impl CharacterStats {
             old_item.grid_x = gx;
             old_item.grid_y = gy;
             self.bag.insert(idx, old_item);
+        }
+        self.recalc_equip_bonuses(tables);
+        Ok(name)
+    }
+
+    pub fn equip_from_store_box(
+        &mut self,
+        uid: u32,
+        target_slot: Option<usize>,
+        tables: &PlayerTables,
+    ) -> Result<String, &'static str> {
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+        let idx = self
+            .store_box
+            .iter()
+            .position(|i| i.uid == uid)
+            .ok_or("no_item")?;
+        let item = &self.store_box[idx];
+        if item.genre == ITEM_GENRE_MEDICINE {
+            return Err("is_medicine");
+        }
+        if self.level < item.req_level {
+            return Err("req_level");
+        }
+        if let Some(req_sex) = item.req_sex {
+            if self.sex != req_sex as i32 {
+                return Err("req_sex");
+            }
+        }
+        let slots = equip_slots_for_detail(item.detail);
+        let slot = if let Some(req_slot) = target_slot {
+            if !slots.contains(&req_slot) {
+                return Err("wrong_slot");
+            }
+            req_slot
+        } else {
+            *slots
+                .iter()
+                .find(|&&s| self.equipped[s].is_none())
+                .or_else(|| slots.first())
+                .ok_or("invalid_slot")?
+        };
+
+        let swap_pos = if let Some(old_item) = &self.equipped[slot] {
+            let (ow, oh) = old_item.dims();
+            let pref = (item.grid_x, item.grid_y);
+            if pref.0 != u8::MAX
+                && pref.1 != u8::MAX
+                && grid_can_place(
+                    &self.store_box,
+                    STORE_BOX_GRID_W,
+                    STORE_BOX_GRID_H,
+                    pref.0 as usize,
+                    pref.1 as usize,
+                    ow,
+                    oh,
+                    Some(uid),
+                )
+            {
+                Some(pref)
+            } else {
+                Some(
+                    grid_find_first_fit(&self.store_box, STORE_BOX_GRID_W, STORE_BOX_GRID_H, ow, oh, Some(uid))
+                        .ok_or("box_full")?,
+                )
+            }
+        } else {
+            None
+        };
+
+        let mut new_item = self.store_box.remove(idx);
+        new_item.grid_x = u8::MAX;
+        new_item.grid_y = u8::MAX;
+        let name = new_item.name.clone();
+        if let Some(mut old_item) = self.equipped[slot].replace(new_item) {
+            let (gx, gy) = swap_pos.unwrap_or((0, 0));
+            old_item.grid_x = gx;
+            old_item.grid_y = gy;
+            self.store_box.insert(idx, old_item);
         }
         self.recalc_equip_bonuses(tables);
         Ok(name)

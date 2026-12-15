@@ -1284,6 +1284,7 @@ pub fn update_chat_ui(
     win: Query<&Window>,
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
+    p0: Res<crate::p0_ui::P0State>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut chat: ResMut<ChatState>,
@@ -1314,8 +1315,8 @@ pub fn update_chat_ui(
         };
     }
 
-    // Enter to toggle chat typing & capture characters (skip while minimap coord input is active)
-    if !dialog.open && !minimap.blocks_keyboard() {
+    // Enter to toggle chat typing & capture characters (skip while minimap or StoreBox input is active)
+    if !dialog.open && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
         for ev in kb.read() {
             if !ev.state.is_pressed() {
                 continue;
@@ -1408,6 +1409,7 @@ pub fn handle_horse_and_potions(
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
     minimap: Res<crate::minimap::MinimapState>,
+    p0: Res<crate::p0_ui::P0State>,
     ui_state: Res<InGameUiState>,
     inv: Res<crate::inv_ui::InventoryState>,
     net: Res<Net>,
@@ -1427,7 +1429,7 @@ pub fn handle_horse_and_potions(
     }
     if dialog.dead || stats.hp <= 0 {
         actions.use_potion = None;
-    } else if !chat.typing && !minimap.blocks_keyboard() && !dialog.open {
+    } else if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !dialog.open {
         if keys.just_pressed(KeyCode::KeyH) || std::mem::take(&mut actions.toggle_horse) {
             let _ = net.tx.send("horse".into());
             audio.play_ui(UiSound::WndOpenClose);
