@@ -643,6 +643,7 @@ fn add_npc_if_walkable(
                 template,
                 x: nx,
                 y: ny,
+                special: false,
                 name: name.to_string(),
                 level: 1,
                 cur_frame: 0,
@@ -891,6 +892,8 @@ pub fn populate_missing_spawns(maps: &mut [LoadedMap]) {
                         template: m.template,
                         x: mx,
                         y: my,
+                        // Mirror ~1-2% bSpecialNpc density on real Region_S.dat maps
+                        special: spawned % 50 == 12,
                         name: m.name.to_string(),
                         level: lv,
                         cur_frame: (rng_idx % 8) as i16,
