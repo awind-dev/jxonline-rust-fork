@@ -283,6 +283,7 @@ struct NpcAnim {
     id: u32,
     template: usize,
     action: NpcAction,
+    status_flags: u8,
     path: String,
     cur_frame: i16,
     facing_dir: Option<usize>,
@@ -380,6 +381,7 @@ struct NetNpc {
     hp: i32,
     hp_max: i32,
     action: NpcAction,
+    status_flags: u8,
     name: String,
 }
 
@@ -1010,11 +1012,14 @@ fn network(
         }
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            let sid = n(1) as u16;
+            let sstyle = if matches!(sid, 60 | 62) { 3 } else { 0 };
             sync.incoming_skills.push(hud_ui::SkillEntry {
-                id: n(1) as u16,
+                id: sid,
                 level: n(2),
                 max_level: n(3),
                 req_level: n(4),
+                skill_style: sstyle,
             });
             continue;
         }
@@ -1193,6 +1198,15 @@ fn network(
         }
         if parts.first() == Some(&"npc") && parts.len() >= 11 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
+            let (status_flags, name_start) = if parts.len() >= 12 {
+                if let Ok(flags) = parts[11].parse::<u8>() {
+                    (flags, 12)
+                } else {
+                    (0, 11)
+                }
+            } else {
+                (0, 11)
+            };
             sync.incoming.push(NetNpc {
                 id: n(1) as u32,
                 x: n(2),
@@ -1204,7 +1218,8 @@ fn network(
                 hp: n(8),
                 hp_max: n(9).max(1),
                 action: NpcAction::parse(parts[10]),
-                name: vi::npc_name(&parts[11..].join(" ").replace('_', " ")),
+                status_flags,
+                name: vi::npc_name(&parts[name_start..].join(" ").replace('_', " ")),
             });
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
             sync.fresh = Some(std::mem::take(&mut sync.incoming));
@@ -3368,6 +3383,7 @@ fn show_npcs(
         for mut anim in &mut anim_q {
             if let Some(n) = by_id.get(&anim.id) {
                 anim.cur_frame = n.cur_frame;
+                anim.status_flags = n.status_flags;
                 if n.action == NpcAction::Attack {
                     let dx = player_pos.x - n.x as f32;
                     let dy = (player_pos.y - n.y as f32) * 0.5;
@@ -3468,6 +3484,7 @@ fn show_npcs(
                                 id: n.id,
                                 template: n.template,
                                 action: n.action,
+                                status_flags: n.status_flags,
                                 path: a.path,
                                 cur_frame: n.cur_frame,
                                 facing_dir: None,
@@ -3971,6 +3988,14 @@ fn animate_npcs(
         };
         let frame_idx = dir * fpd + local_frame;
         apply_spr_frame(&spr, &anim.path, frame_idx, 0.0, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+        // Apply elemental status tint (bit 0 = Poison dark tint, bit 1 = Cold blue tint)
+        if (anim.status_flags & 1) != 0 {
+            sp.color = Color::srgb(0.18, 0.24, 0.18);
+        } else if (anim.status_flags & 2) != 0 {
+            sp.color = Color::srgb(0.65, 0.85, 1.0);
+        } else {
+            sp.color = Color::WHITE;
+        }
     }
 }
 

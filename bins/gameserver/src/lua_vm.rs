@@ -532,6 +532,92 @@ fn call_get_npc_key_data(st: &LuaState, level: i32, style: &str, p1: f64, p2: f6
     }
 }
 
+/// Evaluates a skill's `LvlSetScript` (`GetSkillLevelData(setting, data, level)`) from `DataRoot`,
+/// returning a map of `setting_name -> (v1, v2, v3)` for the requested skill level.
+pub fn eval_skill_script_attribs(
+    root: &DataRoot,
+    script_vpath: &str,
+    settings: &[(String, String)],
+    level: i32,
+) -> HashMap<String, (i32, i32, i32)> {
+    let mut out = HashMap::new();
+    let lv = level.max(1);
+    let trimmed = script_vpath.trim();
+    if trimmed.is_empty() || settings.is_empty() {
+        return out;
+    }
+    let rel = trimmed.trim_start_matches(['\\', '/']).replace('\\', "/");
+    let Ok(code) = root.read_text(&rel).or_else(|_| root.read_text(trimmed)) else {
+        return out;
+    };
+    let Ok(st) = LuaState::new() else {
+        return out;
+    };
+    if st.exec_chunk(&rel, &code).is_err() {
+        return out;
+    }
+    for (setting, data) in settings {
+        let s_name = setting.trim();
+        if s_name.is_empty() {
+            continue;
+        }
+        if let Some(vals) = call_get_skill_level_data(&st, s_name, data.trim(), lv) {
+            out.insert(s_name.to_ascii_lowercase(), vals);
+        }
+    }
+    out
+}
+
+fn call_get_skill_level_data(
+    st: &LuaState,
+    setting: &str,
+    data: &str,
+    level: i32,
+) -> Option<(i32, i32, i32)> {
+    let cfn = CString::new("GetSkillLevelData").unwrap();
+    unsafe {
+        let ty = (st.lib.getglobal)(st.ptr, cfn.as_ptr());
+        if ty != LUA_TFUNCTION {
+            (st.lib.settop)(st.ptr, -2);
+            return None;
+        }
+        push_str(st.lib, st.ptr, setting);
+        push_str(st.lib, st.ptr, data);
+        (st.lib.pushinteger)(st.ptr, level as i64);
+        if (st.lib.pcallk)(st.ptr, 3, 1, 0, 0, ptr::null()) != 0 {
+            let _ = pop_err(st.lib, st.ptr);
+            return None;
+        }
+        let parsed = if (st.lib.lua_type)(st.ptr, -1) == LUA_TNUMBER {
+            let mut ok: c_int = 0;
+            let v = (st.lib.tointegerx)(st.ptr, -1, &mut ok);
+            (ok != 0).then_some((v as i32, 0, 0))
+        } else {
+            read_str(st.lib, st.ptr, -1).and_then(|s| parse_skill_level_triple(&s))
+        };
+        (st.lib.settop)(st.ptr, -2);
+        parsed
+    }
+}
+
+fn parse_skill_level_triple(raw: &str) -> Option<(i32, i32, i32)> {
+    let clean = raw.trim().trim_matches('"');
+    if clean.is_empty() {
+        return None;
+    }
+    let mut parts = clean.split(',');
+    let v1 = parts.next()?.trim().parse::<i32>().ok()?;
+    let v2 = parts
+        .next()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    let v3 = parts
+        .next()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(v1);
+    Some((v1, v2, v3))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LuaDialog {
     Talk {

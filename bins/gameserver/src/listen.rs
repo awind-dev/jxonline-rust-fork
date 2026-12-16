@@ -2692,6 +2692,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let sdef = world.player_tables.skill_def(skill_id);
                 if !CharacterStats::is_basic_attack(skill_id) {
                     if let Some(d) = sdef {
+                        if d.skill_style == 3 {
+                            return "msg Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể trực tiếp thi triển.\nfail passive_skill\n".to_string();
+                        }
                         if let Err(err_msg) = d.check_horse(role.stats.horse) {
                             return format!("msg {err_msg}\nfail horse_limit\n");
                         }
@@ -2716,10 +2719,25 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 } else {
                     sdef.map(|d| d.aoe_radius()).unwrap_or(0.0)
                 };
-                let elem = crate::player::SkillDef::element_effect(skill_id);
                 let player_ar = role.stats.attack_rating();
                 let seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
+                let eval_dmg = {
+                    let root = world.root.lock().expect("root");
+                    crate::player::SkillDef::evaluate_skill_damage_with_passives(
+                        &root,
+                        Some(&world.player_tables),
+                        &role.stats.skills,
+                        sdef,
+                        skill_id,
+                        base_dmg,
+                        skill_lv,
+                        seed ^ 0x5A5A,
+                    )
+                };
+                let phys_base = eval_dmg.phys_dmg;
+                let elem_base = eval_dmg.elem_dmg;
+                let elem = eval_dmg.elem;
 
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let Some(primary_idx) = npcs.iter().position(|n| n.id == npc_id && n.world == role.world) else {
@@ -2745,17 +2763,42 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
                     match elem {
                         Some(crate::player::SkillElement::Cold) => {
-                            target.slow_until = now + 54;
+                            let dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
+                            target.slow_until = now + dur;
                             base
                         }
                         Some(crate::player::SkillElement::Poison) => {
-                            target.poison_ticks = 4;
-                            target.poison_dmg = (15 + skill_lv * 3).max(10);
-                            target.next_poison_tick = now + 18;
+                            let new_ticks = if eval_dmg.poison_ticks > 0 { eval_dmg.poison_ticks } else { 4 };
+                            let d2 = if eval_dmg.poison_dmg > 0 {
+                                eval_dmg.poison_dmg
+                            } else {
+                                (15 + skill_lv * 3).max(10)
+                            };
+                            let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
+                            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
+                            if target.poison_ticks > 0 && target.poison_dmg > 0 {
+                                let d1 = target.poison_dmg as u64;
+                                let c1 = target.next_poison_tick.saturating_sub(now).max(1).min(120);
+                                let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
+                                let d2u = d2 as u64;
+                                // Mix/stack poison intensity & duration modeled after KNpc::ReceivePoisonDamage
+                                let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2u / c2)) / 2;
+                                let denom = (d1 * c2 + d2u * c1).max(1);
+                                let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
+                                let mixed_c = ((c1 + c2) / 2).max(1);
+                                target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
+                                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
+                                target.next_poison_tick = now + mixed_c;
+                            } else {
+                                target.poison_ticks = new_ticks;
+                                target.poison_dmg = d2;
+                                target.next_poison_tick = now + c2;
+                            }
                             base
                         }
                         Some(crate::player::SkillElement::Light) => {
-                            target.stun_until = now + 22;
+                            let dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
+                            target.stun_until = now + dur;
                             base
                         }
                         Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
@@ -2763,17 +2806,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     }
                 };
 
+                // Check hit via `AttackRating` (`player_ar` vs `npc.def`) when basic attack,
+                // `IsUseAR` is enabled on `SkillDef`, or outer physical attack (`eval_dmg.is_outer`).
+                let uses_ar = CharacterStats::is_basic_attack(skill_id)
+                    || sdef.is_some_and(|d| d.is_use_ar)
+                    || eval_dmg.is_outer;
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
-                    if check_hit_target(player_ar, npc.def, seed) {
-                        let raw_dmg = if CharacterStats::is_basic_attack(skill_id) {
-                            base_dmg
-                        } else {
-                            sdef.map(|d| d.scaled_damage(base_dmg, skill_lv))
-                                .unwrap_or(base_dmg + skill_lv * 8)
-                        };
-                        let mitigated = npc.apply_resist(raw_dmg, elem);
+                    if !uses_ar || check_hit_target(player_ar, npc.def, seed) {
+                        let mitigated = npc.apply_split_resist(phys_base, elem_base, elem);
                         let dmg = apply_elem(npc, mitigated).max(1);
                         npc.hp = (npc.hp - dmg).max(0);
                         if npc.hp <= 0 {
@@ -2826,10 +2868,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 // AOE multi-target splash for area/multi-missile skills (up to 6 additional nearby mobs)
                 if aoe_radius > 0.0 {
                     let mut splash_count = 0usize;
-                    let splash_base = sdef
-                        .map(|d| (d.scaled_damage(base_dmg, skill_lv) * 75) / 100)
-                        .unwrap_or(base_dmg + skill_lv * 6)
-                        .max(1);
+                    let splash_phys = ((phys_base * 75) / 100).max(0);
+                    let splash_elem = ((elem_base * 75) / 100).max(0);
                     for (idx, other) in npcs.iter_mut().enumerate() {
                         if idx == primary_idx
                             || other.world != tworld
@@ -2841,7 +2881,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         if scene_dist(other.x, other.y, tx, ty) > aoe_radius {
                             continue;
                         }
-                        let smitigated = other.apply_resist(splash_base, elem);
+                        let smitigated = other.apply_split_resist(splash_phys, splash_elem, elem);
                         let sdmg = apply_elem(other, smitigated).max(1);
                         other.hp = (other.hp - sdmg).max(0);
                         if other.hp <= 0 {
@@ -3105,8 +3145,18 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         && (npc.x - cx).abs() <= rx
                         && (npc.y - cy).abs() <= ry
                     {
+                        let mut status_flags: u8 = 0;
+                        if npc.poison_ticks > 0 {
+                            status_flags |= 1;
+                        }
+                        if now < npc.slow_until {
+                            status_flags |= 2;
+                        }
+                        if now < npc.stun_until {
+                            status_flags |= 4;
+                        }
                         out.push_str(&format!(
-                            "npc {} {} {} {} {} {} {} {} {} {} {}\n",
+                            "npc {} {} {} {} {} {} {} {} {} {} {} {}\n",
                             npc.id,
                             npc.x,
                             npc.y,
@@ -3117,6 +3167,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             npc.hp,
                             npc.hp_max,
                             npc.state.protocol_name(),
+                            status_flags,
                             npc.name.replace(' ', "_")
                         ));
                         n += 1;
