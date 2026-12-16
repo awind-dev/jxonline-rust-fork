@@ -20,7 +20,7 @@ use crate::combat::{
 };
 use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate,
-    EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE,
+    EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{
@@ -62,6 +62,8 @@ pub(crate) struct Role {
     pub open_box_at: Option<(i32, i32, i32)>,
     /// Active NPC Shop session opened via NPC `Sale()` at `(world, x, y)`.
     pub open_shop_at: Option<(i32, i32, i32)>,
+    /// Active `shop_id` from `buysell.txt` for the currently open NPC shop (`0` if none).
+    pub open_shop_id: i32,
     /// Active Kỳ Trân Các session (only allowed while `fight_state == 0`).
     pub open_ktc: bool,
 }
@@ -83,6 +85,13 @@ impl Role {
 
     pub(crate) fn can_buy_shop(&self) -> bool {
         self.is_near_open_shop() || (self.open_ktc && self.stats.fight_state == 0)
+    }
+
+    pub(crate) fn is_movement_locked(&self) -> bool {
+        self.open_box_at.is_some()
+            || self.open_shop_at.is_some()
+            || self.open_ktc
+            || self.dialog.is_some()
     }
 }
 
@@ -306,7 +315,7 @@ impl Role {
                     .find(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == d && i.count > 0)
                     .map(|i| i.level)
                     .unwrap_or(1);
-                stats.quick_potions[d as usize] = Some(QuickPotionRef { detail: d, level: lv });
+                stats.quick_potions[d as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail: d, level: lv });
             }
         } else {
             stats.quick_potions = data.quick_potions;
@@ -360,6 +369,7 @@ impl Role {
             pending_warp: None,
             open_box_at: None,
             open_shop_at: None,
+            open_shop_id: 0,
             open_ktc: false,
         }
     }
@@ -1183,12 +1193,14 @@ fn emit_script_outcome(
     if let Some((w, x, y)) = outcome.warped {
         role.open_box_at = None;
         role.open_shop_at = None;
+                role.open_shop_id = 0;
         role.open_ktc = false;
         out.push_str(&format!("warp {w} {x} {y}\n"));
         datau_on_enter_world(role, out);
     }
     if let Some(shop_id) = outcome.open_shop {
         role.open_shop_at = Some((role.world, role.x, role.y));
+        role.open_shop_id = shop_id;
         role.open_ktc = false;
         out.push_str(&format!("shop_open {shop_id}\n"));
     }
@@ -1626,7 +1638,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                         world.next_uid.fetch_add(1, Ordering::Relaxed)
                     });
                 }
-                s.quick_potions[detail as usize] = Some(QuickPotionRef { detail, level: 5 });
+                s.quick_potions[detail as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level: 5 });
             }
             s.faction = vip_faction.to_string();
             // Place exact canonical sect skillbook first (matching VLTK 1 F5 grid order), then basic attacks
@@ -1726,6 +1738,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             pending_warp: None,
             open_box_at: None,
             open_shop_at: None,
+            open_shop_id: 0,
             open_ktc: false,
         };
         let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
@@ -2036,6 +2049,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
+                if role.is_movement_locked() {
+                    return format!("fail blocked {} {}\n", role.x, role.y);
+                }
                 let prev_fight = role.stats.fight_state;
                 role.stats.move_state =
                     if req_state == MoveState::Run && role.stats.fight_state != 0 && role.stats.stamina <= 0 {
@@ -2150,6 +2166,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             }
             if role.open_shop_at.is_some() && !role.is_near_open_shop() {
                 role.open_shop_at = None;
+                role.open_shop_id = 0;
             }
             if role.stats.fight_state != prev_fight {
                 if role.stats.fight_state != 0 {
@@ -2286,6 +2303,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             };
             if role.stats.is_dead() {
                 return "fail player_dead\n".to_string();
+            }
+            if role.is_movement_locked() {
+                return format!("fail blocked {} {}\n", role.x, role.y);
             }
             if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
@@ -2605,6 +2625,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     npc_x: i32,
                     npc_y: i32,
                     has_drops: bool,
+                    drop_rate_file: String,
                     script: String,
                     prev_temps: [i32; 3],
                 },
@@ -2740,6 +2761,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 npc_x: npc.x,
                                 npc_y: npc.y,
                                 has_drops: npc.has_drops,
+                                drop_rate_file: npc.drop_rate_file.clone(),
                                 script: npc.script.clone(),
                                 prev_temps,
                             };
@@ -2897,6 +2919,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         npc_x,
                         npc_y,
                         has_drops,
+                        drop_rate_file,
                         ..
                     } => {
                         let eb = role.stats.compute_equip_bonuses();
@@ -2942,9 +2965,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             let rolled_item = if npc_elite == 2 {
                                 Some(ItemCatalog::roll_gold_equip(item_uid, role.stats.sex as u8, seed ^ 0x7777))
                             } else if npc_elite == 1 {
+                                let df = (!drop_rate_file.is_empty()).then_some(drop_rate_file.as_str());
                                 world
                                     .item_catalog
-                                    .roll_equip_drop(npc_level, item_uid, seed ^ 0x9933)
+                                    .roll_equip_drop_from_file(df, npc_level, item_uid, seed ^ 0x9933)
                                     .or_else(|| {
                                         if (seed & 1) == 0 {
                                             Some(ItemCatalog::roll_gold_equip(
@@ -2957,7 +2981,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                         }
                                     })
                             } else {
-                                world.item_catalog.roll_equip_drop(npc_level, item_uid, seed ^ 0x9933)
+                                let df = (!drop_rate_file.is_empty()).then_some(drop_rate_file.as_str());
+                                world
+                                    .item_catalog
+                                    .roll_equip_drop_from_file(df, npc_level, item_uid, seed ^ 0x9933)
                             };
                             if let Some(item) = rolled_item {
                                 let ((rx, ry), cell) = jx_data::locate(npc_x + 28, npc_y + 20);
@@ -3343,6 +3370,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.dialog = None;
                 role.open_box_at = None;
                 role.open_shop_at = None;
+                role.open_shop_id = 0;
                 role.open_ktc = false;
                 role.stats.fight_state = 0;
                 role.stats.move_state = MoveState::Stand;
@@ -3407,6 +3435,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             role.last_trap_id = 0;
             role.open_box_at = None;
             role.open_shop_at = None;
+                role.open_shop_id = 0;
             role.open_ktc = false;
             let _ = sync_zone_fight_state(&world.safe_zones, role);
             role.stat_dirty = false;
@@ -3436,10 +3465,20 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let mut accounts = world.accounts.lock().expect("accounts");
                 if let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     role.open_shop_at = None;
+                    role.open_shop_id = 0;
                     role.open_ktc = false;
                 }
             }
             "ok shop_close\n".to_string()
+        }
+        "dialog_close" => {
+            if let Some(name) = account.clone() {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                if let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                    role.dialog = None;
+                }
+            }
+            "ok dialog_close\n".to_string()
         }
         // Kỳ Trân Các: giữ nút mở nhanh nhưng chỉ cho mở trong khu vực phi chiến đấu (fight_state == 0)
         "ktc_open" => {
@@ -3606,6 +3645,71 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             save_account_snapshot(world, &name);
             out
         }
+        "bag_split" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail bag_split <uid> <qty>\n".to_string();
+            };
+            let Some(qty) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
+                return "fail bag_split <uid> <qty>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                match role.stats.split_in_bag(uid, qty, &mut || world.next_uid.fetch_add(1, Ordering::Relaxed)) {
+                    Ok(new_uid) => format!(
+                        "{}{}ok bag_split {new_uid}\n",
+                        role.stats.inv_lines(),
+                        role.stats.stat_line(&world.player_tables)
+                    ),
+                    Err("bag_full") => return "msg Hành trang không đủ chỗ trống để tách vật phẩm!\nfail bag_full\n".to_string(),
+                    Err("not_stackable") => return "msg Vật phẩm này không thể tách!\nfail not_stackable\n".to_string(),
+                    Err("bad_qty") => return "msg Số lượng tách không hợp lệ!\nfail bad_qty\n".to_string(),
+                    Err(e) => return format!("fail {e}\n"),
+                }
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "box_split" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail box_split <uid> <qty>\n".to_string();
+            };
+            let Some(qty) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
+                return "fail box_split <uid> <qty>\n".to_string();
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.is_near_open_box() {
+                    role.open_box_at = None;
+                    return "msg Hãy đến gặp Rương Chứa Đồ trong thành!\nfail need_npc\n".to_string();
+                }
+                match role.stats.split_in_store_box(uid, qty, &mut || world.next_uid.fetch_add(1, Ordering::Relaxed)) {
+                    Ok(new_uid) => {
+                        let mut out = String::new();
+                        emit_store_box_lines(role, &mut out);
+                        out.push_str(&format!("ok box_split {new_uid}\n"));
+                        out
+                    }
+                    Err("box_full") => return "msg Rương chứa đồ không đủ chỗ trống để tách vật phẩm!\nfail box_full\n".to_string(),
+                    Err("not_stackable") => return "msg Vật phẩm này không thể tách!\nfail not_stackable\n".to_string(),
+                    Err("bad_qty") => return "msg Số lượng tách không hợp lệ!\nfail bad_qty\n".to_string(),
+                    Err(e) => return format!("fail {e}\n"),
+                }
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
         "box_equip" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -3727,7 +3831,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 } else {
                     role.stats.portals -= 1;
                 }
-                let target_town = if matches!(role.stats.rev_pos.0, 53 | 20 | 99 | 100 | 101 | 174 | 1 | 11 | 37 | 78 | 80 | 162 | 176) {
+                let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
+                    || world.default_revive.contains_key(&role.stats.rev_pos.0)
+                {
                     role.stats.rev_pos.0
                 } else {
                     53
@@ -3740,7 +3846,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.last_trap_id = 0;
                 role.open_box_at = None;
                 role.open_shop_at = None;
+                role.open_shop_id = 0;
                 role.open_ktc = false;
+                role.dialog = None;
                 role.stat_dirty = false;
                 {
                     let mut npcs = world.npcs.lock().expect("npcs");
@@ -4028,30 +4136,71 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 let Some(q) = role.stats.quick_potions[slot - 1] else {
                     return format!(
-                        "msg Ô phím tắt [{slot}] chưa gắn dược phẩm!\nok usepotion 0\n"
+                        "msg Ô phím tắt [{slot}] chưa gắn vật phẩm tiêu hao!\nok usepotion 0\n"
                     );
                 };
-                if role.stats.potion_count(q.detail, q.level) <= 0 {
-                    return format!(
-                        "msg Đã hết thuốc ở phím tắt [{slot}]! Hãy gặp Chủ Tiệm Thuốc trong thành hoặc mở Kỳ Trân Các ở khu phi chiến đấu.\nok usepotion 0\n"
-                    );
+                if q.genre == ITEM_GENRE_TOWNPORTAL {
+                    if !role.stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL) {
+                        return format!(
+                            "msg Đã hết Thổ Địa Phù ở phím tắt [{slot}]! Hãy mua thêm ở Tiệm Tạp Hóa.\nok usepotion 0\n"
+                        );
+                    }
+                    let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
+                        || world.default_revive.contains_key(&role.stats.rev_pos.0)
+                    {
+                        role.stats.rev_pos.0
+                    } else {
+                        53
+                    };
+                    let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                    role.world = rw;
+                    role.x = rx;
+                    role.y = ry;
+                    role.stats.fight_state = 0;
+                    role.last_trap_id = 0;
+                    role.open_box_at = None;
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                    role.open_ktc = false;
+                    role.dialog = None;
+                    role.stat_dirty = false;
+                    {
+                        let mut npcs = world.npcs.lock().expect("npcs");
+                        for npc in npcs.iter_mut() {
+                            if npc.aggro.as_deref() == Some(name.as_str()) {
+                                npc.aggro = None;
+                            }
+                        }
+                    }
+                    let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
+                    format!(
+                        "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}ok usepotion {slot}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                } else {
+                    if role.stats.potion_count(q.detail, q.level) <= 0 {
+                        return format!(
+                            "msg Đã hết thuốc ở phím tắt [{slot}]! Hãy gặp Chủ Tiệm Thuốc trong thành hoặc mở Kỳ Trân Các ở khu phi chiến đấu.\nok usepotion 0\n"
+                        );
+                    }
+                    let Some(tpl) = world.item_catalog.potion(q.detail, q.level) else {
+                        return "fail no_potion\n".to_string();
+                    };
+                    if !role.stats.consume_potion(q.detail, q.level) {
+                        return "ok usepotion 0\n".to_string();
+                    }
+                    if let Err(reason) = role.stats.apply_potion_template(tpl) {
+                        return format!("fail {reason}\n");
+                    }
+                    role.stat_dirty = false;
+                    let msg = format_potion_use_msg(tpl);
+                    format!(
+                        "msg {msg}\n{}{}ok usepotion {slot}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
                 }
-                let Some(tpl) = world.item_catalog.potion(q.detail, q.level) else {
-                    return "fail no_potion\n".to_string();
-                };
-                if !role.stats.consume_potion(q.detail, q.level) {
-                    return "ok usepotion 0\n".to_string();
-                }
-                if let Err(reason) = role.stats.apply_potion_template(tpl) {
-                    return format!("fail {reason}\n");
-                }
-                role.stat_dirty = false;
-                let msg = format_potion_use_msg(tpl);
-                format!(
-                    "msg {msg}\n{}{}ok usepotion {slot}\n",
-                    role.stats.stat_line(&world.player_tables),
-                    role.stats.inv_lines()
-                )
             };
             save_account_snapshot(world, &name);
             reply
@@ -4074,29 +4223,70 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "fail no_item\n".to_string();
                 };
-                if role.stats.bag[idx].genre != ITEM_GENRE_MEDICINE {
-                    return "fail not_medicine\n".to_string();
-                }
-                let detail = role.stats.bag[idx].detail;
-                let level = role.stats.bag[idx].level;
-                let Some(tpl) = world.item_catalog.potion(detail, level) else {
-                    return "fail no_potion\n".to_string();
-                };
-                if let Err(reason) = role.stats.apply_potion_template(tpl) {
-                    return format!("fail {reason}\n");
-                }
-                if role.stats.bag[idx].count <= 1 {
-                    role.stats.bag.remove(idx);
+                let item_genre = role.stats.bag[idx].genre;
+                if item_genre == ITEM_GENRE_TOWNPORTAL {
+                    if role.stats.bag[idx].count <= 1 {
+                        role.stats.bag.remove(idx);
+                    } else {
+                        role.stats.bag[idx].count -= 1;
+                    }
+                    let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
+                        || world.default_revive.contains_key(&role.stats.rev_pos.0)
+                    {
+                        role.stats.rev_pos.0
+                    } else {
+                        53
+                    };
+                    let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                    role.world = rw;
+                    role.x = rx;
+                    role.y = ry;
+                    role.stats.fight_state = 0;
+                    role.last_trap_id = 0;
+                    role.open_box_at = None;
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                    role.open_ktc = false;
+                    role.dialog = None;
+                    role.stat_dirty = false;
+                    {
+                        let mut npcs = world.npcs.lock().expect("npcs");
+                        for npc in npcs.iter_mut() {
+                            if npc.aggro.as_deref() == Some(name.as_str()) {
+                                npc.aggro = None;
+                            }
+                        }
+                    }
+                    let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
+                    format!(
+                        "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}ok useitem {uid}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                } else if item_genre == ITEM_GENRE_MEDICINE {
+                    let detail = role.stats.bag[idx].detail;
+                    let level = role.stats.bag[idx].level;
+                    let Some(tpl) = world.item_catalog.potion(detail, level) else {
+                        return "fail no_potion\n".to_string();
+                    };
+                    if let Err(reason) = role.stats.apply_potion_template(tpl) {
+                        return format!("fail {reason}\n");
+                    }
+                    if role.stats.bag[idx].count <= 1 {
+                        role.stats.bag.remove(idx);
+                    } else {
+                        role.stats.bag[idx].count -= 1;
+                    }
+                    role.stat_dirty = false;
+                    let msg = format_potion_use_msg(tpl);
+                    format!(
+                        "msg {msg}\n{}{}ok useitem {uid}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
                 } else {
-                    role.stats.bag[idx].count -= 1;
+                    return "fail not_consumable\n".to_string();
                 }
-                role.stat_dirty = false;
-                let msg = format_potion_use_msg(tpl);
-                format!(
-                    "msg {msg}\n{}{}ok useitem {uid}\n",
-                    role.stats.stat_line(&world.player_tables),
-                    role.stats.inv_lines()
-                )
             };
             save_account_snapshot(world, &name);
             reply
@@ -4106,37 +4296,146 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail login first\n".to_string();
             };
             let Some(slot) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level>\n".to_string();
+                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
             };
             let Some(detail) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level>\n".to_string();
+                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
             };
             let Some(level) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level>\n".to_string();
+                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
             };
+            let genre = parts
+                .next()
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(ITEM_GENRE_MEDICINE);
             if !(1..=3).contains(&slot) {
-                return "fail bindpotion <1|2|3> <detail> <level>\n".to_string();
+                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
             }
-            let Some(tpl) = world.item_catalog.potion(detail, level) else {
-                return "fail no_potion\n".to_string();
+            let bind_name = if genre == ITEM_GENRE_TOWNPORTAL {
+                world
+                    .item_catalog
+                    .find_simple_item(ITEM_GENRE_TOWNPORTAL, detail)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "Thổ Địa Phù".to_string())
+            } else if genre == ITEM_GENRE_MEDICINE {
+                let Some(tpl) = world.item_catalog.potion(detail, level) else {
+                    return "fail no_potion\n".to_string();
+                };
+                tpl.name.clone()
+            } else {
+                return "fail not_consumable\n".to_string();
             };
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
-                role.stats.quick_potions[slot - 1] = Some(QuickPotionRef { detail, level });
+                role.stats.quick_potions[slot - 1] = Some(QuickPotionRef {
+                    genre,
+                    detail,
+                    level,
+                });
                 role.stat_dirty = false;
                 format!(
-                    "msg Đã gắn [{}] vào phím tắt [{slot}].\n{}ok bindpotion {slot}\n",
-                    tpl.name,
+                    "msg Đã gắn [{bind_name}] vào phím tắt [{slot}].\n{}ok bindpotion {slot}\n",
                     role.stats.stat_line(&world.player_tables)
                 )
             };
             save_account_snapshot(world, &name);
             reply
         }
-        "buy" => {
+        "sell" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail sell <uid>\n".to_string();
+            };
+            let reply = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.can_buy_shop() {
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                    if role.stats.fight_state != 0 {
+                        role.open_ktc = false;
+                    }
+                    return "msg Hãy mở cửa hàng NPC trong thành để bán vật phẩm!\nfail need_npc\n".to_string();
+                }
+                let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
+                    return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
+                };
+                if !role.stats.bag[idx].is_sellable() {
+                    return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
+                }
+                let item = role.stats.bag.remove(idx);
+                let gain = item.sell_price();
+                let cnt = item.count;
+                let iname = item.name;
+                role.stats.cash = role.stats.cash.saturating_add(gain);
+                role.stat_dirty = false;
+                if cnt > 1 {
+                    format!(
+                        "msg Đã bán x{cnt} [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                } else {
+                    format!(
+                        "msg Đã bán [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
+                        role.stats.stat_line(&world.player_tables),
+                        role.stats.inv_lines()
+                    )
+                }
+            };
+            save_account_snapshot(world, &name);
+            reply
+        }
+        "sell_white" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let reply = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.can_buy_shop() {
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                    if role.stats.fight_state != 0 {
+                        role.open_ktc = false;
+                    }
+                    return "msg Hãy mở cửa hàng NPC trong thành để bán vật phẩm!\nfail need_npc\n".to_string();
+                }
+                let mut sold_count = 0usize;
+                let mut total_gain = 0i32;
+                role.stats.bag.retain(|it| {
+                    if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
+                        sold_count += 1;
+                        total_gain = total_gain.saturating_add(it.sell_price());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if sold_count == 0 {
+                    return "msg Không có trang bị trắng nào trong hành trang để bán.\nok sell_white 0\n".to_string();
+                }
+                role.stats.cash = role.stats.cash.saturating_add(total_gain);
+                role.stat_dirty = false;
+                format!(
+                    "msg Đã bán {sold_count} trang bị trắng (+{total_gain} lượng).\n{}{}ok sell_white {sold_count}\n",
+                    role.stats.stat_line(&world.player_tables),
+                    role.stats.inv_lines()
+                )
+            };
+            save_account_snapshot(world, &name);
+            reply
+        }
+                "buy" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
@@ -4164,12 +4463,127 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 };
                 if !role.can_buy_shop() {
                     role.open_shop_at = None;
+                role.open_shop_id = 0;
                     if role.stats.fight_state != 0 {
                         role.open_ktc = false;
                     }
                     return "msg Hãy đến gặp NPC Tạp Hóa / Tiệm Thuốc / Thợ Rèn hoặc mở Kỳ Trân Các trong khu phi chiến đấu để mua hàng!\nfail need_npc\n".to_string();
                 }
-                if let Some((detail, level, pot_qty)) = pot_spec {
+                if let Some(goods_id) = item_key.strip_prefix("good_").and_then(|s| s.parse::<usize>().ok()) {
+                    if !role.is_near_open_shop() || !world.item_catalog.shop_contains(role.open_shop_id, goods_id) {
+                        return "msg Cửa hàng này không bán vật phẩm này!
+ok buy fail
+".to_string();
+                    }
+                    let Some(spec) = world.item_catalog.good_spec(goods_id).copied() else {
+                        return "msg Mặt hàng không tồn tại.
+ok buy fail
+".to_string();
+                    };
+                    if spec.genre == ITEM_GENRE_MEDICINE {
+                        let Some(tpl) = world.item_catalog.potion(spec.detail, spec.level) else {
+                            return "msg Mặt hàng không tồn tại.
+ok buy fail
+".to_string();
+                        };
+                        let total_cost = tpl.price.saturating_mul(req_qty as i32);
+                        if role.stats.cash < total_cost {
+                            return format!(
+                                "msg Không đủ {total_cost} lượng bạc để mua x{req_qty} [{}]!
+ok buy fail
+",
+                                tpl.name
+                            );
+                        }
+                        match role.stats.add_potion(
+                            &world.item_catalog,
+                            spec.detail,
+                            spec.level,
+                            req_qty,
+                            &mut || world.next_uid.fetch_add(1, Ordering::Relaxed),
+                        ) {
+                            Ok(t) => {
+                                role.stats.cash -= total_cost;
+                                role.stat_dirty = false;
+                                format!(
+                                    "msg Đã mua x{req_qty} [{}] (-{total_cost} lượng).
+{}{}ok buy {item_key}
+",
+                                    t.name,
+                                    role.stats.stat_line(&world.player_tables),
+                                    role.stats.inv_lines()
+                                )
+                            }
+                            Err("bag_full") => {
+                                return "msg Hành trang đã đầy! Hãy dùng hoặc vứt bớt đồ trước khi mua.
+ok buy fail
+".to_string();
+                            }
+                            Err(_) => {
+                                return "msg Mặt hàng không tồn tại.
+ok buy fail
+".to_string();
+                            }
+                        }
+                    } else {
+                        let buy_count: u16 = if spec.genre == crate::item::ITEM_GENRE_EQUIP {
+                            1
+                        } else {
+                            req_qty
+                        };
+                        let probe_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                        let Some((first_item, unit_price)) = world.item_catalog.make_good_instance(goods_id, probe_uid) else {
+                            return "msg Mặt hàng không tồn tại.
+ok buy fail
+".to_string();
+                        };
+                        let iname = first_item.name.clone();
+                        let total_cost = unit_price.saturating_mul(buy_count as i32);
+                        if role.stats.cash < total_cost {
+                            return format!(
+                                "msg Không đủ {total_cost} lượng bạc để mua x{buy_count} [{iname}]!
+ok buy fail
+"
+                            );
+                        }
+                        if role.stats.add_to_bag(first_item).is_err() {
+                            return "msg Hành trang không đủ chỗ trống!
+fail bag_full
+".to_string();
+                        }
+                        let mut bought: u16 = 1;
+                        while bought < buy_count {
+                            let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                            let Some((next_item, _)) = world.item_catalog.make_good_instance(goods_id, uid) else {
+                                break;
+                            };
+                            if role.stats.add_to_bag(next_item).is_err() {
+                                break;
+                            }
+                            bought += 1;
+                        }
+                        let spent = unit_price.saturating_mul(bought as i32);
+                        role.stats.cash -= spent;
+                        role.stat_dirty = false;
+                        if bought > 1 {
+                            format!(
+                                "msg Đã mua x{bought} [{iname}] (-{spent} lượng).
+{}{}ok buy {item_key}
+",
+                                role.stats.stat_line(&world.player_tables),
+                                role.stats.inv_lines()
+                            )
+                        } else {
+                            format!(
+                                "msg Đã mua [{iname}] (-{spent} lượng).
+{}{}ok buy {item_key}
+",
+                                role.stats.stat_line(&world.player_tables),
+                                role.stats.inv_lines()
+                            )
+                        }
+                    }
+                } else if let Some((detail, level, pot_qty)) = pot_spec {
                     let Some(tpl) = world.item_catalog.potion(detail, level) else {
                         return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
                     };
@@ -4389,6 +4803,7 @@ mod tests {
             pending_warp: None,
             open_box_at: None,
             open_shop_at: None,
+            open_shop_id: 0,
             open_ktc: false,
         };
         let base_hp = role.stats.life_max;

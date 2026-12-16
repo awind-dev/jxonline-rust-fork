@@ -239,6 +239,20 @@ impl ClientItem {
         }
     }
 
+    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:217`): quest items (`genre == 4`) cannot be sold.
+    pub fn is_sellable(&self) -> bool {
+        self.genre != 4
+    }
+
+    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:225-228`, `BUY_SELL_SCALE = 4`): `(price / 4).max(1)` per unit.
+    pub fn sell_price(&self) -> i32 {
+        if !self.is_sellable() {
+            return 0;
+        }
+        let unit = (self.price / 4).max(1);
+        unit.saturating_mul(self.count.max(1) as i32)
+    }
+
     pub fn parse_fields(p: &[&str]) -> Option<Self> {
         if p.len() < 16 {
             return None;
@@ -496,11 +510,12 @@ pub struct InventoryState {
     pub pending_box_equip: Option<(u32, Option<usize>)>,
     pub pending_unequip: Option<usize>,
     pub pending_drop: Option<u32>,
+    pub pending_sell: Option<u32>,
     pub pending_use_item: Option<u32>,
     pub pending_bag_move: Option<(u32, u8, u8, u8)>,
     pub pending_box_put: Option<(u32, Option<(u8, u8, u8)>)>,
     pub pending_box_take: Option<(u32, Option<(u8, u8, u8)>)>,
-    pub pending_bind_potion: Option<(u8, u8, i32)>,
+    pub pending_bind_potion: Option<(u8, u8, u8, i32)>,
 }
 
 impl InventoryState {
@@ -1202,6 +1217,7 @@ pub fn update_inventory_ui(
     f: Res<Form>,
     audio: Res<Audio>,
     dialog: Res<DialogState>,
+    shop: Res<crate::jx_features::ShopState>,
     mut p0: ResMut<P0State>,
     mut ui_state: ResMut<InGameUiState>,
     mut inv: ResMut<InventoryState>,
@@ -1368,16 +1384,37 @@ pub fn update_inventory_ui(
                     audio.play_ui(UiSound::PickPutItem);
                 }
                 Some(InvSlotRef::Bag(idx)) => {
-                    if let Some(uid) = inv.bag.get(idx).map(|item| item.uid) {
-                        inv.selected_bag_uid = Some(uid);
-                        inv.held = Some(HeldItem {
-                            origin: HeldOrigin::Bag,
-                            uid,
-                        });
-                        inv.click_consumed = true;
-                        ui_pointer.consume_left();
-                        p0.ui_dirty = true;
-                        audio.play_ui(UiSound::PickPutItem);
+                    if let Some((uid, genre, count, item_name)) = inv
+                        .bag
+                        .get(idx)
+                        .map(|item| (item.uid, item.genre, item.count, item.name.clone()))
+                    {
+                        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                        if shift && (genre == 1 || genre == 5) && count > 1 {
+                            let max_qty = count - 1;
+                            p0.split = Some(crate::p0_ui::SplitPrompt {
+                                origin: HeldOrigin::Bag,
+                                uid,
+                                name: item_name,
+                                max_qty,
+                                input: (count / 2).clamp(1, max_qty).to_string(),
+                            });
+                            inv.selected_bag_uid = Some(uid);
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                            p0.ui_dirty = true;
+                            audio.play_ui(UiSound::WndOpenClose);
+                        } else {
+                            inv.selected_bag_uid = Some(uid);
+                            inv.held = Some(HeldItem {
+                                origin: HeldOrigin::Bag,
+                                uid,
+                            });
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                            p0.ui_dirty = true;
+                            audio.play_ui(UiSound::PickPutItem);
+                        }
                     }
                 }
                 _ => {}
@@ -1393,14 +1430,23 @@ pub fn update_inventory_ui(
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Bag(idx)) => {
-                    if let Some((uid, genre)) = inv.bag.get(idx).map(|item| (item.uid, item.genre)) {
+                    if let Some((uid, genre, quality, sellable)) = inv
+                        .bag
+                        .get(idx)
+                        .map(|item| (item.uid, item.genre, item.quality, item.is_sellable()))
+                    {
                         inv.selected_bag_uid = Some(uid);
                         inv.click_consumed = true;
                         ui_pointer.consume_right();
                         if p0.box_open {
                             inv.pending_box_put = Some((uid, None));
                             audio.play_ui(UiSound::PickPutItem);
-                        } else if genre == 1 {
+                        } else if shop.open {
+                            if sellable && quality < 2 {
+                                inv.pending_sell = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                        } else if genre == 1 || genre == 5 {
                             inv.pending_use_item = Some(uid);
                         } else {
                             inv.pending_equip = Some((uid, None));
@@ -1423,14 +1469,19 @@ pub fn update_inventory_ui(
 
     if !p0.blocks_keyboard() && allow_ptr {
         if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-            if let Some((detail, level)) = inv.bag.get(idx).filter(|i| i.genre == 1).map(|i| (i.detail, i.level)) {
+            if let Some((genre, detail, level)) = inv
+                .bag
+                .get(idx)
+                .filter(|i| i.genre == 1 || i.genre == 5)
+                .map(|i| (i.genre, i.detail, i.level))
+            {
                 for (key, slot_num) in [
                     (KeyCode::Digit1, 1u8),
                     (KeyCode::Digit2, 2u8),
                     (KeyCode::Digit3, 3u8),
                 ] {
                     if keys.just_pressed(key) {
-                        inv.pending_bind_potion = Some((slot_num, detail, level));
+                        inv.pending_bind_potion = Some((slot_num, genre, detail, level));
                         audio.play_ui(UiSound::PickPutItem);
                     }
                 }
@@ -1446,6 +1497,7 @@ pub struct InvSyncRes<'w> {
     stats: Res<'w, PlayerStats>,
     inv: Res<'w, InventoryState>,
     p0: Res<'w, P0State>,
+    shop: Res<'w, crate::jx_features::ShopState>,
     files: Res<'w, Files>,
 }
 
@@ -1714,7 +1766,7 @@ pub fn sync_inventory_ui(
             }
             InvTextKind::BagCount(idx) => {
                 if let Some(it) = inv.bag.get(idx).filter(|i| i.grid_tab == inv.active_tab) {
-                    if it.genre == 1 || it.count > 1 {
+                    if it.genre == 1 || it.genre == 5 || it.count > 1 {
                         t.0 = format!("x{}", it.count);
                         color.0 = Color::WHITE;
                     } else {
@@ -1764,8 +1816,33 @@ pub fn sync_inventory_ui(
                     };
                     color.0 = TEXT_JADE;
                 } else if let Some(it) = inspected {
-                    t.0 = it.stats_summary();
-                    color.0 = TEXT_GOLD;
+                    let is_bag_item = inv.bag.iter().any(|b| b.uid == it.uid);
+                    if res.shop.open && is_bag_item {
+                        if !it.is_sellable() {
+                            t.0 = format!("{} · Không thể bán", it.stats_summary());
+                            color.0 = TEXT_MUTED;
+                        } else if it.quality >= 2 {
+                            t.0 = format!(
+                                "Giá bán: +{}l (Bán tại tab Bán đồ) · {}",
+                                it.sell_price(),
+                                it.stats_summary()
+                            );
+                            color.0 = TEXT_HOANG_KIM;
+                        } else {
+                            t.0 = format!(
+                                "Giá bán: +{}l (Chuột phải bán ngay) · {}",
+                                it.sell_price(),
+                                it.stats_summary()
+                            );
+                            color.0 = TEXT_JADE;
+                        }
+                    } else {
+                        t.0 = it.stats_summary();
+                        color.0 = TEXT_GOLD;
+                    }
+                } else if res.shop.open {
+                    t.0 = "Cửa hàng đang mở · Chuột phải vào vật phẩm trong túi để bán nhanh!".to_string();
+                    color.0 = TEXT_JADE;
                 } else if p0.box_open {
                     t.0 = "Trái: Nhấc/Đặt ô (Hành trang ↔ Rương) · Phải: Cất/Lấy nhanh".to_string();
                     color.0 = TEXT_MUTED;

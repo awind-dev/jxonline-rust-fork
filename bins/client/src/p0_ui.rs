@@ -149,6 +149,15 @@ impl DaTauState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct SplitPrompt {
+    pub origin: HeldOrigin,
+    pub uid: u32,
+    pub name: String,
+    pub max_qty: u16,
+    pub input: String,
+}
+
 #[derive(Resource, Default)]
 pub struct P0State {
     pub auto: AutoPlayConfig,
@@ -161,6 +170,7 @@ pub struct P0State {
     pub incoming_box: Vec<ClientItem>,
     pub hovered_box_cell: Option<(u8, u8)>,
     pub hovered_box_uid: Option<u32>,
+    pub split: Option<SplitPrompt>,
     pub datau: DaTauState,
     pub ui_dirty: bool,
     pub bar_sig: (bool, bool),
@@ -168,11 +178,11 @@ pub struct P0State {
 
 impl P0State {
     pub fn blocks_keyboard(&self) -> bool {
-        self.box_open && self.cash_focused
+        (self.box_open && self.cash_focused) || self.split.is_some()
     }
 
     pub fn any_modal_open(&self) -> bool {
-        self.auto.settings_open || self.box_open || self.datau.open
+        self.auto.settings_open || self.box_open || self.datau.open || self.split.is_some()
     }
 
     pub fn close_modals(&mut self) {
@@ -182,6 +192,7 @@ impl P0State {
         self.cash_input.clear();
         self.hovered_box_cell = None;
         self.hovered_box_uid = None;
+        self.split = None;
         self.datau.open = false;
         self.ui_dirty = true;
     }
@@ -427,6 +438,11 @@ pub enum P0Btn {
     DaTauComplete,
     DaTauCancel,
     DaTauReward(u8),
+    // Split stack modal
+    SplitStep(i32),
+    SplitHalf,
+    SplitConfirm,
+    SplitCancel,
 }
 
 fn spawn_btn(
@@ -651,7 +667,7 @@ fn spawn_storebox_grid(
                             TextColor(item_quality_color(it.quality)),
                         ));
                     }
-                    if it.genre == 1 || it.count > 1 {
+                    if it.genre == 1 || it.genre == 5 || it.count > 1 {
                         tile.spawn((
                             Text::new(format!("x{}", it.count)),
                             TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
@@ -1032,6 +1048,116 @@ pub fn rebuild_p0_panels(
                 ));
             });
     }
+    // 4. Tách Vật Phẩm Popup (Shift + Click chuột trái lên vật phẩm xếp chồng)
+    if let Some(sp) = p0.split.clone() {
+        let total = sp.max_qty.saturating_add(1);
+        let display_val = if sp.input.is_empty() {
+            "|".to_string()
+        } else {
+            format!("{}|", sp.input)
+        };
+        commands
+            .spawn((
+                P0PanelRoot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.48)),
+                GlobalZIndex(UiLayer::MODAL_DIALOG - 1),
+                UiSurface::new(UiSurfaceKind::SplitModal, UiLayer::MODAL_DIALOG - 1),
+            ))
+            .with_children(|root| {
+                root.spawn((
+                    Node {
+                        width: Val::Px(310.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(8.0),
+                        padding: UiRect::all(Val::Px(12.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(PANEL_BORDER),
+                ))
+                .with_children(|col| {
+                    col.spawn((
+                        Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(HEADER_BG),
+                    ))
+                    .with_children(|h| {
+                        h.spawn((
+                            Text::new(format!("Tách: {}", sp.name)),
+                            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                            TextColor(TEXT_GOLD),
+                        ));
+                        spawn_btn(h, &font.0, "X", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.5);
+                    });
+
+                    col.spawn((
+                        Text::new(format!("Hiện có: x{total} · Nhập số lượng tách (1..={}):", sp.max_qty)),
+                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(11.5), ..default() },
+                        TextColor(TEXT_MAIN),
+                    ));
+
+                    col.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        spawn_btn(row, &font.0, "-", P0Btn::SplitStep(-1), BTN_BG, TEXT_MAIN, 12.0);
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                height: Val::Px(26.0),
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.96)),
+                            BorderColor::all(PANEL_BORDER),
+                        ))
+                        .with_children(|inp| {
+                            inp.spawn((
+                                Text::new(display_val),
+                                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
+                                TextColor(TEXT_GOLD),
+                            ));
+                        });
+                        spawn_btn(row, &font.0, "+", P0Btn::SplitStep(1), BTN_BG, TEXT_MAIN, 12.0);
+                        spawn_btn(row, &font.0, "1/2", P0Btn::SplitHalf, BTN_BG, TEXT_GOLD, 11.0);
+                    });
+
+                    col.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::FlexEnd,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        spawn_btn(row, &font.0, "Tách [Enter]", P0Btn::SplitConfirm, BTN_ACTIVE, TEXT_MAIN, 11.5);
+                        spawn_btn(row, &font.0, "Hủy [Esc]", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.5);
+                    });
+                });
+            });
+    }
 }
 
 fn item_quality_color(q: u8) -> Color {
@@ -1040,6 +1166,7 @@ fn item_quality_color(q: u8) -> Color {
         1 => Color::srgb(0.45, 0.82, 1.0),
         _ => TEXT_MAIN,
     }
+
 }
 
 /// Live green/red multi-cell placement preview on StoreBox 6×10 cells while holding any item.
@@ -1129,6 +1256,10 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::DaTauComplete
         | P0Btn::DaTauCancel
         | P0Btn::DaTauReward(_) => Some(UiSurfaceKind::DaTauPanel),
+        P0Btn::SplitStep(_)
+        | P0Btn::SplitHalf
+        | P0Btn::SplitConfirm
+        | P0Btn::SplitCancel => Some(UiSurfaceKind::SplitModal),
     }
 }
 
@@ -1150,7 +1281,68 @@ pub fn handle_p0_buttons_and_keys(
         return;
     };
 
-    if p0.blocks_keyboard() {
+    if p0.split.is_some() {
+        let mut confirm_split = false;
+        let mut cancel_split = false;
+        for ev in kb.read() {
+            if !ev.state.is_pressed() {
+                continue;
+            }
+            match &ev.logical_key {
+                Key::Escape => {
+                    cancel_split = true;
+                }
+                Key::Enter => {
+                    confirm_split = true;
+                }
+                Key::Backspace => {
+                    if let Some(sp) = p0.split.as_mut() {
+                        if sp.input.pop().is_some() {
+                            p0.ui_dirty = true;
+                        }
+                    }
+                }
+                _ => {
+                    if let (Some(t), Some(sp)) = (&ev.text, p0.split.as_mut()) {
+                        let mut changed = false;
+                        for ch in t.chars().filter(|c| c.is_ascii_digit()) {
+                            if sp.input.len() < 2 {
+                                if sp.input == "0" {
+                                    sp.input.clear();
+                                }
+                                sp.input.push(ch);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            p0.ui_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+        if cancel_split {
+            p0.split = None;
+            p0.ui_dirty = true;
+            audio.play_ui(UiSound::WndOpenClose);
+        } else if confirm_split {
+            if let Some(sp) = p0.split.take() {
+                let qty = sp.input.parse::<u16>().unwrap_or(0);
+                if qty >= 1 && qty <= sp.max_qty {
+                    let cmd = match sp.origin {
+                        HeldOrigin::Bag => format!("bag_split {} {qty}", sp.uid),
+                        HeldOrigin::StoreBox => format!("box_split {} {qty}", sp.uid),
+                    };
+                    let _ = net.tx.send(cmd);
+                    audio.play_ui(UiSound::PickPutItem);
+                } else {
+                    chat.push_sys(&format!("Số lượng tách phải từ 1 đến {}!", sp.max_qty));
+                    p0.split = Some(sp);
+                }
+                p0.ui_dirty = true;
+            }
+        }
+    } else if p0.blocks_keyboard() {
         for ev in kb.read() {
             if !ev.state.is_pressed() {
                 continue;
@@ -1383,6 +1575,44 @@ pub fn handle_p0_buttons_and_keys(
             P0Btn::DaTauReward(choice) => {
                 let _ = net.tx.send(format!("datau_reward {choice}"));
             }
+            P0Btn::SplitStep(delta) => {
+                if let Some(sp) = p0.split.as_mut() {
+                    let cur = sp.input.parse::<i32>().unwrap_or(1);
+                    let next = (cur + delta).clamp(1, sp.max_qty as i32);
+                    sp.input = next.to_string();
+                    p0.ui_dirty = true;
+                }
+            }
+            P0Btn::SplitHalf => {
+                if let Some(sp) = p0.split.as_mut() {
+                    let total = sp.max_qty.saturating_add(1);
+                    let half = (total / 2).clamp(1, sp.max_qty);
+                    sp.input = half.to_string();
+                    p0.ui_dirty = true;
+                }
+            }
+            P0Btn::SplitConfirm => {
+                if let Some(sp) = p0.split.take() {
+                    let qty = sp.input.parse::<u16>().unwrap_or(0);
+                    if qty >= 1 && qty <= sp.max_qty {
+                        let cmd = match sp.origin {
+                            HeldOrigin::Bag => format!("bag_split {} {qty}", sp.uid),
+                            HeldOrigin::StoreBox => format!("box_split {} {qty}", sp.uid),
+                        };
+                        let _ = net.tx.send(cmd);
+                        audio.play_ui(UiSound::PickPutItem);
+                    } else {
+                        chat.push_sys(&format!("Số lượng tách phải từ 1 đến {}!", sp.max_qty));
+                        p0.split = Some(sp);
+                    }
+                    p0.ui_dirty = true;
+                }
+            }
+            P0Btn::SplitCancel => {
+                p0.split = None;
+                p0.ui_dirty = true;
+                audio.play_ui(UiSound::WndOpenClose);
+            }
             P0Btn::BoxCell(_, _) | P0Btn::BoxItem(_) => {}
         }
         return;
@@ -1416,6 +1646,27 @@ pub fn handle_p0_buttons_and_keys(
         p0.ui_dirty = true;
         audio.play_ui(UiSound::PickPutItem);
     } else if let Some(uid) = hovered_item {
+        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        if shift {
+            if let Some(it) = p0
+                .box_items
+                .iter()
+                .find(|i| i.uid == uid && (i.genre == 1 || i.genre == 5) && i.count > 1)
+            {
+                let max_qty = it.count - 1;
+                p0.split = Some(SplitPrompt {
+                    origin: HeldOrigin::StoreBox,
+                    uid,
+                    name: it.name.clone(),
+                    max_qty,
+                    input: (it.count / 2).clamp(1, max_qty).to_string(),
+                });
+                p0.ui_dirty = true;
+                ui_pointer.consume_left();
+                audio.play_ui(UiSound::WndOpenClose);
+                return;
+            }
+        }
         inv.held = Some(HeldItem {
             origin: HeldOrigin::StoreBox,
             uid,
@@ -1449,6 +1700,7 @@ pub fn tick_auto_play(
     mut p0: ResMut<P0State>,
     stats: Res<PlayerStats>,
     dialog: Res<crate::dialog_ui::DialogState>,
+    shop: Res<crate::jx_features::ShopState>,
     inv: Res<InventoryState>,
     catalog: Res<SkillCatalog>,
     loot: Res<crate::GroundLoot>,
@@ -1458,7 +1710,7 @@ pub fn tick_auto_play(
     mut player_q: Query<&mut crate::Player>,
     npcs_q: Query<&crate::NpcMark>,
 ) {
-    if !p0.auto.enabled || dialog.dead || dialog.open {
+    if !p0.auto.enabled || dialog.dead || dialog.open || p0.box_open || shop.open {
         return;
     }
     let Ok(mut p) = player_q.single_mut() else {

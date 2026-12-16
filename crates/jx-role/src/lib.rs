@@ -130,9 +130,9 @@ mod tests {
             store_cash: 0,
             portals: 5,
             quick_potions: [
-                Some(QuickPotionRef { detail: 0, level: 1 }),
-                Some(QuickPotionRef { detail: 1, level: 1 }),
-                Some(QuickPotionRef { detail: 2, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
             ],
             saved_at_unix: 1700000000,
         }
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(back.max_item_uid(), 43);
         assert_eq!(back.bag[0].genre, 1);
         assert_eq!(back.bag[0].count, 5);
-        assert_eq!(back.quick_potions[2], Some(QuickPotionRef { detail: 2, level: 1 }));
+        assert_eq!(back.quick_potions[2], Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }));
 
         // Backwards-compatibility: legacy JSON without genre/count/quick_potions still loads cleanly.
         let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();

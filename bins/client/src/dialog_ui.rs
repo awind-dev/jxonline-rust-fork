@@ -30,6 +30,7 @@ pub struct DialogState {
     pub hovered: Option<usize>,
     pub close_hovered: bool,
     pub pending_choose: Option<usize>,
+    pub pending_close: bool,
     pub dead: bool,
     pub death_lost_exp: i32,
     pub death_lost_money: i32,
@@ -470,6 +471,7 @@ pub fn update_dialog_ui(
 
     if close_hot && left_rel {
         dialog.open = false;
+        dialog.pending_close = true;
         dialog.hovered = None;
         dialog.close_hovered = false;
         ui_pointer.consume_left();
@@ -520,6 +522,7 @@ pub fn update_dialog_ui(
         audio.play_ui(UiSound::WndOpenClose);
         if dialog.options.is_empty() {
             dialog.open = false;
+            dialog.pending_close = true;
         } else {
             dialog.pending_choose = Some(idx);
         }

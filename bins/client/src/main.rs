@@ -1249,9 +1249,14 @@ fn network(
                     | ["ok", "box_move"]
                     | ["ok", "box_equip"]
                     | ["ok", "bag_move"]
+                    | ["ok", "bag_split"]
+                    | ["ok", "sell"]
+                    | ["ok", "sell_white"]
+                    | ["ok", "box_split"]
                     | ["ok", "box_deposit"]
                     | ["ok", "box_withdraw"]
                     | ["ok", "shop_close"]
+                    | ["ok", "dialog_close"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
                     | ["ok", "buy_portal"]
@@ -1748,6 +1753,9 @@ fn send_actions(
     if let Some(uid) = inv.pending_drop.take() {
         let _ = net.tx.send(format!("dropitem {uid}"));
     }
+    if let Some(uid) = inv.pending_sell.take() {
+        let _ = net.tx.send(format!("sell {uid}"));
+    }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
     }
@@ -1774,11 +1782,14 @@ fn send_actions(
             }
         }
     }
-    if let Some((slot, detail, level)) = inv.pending_bind_potion.take() {
-        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level}"));
+    if let Some((slot, genre, detail, level)) = inv.pending_bind_potion.take() {
+        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
         let _ = net.tx.send(format!("choose {idx}"));
+    }
+    if std::mem::take(&mut dialog.pending_close) {
+        let _ = net.tx.send("dialog_close".into());
     }
     if std::mem::take(&mut dialog.pending_revive) {
         let _ = net.tx.send("revive".into());
@@ -1822,6 +1833,7 @@ struct NavParams<'w> {
     map_objs: ResMut<'w, MapObjs>,
     chat: ResMut<'w, jx_features::ChatState>,
     p0: Res<'w, p0_ui::P0State>,
+    shop: Res<'w, jx_features::ShopState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
     inv: Res<'w, inv_ui::InventoryState>,
 }
@@ -1950,7 +1962,7 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
-    if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open {
+    if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open || nav.shop.open || nav.dialog.open {
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -1961,6 +1973,7 @@ fn walk(
         p.attack_target = None;
         p.talk_target = None;
         p.pickup_target = None;
+        p.obj_target = None;
         p.attack_anim_t = 0.0;
         p.attack_anim_init = false;
         p.attack_anim_action = None;

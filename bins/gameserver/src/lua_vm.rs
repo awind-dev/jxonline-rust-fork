@@ -971,8 +971,19 @@ lua_cb!(cb_set_pos, |ctx, lib, l| {
 });
 
 lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
-    let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    let idx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    // Mirrors `LuaSetPlayerRevivalPos` (`ScriptFuns.cpp:2120`):
+    // `SetRevPos(rev_id)` uses current world; `SetRevPos(world_id, rev_id)` uses explicit world_id (or current if < 0).
+    let top = (lib.gettop)(l);
+    let (wid, idx) = if top >= 2 {
+        let w = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        let i = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+        (if w < 0 { ctx.player.world } else { w }, i)
+    } else if top == 1 {
+        let i = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        (ctx.player.world, i)
+    } else {
+        return 0;
+    };
     ctx.player.stats.rev_pos = (wid, idx);
     0
 });

@@ -734,7 +734,7 @@ pub struct PlayerStats {
     pub skills: Vec<SkillEntry>,
     pub horse: bool,
     pub potions: [i32; 3],
-    pub quick_potions: [Option<(u8, i32)>; 3],
+    pub quick_potions: [Option<(u8, u8, i32)>; 3],
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
     pub portals: i32,
@@ -788,7 +788,7 @@ impl Default for PlayerStats {
             skills: Vec::new(),
             horse: false,
             potions: [5, 5, 2],
-            quick_potions: [Some((0, 1)), Some((1, 1)), Some((2, 1))],
+            quick_potions: [Some((1, 0, 1)), Some((1, 1, 1)), Some((1, 2, 1))],
             hp_pot_frames: 0,
             mp_pot_frames: 0,
             portals: 5,
@@ -819,13 +819,19 @@ impl PlayerStats {
             } {
                 self.quick_potions[slot_idx] = if v == "none" {
                     None
-                } else if let Some((ds, ls)) = v.split_once(':') {
-                    match (ds.parse::<u8>(), ls.parse::<i32>()) {
-                        (Ok(d), Ok(l)) => Some((d, l)),
+                } else {
+                    let parts: Vec<&str> = v.split(':').collect();
+                    match parts.as_slice() {
+                        [gs, ds, ls] => match (gs.parse::<u8>(), ds.parse::<u8>(), ls.parse::<i32>()) {
+                            (Ok(g), Ok(d), Ok(l)) => Some((g, d, l)),
+                            _ => self.quick_potions[slot_idx],
+                        },
+                        [ds, ls] => match (ds.parse::<u8>(), ls.parse::<i32>()) {
+                            (Ok(d), Ok(l)) => Some((1, d, l)),
+                            _ => self.quick_potions[slot_idx],
+                        },
                         _ => self.quick_potions[slot_idx],
                     }
-                } else {
-                    self.quick_potions[slot_idx]
                 };
                 continue;
             }
@@ -2692,6 +2698,7 @@ pub fn update_ui_input(
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
     p0: Res<crate::p0_ui::P0State>,
+    mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
     dialog: Res<DialogState>,
@@ -2860,7 +2867,28 @@ pub fn update_ui_input(
                 HudBtnAction::VolUp => actions.vol_delta += 0.1,
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
                 HudBtnAction::OpenShop => actions.open_shop = true,
-                HudBtnAction::UsePotion(slot) => actions.use_potion = Some(slot),
+                HudBtnAction::UsePotion(slot) => {
+                    let mut bound = false;
+                    if let Some(held) = inv.held {
+                        if held.origin == crate::inv_ui::HeldOrigin::Bag {
+                            if let Some((genre, detail, level)) = inv
+                                .bag
+                                .iter()
+                                .find(|i| i.uid == held.uid && (i.genre == 1 || i.genre == 5))
+                                .map(|i| (i.genre, i.detail, i.level))
+                            {
+                                inv.pending_bind_potion = Some((slot, genre, detail, level));
+                                inv.held = None;
+                                inv.click_consumed = true;
+                                audio.play_ui(UiSound::PickPutItem);
+                                bound = true;
+                            }
+                        }
+                    }
+                    if !bound {
+                        actions.use_potion = Some(slot);
+                    }
+                }
                 HudBtnAction::AddStat(stat) => actions.add_stat = Some(stat),
                 HudBtnAction::SkillRowAction(idx) => {
                     if let Some(entry) = visible.get(idx) {
@@ -3143,18 +3171,28 @@ pub fn sync_top_and_bars(
             }
             HudTextKind::PotionName(slot) => {
                 let idx = (slot.saturating_sub(1) as usize).min(2);
-                t.0 = stats.quick_potions[idx]
-                    .and_then(|key| potions.0.get(&key))
-                    .map(|p| p.short_name().to_string())
-                    .unwrap_or_else(|| "Trống".to_string());
+                t.0 = match stats.quick_potions[idx] {
+                    Some((1, d, l)) => potions
+                        .0
+                        .get(&(d, l))
+                        .map(|p| p.short_name().to_string())
+                        .unwrap_or_else(|| "Trống".to_string()),
+                    Some((5, _, _)) => "T.Địa Phù".to_string(),
+                    _ => "Trống".to_string(),
+                };
             }
         }
     }
 
     for (icon, mut img, mut vis) in &mut quick_pot_icons {
         let idx = (icon.0.saturating_sub(1) as usize).min(2);
-        if let Some(def) = stats.quick_potions[idx].and_then(|k| potions.0.get(&k)) {
-            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &def.icon) {
+        let icon_path: Option<String> = match stats.quick_potions[idx] {
+            Some((1, d, l)) => potions.0.get(&(d, l)).map(|def| def.icon.clone()),
+            Some((5, _, _)) => Some(r"\spr\item\special\Obj_TownPortal.spr".to_string()),
+            _ => None,
+        };
+        if let Some(path) = icon_path {
+            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &path) {
                 if img.image != h {
                     img.image = h;
                 }
@@ -3527,7 +3565,9 @@ mod tests {
             "stat series=1 level=5 hp=100 hpmax=200 mp=50 mpmax=100 pot1=4 pot2=9 pot3=1 qpot1=0:4 qpot2=1:4 qpot3=2:5 hpot=80 mpot=60",
         );
         assert_eq!(st.potions, [4, 9, 1]);
-        assert_eq!(st.quick_potions, [Some((0, 4)), Some((1, 4)), Some((2, 5))]);
+        assert_eq!(st.quick_potions, [Some((1, 0, 4)), Some((1, 1, 4)), Some((1, 2, 5))]);
+        st.apply_stat_line("stat qpot3=5:0:1");
+        assert_eq!(st.quick_potions[2], Some((5, 0, 1)));
         assert_eq!(st.hp_pot_frames, 80);
         assert_eq!(st.mp_pot_frames, 60);
 
