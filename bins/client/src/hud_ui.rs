@@ -2417,6 +2417,7 @@ fn spawn_skills_panel(
         BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
         GlobalZIndex(20),
         UiBlocker,
+        UiSurface::new(UiSurfaceKind::SkillsPanel, UiLayer::DOCK_RIGHT),
         SkillsPanel,
     ));
     if let Some(h) = skill_bg {
