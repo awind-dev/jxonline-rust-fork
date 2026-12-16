@@ -60,6 +60,7 @@ pub enum UiSurfaceKind {
     SkillPicker,
     WorldMapModal,
     ShopModal,
+    SplitModal,
     DialogModal,
     DeathModal,
 }
@@ -333,8 +334,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::DeathModal)
     } else if p.dialog.open {
         Some(UiSurfaceKind::DialogModal)
-    } else if p.shop.open {
-        Some(UiSurfaceKind::ShopModal)
+    } else if p.p0.split.is_some() {
+        Some(UiSurfaceKind::SplitModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else if p.minimap.expanded {
@@ -467,6 +468,21 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.wm.open = false;
         p.minimap.expanded = false;
         p.ui_state.skill_picker = None;
+        p.ui_state.inventory_open = true;
+        p.ui_state.skills_open = false;
+        p.ui_state.status_open = false;
+        p.quest.open = false;
+        p.p0.auto.settings_open = false;
+        p.p0.datau.open = false;
+        if p.p0.box_open {
+            let _ = p.net.tx.send("box_close".into());
+            p.p0.box_open = false;
+            p.p0.cash_focused = false;
+            p.p0.cash_input.clear();
+            p.p0.hovered_box_cell = None;
+            p.p0.hovered_box_uid = None;
+            p.p0.ui_dirty = true;
+        }
     } else if wm_opened {
         if p.shop.open {
             p.shop.open = false;
@@ -532,6 +548,7 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.dialog.open = false;
         p.dialog.hovered = None;
         p.dialog.close_hovered = false;
+        let _ = p.net.tx.send("dialog_close".into());
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }

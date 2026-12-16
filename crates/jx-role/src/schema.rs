@@ -48,8 +48,14 @@ fn default_grid_unplaced() -> u8 {
     u8::MAX
 }
 
+fn default_quick_genre() -> u8 {
+    1
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuickPotionRef {
+    #[serde(default = "default_quick_genre")]
+    pub genre: u8,
     pub detail: u8,
     pub level: i32,
 }
@@ -274,9 +280,9 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         store_cash: 0,
         portals: 5,
         quick_potions: [
-            Some(QuickPotionRef { detail: 0, level: 1 }),
-            Some(QuickPotionRef { detail: 1, level: 1 }),
-            Some(QuickPotionRef { detail: 2, level: 1 }),
+            Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
+            Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
+            Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
         ],
         saved_at_unix: 0,
     }

@@ -81,6 +81,7 @@ pub struct NpcTemplate {
     pub walk_speed: i32,
     pub revive_ticks: u64,
     pub has_drops: bool,
+    pub drop_rate_file: String,
 }
 
 #[derive(Default)]
@@ -106,7 +107,8 @@ impl NpcTemplateTable {
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
-            let has_drops = !tab.get(row, "DropRateFile").unwrap_or("").trim().is_empty();
+            let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
+            let has_drops = !drop_rate_file.is_empty();
             let revive_ticks = if revive_frame > 0 {
                 (revive_frame as u64).max(180)
             } else if walk_speed == 0 {
@@ -148,6 +150,7 @@ impl NpcTemplateTable {
                 walk_speed,
                 revive_ticks,
                 has_drops,
+                drop_rate_file,
             });
         }
         Self { rows }
@@ -227,6 +230,7 @@ pub struct NpcInstance {
     pub base_has_drops: bool,
     pub revive_ticks: u64,
     pub has_drops: bool,
+    pub drop_rate_file: String,
     pub state: NpcState,
     pub aggro: Option<String>,
     pub next_attack_tick: u64,
@@ -394,6 +398,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             let resolved_name = vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone());
             let walk_speed = tpl.map(|t| t.walk_speed).unwrap_or(4);
             let has_drops = tpl.is_some_and(|t| t.has_drops);
+            let drop_rate_file = tpl.map(|t| t.drop_rate_file.clone()).unwrap_or_default();
             // Mirrors KNpcSet::Add (`KNpcSet.cpp:324`): only `bSpecialNpc` spawns get `m_cGold.SetGoldTypeAndBackData()`
             let can_be_gold = s.special && kind == 0 && walk_speed > 0 && s.script.is_empty();
             out.push(NpcInstance {
@@ -436,6 +441,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 base_has_drops: has_drops,
                 revive_ticks: tpl.map(|t| t.revive_ticks).unwrap_or(960),
                 has_drops,
+                drop_rate_file,
                 state: NpcState::Stand,
                 aggro: None,
                 next_attack_tick: 0,

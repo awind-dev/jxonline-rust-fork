@@ -6,7 +6,7 @@ use jx_role::QuickPotionRef;
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
-    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, POTION_MAX_STACK,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
     STORE_BOX_GRID_H, STORE_BOX_GRID_W, STORE_BOX_TABS,
 };
 
@@ -656,9 +656,9 @@ impl CharacterStats {
             equip_speed_bonus: 0,
             horse: false,
             quick_potions: [
-                Some(QuickPotionRef { detail: 0, level: 1 }),
-                Some(QuickPotionRef { detail: 1, level: 1 }),
-                Some(QuickPotionRef { detail: 2, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
+                Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
             ],
             life_potion: PotionState::default(),
             mana_potion: PotionState::default(),
@@ -971,8 +971,43 @@ impl CharacterStats {
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
     }
 
+    fn find_stack_target(items: &[ItemInstance], tab: u8, gx: u8, gy: u8, exclude_uid: Option<u32>, src: &ItemInstance) -> Option<usize> {
+        if !src.is_stackable() {
+            return None;
+        }
+        items.iter().position(|dst| {
+            exclude_uid != Some(dst.uid)
+                && dst.grid_tab == tab
+                && dst.grid_x != u8::MAX
+                && dst.grid_y != u8::MAX
+                && gx >= dst.grid_x
+                && gx < dst.grid_x.saturating_add(dst.width.max(1))
+                && gy >= dst.grid_y
+                && gy < dst.grid_y.saturating_add(dst.height.max(1))
+                && dst.can_stack_with(src)
+                && dst.count < POTION_MAX_STACK
+        })
+    }
+
     pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8, u8), ItemInstance> {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
+        if item.is_stackable() && item.count > 0 {
+            let mut last_pos = None;
+            for existing in &mut self.bag {
+                if item.count == 0 {
+                    break;
+                }
+                if existing.can_stack_with(&item) && existing.count < POTION_MAX_STACK {
+                    let add = (POTION_MAX_STACK - existing.count).min(item.count);
+                    existing.count += add;
+                    item.count -= add;
+                    last_pos = Some((existing.grid_tab, existing.grid_x, existing.grid_y));
+                }
+            }
+            if item.count == 0 {
+                return Ok(last_pos.unwrap_or((0, 0, 0)));
+            }
+        }
         let (w, h) = item.dims();
         let pref_tab = (item.grid_tab < BAG_TABS).then_some(item.grid_tab);
         let Some((tab, gx, gy)) = grid_find_first_fit(&self.bag, BAG_TABS, pref_tab, BAG_GRID_W, BAG_GRID_H, w, h, None)
@@ -992,6 +1027,16 @@ impl CharacterStats {
         }
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         let idx = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        if let Some(dst_idx) = Self::find_stack_target(&self.bag, tab, gx, gy, Some(uid), &self.bag[idx]) {
+            let space = POTION_MAX_STACK.saturating_sub(self.bag[dst_idx].count);
+            let transfer = space.min(self.bag[idx].count);
+            self.bag[dst_idx].count += transfer;
+            self.bag[idx].count -= transfer;
+            if self.bag[idx].count == 0 {
+                self.bag.remove(idx);
+            }
+            return Ok(());
+        }
         let (w, h) = self.bag[idx].dims();
         if !grid_can_place(&self.bag, tab, BAG_GRID_W, BAG_GRID_H, gx as usize, gy as usize, w, h, Some(uid)) {
             return Err("no_space");
@@ -1002,6 +1047,39 @@ impl CharacterStats {
         Ok(())
     }
 
+    pub fn split_in_bag(
+        &mut self,
+        uid: u32,
+        split_qty: u16,
+        next_uid: &mut impl FnMut() -> u32,
+    ) -> Result<u32, &'static str> {
+        grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
+        let idx = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        if !self.bag[idx].is_stackable() {
+            return Err("not_stackable");
+        }
+        let cur = self.bag[idx].count;
+        if cur <= 1 || split_qty == 0 || split_qty >= cur {
+            return Err("bad_qty");
+        }
+        let (w, h) = self.bag[idx].dims();
+        let pref_tab = Some(self.bag[idx].grid_tab);
+        let Some((tab, gx, gy)) = grid_find_first_fit(&self.bag, BAG_TABS, pref_tab, BAG_GRID_W, BAG_GRID_H, w, h, None)
+        else {
+            return Err("bag_full");
+        };
+        self.bag[idx].count -= split_qty;
+        let mut split_item = self.bag[idx].clone();
+        let new_uid = next_uid();
+        split_item.uid = new_uid;
+        split_item.count = split_qty;
+        split_item.grid_tab = tab;
+        split_item.grid_x = gx;
+        split_item.grid_y = gy;
+        self.bag.push(split_item);
+        Ok(new_uid)
+    }
+
     pub fn put_in_store_box(
         &mut self,
         uid: u32,
@@ -1010,12 +1088,40 @@ impl CharacterStats {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
         let pos = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let name = self.bag[pos].name.clone();
+        if let Some((ttab, tx, ty)) = target {
+            if ttab >= STORE_BOX_TABS {
+                return Err("invalid_tab");
+            }
+            if let Some(dst_idx) = Self::find_stack_target(&self.store_box, ttab, tx, ty, None, &self.bag[pos]) {
+                let space = POTION_MAX_STACK.saturating_sub(self.store_box[dst_idx].count);
+                let transfer = space.min(self.bag[pos].count);
+                self.store_box[dst_idx].count += transfer;
+                self.bag[pos].count -= transfer;
+                if self.bag[pos].count == 0 {
+                    self.bag.remove(pos);
+                }
+                return Ok(name);
+            }
+        } else if self.bag[pos].is_stackable() {
+            for dst in &mut self.store_box {
+                if self.bag[pos].count == 0 {
+                    break;
+                }
+                if dst.can_stack_with(&self.bag[pos]) && dst.count < POTION_MAX_STACK {
+                    let add = (POTION_MAX_STACK - dst.count).min(self.bag[pos].count);
+                    dst.count += add;
+                    self.bag[pos].count -= add;
+                }
+            }
+            if self.bag[pos].count == 0 {
+                self.bag.remove(pos);
+                return Ok(name);
+            }
+        }
         let (w, h) = self.bag[pos].dims();
         let (tab, gx, gy) = match target {
             Some((ttab, tx, ty)) => {
-                if ttab >= STORE_BOX_TABS {
-                    return Err("invalid_tab");
-                }
                 if !grid_can_place(
                     &self.store_box,
                     ttab,
@@ -1044,7 +1150,6 @@ impl CharacterStats {
             .ok_or("box_full")?,
         };
         let mut item = self.bag.remove(pos);
-        let name = item.name.clone();
         item.grid_tab = tab;
         item.grid_x = gx;
         item.grid_y = gy;
@@ -1060,12 +1165,40 @@ impl CharacterStats {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
         let pos = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        let name = self.store_box[pos].name.clone();
+        if let Some((ttab, tx, ty)) = target {
+            if ttab >= BAG_TABS {
+                return Err("invalid_tab");
+            }
+            if let Some(dst_idx) = Self::find_stack_target(&self.bag, ttab, tx, ty, None, &self.store_box[pos]) {
+                let space = POTION_MAX_STACK.saturating_sub(self.bag[dst_idx].count);
+                let transfer = space.min(self.store_box[pos].count);
+                self.bag[dst_idx].count += transfer;
+                self.store_box[pos].count -= transfer;
+                if self.store_box[pos].count == 0 {
+                    self.store_box.remove(pos);
+                }
+                return Ok(name);
+            }
+        } else if self.store_box[pos].is_stackable() {
+            for dst in &mut self.bag {
+                if self.store_box[pos].count == 0 {
+                    break;
+                }
+                if dst.can_stack_with(&self.store_box[pos]) && dst.count < POTION_MAX_STACK {
+                    let add = (POTION_MAX_STACK - dst.count).min(self.store_box[pos].count);
+                    dst.count += add;
+                    self.store_box[pos].count -= add;
+                }
+            }
+            if self.store_box[pos].count == 0 {
+                self.store_box.remove(pos);
+                return Ok(name);
+            }
+        }
         let (w, h) = self.store_box[pos].dims();
         let (tab, gx, gy) = match target {
             Some((ttab, tx, ty)) => {
-                if ttab >= BAG_TABS {
-                    return Err("invalid_tab");
-                }
                 if !grid_can_place(
                     &self.bag,
                     ttab,
@@ -1094,7 +1227,6 @@ impl CharacterStats {
             .ok_or("bag_full")?,
         };
         let mut item = self.store_box.remove(pos);
-        let name = item.name.clone();
         item.grid_tab = tab;
         item.grid_x = gx;
         item.grid_y = gy;
@@ -1108,6 +1240,16 @@ impl CharacterStats {
         }
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
         let idx = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        if let Some(dst_idx) = Self::find_stack_target(&self.store_box, tab, gx, gy, Some(uid), &self.store_box[idx]) {
+            let space = POTION_MAX_STACK.saturating_sub(self.store_box[dst_idx].count);
+            let transfer = space.min(self.store_box[idx].count);
+            self.store_box[dst_idx].count += transfer;
+            self.store_box[idx].count -= transfer;
+            if self.store_box[idx].count == 0 {
+                self.store_box.remove(idx);
+            }
+            return Ok(());
+        }
         let (w, h) = self.store_box[idx].dims();
         if !grid_can_place(
             &self.store_box,
@@ -1126,6 +1268,47 @@ impl CharacterStats {
         self.store_box[idx].grid_x = gx;
         self.store_box[idx].grid_y = gy;
         Ok(())
+    }
+
+    pub fn split_in_store_box(
+        &mut self,
+        uid: u32,
+        split_qty: u16,
+        next_uid: &mut impl FnMut() -> u32,
+    ) -> Result<u32, &'static str> {
+        grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
+        let idx = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
+        if !self.store_box[idx].is_stackable() {
+            return Err("not_stackable");
+        }
+        let cur = self.store_box[idx].count;
+        if cur <= 1 || split_qty == 0 || split_qty >= cur {
+            return Err("bad_qty");
+        }
+        let (w, h) = self.store_box[idx].dims();
+        let pref_tab = Some(self.store_box[idx].grid_tab);
+        let Some((tab, gx, gy)) = grid_find_first_fit(
+            &self.store_box,
+            STORE_BOX_TABS,
+            pref_tab,
+            STORE_BOX_GRID_W,
+            STORE_BOX_GRID_H,
+            w,
+            h,
+            None,
+        ) else {
+            return Err("box_full");
+        };
+        self.store_box[idx].count -= split_qty;
+        let mut split_item = self.store_box[idx].clone();
+        let new_uid = next_uid();
+        split_item.uid = new_uid;
+        split_item.count = split_qty;
+        split_item.grid_tab = tab;
+        split_item.grid_x = gx;
+        split_item.grid_y = gy;
+        self.store_box.push(split_item);
+        Ok(new_uid)
     }
 
     pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
@@ -1391,11 +1574,41 @@ impl CharacterStats {
             .sum()
     }
 
+    pub fn bag_genre_count(&self, genre: u8) -> i32 {
+        self.bag
+            .iter()
+            .filter(|i| i.genre == genre)
+            .map(|i| i.count as i32)
+            .sum()
+    }
+
+    pub fn consume_bag_genre(&mut self, genre: u8) -> bool {
+        let Some((idx, _)) = self
+            .bag
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.genre == genre && i.count > 0)
+            .min_by_key(|(_, i)| i.count)
+        else {
+            return false;
+        };
+        if self.bag[idx].count <= 1 {
+            self.bag.remove(idx);
+        } else {
+            self.bag[idx].count -= 1;
+        }
+        true
+    }
+
     pub fn quick_potion_count(&self, slot_idx: usize) -> i32 {
         self.quick_potions
             .get(slot_idx)
             .and_then(|o| *o)
-            .map(|q| self.potion_count(q.detail, q.level))
+            .map(|q| match q.genre {
+                ITEM_GENRE_MEDICINE => self.potion_count(q.detail, q.level),
+                ITEM_GENRE_TOWNPORTAL => self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
+                _ => 0,
+            })
             .unwrap_or(0)
     }
 
@@ -1450,7 +1663,7 @@ impl CharacterStats {
         if detail <= 2 {
             let slot_idx = detail as usize;
             if self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0 {
-                self.quick_potions[slot_idx] = Some(QuickPotionRef { detail, level });
+                self.quick_potions[slot_idx] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level });
             }
         }
         Ok(tpl)
@@ -1677,7 +1890,8 @@ impl CharacterStats {
         };
         let qpot = |opt: Option<QuickPotionRef>| -> String {
             match opt {
-                Some(q) => format!("{}:{}", q.detail, q.level),
+                Some(q) if q.genre == ITEM_GENRE_MEDICINE => format!("{}:{}", q.detail, q.level),
+                Some(q) => format!("{}:{}:{}", q.genre, q.detail, q.level),
                 None => "none".to_string(),
             }
         };
