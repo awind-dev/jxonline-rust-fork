@@ -336,6 +336,7 @@ pub fn display_map_name_str(raw: &str) -> String {
         "永乐镇" => "Vĩnh Lạc Trấn".to_string(),
         "朱仙镇" => "Chu Tiên Trấn".to_string(),
         "龙泉村" => "Long Tuyền Thôn".to_string(),
+        "罗霄山" => "La Tiêu Sơn".to_string(),
         "雁荡山" => "Nhạn Đãng Sơn".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),
