@@ -593,11 +593,11 @@ pub fn update_world_map(
 
 #[derive(Clone, Debug)]
 pub struct ShopEntryView {
-    buy_key: String,
-    name: String,
-    subtitle: String,
-    price: i32,
-    icon_spr: Option<String>,
+    pub buy_key: String,
+    pub name: String,
+    pub subtitle: String,
+    pub price: i32,
+    pub icon_spr: Option<String>,
 }
 
 #[derive(Resource, Default)]
@@ -674,7 +674,8 @@ pub struct ShopState {
     pub open: bool,
     pub shop_id: i32,
     pub loaded_shop_id: i32,
-    pub tab: usize,
+    pub loaded_qty: u16,
+    pub qty: u16,
 }
 
 #[derive(Component)]
@@ -690,12 +691,17 @@ pub struct ShopCashText;
 pub struct ShopItemsContainer;
 
 #[derive(Component)]
-pub struct ShopTabBtn(pub usize);
+pub struct ShopQtyStepBtn(pub i32);
+
+#[derive(Component)]
+pub struct ShopQtyPresetBtn(pub u16);
+
+#[derive(Component)]
+pub struct ShopQtyLabel;
 
 #[derive(Component)]
 pub struct ShopBuyBtn {
     pub key: String,
-    pub qty: u16,
 }
 
 #[derive(Component)]
@@ -714,37 +720,11 @@ pub struct ShopInputParams<'w> {
     font: Res<'w, crate::CjkFont>,
 }
 
-fn shop_tabs_for_id(shop_id: i32) -> &'static [&'static str] {
-    match shop_id {
-        12 => &["Tất cả", "Sinh lực", "Nội lực", "Hỗ trợ & Giải độc"],
-        _ => &["Tất cả"],
-    }
-}
-
 fn shop_heading_for_id(shop_id: i32) -> String {
     match shop_id {
-        12 => "Hiệu Thuốc Phượng Tường (Sale 12)".to_string(),
+        12 => "Hiệu Thuốc Phượng Tường".to_string(),
         id if id > 0 => format!("Cửa Hàng (Sale {id})"),
         _ => "Cửa Hàng".to_string(),
-    }
-}
-
-fn entry_matches_tab(shop_id: i32, tab: usize, entry: &ShopEntryView) -> bool {
-    if shop_id == 12 {
-        let detail = entry
-            .buy_key
-            .strip_prefix("pot_")
-            .and_then(|s| s.split_once('_'))
-            .and_then(|(d, _)| d.parse::<u8>().ok());
-        match tab {
-            0 => true,
-            1 => matches!(detail, Some(0) | Some(2)),
-            2 => matches!(detail, Some(1) | Some(2)),
-            3 => matches!(detail, Some(3) | Some(4)),
-            _ => true,
-        }
-    } else {
-        true
     }
 }
 
@@ -754,11 +734,13 @@ fn spawn_shop_entry_row(
     images: &mut Assets<Image>,
     font: &Handle<Font>,
     entry: &ShopEntryView,
+    qty: u16,
 ) {
     let icon = entry
         .icon_spr
         .as_deref()
         .and_then(|spr| crate::ui::load_spr_frame(files, images, spr, 0));
+    let total = entry.price.saturating_mul(qty as i32);
     page.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -822,41 +804,30 @@ fn spawn_shop_entry_row(
                 }
             });
         });
-        row.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Px(4.0),
-            ..default()
-        })
-        .with_children(|btns| {
-            for qty in [1u16, 5u16] {
-                let total = entry.price.saturating_mul(qty as i32);
-                btns.spawn((
-                    Node {
-                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_BTN),
-                    BorderColor::all(BORDER_GOLD),
-                    ShopBuyBtn {
-                        key: entry.buy_key.clone(),
-                        qty,
-                    },
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Text::new(format!("x{qty} ({total}l)")),
-                        nowrap(),
-                        TextFont {
-                            font: font.clone().into(),
-                            font_size: FontSize::Px(10.5),
-                            ..default()
-                        },
-                        TextColor(TEXT_GOLD),
-                    ));
-                });
-            }
+        row.spawn((
+            Node {
+                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..default()
+            },
+            BackgroundColor(BG_BTN),
+            BorderColor::all(BORDER_GOLD),
+            ShopBuyBtn {
+                key: entry.buy_key.clone(),
+            },
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new(format!("Mua x{qty} ({total}l)")),
+                nowrap(),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(TEXT_GOLD),
+            ));
         });
     });
 }
@@ -865,59 +836,103 @@ fn rebuild_shop_contents(
     commands: &mut Commands,
     container_entity: Entity,
     shop_id: i32,
-    tab: usize,
+    qty: u16,
     catalog: &ShopCatalog,
     files: &Files,
     images: &mut Assets<Image>,
     font: &Handle<Font>,
 ) {
     commands.entity(container_entity).despawn_related::<Children>();
-    let tabs = shop_tabs_for_id(shop_id);
-    let active_tab = tab.min(tabs.len().saturating_sub(1));
-    let all_entries = catalog.shops.get(&shop_id).cloned().unwrap_or_default();
-    let visible_entries: Vec<ShopEntryView> = all_entries
-        .into_iter()
-        .filter(|e| entry_matches_tab(shop_id, active_tab, e))
-        .collect();
+    let qty = qty.clamp(1, 20);
+    let visible_entries = catalog.shops.get(&shop_id).cloned().unwrap_or_default();
 
     commands.entity(container_entity).with_children(|panel| {
         panel
-            .spawn(Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(5.0),
-                ..default()
-            })
-            .with_children(|trow| {
-                for (idx, &label) in tabs.iter().enumerate() {
-                    let is_active = idx == active_tab;
-                    trow.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(if is_active { BG_BTN_HI } else { BG_BTN }),
-                        BorderColor::all(if is_active { BORDER_GOLD } else { BORDER_DIM }),
-                        ShopTabBtn(idx),
-                    ))
-                    .with_children(|tb| {
-                        tb.spawn((
-                            Text::new(label),
-                            nowrap(),
-                            TextFont {
-                                font: font.clone().into(),
-                                font_size: FontSize::Px(11.5),
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    ..default()
+                },
+                BackgroundColor(BG_HEADER),
+                BorderColor::all(BORDER_DIM),
+            ))
+            .with_children(|qrow| {
+                qrow.spawn((
+                    Text::new(format!("Số lượng mua: {qty} bình")),
+                    nowrap(),
+                    TextFont {
+                        font: font.clone().into(),
+                        font_size: FontSize::Px(11.5),
+                        ..default()
+                    },
+                    TextColor(TEXT_GOLD),
+                    ShopQtyLabel,
+                ));
+                qrow.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|ctrl| {
+                    for (delta, lbl) in [(-1i32, "-"), (1i32, "+")] {
+                        ctrl.spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
                                 ..default()
                             },
-                            TextColor(TEXT_GOLD),
-                        ));
-                    });
-                }
+                            BackgroundColor(BG_BTN),
+                            BorderColor::all(BORDER_GOLD),
+                            ShopQtyStepBtn(delta),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Text::new(lbl),
+                                nowrap(),
+                                TextFont {
+                                    font: font.clone().into(),
+                                    font_size: FontSize::Px(11.5),
+                                    ..default()
+                                },
+                                TextColor(TEXT_MAIN),
+                            ));
+                        });
+                    }
+                    for preset in [1u16, 5u16, 10u16, 20u16] {
+                        let active = qty == preset;
+                        ctrl.spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(if active { BG_BTN_HI } else { BG_BTN }),
+                            BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM }),
+                            ShopQtyPresetBtn(preset),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Text::new(format!("{preset}")),
+                                nowrap(),
+                                TextFont {
+                                    font: font.clone().into(),
+                                    font_size: FontSize::Px(11.0),
+                                    ..default()
+                                },
+                                TextColor(TEXT_GOLD),
+                            ));
+                        });
+                    }
+                });
             });
 
         panel
@@ -941,7 +956,7 @@ fn rebuild_shop_contents(
                     ));
                 } else {
                     for entry in &visible_entries {
-                        spawn_shop_entry_row(list, files, images, font, entry);
+                        spawn_shop_entry_row(list, files, images, font, entry, qty);
                     }
                 }
             });
@@ -1067,28 +1082,37 @@ pub fn spawn_shop_ui(
 
 pub fn update_shop_ui(
     mut commands: Commands,
+    win: Query<&Window>,
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     stats: Res<PlayerStats>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut inp: ShopInputParams,
-    mut ui_pointer: ResMut<UiPointerState>,
     mut overlay_q: Query<&mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
     container_q: Query<Entity, With<ShopItemsContainer>>,
     mut title_q: Query<&mut Text, (With<ShopTitleText>, Without<ShopCashText>)>,
     mut cash_q: Query<&mut Text, (With<ShopCashText>, Without<ShopTitleText>)>,
     close_q: Query<
         (&ComputedNode, &UiGlobalTransform),
-        (With<ShopCloseBtn>, Without<ShopTabBtn>, Without<ShopBuyBtn>),
+        (
+            With<ShopCloseBtn>,
+            Without<ShopQtyStepBtn>,
+            Without<ShopQtyPresetBtn>,
+            Without<ShopBuyBtn>,
+        ),
     >,
-    mut tabs_q: Query<
-        (&ShopTabBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
-        (Without<ShopCloseBtn>, Without<ShopBuyBtn>),
+    mut step_q: Query<
+        (&ShopQtyStepBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
+        (Without<ShopCloseBtn>, Without<ShopQtyPresetBtn>, Without<ShopBuyBtn>),
+    >,
+    mut preset_q: Query<
+        (&ShopQtyPresetBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
+        (Without<ShopCloseBtn>, Without<ShopQtyStepBtn>, Without<ShopBuyBtn>),
     >,
     mut btns_q: Query<
         (&ShopBuyBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
-        (Without<ShopCloseBtn>, Without<ShopTabBtn>),
+        (Without<ShopCloseBtn>, Without<ShopQtyStepBtn>, Without<ShopQtyPresetBtn>),
     >,
 ) {
     if !f.in_game {
@@ -1114,6 +1138,10 @@ pub fn update_shop_ui(
         return;
     }
 
+    if inp.shop.qty == 0 {
+        inp.shop.qty = 1;
+    }
+
     let shop_heading = shop_heading_for_id(inp.shop.shop_id);
     for mut t in &mut title_q {
         if t.0 != shop_heading {
@@ -1124,15 +1152,13 @@ pub fn update_shop_ui(
         t.0 = format!("Ngân lượng: {} lượng", stats.cash);
     }
 
-    let allow_ptr = ui_pointer.allows(UiSurfaceKind::ShopModal);
-    let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
-    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::ShopModal);
+    let cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let released = mouse.just_released(MouseButton::Left);
 
     if released {
         if let Some(pt) = cursor {
             if close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
                 inp.shop.open = false;
-                ui_pointer.consume_left();
                 let _ = net.tx.send("shop_close".into());
                 audio.play_ui(UiSound::WndOpenClose);
                 return;
@@ -1140,46 +1166,59 @@ pub fn update_shop_ui(
         }
     }
 
-    let mut tab_changed = false;
-    for (tab_btn, cn, tf, mut bg, mut border) in &mut tabs_q {
+    let mut qty_changed = false;
+    for (step, cn, tf, mut bg) in &mut step_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        if hot && released && inp.shop.tab != tab_btn.0 {
-            inp.shop.tab = tab_btn.0;
-            tab_changed = true;
-            ui_pointer.consume_left();
+        bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
+        if hot && released {
+            let next_qty = (inp.shop.qty as i32 + step.0).clamp(1, 20) as u16;
+            if next_qty != inp.shop.qty {
+                inp.shop.qty = next_qty;
+                qty_changed = true;
+            }
             audio.play_ui(UiSound::WndOpenClose);
         }
-        let active = inp.shop.tab == tab_btn.0;
+    }
+
+    for (preset, cn, tf, mut bg, mut border) in &mut preset_q {
+        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        if hot && released && inp.shop.qty != preset.0 {
+            inp.shop.qty = preset.0;
+            qty_changed = true;
+            audio.play_ui(UiSound::WndOpenClose);
+        }
+        let active = inp.shop.qty == preset.0;
         bg.0 = if active || hot { BG_BTN_HI } else { BG_BTN };
         *border = BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM });
     }
 
     let mut rebuilt = false;
-    if inp.shop.loaded_shop_id != inp.shop.shop_id || tab_changed {
+    if inp.shop.loaded_shop_id != inp.shop.shop_id || inp.shop.loaded_qty != inp.shop.qty || qty_changed {
         if let Ok(container_ent) = container_q.single() {
             rebuild_shop_contents(
                 &mut commands,
                 container_ent,
                 inp.shop.shop_id,
-                inp.shop.tab,
+                inp.shop.qty,
                 &inp.catalog,
                 &inp.files,
                 &mut inp.images,
                 &inp.font.0,
             );
             inp.shop.loaded_shop_id = inp.shop.shop_id;
+            inp.shop.loaded_qty = inp.shop.qty;
             rebuilt = true;
         }
     }
 
+    let buy_qty = inp.shop.qty.clamp(1, 20);
     if !rebuilt {
         for (btn, cn, tf, mut bg) in &mut btns_q {
             let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
             bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
             if hot && released {
-                ui_pointer.consume_left();
-                if btn.qty > 1 {
-                    let _ = net.tx.send(format!("buy {} {}", btn.key, btn.qty));
+                if buy_qty > 1 {
+                    let _ = net.tx.send(format!("buy {} {}", btn.key, buy_qty));
                 } else {
                     let _ = net.tx.send(format!("buy {}", btn.key));
                 }

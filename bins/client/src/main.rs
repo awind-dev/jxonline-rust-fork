@@ -1031,7 +1031,9 @@ fn network(
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
             shop.shop_id = rest.trim().parse().unwrap_or(0);
-            shop.tab = 0;
+            if shop.qty == 0 {
+                shop.qty = 1;
+            }
             shop.open = true;
             dialog.open = false;
             continue;
