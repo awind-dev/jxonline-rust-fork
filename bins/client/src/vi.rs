@@ -1276,6 +1276,15 @@ pub fn sys_msg(raw: &str) -> String {
         }
     }
     out.push_str(rest);
+    // Also translate raw NPC names in defeat messages like "Đánh bại 豺狼, nhận được 125 điểm kinh nghiệm!"
+    if has_cjk(&out) {
+        if let Some(after_prefix) = out.strip_prefix("Đánh bại ") {
+            if let Some((raw_npc, suffix)) = after_prefix.split_once(", nhận được ") {
+                let vn_npc = npc_name(raw_npc);
+                return format!("Đánh bại {vn_npc}, nhận được {suffix}");
+            }
+        }
+    }
     out
 }
 
@@ -1314,7 +1323,12 @@ mod tests {
 
         assert!(!has_cjk(&skill_name(3, "少林剑法")));
         assert!(!has_cjk(&npc_name("东北虎")));
+        assert!(!has_cjk(&npc_name("豺狼")));
         assert!(!has_cjk(&item_name("龙泉剑")));
         assert!(!has_cjk(&map_name("秦始皇陵地下一层")));
+        assert_eq!(
+            sys_msg("Đánh bại 豺狼, nhận được 125 điểm kinh nghiệm!"),
+            "Đánh bại Chó Sói, nhận được 125 điểm kinh nghiệm!"
+        );
     }
 }

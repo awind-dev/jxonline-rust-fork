@@ -92,6 +92,7 @@ pub const WORLD_MAP_NODES: &[(i32, &str, f32, f32)] = &[
     (55, "Đào Hoa Nguyên", 290.0, 466.0),
     (176, "Lâm An Phủ", 574.0, 363.0),
     (174, "Long Tuyền Thôn", 518.0, 452.0),
+    (195, "Nhạn Đãng Sơn", 625.0, 388.0),
     (183, "Ngũ Độc Giáo", 575.0, 484.0),
 ];
 
@@ -3849,6 +3850,12 @@ mod tests {
                 .iter()
                 .any(|&(wid, name, x, y)| wid == 174 && name == "Long Tuyền Thôn" && x > 0.0 && y > 0.0),
             "Long Tuyền Thôn (174) missing from WORLD_MAP_NODES"
+        );
+        assert!(
+            WORLD_MAP_NODES
+                .iter()
+                .any(|&(wid, name, x, y)| wid == 195 && name == "Nhạn Đãng Sơn" && x > 0.0 && y > 0.0),
+            "Nhạn Đãng Sơn (195) missing from WORLD_MAP_NODES"
         );
         for &(wid, _, x, y) in WORLD_MAP_NODES {
             assert!(
