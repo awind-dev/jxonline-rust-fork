@@ -330,6 +330,15 @@ impl NpcInstance {
     }
 }
 
+pub fn translate_npc_name_vi(root: &DataRoot, raw_name: &str) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let dict = load_npc_names_vi(root);
+    dict.get(trimmed).cloned().unwrap_or_else(|| trimmed.to_string())
+}
+
 fn load_npc_names_vi(root: &DataRoot) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let Ok(txt) = root.read_text(r"\settings\vi_dict.tsv") else {
@@ -831,6 +840,8 @@ mod tests {
         for want in ["Võ Sư", "Hươu Sao", "Đường Môn Thị Vệ", "Thiên Nhẫn Tử Sĩ"] {
             assert!(npcs.iter().any(|n| n.name == want), "missing translated NPC {want}");
         }
+        assert_eq!(translate_npc_name_vi(&root, "豺狼"), "Chó Sói");
+        assert_eq!(translate_npc_name_vi(&root, "猕猴"), "Khỉ Đen");
     }
 
     #[test]

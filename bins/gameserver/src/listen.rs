@@ -757,6 +757,28 @@ fn sync_zone_fight_state(
     })
 }
 
+/// General fight-state rule across map/script/warp transitions:
+/// - When `role.world` has a `safe_zones` table, delegate to `sync_zone_fight_state`.
+/// - When `role.world` has no `safe_zones` table (wilderness/cave maps like 195 Nhạn Đãng Sơn)
+///   and the player moved from another map (`prev_world != role.world`) while previously in
+///   non-combat state (`prev_fight_state == 0`) without the script explicitly enabling safe/peace
+///   mode (`role.stats.fight_state == 0`), default to combat mode (`fight_state = 1`).
+fn sync_world_transition_fight_state(
+    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    prev_world: i32,
+    prev_fight_state: i32,
+    role: &mut Role,
+) -> Option<&'static str> {
+    if safe_zones.contains_key(&role.world) {
+        return sync_zone_fight_state(safe_zones, role);
+    }
+    if prev_world != role.world && prev_fight_state == 0 && role.stats.fight_state == 0 {
+        role.stats.fight_state = 1;
+        role.stat_dirty = true;
+    }
+    None
+}
+
 pub fn serve(
     port: u16,
     root: DataRoot,
@@ -2139,7 +2161,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail enter first\n".to_string();
             };
             let mut out = String::new();
+            let mut tr_prev_world = role.world;
+            let mut tr_prev_fight = role.stats.fight_state;
             if let Some((outcome, snap)) = trap_result {
+                tr_prev_world = role.world;
+                tr_prev_fight = role.stats.fight_state;
                 let keep_move = role.stats.move_state;
                 role.world = snap.world;
                 role.x = snap.x;
@@ -2157,7 +2183,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
                 }
             }
-            let _ = sync_zone_fight_state(&world.safe_zones, role);
+            let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
             if role.stats.fight_state != 0 {
                 role.open_ktc = false;
             }
@@ -2395,11 +2421,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                let prev_world = role.world;
+                let prev_fight = role.stats.fight_state;
                 role.world = snap.world;
                 role.x = snap.x;
                 role.y = snap.y;
                 role.stats = snap.stats;
-                let _ = sync_zone_fight_state(&world.safe_zones, role);
+                let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
                 out.push_str("ok talk\n");
@@ -2444,11 +2472,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                let prev_world = role.world;
+                let prev_fight = role.stats.fight_state;
                 role.world = snap.world;
                 role.x = snap.x;
                 role.y = snap.y;
                 role.stats = snap.stats;
-                let _ = sync_zone_fight_state(&world.safe_zones, role);
+                let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
                 out.push_str("ok useobj\n");
@@ -2527,11 +2557,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                let prev_world = role.world;
+                let prev_fight = role.stats.fight_state;
                 role.world = snap.world;
                 role.x = snap.x;
                 role.y = snap.y;
                 role.stats = snap.stats;
-                let _ = sync_zone_fight_state(&world.safe_zones, role);
+                let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
                 out.push_str("ok choose\n");
@@ -2937,7 +2969,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 .add_combat_exp(exp, npc_level as i32, &world.player_tables);
                         out.push_str(&format!("kill {npc_id} {gained} {levels}\n"));
                         if gained > 0 {
-                            out.push_str(&format!("msg Đánh bại {npc_name}, nhận được {gained} điểm kinh nghiệm!\n"));
+                            let display_npc = {
+                                let root = world.root.lock().expect("root");
+                                crate::combat::translate_npc_name_vi(&root, &npc_name)
+                            };
+                            out.push_str(&format!("msg Đánh bại {display_npc}, nhận được {gained} điểm kinh nghiệm!\n"));
                         }
                         if levels > 0 {
                             out.push_str(&format!("msg Chúc mừng bạn đã lên cấp {}!\n", role.stats.level));
@@ -3429,6 +3465,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();
             };
+            let prev_world = role.world;
+            let prev_fight = role.stats.fight_state;
             role.world = rw;
             role.x = sx;
             role.y = sy;
@@ -3437,7 +3475,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             role.open_shop_at = None;
                 role.open_shop_id = 0;
             role.open_ktc = false;
-            let _ = sync_zone_fight_state(&world.safe_zones, role);
+            let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
             role.stat_dirty = false;
             let mut out = format!(
                 "warp {rw} {sx} {sy}\n{}",
@@ -4981,5 +5019,63 @@ mod tests {
             !is_open_walkable_pos(&obstacles, 183, 43184, 93744, MIN_OUTDOOR_OPEN_CELLS),
             "(43184, 93744) must be detected as a trapped isolated pocket"
         );
+    }
+
+    #[test]
+    fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let slots = crate::world::load_worlds(&root);
+        let slot = slots
+            .iter()
+            .find(|s| s.id == 195)
+            .expect("missing world 195 (Nhạn Đãng Sơn) in WorldSet.ini");
+        let map = crate::region::load_map(&root, slot)
+            .expect("failed to load world 195 (Nhạn Đãng Sơn)");
+        assert!(!map.obstacles.is_empty(), "world 195 has no obstacle grids");
+        assert!(!map.npcs.is_empty(), "world 195 has no baked NPCs");
+        assert!(!map.traps.is_empty(), "world 195 has no traps");
+
+        let mut obstacles = HashMap::new();
+        for (k, g) in map.obstacles {
+            obstacles.insert((195, k.0, k.1), g);
+        }
+        // Arrival point from Long Tuyền Thôn: NewWorld(195, 682, 2863) -> pixels (21824, 91616)
+        assert!(
+            is_open_walkable_pos(&obstacles, 195, 682 * 32, 2863 * 32, MIN_OUTDOOR_OPEN_CELLS),
+            "world 195 entry (682, 2863) from Long Tuyền Thôn is blocked or trapped"
+        );
+    }
+
+    #[test]
+    fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let catalog = crate::item::ItemCatalog::load(&root);
+        let obs = HashMap::new();
+        let mut role = Role::from_role_data(
+            &jx_role::starter_role_data("acc", "tester", 1, 0, 174),
+            &tables,
+            &catalog,
+            &obs,
+            (174, 100 * 32 + 16, 100 * 32 + 16),
+        );
+        role.stats.fight_state = 0;
+        role.stat_dirty = false;
+
+        let mut safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+        let mut town_safe = HashSet::new();
+        town_safe.insert((100, 100));
+        safe_zones.insert(174, town_safe);
+
+        let prev_world = role.world;
+        let prev_fight = role.stats.fight_state;
+        role.world = 195;
+        role.x = 682 * 32;
+        role.y = 2863 * 32;
+        let _ = sync_world_transition_fight_state(&safe_zones, prev_world, prev_fight, &mut role);
+        assert_eq!(role.stats.fight_state, 1);
+        assert!(role.stat_dirty);
     }
 }

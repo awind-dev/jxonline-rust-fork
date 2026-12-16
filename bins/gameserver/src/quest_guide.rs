@@ -71,6 +71,7 @@ fn vietnamese_world_name(world_id: i32, folder: &str) -> String {
         100 => "Chu Tiên Trấn".into(),
         101 => "Đạo Hương Thôn".into(),
         174 => "Long Tuyền Thôn".into(),
+        195 => "Nhạn Đãng Sơn".into(),
         13 => "Nga Mi Sơn".into(),
         14 => "Mãnh Hổ Động Huyệt".into(),
         15 => "Giảng Kinh Đường".into(),
