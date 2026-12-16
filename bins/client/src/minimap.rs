@@ -190,9 +190,6 @@ pub struct MinimapCoordText;
 #[derive(Component)]
 pub struct MinimapGoBtn;
 
-#[derive(Component)]
-pub struct MinimapPoiLabel(pub usize);
-
 pub fn parse_coord_input(s: &str) -> Option<(i32, i32)> {
     let nums: Vec<i32> = s
         .split(|c: char| !c.is_ascii_digit())
@@ -238,20 +235,6 @@ fn parse_wor_bounds(wor_text: &str) -> Option<(f32, f32, f32, f32)> {
     }
     None
 }
-
-/// Vietnamese landmark overlays covering baked Chinese labels on `巴陵县24.jpg` (1056x704).
-const BA_LING_POIS: &[(f32, f32, &str)] = &[
-    (403.0, 35.0, "Bến Thuyền"),
-    (996.0, 288.0, "Bến Thuyền"),
-    (550.0, 292.0, "Thợ Rèn"),
-    (576.0, 311.0, "Tạp Hóa"),
-    (625.0, 318.0, "Rương Đồ"),
-    (566.0, 350.0, "Hiệu Thuốc"),
-    (530.0, 374.0, "Xa Phu"),
-    (36.0, 459.0, "Vũ Lăng Sơn"),
-    (32.0, 516.0, "Miêu Lĩnh"),
-    (991.0, 599.0, "Nam Nhạc Trấn"),
-];
 
 fn parse_wor_lt_region(wor_text: &str) -> Option<(i32, i32)> {
     let mut in_main = false;
@@ -615,35 +598,6 @@ pub fn spawn_minimap_ui(
                         Visibility::Inherited,
                         MinimapPlayerDot,
                     ));
-
-                    // Vietnamese POI landmark overlays (cover baked Chinese labels on map JPG)
-                    for (idx, &(_, _, label)) in BA_LING_POIS.iter().enumerate() {
-                        vp.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(0.0),
-                                padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(3.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.88)),
-                            Visibility::Hidden,
-                            MinimapPoiLabel(idx),
-                        ))
-                        .with_children(|badge| {
-                            badge.spawn((
-                                Text::new(label),
-                                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                                TextFont {
-                                    font: font.clone().into(),
-                                    font_size: FontSize::Px(10.5),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(1.0, 0.92, 0.35)),
-                            ));
-                        });
-                    }
                 });
 
                 // Coordinate go-to input row (visible in both compact & expanded modes)
@@ -1067,7 +1021,6 @@ pub fn sync_minimap_ui(
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
             Without<MinimapCoordRow>,
-            Without<MinimapPoiLabel>,
         ),
     >,
     mut vp_q: Query<
@@ -1083,7 +1036,6 @@ pub fn sync_minimap_ui(
             Without<MinimapPathDot>,
             Without<MinimapFooter>,
             Without<MinimapCoordRow>,
-            Without<MinimapPoiLabel>,
         ),
     >,
     mut img_q: Query<
@@ -1155,7 +1107,6 @@ pub fn sync_minimap_ui(
             Without<MinimapTargetDot>,
             Without<MinimapNpcDot>,
             Without<MinimapPathDot>,
-            Without<MinimapPoiLabel>,
         ),
     >,
 ) {
@@ -1306,40 +1257,6 @@ pub fn sync_minimap_ui(
         } else if is_coord.is_some() {
             node.display = if collapsed { Display::None } else { Display::Flex };
         }
-    }
-}
-
-/// Position Vietnamese landmark overlays on `巴陵县24.jpg`.
-pub fn sync_minimap_pois(
-    f: Res<Form>,
-    view: Res<MapView>,
-    state: Res<MinimapState>,
-    mut poi_q: Query<(&MinimapPoiLabel, &mut Node, &mut Visibility)>,
-) {
-    if !f.in_game {
-        return;
-    }
-    let is_baling = view
-        .dir
-        .as_deref()
-        .and_then(|d| d.file_name())
-        .and_then(|n| n.to_str())
-        == Some("巴陵县");
-    for (poi, mut node, mut vis) in &mut poi_q {
-        if state.has_image && is_baling {
-            if let Some(&(px, py, label)) = BA_LING_POIS.get(poi.0) {
-                let vx = state.offset_x + px * state.scale;
-                let vy = state.offset_y + py * state.scale;
-                if vx >= -20.0 && vx <= state.vp_w + 20.0 && vy >= -10.0 && vy <= state.vp_h + 10.0 {
-                    let est_w = (label.chars().count() as f32 * 5.5) + 8.0;
-                    node.left = Val::Px((vx - est_w * 0.5).clamp(2.0, (state.vp_w - est_w - 2.0).max(2.0)));
-                    node.top = Val::Px((vy - 7.0).clamp(2.0, (state.vp_h - 16.0).max(2.0)));
-                    *vis = Visibility::Inherited;
-                    continue;
-                }
-            }
-        }
-        *vis = Visibility::Hidden;
     }
 }
 

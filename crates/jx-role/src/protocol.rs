@@ -7,6 +7,9 @@ use crate::schema::{RoleData, RoleSummary};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 pub enum Request {
+    Hello {
+        token: String,
+    },
     Ping,
     AuthAccount {
         account: String,

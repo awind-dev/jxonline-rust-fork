@@ -201,7 +201,13 @@ pub fn spawn_ui(
 /// Map cursor position into the centred 800x600 UI coordinate space.
 pub fn ui_cursor(win: &Window) -> Option<Vec2> {
     let p = win.cursor_position()?;
-    Some(p - Vec2::new((win.width() - W) / 2.0, (win.height() - H) / 2.0))
+    // Camera uses FixedVertical(600) so the 800x600 logical UI space is centered and
+    // scaled uniformly by window_height / 600 regardless of FullHD/retina window size.
+    let scale = (win.height() / H).max(0.01);
+    Some(Vec2::new(
+        (p.x - win.width() / 2.0) / scale + W / 2.0,
+        (p.y - win.height() / 2.0) / scale + H / 2.0,
+    ))
 }
 
 #[derive(Resource, Default)]

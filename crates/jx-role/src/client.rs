@@ -41,7 +41,7 @@ struct Conn {
 }
 
 impl Conn {
-    fn connect(addr: &str) -> Result<Self, String> {
+    fn connect(addr: &str, token: &str) -> Result<Self, String> {
         let sock_addr = addr
             .to_socket_addrs()
             .map_err(|e| e.to_string())?
@@ -53,10 +53,36 @@ impl Conn {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_nodelay(true);
         let reader_stream = stream.try_clone().map_err(|e| e.to_string())?;
-        Ok(Self {
+        let mut conn = Self {
             writer: stream,
             reader: BufReader::new(reader_stream),
-        })
+        };
+        if !token.is_empty() {
+            let line = format!(
+                "{}\n",
+                serde_json::to_string(&Request::Hello { token: token.to_string() })
+                    .map_err(|e| e.to_string())?
+            );
+            conn.writer
+                .write_all(line.as_bytes())
+                .and_then(|_| conn.writer.flush())
+                .map_err(|e| e.to_string())?;
+            let mut resp_line = String::new();
+            let n = conn.reader.read_line(&mut resp_line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("goddess closed during handshake".to_string());
+            }
+            let resp: Response =
+                serde_json::from_str(resp_line.trim()).map_err(|e| e.to_string())?;
+            match resp {
+                Response::Ok => {}
+                Response::Error { code, message } => {
+                    return Err(format!("goddess handshake failed: {code}: {message}"))
+                }
+                other => return Err(format!("unexpected handshake reply: {other:?}")),
+            }
+        }
+        Ok(conn)
     }
 
     fn call(&mut self, req: &Request) -> Result<Response, String> {
@@ -79,6 +105,7 @@ impl Conn {
 pub struct GoddessClient {
     addr: String,
     owner_id: String,
+    token: String,
     conn: Mutex<Option<Conn>>,
 }
 
@@ -87,6 +114,7 @@ impl GoddessClient {
         Self {
             addr: addr.into(),
             owner_id: owner_id.into(),
+            token: std::env::var("JX_INTERNAL_TOKEN").unwrap_or_default(),
             conn: Mutex::new(None),
         }
     }
@@ -100,7 +128,7 @@ impl GoddessClient {
         let mut last_err = String::new();
         for attempt in 0..2 {
             if guard.is_none() {
-                match Conn::connect(&self.addr) {
+                match Conn::connect(&self.addr, &self.token) {
                     Ok(c) => *guard = Some(c),
                     Err(e) => return Err(ClientError::Transport(e)),
                 }

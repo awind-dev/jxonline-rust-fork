@@ -1,17 +1,19 @@
 //! Persistent TCP client link from `GameServer` to `Bishop` (`gs_port`, default `5632`).
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jx_role::net::read_line_capped;
 use jx_role::{BishopToGs, GsToBishop};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
-const TICKET_TTL: Duration = Duration::from_secs(60);
+const TICKET_TTL: Duration = Duration::from_secs(30);
+const MAX_LINE: usize = 64 * 1024;
 
 pub struct PendingTicket {
     pub account: String,
@@ -30,6 +32,7 @@ pub fn spawn_bishop_link(
     tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
     online_counter: Arc<AtomicU32>,
 ) -> mpsc::Sender<GsToBishop> {
+    let internal_token = std::env::var("JX_INTERNAL_TOKEN").unwrap_or_default();
     let (app_tx, app_rx) = mpsc::channel::<GsToBishop>();
     let active_writer: Arc<Mutex<Option<mpsc::Sender<GsToBishop>>>> = Arc::new(Mutex::new(None));
 
@@ -90,6 +93,7 @@ pub fn spawn_bishop_link(
                 public_port,
                 maps: maps.clone(),
                 capacity,
+                auth: internal_token.clone(),
             });
             *active_writer.lock().expect("bishop active_writer") = Some(conn_tx.clone());
 
@@ -111,13 +115,10 @@ pub fn spawn_bishop_link(
                 }
             });
 
-            let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
+                let Ok(Some(line)) = read_line_capped(&mut reader, MAX_LINE) else {
+                    break;
+                };
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;

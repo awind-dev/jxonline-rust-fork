@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use jx_role::net::constant_time_eq;
 use jx_role::{
     role_crc32, AccountRecord, Request, Response, RoleData, RoleSummary, MAX_ROLES_PER_ACCOUNT,
 };
@@ -16,6 +20,29 @@ const LOCK_TTL: Duration = Duration::from_secs(300);
 const MAX_BACKUPS: usize = 5;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const HASH_PREFIX: &str = "$argon2";
+
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Verify against an Argon2id hash, or a legacy plaintext value (migrated on next login).
+pub fn verify_password(stored: &str, password: &str) -> bool {
+    if stored.starts_with(HASH_PREFIX) {
+        let Ok(parsed) = PasswordHash::new(stored) else {
+            return false;
+        };
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    } else {
+        !stored.is_empty() && constant_time_eq(stored.as_bytes(), password.as_bytes())
+    }
+}
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -178,7 +205,7 @@ impl RoleStore {
             if !self.accounts.contains_key(acct_key) {
                 let rec = AccountRecord {
                     account: acct_key.to_string(),
-                    password: "1234".to_string(),
+                    password: hash_password("1234").unwrap_or_default(),
                     roles: Vec::new(),
                 };
                 if write_json_atomic(&self.account_path(acct_key), &rec).is_ok() {
@@ -282,20 +309,40 @@ impl RoleStore {
                 account_count: self.accounts.len(),
                 locked_count: self.locks.len(),
             },
+            Request::Hello { .. } => Response::Ok,
             Request::AuthAccount { account, password } => {
                 let acct_key = account.trim().to_ascii_lowercase();
                 if acct_key.is_empty() {
                     return Self::err("invalid_account", "account cannot be empty");
                 }
+                if acct_key.len() > 64 || acct_key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Self::err("invalid_account", "invalid account name");
+                }
+                if password.is_empty() || password.len() > 128 {
+                    return Self::err("invalid_password", "invalid password length");
+                }
                 let created = if let Some(existing) = self.accounts.get(&acct_key) {
-                    if existing.password != password {
+                    if !verify_password(&existing.password, &password) {
                         return Self::err("password", "wrong password");
+                    }
+                    if !existing.password.starts_with(HASH_PREFIX) {
+                        if let Ok(hashed) = hash_password(&password) {
+                            let mut updated = existing.clone();
+                            updated.password = hashed;
+                            if write_json_atomic(&self.account_path(&acct_key), &updated).is_ok() {
+                                self.accounts.insert(acct_key.clone(), updated);
+                            }
+                        }
                     }
                     false
                 } else {
+                    let hashed = match hash_password(&password) {
+                        Ok(h) => h,
+                        Err(e) => return Self::err("hash_error", e),
+                    };
                     let rec = AccountRecord {
                         account: acct_key.clone(),
-                        password,
+                        password: hashed,
                         roles: Vec::new(),
                     };
                     if let Err(e) = write_json_atomic(&self.account_path(&acct_key), &rec) {
@@ -305,9 +352,7 @@ impl RoleStore {
                     self.dirty_since_backup = true;
                     true
                 };
-                self.ensure_vip_default_role(&acct_key);
-                let roles = self.summaries_for(&acct_key);
-                Response::Auth { created, roles }
+                Response::Auth { created, roles: self.summaries_for(&acct_key) }
             }
             Request::GetRoleList { account } => {
                 let acct_key = account.trim().to_ascii_lowercase();
