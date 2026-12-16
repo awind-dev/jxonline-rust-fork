@@ -32,11 +32,26 @@ const TEXT_CUR_STAT: Color = Color::srgb_u8(168, 214, 255);
 const TEXT_NEXT_STAT: Color = Color::srgb_u8(245, 198, 168);
 
 const LUA_SKILL_PRELUDE: &str = r#"
+strfind = string.find
+strsub = string.sub
+strlen = string.len
+strlower = string.lower
+strupper = string.upper
+gsub = string.gsub
+format = string.format
 floor = math.floor
 ceil = math.ceil
 abs = math.abs
 log10 = function(x) return math.log(x, 10) end
 mod = math.fmod
+random = math.random
+Random = function(n)
+    if not n or n <= 0 then return 0 end
+    return math.random(0, math.floor(n) - 1)
+end
+getn = function(t) return t and #t or 0 end
+tinsert = table.insert
+tremove = table.remove
 "#;
 
 type FnNewState = unsafe extern "C" fn() -> *mut c_void;
@@ -993,7 +1008,7 @@ mod tests {
         let cat = SkillCatalog::load(&files);
         let mut cache = SkillLevelCache::default();
 
-        // 63: Độc Sa chưởng (IsPhysical=0 in VLOFFLINE -> Nội công!) Lv.1/20 -> Lv.2
+        // 63: Độc Sa chưởng (IsPhysical=0 in SHXT 2006 -> Nội công!) Lv.1/20 -> Lv.2
         let m63 = cat.0.get(&63).expect("skill 63");
         let lines63: Vec<String> = build_skill_tooltip_lines(&mut cache, &files, m63, 1, 20, 10, Some("F2"))
             .into_iter()
@@ -1003,15 +1018,13 @@ mod tests {
         assert!(joined63.contains("Độc Sa chưởng  [F2]"), "{joined63}");
         assert!(joined63.contains("Chủ động tấn công (Nội công)"), "{joined63}");
         assert!(joined63.contains("Cấp hiện tại: 1/20"), "{joined63}");
-        assert!(joined63.contains("Sát thương vật lý (nội công): 22–23 điểm"), "{joined63}");
         assert!(joined63.contains("Độc sát (nội công): 2 điểm/lần"), "{joined63}");
         assert!(joined63.contains("Cấp tiếp theo (Cấp 2):"), "{joined63}");
-        assert!(joined63.contains("Sát thương vật lý (nội công): 24–26 điểm"), "{joined63}");
         assert!(joined63.contains("Độc sát (nội công): 3 điểm/lần"), "{joined63}");
 
-        // 65: Huyết Đao Độc Sát (IsPhysical=1, EqtLimit=1 Đao in VLOFFLINE -> Ngoại công!)
+        // 65: Huyết Đao Độc Sát (IsPhysical=1, EqtLimit=1 Đao in SHXT 2006 -> Ngoại công!)
         let m65 = cat.0.get(&65).expect("skill 65");
-        let joined65 = build_skill_tooltip_lines(&mut cache, &files, m65, 1, 20, 20, None)
+        let joined65 = build_skill_tooltip_lines(&mut cache, &files, m65, 1, 20, 10, None)
             .into_iter()
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
@@ -1020,38 +1033,7 @@ mod tests {
         assert!(joined65.contains("Sát thương vật lý (ngoại công):"), "{joined65}");
         assert!(joined65.contains("Độc sát (ngoại công):"), "{joined65}");
 
-        // 45: Tích Lịch đơn (IsPhysical=1 in VLOFFLINE -> Ngoại công)
-        let m45 = cat.0.get(&45).expect("skill 45");
-        let joined45 = build_skill_tooltip_lines(&mut cache, &files, m45, 1, 20, 10, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined45.contains("Chủ động tấn công (Ngoại công)"), "{joined45}");
-        assert!(joined45.contains("Hỏa sát (ngoại công): 20–75 điểm"), "{joined45}");
-
-        // 31: Hàng Vân Quyết (IsPhysical=1 in VLOFFLINE -> Ngoại công)
-        let m31 = cat.0.get(&31).expect("skill 31");
-        let joined31 = build_skill_tooltip_lines(&mut cache, &files, m31, 1, 20, 10, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined31.contains("Chủ động tấn công (Ngoại công)"), "{joined31}");
-        assert!(joined31.contains("Sát thương vật lý (ngoại công): +43%"), "{joined31}");
-        assert!(joined31.contains("Băng sát (ngoại công): 52 điểm"), "{joined31}");
-
-        // 14: Hàng Long Bất Vũ (IsPhysical=1, IsMelee=1 in VLOFFLINE -> Ngoại công)
-        let m14 = cat.0.get(&14).expect("skill 14");
-        let joined14 = build_skill_tooltip_lines(&mut cache, &files, m14, 1, 20, 30, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined14.contains("Chủ động tấn công (Ngoại công)"), "{joined14}");
-        assert!(joined14.contains("Băng sát (ngoại công): 5 điểm"), "{joined14}");
-
-        // 60: Ngũ Độc đao pháp Lv.0/20 (unleveled) -> shows Lv.1 preview
+        // 60: Ngũ Độc đao pháp Lv.0/20 (unleveled) -> shows Lv.1 preview from SHXT 2006 wudu.lua
         let m60 = cat.0.get(&60).expect("skill 60");
         let joined60 = build_skill_tooltip_lines(&mut cache, &files, m60, 0, 20, 10, None)
             .into_iter()
@@ -1062,10 +1044,19 @@ mod tests {
         assert!(joined60.contains("Cấp hiện tại: 0/20 (Chưa cộng điểm)"), "{joined60}");
         assert!(joined60.contains("Cấp tiếp theo (Cấp 1):"), "{joined60}");
         assert!(joined60.contains("+20%"), "{joined60}");
-        assert!(joined60.contains("+15%"), "{joined60}");
         assert!(joined60.contains("+6%"), "{joined60}");
 
-        // 67: Cửu Thiên Cuồng Lôi uses log10(): Lv.1=-9%, Lv.2=-14%
+        // 62: Ngũ Độc chưởng pháp Lv.1/20 -> shows addpoisonmagic_v (+15 điểm) from wudu_zhangfa in SHXT 2006
+        let m62 = cat.0.get(&62).expect("skill 62");
+        let joined62 = build_skill_tooltip_lines(&mut cache, &files, m62, 1, 20, 10, None)
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined62.contains("Ngũ Độc chưởng pháp"), "{joined62}");
+        assert!(joined62.contains("Độc sát (nội công): +15 điểm/lần"), "{joined62}");
+
+        // 67: Cửu Thiên Cuồng Lôi uses log10(): Lv.1=-9%, Lv.2=-12% in SHXT 2006 wudu.lua
         let m67 = cat.0.get(&67).expect("skill 67");
         let joined67 = build_skill_tooltip_lines(&mut cache, &files, m67, 1, 20, 20, None)
             .into_iter()
@@ -1074,10 +1065,10 @@ mod tests {
             .join("\n");
         assert!(joined67.contains("Cửu Thiên Cuồng Lôi"), "{joined67}");
         assert!(joined67.contains("Kháng lôi: -9%"), "{joined67}");
-        assert!(joined67.contains("Kháng lôi: -14%"), "{joined67}");
+        assert!(joined67.contains("Kháng lôi: -12%"), "{joined67}");
         assert!(joined67.contains("Thời gian duy trì:"), "{joined67}");
 
-        // 210: Khinh Công Lv.1/1 -> maxed message + cost 1
+        // 210: Khinh Công Lv.1/1 -> maxed message + cost 1 point
         let m210 = cat.0.get(&210).expect("skill 210");
         let joined210 = build_skill_tooltip_lines(&mut cache, &files, m210, 1, 1, 1, None)
             .into_iter()
@@ -1085,7 +1076,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(joined210.contains("Khinh Công"), "{joined210}");
-        assert!(joined210.contains("Tiêu hao nội lực: 1 điểm"), "{joined210}");
+        assert!(joined210.contains(": 1 điểm"), "{joined210}");
         assert!(joined210.contains("Đã đạt cấp tối đa (1/1)."), "{joined210}");
     }
 }

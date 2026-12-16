@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use jx_data::{DataRoot, IniFile, TabFile};
 use jx_role::QuickPotionRef;
 
+use crate::combat::damage_roll;
+use crate::lua_vm::eval_skill_script_attribs;
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
@@ -62,16 +64,30 @@ pub struct SkillDef {
     pub skill_style: i32,
     pub missles_form: i32,
     pub child_skill_num: i32,
-    #[allow(dead_code)]
     pub is_physical: bool,
-    #[allow(dead_code)]
+    pub is_melee: bool,
+    pub is_use_ar: bool,
     pub time_per_cast: i32,
-    #[allow(dead_code)]
     pub time_per_cast_on_horse: i32,
     pub is_aura: bool,
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
+    pub lvl_set_script: String,
+    pub lvl_settings: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EvaluatedSkillDamage {
+    pub phys_dmg: i32,
+    pub elem_dmg: i32,
+    pub elem: Option<SkillElement>,
+    pub poison_dmg: i32,
+    pub poison_ticks: u8,
+    pub poison_interval: u64,
+    pub slow_frames: u64,
+    pub stun_frames: u64,
+    pub is_outer: bool,
 }
 
 /// Authentic VLTK 1 `EqtLimit` weapon requirement labels (`detail * 100 + particular`).
@@ -155,34 +171,245 @@ impl SkillDef {
         }
     }
 
-    pub fn scaled_damage(&self, base_dmg: i32, level: i32) -> i32 {
-        let lv = level.max(1);
-        let tier_pct = if self.req_level >= 150 {
-            260
-        } else if self.req_level >= 120 {
-            220
-        } else if self.req_level >= 80 {
-            200
-        } else if self.req_level >= 50 {
-            150
-        } else if self.req_level >= 30 {
-            125
+    pub fn is_outer_attack(&self) -> bool {
+        self.is_physical
+    }
+
+    pub fn has_physics_enhance_attr(&self, attrs: &HashMap<String, (i32, i32, i32)>) -> bool {
+        self.is_physical
+            || attrs
+                .get("physicsenhance_p")
+                .is_some_and(|(v1, _, _)| *v1 != 0)
+    }
+
+    fn roll_triple(triple: (i32, i32, i32), seed: u64) -> i32 {
+        let (v1, _v2, v3) = triple;
+        if v3 > v1 {
+            damage_roll(v1, v3, seed)
         } else {
-            105
+            v1
+        }
+    }
+
+    fn detect_element_from_attrs(
+        attrs: &HashMap<String, (i32, i32, i32)>,
+        skill_id: u16,
+    ) -> Option<SkillElement> {
+        let has_nonzero = |key: &str| {
+            attrs
+                .get(key)
+                .is_some_and(|(v1, _, v3)| *v1 != 0 || *v3 != 0)
         };
-        let flat = if self.req_level >= 150 {
-            lv * 18
-        } else if self.req_level >= 80 {
-            lv * 14
+        if has_nonzero("poisondamage_v") || has_nonzero("addpoisondamage_v") || has_nonzero("addpoisonmagic_v") {
+            return Some(SkillElement::Poison);
+        }
+        if has_nonzero("colddamage_v") || has_nonzero("addcolddamage_v") || has_nonzero("addcoldmagic_v") {
+            return Some(SkillElement::Cold);
+        }
+        if has_nonzero("firedamage_v") || has_nonzero("addfiredamage_v") || has_nonzero("addfiremagic_v") {
+            return Some(SkillElement::Fire);
+        }
+        if has_nonzero("lightingdamage_v") || has_nonzero("addlightingdamage_v") || has_nonzero("addlightingmagic_v") {
+            return Some(SkillElement::Light);
+        }
+        if has_nonzero("magicdamage_v") || has_nonzero("addphysicsmagic_v") || has_nonzero("magicdamage_p") {
+            return Self::element_effect(skill_id);
+        }
+        Self::element_effect(skill_id)
+    }
+
+    pub fn evaluate_skill_damage(
+        root: &DataRoot,
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        Self::evaluate_skill_damage_with_passives(root, None, &[], sdef, skill_id, base_dmg, skill_lv, seed)
+    }
+
+    /// Evaluates Minh Phụng-style outer vs inner skill damage from `Skills.txt` + `GetSkillLevelData`,
+    /// combining any learned passive/support skills (`skill_style == 3` and `id != skill_id`)
+    /// generically across all sects and elements (`Poison`, `Cold`, `Fire`, `Light`, `Physics`).
+    pub fn evaluate_skill_damage_with_passives(
+        root: &DataRoot,
+        tables: Option<&PlayerTables>,
+        learned_skills: &[PlayerSkill],
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        let lv = skill_lv.max(1);
+        if CharacterStats::is_basic_attack(skill_id) {
+            return EvaluatedSkillDamage {
+                phys_dmg: base_dmg.max(1),
+                elem_dmg: 0,
+                elem: None,
+                is_outer: true,
+                ..Default::default()
+            };
+        }
+        let Some(d) = sdef else {
+            let total = (base_dmg + lv * 8).max(1);
+            let elem = Self::element_effect(skill_id);
+            return if elem.is_some() {
+                EvaluatedSkillDamage {
+                    phys_dmg: 0,
+                    elem_dmg: total,
+                    elem,
+                    is_outer: false,
+                    ..Default::default()
+                }
+            } else {
+                EvaluatedSkillDamage {
+                    phys_dmg: total,
+                    elem_dmg: 0,
+                    elem: None,
+                    is_outer: true,
+                    ..Default::default()
+                }
+            };
+        };
+
+        let mut attrs = eval_skill_script_attribs(root, &d.lvl_set_script, &d.lvl_settings, lv);
+
+        // Generic passive/support skill aggregation across all sects & elements:
+        // any learned skill with `skill_style == 3` (`id != skill_id`) contributes its
+        // level-evaluated attributes to the active skill's attribute map.
+        if let Some(tbl) = tables {
+            for sk in learned_skills {
+                if sk.id == skill_id || sk.level <= 0 {
+                    continue;
+                }
+                let Some(pdef) = tbl.skill_def(sk.id) else {
+                    continue;
+                };
+                if pdef.skill_style != 3 {
+                    continue;
+                }
+                let pattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                for (k, (pv1, pv2, pv3)) in pattrs {
+                    let entry = attrs.entry(k).or_insert((0, 0, 0));
+                    entry.0 += pv1;
+                    if pv2 > 0 && entry.1 == 0 {
+                        entry.1 = pv2;
+                    }
+                    if pv3 > 0 && entry.2 == 0 {
+                        entry.2 = pv3;
+                    }
+                }
+            }
+        }
+
+        let is_outer = d.has_physics_enhance_attr(&attrs);
+        let elem = Self::detect_element_from_attrs(&attrs, skill_id);
+
+        let mut phys_dmg = 0i32;
+        let mut elem_dmg = 0i32;
+
+        if is_outer {
+            let enh_pct = attrs
+                .get("physicsenhance_p")
+                .map(|(v1, _, _)| *v1)
+                .unwrap_or(0);
+            let mut outer_phys = (base_dmg.max(1) * (100 + enh_pct).max(0)) / 100;
+            if let Some(&t) = attrs.get("physicsdamage_v") {
+                outer_phys += Self::roll_triple(t, seed ^ 0x1101);
+            }
+            if let Some(&t) = attrs.get("addphysicsdamage_v") {
+                outer_phys += Self::roll_triple(t, seed ^ 0x1102);
+            }
+            if let Some(&(pct, _, _)) = attrs.get("addphysicsdamage_p") {
+                outer_phys += (base_dmg.max(1) * pct) / 100;
+            }
+            if d.skill_style == 1 && d.missles_form == 12 && d.child_skill_num > 1 {
+                let combo_mult = 100 + ((d.child_skill_num - 1).min(3) * 15);
+                outer_phys = (outer_phys * combo_mult) / 100;
+            }
+            phys_dmg = outer_phys.max(1);
         } else {
-            lv * 8
-        };
-        let combo_mult = if self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1 {
-            100 + ((self.child_skill_num - 1).min(3) * 15)
-        } else {
-            100
-        };
-        ((((base_dmg * tier_pct) / 100 + flat) * combo_mult) / 100).max(1)
+            if let Some(&t) = attrs.get("physicsdamage_v") {
+                elem_dmg += Self::roll_triple(t, seed ^ 0x2201);
+            }
+            if let Some(&t) = attrs.get("addphysicsmagic_v") {
+                elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
+            }
+            if let Some(&(pct, _, _)) = attrs.get("magicdamage_p") {
+                elem_dmg += (lv * 10 * (100 + pct).max(0)) / 100;
+            }
+        }
+
+        for (key, salt) in [
+            ("colddamage_v", 0x3301u64),
+            ("addcolddamage_v", 0x3302),
+            ("addcoldmagic_v", 0x3303),
+            ("firedamage_v", 0x3304),
+            ("addfiredamage_v", 0x3305),
+            ("addfiremagic_v", 0x3306),
+            ("lightingdamage_v", 0x3307),
+            ("addlightingdamage_v", 0x3308),
+            ("addlightingmagic_v", 0x3309),
+            ("magicdamage_v", 0x330A),
+        ] {
+            if let Some(&t) = attrs.get(key) {
+                elem_dmg += Self::roll_triple(t, seed ^ salt);
+            }
+        }
+
+        let mut poison_dmg = 0i32;
+        let mut poison_ticks = 0u8;
+        let mut poison_interval = 18u64;
+        for key in ["poisondamage_v", "addpoisondamage_v", "addpoisonmagic_v"] {
+            if let Some(&(v1, v2, v3)) = attrs.get(key) {
+                if v1 > 0 {
+                    poison_dmg += v1;
+                    if v2 > 0 {
+                        let step = v3.max(1) as u64;
+                        poison_interval = step;
+                        poison_ticks = ((v2 as u64).div_ceil(step)).clamp(1, 255) as u8;
+                    }
+                    let contrib = if is_outer {
+                        v1 * (poison_ticks.max(1) as i32) / 4
+                    } else {
+                        v1
+                    };
+                    elem_dmg += contrib.max(1);
+                }
+            }
+        }
+
+        let slow_frames = attrs
+            .get("colddamage_v")
+            .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
+            .unwrap_or(0);
+        let stun_frames = attrs
+            .get("stun_p")
+            .or_else(|| attrs.get("stun_v"))
+            .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
+            .unwrap_or(0);
+
+        if phys_dmg == 0 && elem_dmg == 0 {
+            if elem.is_some() {
+                elem_dmg = (lv * 10).max(1);
+            } else {
+                phys_dmg = base_dmg.max(1);
+            }
+        }
+
+        EvaluatedSkillDamage {
+            phys_dmg,
+            elem_dmg,
+            elem,
+            poison_dmg,
+            poison_ticks,
+            poison_interval,
+            slow_frames,
+            stun_frames,
+            is_outer,
+        }
     }
 
     pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
@@ -283,12 +510,25 @@ impl PlayerTables {
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
+                let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
+                let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
                 let time_per_cast = tab.get_int(row, "TimePerCast", 0);
                 let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
+                let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
+                let mut lvl_settings = Vec::new();
+                for idx in 1..=10 {
+                    let s_col = format!("LvlSetting{idx}");
+                    let d_col = format!("LvlData{idx}");
+                    let setting = tab.get(row, &s_col).unwrap_or("").trim().to_string();
+                    if !setting.is_empty() {
+                        let data = tab.get(row, &d_col).unwrap_or("").trim().to_string();
+                        lvl_settings.push((setting, data));
+                    }
+                }
                 let name = tab.get(row, "SkillName").unwrap_or("").trim().to_string();
                 if !name.is_empty() {
                     skill_by_name.insert(name, sid);
@@ -305,12 +545,16 @@ impl PlayerTables {
                         missles_form,
                         child_skill_num,
                         is_physical,
+                        is_melee,
+                        is_use_ar,
                         time_per_cast,
                         time_per_cast_on_horse,
                         is_aura,
                         target_self,
                         target_ally,
                         target_enemy,
+                        lvl_set_script,
+                        lvl_settings,
                     },
                 );
             }
@@ -2623,5 +2867,95 @@ mod tests {
         assert_eq!(stats.damage_min(), 20 / 5 + 1);
         assert_eq!(stats.mana_max, 38);
         assert!(stats.stat_line(&tables).contains("eng=25 "));
+    }
+
+    #[test]
+    fn split_skill_damage_distinguishes_inner_and_outer_skills() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        // Độc Sa chưởng (63): inner/elemental poison skill (IsPhysical=0)
+        let inner_def = tables.skill_def(63);
+        // Huyết Đao Độc Sát (65): outer poison skill (IsPhysical=1)
+        let outer_def = tables.skill_def(65);
+        // Ngũ Độc Chưởng Pháp (62): inner palm passive/martial art (IsPhysical=0)
+        let palm_def = tables.skill_def(62).expect("skill 62");
+        assert!(!palm_def.is_outer_attack(), "Ngũ Độc Chưởng Pháp (62) must be inner");
+
+        let ev_inner = SkillDef::evaluate_skill_damage(&root, inner_def, 63, 100, 5, 42);
+        let ev_outer = SkillDef::evaluate_skill_damage(&root, outer_def, 65, 100, 5, 42);
+
+        assert_eq!(ev_inner.elem, Some(SkillElement::Poison));
+        assert_eq!(ev_outer.elem, Some(SkillElement::Poison));
+        assert!(!ev_inner.is_outer);
+        assert!(ev_outer.is_outer);
+        assert_eq!(ev_inner.phys_dmg, 0, "inner skill should not scale outer physical weapon damage");
+        assert!(ev_outer.phys_dmg > 0, "outer skill should scale physical weapon damage");
+        assert!(ev_inner.elem_dmg > 0 && ev_outer.elem_dmg > 0);
+        // In SHXT 2006 wudu.lua (`dusha_zhang`), poisondamage_v interpolates from {1,2} to {20,26} => floor(2 + 24*4/19) = 7 at lv.5
+        assert_eq!(ev_inner.poison_dmg, 7);
+
+        let mut npc = crate::combat::NpcInstance {
+            id: 1,
+            world: 1,
+            template: 0,
+            name: "TestNpc".into(),
+            base_name: "TestNpc".into(),
+            script: String::new(),
+            kind: 0,
+            level: 10,
+            elite: 0,
+            can_be_gold: false,
+            gold_type: None,
+            cur_frame: 0,
+            spawn_x: 0,
+            spawn_y: 0,
+            x: 0,
+            y: 0,
+            hp: 1000,
+            hp_max: 1000,
+            exp: 0,
+            ar: 0,
+            def: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            walk_speed: 0,
+            phys_res: 80,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 0,
+            base_hp_max: 1000,
+            base_exp: 0,
+            base_ar: 0,
+            base_def: 0,
+            base_min_dmg: 0,
+            base_max_dmg: 0,
+            base_walk_speed: 0,
+            base_has_drops: false,
+            revive_ticks: 960,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            state: crate::combat::NpcState::Stand,
+            aggro: None,
+            next_attack_tick: 0,
+            patrol_target: None,
+            next_patrol_tick: 0,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 0,
+            poison_dmg: 0,
+            next_poison_tick: 0,
+        };
+
+        // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel
+        let dmg_inner = npc.apply_split_resist(ev_inner.phys_dmg, ev_inner.elem_dmg, ev_inner.elem);
+        let dmg_outer = npc.apply_split_resist(ev_outer.phys_dmg, ev_outer.elem_dmg, ev_outer.elem);
+        assert!(dmg_inner > 0 && dmg_outer > 0);
+
+        npc.phys_res = 0;
+        npc.poison_res = 80;
+        let dmg_inner_high_pois_res = npc.apply_split_resist(ev_inner.phys_dmg, ev_inner.elem_dmg, ev_inner.elem);
+        assert!(dmg_inner_high_pois_res < dmg_inner);
     }
 }

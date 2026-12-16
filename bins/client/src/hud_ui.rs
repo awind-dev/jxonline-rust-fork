@@ -685,6 +685,7 @@ pub struct SkillEntry {
     pub level: i32,
     pub max_level: i32,
     pub req_level: i32,
+    pub skill_style: i32,
 }
 
 #[derive(Resource)]
@@ -991,11 +992,11 @@ impl PlayerStats {
         self.set_weapon_mode(ranged, false);
     }
 
-    /// Learned skills (`level >= 1`) that can be placed into Left/Right hotbar slots or bound to `F2`..`F8`.
+    /// Learned active/non-passive skills (`level >= 1`) that can be placed into Left/Right hotbar slots or bound to `F2`..`F8`.
     pub fn usable_skills(&self) -> Vec<SkillEntry> {
         self.visible_skills()
             .into_iter()
-            .filter(|s| s.level >= 1)
+            .filter(|s| s.level >= 1 && s.skill_style != 3)
             .collect()
     }
 
@@ -1038,7 +1039,7 @@ impl PlayerStats {
             } else if let Some(sk) = self
                 .skills
                 .iter()
-                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1)
+                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1 && s.skill_style != 3)
             {
                 self.right_skill = Some(sk.id);
             }
@@ -2973,18 +2974,23 @@ pub fn update_ui_input(
                 continue;
             }
             if let Some(sid) = hovered_skill_id {
-                stats.bind_quick_key(idx, sid);
-                let sname = if sid == 2 {
-                    "Đánh xa (Ám khí)"
-                } else if sid == 53 {
-                    "Đánh thường"
+                let is_passive = catalog.0.get(&sid).is_some_and(|m| m.skill_style == 3);
+                if is_passive {
+                    chat.push_sys("Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể gán phím hoặc đặt vào ô skill!".to_string());
                 } else {
-                    catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
-                };
-                chat.push_sys(format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
-                audio.play_ui(UiSound::WndOpenClose);
+                    stats.bind_quick_key(idx, sid);
+                    let sname = if sid == 2 {
+                        "Đánh xa (Ám khí)"
+                    } else if sid == 53 {
+                        "Đánh thường"
+                    } else {
+                        catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
+                    };
+                    chat.push_sys(format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
+                    audio.play_ui(UiSound::WndOpenClose);
+                }
             } else if let Some(sid) = stats.quick_keys[idx] {
-                if stats.skills.iter().any(|s| s.id == sid && s.level >= 1) {
+                if stats.skills.iter().any(|s| s.id == sid && s.level >= 1 && s.skill_style != 3) {
                     stats.right_skill = Some(sid);
                     actions.cast_skill = Some(sid);
                     ui_state.skill_picker = None;
@@ -3526,15 +3532,18 @@ mod tests {
     fn skill_slots_collapse_basic_attacks_and_bind_f2_f8() {
         let mut st = PlayerStats::default();
         st.skills = vec![
-            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0 },
-            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0 },
-            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0 },
-            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10 },
-            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0 },
+            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0, skill_style: 0 },
+            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
+            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
+            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10, skill_style: 0 },
+            SkillEntry { id: 62, level: 17, max_level: 20, req_level: 10, skill_style: 3 },
+            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0, skill_style: 10 },
         ];
         st.on_skills_synced();
         let vis: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
-        assert_eq!(vis, vec![53, 45, 210]);
+        assert_eq!(vis, vec![53, 45, 62, 210]);
+        let usable: Vec<u16> = st.usable_skills().iter().map(|s| s.id).collect();
+        assert_eq!(usable, vec![53, 45, 210]);
         assert_eq!(st.left_skill, 53);
         assert_eq!(st.right_skill, Some(210));
 
@@ -3546,16 +3555,16 @@ mod tests {
         assert_eq!(st.quick_keys[0], None);
         assert_eq!(st.quick_keys[6], Some(45));
 
-        // Equipping a ranged weapon (phi tiêu) switches basic attack 53 -> 2
+        // Equipping a ranged weapon (phi tiêu) switches basic attack 53 -> 2 while keeping passive skill 62 visible in Võ công
         st.set_ranged_weapon(true);
         let vis_ranged: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
-        assert_eq!(vis_ranged, vec![2, 45, 210]);
+        assert_eq!(vis_ranged, vec![2, 45, 62, 210]);
         assert_eq!(st.left_skill, 2);
 
         // Unequipping / switching to melee reverts 2 -> 53
         st.set_ranged_weapon(false);
         let vis_melee: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
-        assert_eq!(vis_melee, vec![53, 45, 210]);
+        assert_eq!(vis_melee, vec![53, 45, 62, 210]);
         assert_eq!(st.left_skill, 53);
     }
 

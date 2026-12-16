@@ -267,6 +267,27 @@ impl NpcInstance {
         ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
     }
 
+    /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel: evaluates physical
+    /// damage against `phys_res` and elemental damage against the skill's element resistance.
+    pub fn apply_split_resist(
+        &self,
+        phys_dmg: i32,
+        elem_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+    ) -> i32 {
+        let mut total = 0i32;
+        if phys_dmg > 0 {
+            total += self.apply_resist(phys_dmg, None);
+        }
+        if elem_dmg > 0 {
+            total += match elem {
+                Some(_) => self.apply_resist(elem_dmg, elem),
+                None => self.apply_resist(elem_dmg, None),
+            };
+        }
+        total.max(1)
+    }
+
     /// Mirrors `KNpcGold::RecoverBackData()` (`KNpc.cpp:1076`): revert elite/gold monster back to base stats on death.
     pub fn recover_gold_data(&mut self) {
         if !self.can_be_gold || self.gold_type.is_none() {
@@ -628,7 +649,34 @@ pub fn tick_npcs(
             npc.poison_ticks -= 1;
             npc.next_poison_tick = now + 18;
             let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
-            npc.hp = (npc.hp - pdmg).max(1);
+            npc.hp = (npc.hp - pdmg).max(0);
+            if let Some(ref acct) = npc.aggro.clone() {
+                if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
+                    role.pending_events
+                        .push(format!("hit {} {} {} {}", npc.id, pdmg, npc.hp, npc.hp_max));
+                }
+            }
+            if npc.hp <= 0 {
+                npc.state = NpcState::Dead {
+                    death_tick: now,
+                    revive_at: now + npc.revive_ticks,
+                };
+                let aggro_acct = npc.aggro.take();
+                let exp_gain = npc.exp;
+                let npc_level = npc.level as i32;
+                let npc_id = npc.id;
+                npc.recover_gold_data();
+                if let Some(acct) = aggro_acct {
+                    if let Some(role) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) {
+                        if exp_gain > 0 {
+                            role.stats.exp = role.stats.exp.saturating_add(exp_gain);
+                        }
+                        role.pending_events
+                            .push(format!("kill {} {} 0", npc_id, exp_gain));
+                    }
+                }
+                continue;
+            }
         }
         // Five-Elements Lightning Stun (Lôi sát choáng)
         if now < npc.stun_until {
