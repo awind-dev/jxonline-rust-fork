@@ -500,6 +500,9 @@ fn main() {
             primary_window: Some(Window {
                 title: "JX Online".into(),
                 resolution: (1920, 1080).into(),
+                mode: bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Current,
+                ),
                 resizable: true,
                 ..default()
             }),
