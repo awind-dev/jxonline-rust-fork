@@ -1023,7 +1023,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
         let gold_templates = NpcGoldTemplateTable::load(&root);
-        assert_eq!(gold_templates.len(), 12, "expected 12 rows in NpcGoldTemplate.txt");
+        assert_eq!(gold_templates.len(), 15, "expected 15 rows in SHXT 2006 NpcGoldTemplate.txt");
         for tpl in &gold_templates.rows {
             assert!(tpl.def_mul >= 2, "gold defense multiplier should be >= 2");
             assert!(tpl.ar_mul >= 2, "gold AR multiplier should be >= 2");
