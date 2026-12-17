@@ -1963,7 +1963,7 @@ fn enter_game(
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
-    esc_menu::spawn_esc_menu(&mut commands, &files, &mut images, font.0.clone());
+    esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),

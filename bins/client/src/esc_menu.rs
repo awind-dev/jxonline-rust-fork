@@ -1,43 +1,40 @@
-//! In-game Esc system menu (original `KUiESCDlg`, `ESC打开的界面.ini`).
+//! In-game Esc system menu (original `KUiESCDlg`).
 //!
 //! Esc opens the menu when no other window is left to close (see
-//! `ui_manager::handle_escape_key`). Only the two working buttons of the original
-//! are kept: "Thoát game" returns to the login screen, "Trở lại game" closes the menu.
+//! `ui_manager::handle_escape_key`). The UI is the Vietnamese client's
+//! `Ui/Ui3/UiESCDlg.ini`: five stone buttons with baked Vietnamese text, no frame
+//! image behind them. The sprites come unchanged from its `update01.pak`
+//! (`\spr\Ui3\系统\系统－*.spr`) and live in `Spr/Ui3/vltk_vi/esc_*.spr`, because
+//! `data/client` has the Chinese sprites under the original paths.
 //!
-//! The look follows the original: the `系统2.spr` frame cropped to two slots, and the
-//! original stone button sprites with their baked Chinese text painted out at load time,
-//! with the Vietnamese label drawn on top.
+//! "THOÁT" returns to the login screen and "TRỞ LẠI" closes the menu. The client has
+//! no Help, Options or auto-play (ủy thác) feature yet, so those buttons do nothing.
 
 use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::files::{full_frame_image, Files};
+use crate::files::Files;
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
 /// Original pixels (800x600 UI) scaled like the top HUD bar.
 const SCALE: f32 = 1.24;
-const FRAME_SPR: &str = r"\Spr\Ui3\系统\系统2.spr";
-/// `[Main]` is 214x144 with four 28px slots; two slots end at row 68.
-const FRAME_W: u32 = 214;
-const FRAME_H: u32 = 68;
+/// `[Main]` is 214 wide; the last button ends at 152 + 28.
+const MAIN_W: f32 = 214.0;
+const MAIN_H: f32 = 180.0;
+const BTN_LEFT: f32 = 1.0;
 const BTN_W: f32 = 212.0;
 const BTN_H: f32 = 28.0;
-/// Rect inside the button sprite that holds the four teal tiles with Chinese text.
-/// The medallions at both ends stay.
-const LABEL_X: (usize, usize) = (36, 177);
-const LABEL_Y: (usize, usize) = (1, 27);
 /// Button frames from the ini: Up=0, Down=1, Over=2.
 const FRAME_UP: usize = 0;
 const FRAME_DOWN: usize = 1;
 const FRAME_OVER: usize = 2;
-const TEXT_INK: Color = Color::srgb_u8(24, 18, 10);
 
 #[derive(Resource, Default)]
 pub struct EscMenuState {
     pub open: bool,
-    /// Set by the "Thoát game" button; consumed by `return_to_login` in `main.rs`.
+    /// Set by the "THOÁT" button; consumed by `return_to_login` in `main.rs`.
     pub exit_requested: bool,
     hovered: Option<EscMenuBtn>,
 }
@@ -48,28 +45,41 @@ pub struct EscMenuOverlay;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EscMenuBtn {
     ExitGame,
+    Help,
+    Options,
+    OffLine,
     BackToGame,
 }
 
 impl EscMenuBtn {
-    fn label(self) -> &'static str {
-        match self {
-            EscMenuBtn::ExitGame => "Thoát game",
-            EscMenuBtn::BackToGame => "Trở lại game",
-        }
-    }
-    /// Section in `ESC打开的界面.ini`: `[ExitGame]` and `[ContiumeGame]`.
+    const ALL: [EscMenuBtn; 5] = [
+        EscMenuBtn::ExitGame,
+        EscMenuBtn::Help,
+        EscMenuBtn::Options,
+        EscMenuBtn::OffLine,
+        EscMenuBtn::BackToGame,
+    ];
+
+    /// Sections of `UiESCDlg.ini`: `[ExitGame]`, `[GameHelp]`, `[Options]`, `[OffLine]`,
+    /// `[ContiumeGame]`.
     fn sprite(self) -> &'static str {
         match self {
-            EscMenuBtn::ExitGame => r"\Spr\Ui3\系统\系统－退出.spr",
-            EscMenuBtn::BackToGame => r"\Spr\Ui3\系统\系统－返回.spr",
+            EscMenuBtn::ExitGame => r"\Spr\Ui3\vltk_vi\esc_exit.spr",
+            EscMenuBtn::Help => r"\Spr\Ui3\vltk_vi\esc_help.spr",
+            EscMenuBtn::Options => r"\Spr\Ui3\vltk_vi\esc_options.spr",
+            EscMenuBtn::OffLine => r"\Spr\Ui3\vltk_vi\esc_offline.spr",
+            EscMenuBtn::BackToGame => r"\Spr\Ui3\vltk_vi\esc_back.spr",
         }
     }
-    /// `Top=` of the slot the button uses (first and second slot).
+
+    /// `Top=` of the button in the ini.
     fn top(self) -> f32 {
         match self {
             EscMenuBtn::ExitGame => 1.0,
-            EscMenuBtn::BackToGame => 39.0,
+            EscMenuBtn::Help => 38.0,
+            EscMenuBtn::Options => 76.0,
+            EscMenuBtn::OffLine => 114.0,
+            EscMenuBtn::BackToGame => 152.0,
         }
     }
 }
@@ -78,93 +88,10 @@ impl EscMenuBtn {
 #[derive(Component)]
 pub struct EscBtnFrames(Vec<Handle<Image>>);
 
-/// Load every frame of an original button sprite and paint out its baked text:
-/// inside the label rect, pixels of the teal tiles and the ink (and a 2px border round
-/// them) are replaced, per row, by a blend of the nearest stone pixels left and right.
-fn load_blank_button(files: &Files, images: &mut Assets<Image>, vpath: &str) -> Vec<Handle<Image>> {
-    let Some(spr) = files.spr(vpath) else {
-        warn!("missing Esc menu sprite {vpath}");
-        return Vec::new();
-    };
-    (0..spr.frames.len())
-        .filter_map(|f| full_frame_image(&spr, f))
-        .map(|mut img| {
-            let w = img.width() as usize;
-            let h = img.height() as usize;
-            if let Some(px) = img.data.as_mut() {
-                paint_out_label(px, w, h);
-            }
-            images.add(img)
-        })
-        .collect()
-}
-
-fn paint_out_label(px: &mut [u8], w: usize, h: usize) {
-    let (x0, x1) = (LABEL_X.0.min(w), LABEL_X.1.min(w));
-    let (y0, y1) = (LABEL_Y.0.min(h), LABEL_Y.1.min(h));
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let rgb = |px: &[u8], i: usize| (px[i * 4] as i32, px[i * 4 + 1] as i32, px[i * 4 + 2] as i32);
-
-    let mut ink = vec![false; w * h];
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let (r, g, b) = rgb(px, y * w + x);
-            let lum = (r + g + b) / 3;
-            let teal = g - r > 12 && b - r > 8;
-            ink[y * w + x] = lum < 95 || lum > 165 || teal;
-        }
-    }
-    let mut mask = vec![false; w * h];
-    for y in y0..y1 {
-        for x in x0..x1 {
-            if !ink[y * w + x] {
-                continue;
-            }
-            for yy in y.saturating_sub(2).max(y0)..(y + 3).min(y1) {
-                for xx in x.saturating_sub(2).max(x0)..(x + 3).min(x1) {
-                    mask[yy * w + xx] = true;
-                }
-            }
-        }
-    }
-    for y in y0..y1 {
-        let mut x = x0;
-        while x < x1 {
-            if !mask[y * w + x] {
-                x += 1;
-                continue;
-            }
-            let start = x;
-            while x < x1 && mask[y * w + x] {
-                x += 1;
-            }
-            let left = (start > x0).then(|| start - 1);
-            let right = (x < x1).then_some(x);
-            for k in start..x {
-                for ch in 0..3 {
-                    let v = match (left, right) {
-                        (Some(l), Some(r)) => {
-                            let t = (k - l) as f32 / (r - l) as f32;
-                            px[(y * w + l) * 4 + ch] as f32 * (1.0 - t) + px[(y * w + r) * 4 + ch] as f32 * t
-                        }
-                        (Some(l), None) => px[(y * w + l) * 4 + ch] as f32,
-                        (None, Some(r)) => px[(y * w + r) * 4 + ch] as f32,
-                        (None, None) => 128.0,
-                    };
-                    px[(y * w + k) * 4 + ch] = v as u8;
-                }
-            }
-        }
-    }
-}
-
-pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, font: Handle<Font>) {
-    let frame = crate::ui::load_spr_crop(files, images, FRAME_SPR, 0, 0, 0, FRAME_W, FRAME_H);
-    let buttons: Vec<(EscMenuBtn, Vec<Handle<Image>>)> = [EscMenuBtn::ExitGame, EscMenuBtn::BackToGame]
+pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+    let buttons: Vec<(EscMenuBtn, Vec<Handle<Image>>)> = EscMenuBtn::ALL
         .into_iter()
-        .map(|b| (b, load_blank_button(files, images, b.sprite())))
+        .map(|b| (b, crate::ui::load_spr_frames(files, images, b.sprite())))
         .collect();
 
     commands
@@ -185,48 +112,27 @@ pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Asset
             EscMenuOverlay,
         ))
         .with_children(|root| {
-            let mut panel = root.spawn(Node {
-                width: Val::Px(FRAME_W as f32 * SCALE),
-                height: Val::Px(FRAME_H as f32 * SCALE),
+            root.spawn(Node {
+                width: Val::Px(MAIN_W * SCALE),
+                height: Val::Px(MAIN_H * SCALE),
                 ..default()
-            });
-            if let Some(img) = frame {
-                panel.insert(ImageNode::new(img));
-            } else {
-                panel.insert(BackgroundColor(Color::BLACK));
-            }
-            panel.with_children(|panel| {
+            })
+            .with_children(|panel| {
                 for (btn, frames) in buttons {
-                    let mut b = panel.spawn((
+                    let Some(up) = frames.get(FRAME_UP).cloned() else { continue };
+                    panel.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(1.0 * SCALE),
+                            left: Val::Px(BTN_LEFT * SCALE),
                             top: Val::Px(btn.top() * SCALE),
                             width: Val::Px(BTN_W * SCALE),
                             height: Val::Px(BTN_H * SCALE),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
                             ..default()
                         },
+                        ImageNode::new(up),
+                        EscBtnFrames(frames),
                         btn,
                     ));
-                    match frames.get(FRAME_UP).cloned() {
-                        Some(up) => {
-                            b.insert(ImageNode::new(up));
-                        }
-                        None => {
-                            b.insert(BackgroundColor(Color::srgb_u8(120, 120, 104)));
-                        }
-                    }
-                    b.insert(EscBtnFrames(frames));
-                    b.with_children(|b| {
-                        b.spawn((
-                            Text::new(btn.label()),
-                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0 * SCALE), ..default() },
-                            TextColor(TEXT_INK),
-                        ));
-                    });
                 }
             });
         });
@@ -284,11 +190,15 @@ pub fn update_esc_menu(
     }
     let Some(btn) = hovered else { return };
     ui_pointer.consume_left();
-    audio.play_ui(UiSound::WndOpenClose);
-    esc.open = false;
-    esc.hovered = None;
-    if btn == EscMenuBtn::ExitGame {
-        esc.exit_requested = true;
+    match btn {
+        EscMenuBtn::ExitGame | EscMenuBtn::BackToGame => {
+            audio.play_ui(UiSound::WndOpenClose);
+            esc.open = false;
+            esc.hovered = None;
+            esc.exit_requested = btn == EscMenuBtn::ExitGame;
+        }
+        // No Help, Options or auto-play feature in the client yet.
+        EscMenuBtn::Help | EscMenuBtn::Options | EscMenuBtn::OffLine => {}
     }
 }
 
