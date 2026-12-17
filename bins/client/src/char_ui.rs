@@ -800,7 +800,7 @@ fn spawn_char_screen(
                                         Node {
                                             flex_grow: 1.0,
                                             flex_basis: Val::Px(0.0),
-                                            height: Val::Px(434.0),
+                                            height: Val::Px(384.0),
                                             padding: UiRect::all(Val::Px(8.0)),
                                             flex_direction: FlexDirection::Column,
                                             justify_content: JustifyContent::SpaceBetween,
@@ -817,7 +817,7 @@ fn spawn_char_screen(
                                         // Portrait stage
                                         card.spawn(Node {
                                             width: Val::Percent(100.0),
-                                            height: Val::Px(340.0),
+                                            height: Val::Px(286.0),
                                             justify_content: JustifyContent::Center,
                                             align_items: AlignItems::Center,
                                             overflow: Overflow::clip(),
@@ -827,8 +827,8 @@ fn spawn_char_screen(
                                             stage.spawn((
                                                 ImageNode::default(),
                                                 Node {
-                                                    width: Val::Px(280.0),
-                                                    height: Val::Px(336.0),
+                                                    width: Val::Px(180.0),
+                                                    height: Val::Px(260.0),
                                                     ..default()
                                                 },
                                                 Visibility::Hidden,
@@ -2018,7 +2018,7 @@ pub fn animate_char_portraits(
                     if img_node.image != *handle {
                         img_node.image = handle.clone();
                     }
-                    let (w, h) = fit_box(clip.aspect, 280.0, 336.0);
+                    let (w, h) = fit_box(clip.aspect, 212.0, 278.0);
                     node.width = Val::Px(w);
                     node.height = Val::Px(h);
                     *vis = Visibility::Inherited;
