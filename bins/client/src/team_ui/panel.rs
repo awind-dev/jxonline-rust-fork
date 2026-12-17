@@ -111,7 +111,7 @@ impl PanelBtn {
             PanelBtn::Invite => b(r"\Spr\Ui3\组队\邀请加入.spr", 140.0, 58.0),
             PanelBtn::Kick => b(r"\Spr\Ui3\组队\踢出队伍.spr", 140.0, 78.0),
             // The sprite has one frame only: the disabled state is drawn dimmed.
-            PanelBtn::Appoint => BtnSpec { up: 0, down: 0, over: None, disable: None, ..b(r"\Spr\Ui3\组队\队长移交.spr", 138.0, 96.0) },
+            PanelBtn::Appoint => BtnSpec { up: 0, down: 0, over: None, disable: None, ..b(r"\Spr\Ui3\组队\队长移交.spr", 140.0, 98.0) },
             PanelBtn::Refresh => b(r"\Spr\Ui3\组队\刷新列表.spr", 140.0, 118.0),
             PanelBtn::Leave => b(r"\Spr\Ui3\组队\离开队伍.spr", 140.0, 138.0),
             PanelBtn::Dismiss => b(r"\Spr\Ui3\组队\解散队伍.spr", 140.0, 138.0),
@@ -119,7 +119,7 @@ impl PanelBtn {
             PanelBtn::CloseTeam => BtnSpec {
                 path: r"\Spr\Ui3\组队\组队开关.spr",
                 left: 4.0,
-                top: 235.0,
+                top: 207.0,
                 w: 173.0,
                 h: 18.0,
                 up: 0,
@@ -130,7 +130,7 @@ impl PanelBtn {
             PanelBtn::Cancel => BtnSpec {
                 path: r"\spr\Ui3\组队\关闭.spr",
                 left: 177.0,
-                top: 235.0,
+                top: 207.0,
                 w: 159.0,
                 h: 18.0,
                 up: 0,
@@ -466,6 +466,43 @@ mod tests {
             let n = files.spr(s.path).map(|spr| spr.frames.len()).unwrap_or(0);
             let max = [Some(s.up), Some(s.down), s.over, s.disable].into_iter().flatten().max().unwrap_or(0);
             assert!(max < n, "{b:?}: frame {max} of {n}");
+        }
+    }
+
+    /// The background has the buttons drawn in. Each button must cover its drawn copy exactly,
+    /// or the panel shows the label twice.
+    #[test]
+    fn panel_buttons_sit_on_their_place_in_the_art() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = crate::files::Files::scan(&root);
+        let bg = files.spr(PANEL_IMG).expect("panel image");
+        let bg = bg.frame(0).unwrap();
+        for b in PanelBtn::ALL {
+            let s = b.spec();
+            assert!(s.left + s.w <= bg.width as f32 && s.top + s.h <= bg.height as f32, "{b:?} is outside the panel");
+            // `Dismiss` shares the place of `Leave`, and the art shows `Leave`.
+            if b == PanelBtn::Dismiss {
+                continue;
+            }
+            let spr = files.spr(s.path).unwrap();
+            let f = spr.frame(s.up).unwrap();
+            let (mut diff, mut n) = (0u64, 0u64);
+            for y in 0..f.height as usize {
+                for x in 0..f.width as usize {
+                    let o = (y * f.width as usize + x) * 4;
+                    if f.rgba[o + 3] == 0 {
+                        continue;
+                    }
+                    let q = ((s.top as usize + y) * bg.width as usize + s.left as usize + x) * 4;
+                    diff += (0..3).map(|c| (f.rgba[o + c] as i64 - bg.rgba[q + c] as i64).unsigned_abs()).sum::<u64>();
+                    n += 1;
+                }
+            }
+            let mean = diff / n.max(1);
+            assert!(mean < 25, "{b:?}: mean colour difference {mean} to the art under it");
         }
     }
 }
