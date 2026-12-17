@@ -18,6 +18,17 @@ const PANEL_BG: Color = Color::srgba(0.08, 0.07, 0.05, 0.96);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 const INVITE_W: f32 = 300.0;
 
+/// Writes a component field only when the value differs. Writing through Bevy's `Mut` marks the
+/// component changed (and the UI layout dirty) even when the value is the same.
+macro_rules! set_if_neq {
+    ($place:expr, $value:expr) => {{
+        let value = $value;
+        if $place != value {
+            $place = value;
+        }
+    }};
+}
+
 /// One person of the party snapshot (`team_member`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamMember {
@@ -468,18 +479,18 @@ pub fn sync_team_ui(
     for mut n in &mut menu_q {
         match &team.menu {
             Some(m) => {
-                n.display = Display::Flex;
-                n.left = Val::Px(m.pos.x + 2.0);
-                n.top = Val::Px(m.pos.y + 2.0);
+                set_if_neq!(n.display, Display::Flex);
+                set_if_neq!(n.left, Val::Px(m.pos.x + 2.0));
+                set_if_neq!(n.top, Val::Px(m.pos.y + 2.0));
             }
-            None => n.display = Display::None,
+            None => set_if_neq!(n.display, Display::None),
         }
     }
     for mut bg in &mut item_q {
-        bg.0 = if team.menu_hovered { HOVER_BG } else { Color::NONE };
+        set_if_neq!(bg.0, if team.menu_hovered { HOVER_BG } else { Color::NONE });
     }
     for mut n in &mut invite_q {
-        n.display = if team.invite.is_some() { Display::Flex } else { Display::None };
+        set_if_neq!(n.display, if team.invite.is_some() { Display::Flex } else { Display::None });
     }
     if let Some((_, name)) = &team.invite {
         let want = format!("[{name}] mời bạn gia nhập đội ngũ.");
@@ -490,7 +501,7 @@ pub fn sync_team_ui(
         }
     }
     for (b, mut bg) in &mut btn_q {
-        bg.0 = if team.invite_hovered == Some(b.0) { HOVER_BG } else { Color::NONE };
+        set_if_neq!(bg.0, if team.invite_hovered == Some(b.0) { HOVER_BG } else { Color::NONE });
     }
 }
 
@@ -689,7 +700,7 @@ pub fn sync_team_panel(
     let pressed = mouse.pressed(MouseButton::Left);
     for (btn, frames, mut img, mut node) in &mut btn_q {
         let visible = team.panel_btn_visible(me, *btn);
-        node.display = if visible { Display::Flex } else { Display::None };
+        set_if_neq!(node.display, if visible { Display::Flex } else { Display::None });
         let s = btn.spec();
         let enabled = team.panel_btn_enabled(me, *btn);
         let hot = team.panel_hovered == Some(*btn);
@@ -706,7 +717,7 @@ pub fn sync_team_panel(
             }
         }
         // Sprites without a disabled frame are dimmed instead.
-        img.color = if !enabled && s.disable.is_none() { Color::srgba(1.0, 1.0, 1.0, 0.45) } else { Color::WHITE };
+        set_if_neq!(img.color, if !enabled && s.disable.is_none() { Color::srgba(1.0, 1.0, 1.0, 0.45) } else { Color::WHITE });
     }
     for (row, mut text, mut color, mut bg) in &mut row_q {
         let member = team.members.get(row.0);
@@ -715,8 +726,8 @@ pub fn sync_team_panel(
             text.0 = label;
         }
         let selected = member.is_some_and(|m| team.selected == Some(m.id));
-        color.0 = if selected { LIST_SEL_COLOR } else { LIST_COLOR };
-        bg.0 = if selected { LIST_SEL_BG } else { Color::NONE };
+        set_if_neq!(color.0, if selected { LIST_SEL_COLOR } else { LIST_COLOR });
+        set_if_neq!(bg.0, if selected { LIST_SEL_BG } else { Color::NONE });
     }
     let cap = if team.id != 0 { team.cap.to_string() } else { String::new() };
     for mut t in &mut cap_q {
@@ -849,12 +860,12 @@ pub fn sync_team_hp(
         if text.0 != row.label {
             text.0 = row.label.clone();
         }
-        color.0 = if row.grey { GREY } else { TEXT_MAIN };
+        set_if_neq!(color.0, if row.grey { GREY } else { TEXT_MAIN });
     }
     for (fl, mut node, mut bg) in &mut fill_q {
         let Some(row) = rows.get(fl.0) else { continue };
-        node.width = Val::Percent(row.ratio * 100.0);
-        bg.0 = if row.grey { GREY } else { hp_color(row.ratio) };
+        set_if_neq!(node.width, Val::Percent(row.ratio * 100.0));
+        set_if_neq!(bg.0, if row.grey { GREY } else { hp_color(row.ratio) });
     }
 }
 
