@@ -245,7 +245,7 @@ impl P0State {
     }
 }
 
-/// Animated ground aura sprite attached to Quái Tinh Anh (`elite == 1`) & Boss Hoàng Kim (`elite == 2`).
+/// Animated ground aura sprite attached to `KNpcGold` (`elite >= 1`) monsters.
 #[derive(Component)]
 pub struct NpcEliteAura {
     pub npc_id: u32,
@@ -256,8 +256,7 @@ pub struct NpcEliteAura {
 #[derive(Resource, Default)]
 pub struct EliteAuraAssets {
     pub loaded: bool,
-    pub blue_frames: Vec<(Handle<Image>, Vec2)>,
-    pub gold_frames: Vec<(Handle<Image>, Vec2)>,
+    pub frames: Vec<(Handle<Image>, Vec2)>,
 }
 
 fn decode_spr_frames(
@@ -296,6 +295,9 @@ pub fn ensure_elite_aura_assets(
     }
     assets.loaded = true;
     for path in [
+        r"\spr\vongsangjackie1_15frame.spr",
+        r"\spr\vongsangjackie2_20frame.spr",
+        r"\spr\vongsangjackie9_10frame.spr",
         r"\spr\vongsangjackie15_10frame.spr",
         r"\spr\vongsangjackie10_10frame.spr",
         r"\spr\vongsangjackie12_15frame.spr",
@@ -304,21 +306,7 @@ pub fn ensure_elite_aura_assets(
         if let Some(spr) = files.spr(path) {
             let frames = decode_spr_frames(&spr, images);
             if !frames.is_empty() {
-                assets.blue_frames = frames;
-                break;
-            }
-        }
-    }
-    for path in [
-        r"\spr\vongsangjackie1_15frame.spr",
-        r"\spr\vongsangjackie2_20frame.spr",
-        r"\spr\vongsangjackie9_10frame.spr",
-        crate::GOLDEN_HALO_SPR,
-    ] {
-        if let Some(spr) = files.spr(path) {
-            let frames = decode_spr_frames(&spr, images);
-            if !frames.is_empty() {
-                assets.gold_frames = frames;
+                assets.frames = frames;
                 break;
             }
         }
@@ -349,42 +337,27 @@ pub fn animate_elite_auras(
         }
         *vis = Visibility::Inherited;
         aura.t += dt;
-        let frames = if aura.elite >= 2 {
-            &assets.gold_frames
-        } else {
-            &assets.blue_frames
-        };
+        let frames = &assets.frames;
         if !frames.is_empty() {
             let idx = ((aura.t * 11.0) as usize) % frames.len();
             let (ref h, _sz) = frames[idx];
             if sp.image != *h {
                 sp.image = h.clone();
             }
-            sp.color = if aura.elite >= 2 {
-                Color::srgba(1.30, 1.10, 0.35, 0.90)
-            } else {
-                Color::srgba(0.35, 0.85, 1.35, 0.86)
-            };
+            sp.color = Color::srgba(1.30, 1.10, 0.35, 0.90);
             sp.custom_size = None;
         } else {
             let pulse = 0.85 + 0.15 * (aura.t * 4.0).sin();
-            let (base_w, base_h, col) = if aura.elite >= 2 {
-                (68.0, 34.0, Color::srgba(1.0, 0.82, 0.15, 0.42 * pulse))
-            } else {
-                (52.0, 26.0, Color::srgba(0.28, 0.72, 1.0, 0.38 * pulse))
-            };
-            sp.custom_size = Some(Vec2::new(base_w * pulse, base_h * pulse));
-            sp.color = col;
+            sp.custom_size = Some(Vec2::new(64.0 * pulse, 32.0 * pulse));
+            sp.color = Color::srgba(1.0, 0.82, 0.15, 0.42 * pulse);
             tf.scale = Vec3::ONE;
         }
     }
 }
 
-/// Detect Elite (`1`) or Boss Hoàng Kim (`2`) from NPC name prefix.
+/// Detect gold/elite NPC (`1`) from `[Tinh Anh]` / `[Boss]` prefix; `0` for normal NPCs.
 pub fn elite_rank_of(name: &str) -> u8 {
-    if name.starts_with("[Boss]") {
-        2
-    } else if name.starts_with("[Tinh Anh]") {
+    if name.starts_with("[Boss]") || name.starts_with("[Tinh Anh]") {
         1
     } else {
         0

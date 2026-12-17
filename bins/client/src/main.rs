@@ -3827,10 +3827,10 @@ fn show_npcs(
                 n.name.clone()
             };
             let base_color = if n.kind == 0 {
-                match elite {
-                    2 => Color::srgb(1.0, 0.86, 0.22),
-                    1 => Color::srgb(0.35, 0.80, 1.0),
-                    _ => Color::srgb(1.0, 0.72, 0.72),
+                if elite > 0 {
+                    Color::srgb(1.0, 0.86, 0.22)
+                } else {
+                    Color::srgb(1.0, 0.72, 0.72)
                 }
             } else {
                 Color::srgb(1.0, 1.0, 0.6)
@@ -3901,10 +3901,10 @@ fn show_npcs(
                         } else {
                             Visibility::Hidden
                         };
-                        let (bar_w, bar_color) = match elite {
-                            2 => (62.0, Color::srgb(1.0, 0.74, 0.12)),
-                            1 => (50.0, Color::srgb(0.24, 0.68, 1.0)),
-                            _ => (42.0, Color::srgb(0.88, 0.16, 0.16)),
+                        let (bar_w, bar_color) = if elite > 0 {
+                            (62.0, Color::srgb(1.0, 0.74, 0.12))
+                        } else {
+                            (42.0, Color::srgb(0.88, 0.16, 0.16))
                         };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
@@ -3971,10 +3971,10 @@ fn show_npcs(
                 Color::srgb(0.55, 1.0, 0.55)
             }
         } else if kind == 0 {
-            match elite {
-                2 => Color::srgb(1.0, 0.86, 0.22),
-                1 => Color::srgb(0.35, 0.80, 1.0),
-                _ => Color::srgb(1.0, 0.72, 0.72),
+            if elite > 0 {
+                Color::srgb(1.0, 0.86, 0.22)
+            } else {
+                Color::srgb(1.0, 0.72, 0.72)
             }
         } else {
             Color::srgb(1.0, 1.0, 0.6)

@@ -1141,12 +1141,7 @@ fn apply_npc_death_rewards(
     datau_on_kill(role, out);
     if ev.has_drops || ev.npc_elite > 0 {
         let seed = now ^ ((ev.npc_id as u64) << 16) ^ (ev.npc_x as u64);
-        let money_mult = match ev.npc_elite {
-            2 => 10,
-            1 => 3,
-            _ => 1,
-        };
-        let money_amt = ItemCatalog::roll_money_drop(ev.npc_level, seed).saturating_mul(money_mult);
+        let money_amt = ItemCatalog::roll_money_drop(ev.npc_level, seed);
         let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
         let mut drops_to_spawn = vec![GroundItem {
             id: money_id,

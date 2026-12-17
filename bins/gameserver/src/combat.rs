@@ -358,7 +358,7 @@ impl NpcInstance {
 
     /// Mirrors `KNpcGold::RandChangeGold()` (`KNpc.cpp:5059`): 20% chance on revive for `bSpecialNpc` spawns.
     pub fn rand_change_gold(&mut self, seed: u64, gold_templates: &NpcGoldTemplateTable) -> bool {
-        if !self.can_be_gold || self.gold_type.is_some() || self.elite == 2 || gold_templates.is_empty() {
+        if !self.can_be_gold || self.gold_type.is_some() || gold_templates.is_empty() {
             return false;
         }
         if rng_percent(seed) >= NPC_GOLD_RATE {
@@ -415,7 +415,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
     let mut next_id: u32 = 1;
 
     for map in maps {
-        let map_start = out.len();
+        let _map_start = out.len();
         for s in &map.npcs {
             let tpl = templates.get(s.template);
             let kind = if s.kind != 0 {
@@ -514,47 +514,6 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_poison_tick: 0,
             });
             next_id += 1;
-        }
-        // Promote 1-2 monsters per combat map (lv >= 12) to Boss Hoàng Kim / Thủ Lĩnh (gold, elite=2).
-        // Quái Tinh Anh (blue, elite=1) follows authentic Minh Phụng `KNpcGold`: `bSpecialNpc` spawns start
-        // as normal monsters and roll a 20% chance (`NPC_GOLD_RATE`) on each revive via `NpcGoldTemplate.txt`.
-        let boss_candidates: Vec<usize> = (map_start..out.len())
-            .filter(|&idx| {
-                let n = &out[idx];
-                n.kind == 0 && n.walk_speed > 0 && n.script.is_empty() && n.level >= 12
-            })
-            .collect();
-        if boss_candidates.len() >= 40 {
-            let mut boss_indices = HashSet::new();
-            boss_indices.insert(boss_candidates[boss_candidates.len() / 3]);
-            if boss_candidates.len() >= 140 {
-                boss_indices.insert(boss_candidates[(boss_candidates.len() * 2) / 3]);
-            }
-            for idx in boss_indices {
-                let n = &mut out[idx];
-                n.elite = 2;
-                n.can_be_gold = false;
-                if n.ai_mode > 3 {
-                    n.ai_mode = 1;
-                }
-                if !n.name.starts_with("[Boss]") {
-                    n.name = format!("[Boss] {}", n.base_name);
-                }
-                n.hp_max = n.hp_max.saturating_mul(12).max(1200);
-                n.hp = n.hp_max;
-                n.exp = n.exp.saturating_mul(12).max(1500);
-                n.ar = n.ar.saturating_mul(3).max(1);
-                n.def = n.def.saturating_mul(3).max(1);
-                n.min_dmg = ((n.min_dmg as f32) * 1.65) as i32;
-                n.max_dmg = ((n.max_dmg as f32) * 1.65) as i32;
-                n.phys_res = 60;
-                n.fire_res = 60;
-                n.cold_res = 60;
-                n.light_res = 60;
-                n.poison_res = 60;
-                n.has_drops = true;
-                n.revive_ticks = 1800;
-            }
         }
     }
     out
