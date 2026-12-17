@@ -19,6 +19,25 @@ const LUA_TFUNCTION: c_int = 6;
 
 const CTX_GLOBAL: &[u8] = b"__jx_ctx\0";
 
+const LUA_SANDBOX: &str = r#"
+local _os_date, _os_time, _os_clock, _os_difftime = os.date, os.time, os.clock, os.difftime
+os = { date = _os_date, time = _os_time, clock = _os_clock, difftime = _os_difftime }
+io = nil
+package = nil
+require = nil
+debug = nil
+dofile = nil
+loadfile = nil
+load = nil
+loadstring = nil
+module = nil
+collectgarbage = nil
+newproxy = nil
+coroutine = nil
+jit = nil
+ffi = nil
+"#;
+
 const LUA4_PRELUDE: &str = r#"
 strfind = string.find
 strsub = string.sub
@@ -203,6 +222,47 @@ type FnGetTop = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnSetTop = unsafe extern "C" fn(*mut c_void, c_int);
 type FnGetI = unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int;
 type FnRawLen = unsafe extern "C" fn(*mut c_void, c_int) -> usize;
+type FnSetHook = unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>, c_int, c_int);
+type FnError = unsafe extern "C" fn(*mut c_void) -> c_int;
+type FnGC = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
+
+const LUA_MASKCOUNT: c_int = 8;
+const LUA_GCCOUNT: c_int = 3;
+const LUA_HOOK_COUNT: c_int = 10_000; // instructions per hook call
+const MAX_HOOK_ISLAND_KB: c_int = 65_536; // 64 MB memory ceiling
+// Remaining hook islands (each = 10k instructions) for the current eval call.
+thread_local! {
+    static LUA_BUDGET_ISLANDS: std::cell::Cell<i64> = const { std::cell::Cell::new(200) };
+}
+fn reset_lua_budget() {
+    LUA_BUDGET_ISLANDS.with(|b| b.set(200)); // 2M VM instructions per call
+}
+unsafe extern "C" fn lua_guard_hook(l: *mut c_void, _ar: *mut c_void) {
+    let exhausted = LUA_BUDGET_ISLANDS.with(|b| {
+        let v = b.get();
+        if v <= 0 {
+            true
+        } else {
+            b.set(v - 1);
+            false
+        }
+    });
+    let over_mem = match lua_lib() {
+        Ok(lib) => (lib.gc)(l, LUA_GCCOUNT, 0) > MAX_HOOK_ISLAND_KB,
+        Err(_) => false,
+    };
+    if exhausted || over_mem {
+        if let Ok(lib) = lua_lib() {
+            let msg: &[u8] = if over_mem {
+                b"script memory limit exceeded"
+            } else {
+                b"script instruction budget exceeded"
+            };
+            (lib.pushlstring)(l, msg.as_ptr() as *const c_char, msg.len());
+            (lib.error)(l);
+        }
+    }
+}
 
 struct LuaLib {
     _lib: &'static Library,
@@ -228,6 +288,9 @@ struct LuaLib {
     settop: FnSetTop,
     geti: FnGetI,
     rawlen: FnRawLen,
+    sethook: FnSetHook,
+    error: FnError,
+    gc: FnGC,
 }
 
 unsafe impl Send for LuaLib {}
@@ -308,6 +371,9 @@ fn lua_lib() -> Result<&'static LuaLib, String> {
                 settop: sym!(b"lua_settop\0"),
                 geti: sym!(b"lua_geti\0"),
                 rawlen: sym!(b"lua_rawlen\0"),
+                sethook: sym!(b"lua_sethook\0"),
+                error: sym!(b"lua_error\0"),
+                gc: sym!(b"lua_gc\0"),
             })
         })
         .as_ref()
@@ -326,8 +392,12 @@ impl LuaState {
         if ptr.is_null() {
             return Err("luaL_newstate returned null".into());
         }
-        unsafe { (lib.openlibs)(ptr) };
+        unsafe {
+            (lib.openlibs)(ptr);
+            (lib.sethook)(ptr, Some(lua_guard_hook), LUA_MASKCOUNT, LUA_HOOK_COUNT);
+        }
         let st = Self { lib, ptr };
+        st.exec_chunk("jx_sandbox", LUA_SANDBOX)?;
         st.exec_chunk("jx_prelude", LUA4_PRELUDE)?;
         Ok(st)
     }
@@ -335,6 +405,7 @@ impl LuaState {
     fn exec_chunk(&self, name: &str, code: &str) -> Result<(), String> {
         let cname = CString::new(name.replace('\0', "_")).unwrap_or_else(|_| CString::new("chunk").unwrap());
         let bytes = code.as_bytes();
+        reset_lua_budget();
         unsafe {
             let rc = (self.lib.loadbufferx)(
                 self.ptr,
@@ -520,6 +591,7 @@ fn call_get_npc_key_data(st: &LuaState, level: i32, style: &str, p1: f64, p2: f6
         (st.lib.pushnumber)(st.ptr, p1);
         (st.lib.pushnumber)(st.ptr, p2);
         (st.lib.pushnumber)(st.ptr, p3);
+        reset_lua_budget();
         let rc = (st.lib.pcallk)(st.ptr, 5, 1, 0, 0, ptr::null());
         if rc != 0 {
             let _ = pop_err(st.lib, st.ptr);
@@ -1181,6 +1253,7 @@ lua_cb!(cb_include, |ctx, lib, l| {
         let _ = pop_err(lib, l);
         return 0;
     }
+    reset_lua_budget();
     let rc = (lib.pcallk)(l, 0, 0, 0, 0, ptr::null());
     if rc != 0 {
         let _ = pop_err(lib, l);
@@ -1315,6 +1388,7 @@ pub fn run_script_with_arg(
                 let ty = (st.lib.getglobal)(st.ptr, cfn.as_ptr());
                 if ty == LUA_TFUNCTION {
                     (st.lib.pushinteger)(st.ptr, arg_idx);
+                    reset_lua_budget();
                     if (st.lib.pcallk)(st.ptr, 1, 0, 0, 0, ptr::null()) != 0 {
                         Err(pop_err(st.lib, st.ptr))
                     } else {
@@ -1466,6 +1540,34 @@ mod tests {
             let out_warp = run_script(&root, &tables, &loaded_worlds, script, "go", &mut pv).unwrap();
             assert_eq!(out_warp.warped, Some((49, 1644 * 32, 3215 * 32)), "world {wid}");
         }
+    }
+
+    #[test]
+    fn sandbox_blocks_dangerous_libraries() {
+        let Ok(st) = LuaState::new() else { return };
+        st.exec_chunk(
+            "sandbox_check",
+            r#"
+            assert(io == nil, "io must be blocked")
+            assert(package == nil, "package must be blocked")
+            assert(require == nil, "require must be blocked")
+            assert(debug == nil, "debug must be blocked")
+            assert(loadfile == nil and dofile == nil, "file loaders must be blocked")
+            assert(os.execute == nil and os.remove == nil and os.rename == nil, "unsafe os functions must be blocked")
+            assert(type(os.date) == "function" and type(os.time) == "function", "safe os time helpers must remain")
+            "#,
+        )
+        .expect("sandbox assertions failed");
+    }
+
+    #[test]
+    fn sandbox_blocks_infinite_loop() {
+        let Ok(st) = LuaState::new() else { return };
+        let res = st.exec_chunk(
+            "infinite_loop",
+            "local x = 0; while true do x = x + 1 end",
+        );
+        assert!(res.is_err(), "infinite loop must be stopped by instruction budget");
     }
 
     #[test]

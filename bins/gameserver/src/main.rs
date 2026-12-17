@@ -1,4 +1,6 @@
+mod admin;
 mod bishop_link;
+mod bot;
 mod boot;
 mod combat;
 mod item;
@@ -8,6 +10,7 @@ mod map_spawns;
 mod pak_overlay;
 mod player;
 mod quest_guide;
+mod trade;
 mod region;
 mod world;
 

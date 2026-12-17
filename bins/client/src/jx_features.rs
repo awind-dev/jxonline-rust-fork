@@ -2218,6 +2218,8 @@ pub fn update_chat_ui(
     audio: Res<Audio>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
+    remote: Res<crate::RemotePlayers>,
+    inv: Res<crate::inv_ui::InventoryState>,
     mut tab_q: Query<(&ChatTabBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor)>,
     mut line_q: Query<(&ChatLineSlot, &mut Text, &mut TextColor), Without<ChatInputText>>,
     mut input_box_q: Query<&mut Node, With<ChatInputBox>>,
@@ -2227,16 +2229,20 @@ pub fn update_chat_ui(
         return;
     }
 
-    // Channel tab clicks
-    let allow_ptr = ui_pointer.allows(UiSurfaceKind::Chat);
+    // Channel tab clicks. Hit-test the tab rectangles directly (no reliance on the
+    // panel-level surface) so tabs remain clickable even if another HUD layer overlaps.
+    let allow_ptr = ui_pointer.active_modal.is_none();
     let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
-    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::Chat);
+    let pressed_now = mouse.just_pressed(MouseButton::Left);
+    let released = mouse.just_released(MouseButton::Left);
     for (tab, cn, tf, mut bg) in &mut tab_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        if hot && released {
-            chat.active_channel = tab.0;
+        if hot && (pressed_now || released) && cursor.is_some() {
+            if chat.active_channel != tab.0 {
+                chat.active_channel = tab.0;
+                audio.play_ui(UiSound::OverOutgameBtn);
+            }
             ui_pointer.consume_left();
-            audio.play_ui(UiSound::OverOutgameBtn);
         }
         bg.0 = if chat.active_channel == tab.0 {
             BG_BTN_HI
@@ -2258,11 +2264,73 @@ pub fn update_chat_ui(
                     if chat.typing {
                         let msg = chat.draft.trim().to_string();
                         if !msg.is_empty() {
-                            let ch = CHAT_CHANNELS
-                                .get(chat.active_channel)
-                                .map(|c| c.0)
-                                .unwrap_or("all");
-                            let _ = net.tx.send(format!("say {ch} {msg}"));
+                            if let Some(rest) = msg.strip_prefix('/') {
+                                let mut it = rest.split_whitespace();
+                                let cmd = it.next().unwrap_or("").to_ascii_lowercase();
+                                let target_name = rest.split_once(' ').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+                                match cmd.as_str() {
+                                    "giup" | "help" => {
+                                        chat.push_sys("Lệnh: /gd <tên> mở giao dịch · /tui xem túi đồ · /dua <uid> [sl] đưa đồ · /lay <uid> lấy lại · /tien <số> đưa tiền · /khoa khóa · /nhan đồng ý · /tu từ chối · /huy hủy");
+                                    }
+                                    "tui" => {
+                                        if inv.bag.is_empty() {
+                                            chat.push_sys("Hành trang trống.");
+                                        } else {
+                                            for it in inv.bag.iter().take(20) {
+                                                chat.push_sys(format!("[{}] {} x{}", it.uid, it.name, it.count));
+                                            }
+                                        }
+                                    }
+                                    "gd" => {
+                                        let found = if let Ok(id) = target_name.parse::<u32>() {
+                                            Some((id, target_name.clone()))
+                                        } else {
+                                            remote.names.iter()
+                                                .find(|(_, n)| n.eq_ignore_ascii_case(&target_name))
+                                                .map(|(id, n)| (*id, n.clone()))
+                                        };
+                                        match found {
+                                            Some((id, name)) => {
+                                                let _ = net.tx.send(format!("trade {id}"));
+                                                chat.push_sys(format!("Đã gửi lời mời giao dịch tới [{name}]."));
+                                            }
+                                            None => chat.push_sys("Không thấy người chơi đó quanh đây. Hãy lại gần và thử lại."),
+                                        }
+                                    }
+                                    "nhan" => { let _ = net.tx.send("trade_accept".into()); }
+                                    "tu" => { let _ = net.tx.send("trade_decline".into()); }
+                                    "huy" => { let _ = net.tx.send("trade_cancel".into()); }
+                                    "khoa" => { let _ = net.tx.send("trade_lock".into()); }
+                                    "tien" => {
+                                        match it.next().and_then(|v| v.parse::<i32>().ok()) {
+                                            Some(n) if n >= 0 => { let _ = net.tx.send(format!("trade_cash {n}")); }
+                                            _ => chat.push_sys("Dùng: /tien <số lượng>"),
+                                        }
+                                    }
+                                    "dua" => {
+                                        match it.next().and_then(|v| v.parse::<u32>().ok()) {
+                                            Some(uid) => {
+                                                let qty = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
+                                                let _ = net.tx.send(format!("trade_offer {uid} {qty}"));
+                                            }
+                                            None => chat.push_sys("Dùng: /dua <uid> [số lượng]"),
+                                        }
+                                    }
+                                    "lay" => {
+                                        match it.next().and_then(|v| v.parse::<u32>().ok()) {
+                                            Some(uid) => { let _ = net.tx.send(format!("trade_remove {uid}")); }
+                                            None => chat.push_sys("Dùng: /lay <uid>"),
+                                        }
+                                    }
+                                    _ => chat.push_sys("Lệnh không hợp lệ. Gõ /giup để xem hướng dẫn."),
+                                }
+                            } else {
+                                let ch = CHAT_CHANNELS
+                                    .get(chat.active_channel)
+                                    .map(|c| c.0)
+                                    .unwrap_or("all");
+                                let _ = net.tx.send(format!("say {ch} {msg}"));
+                            }
                         }
                         chat.draft.clear();
                         chat.typing = false;

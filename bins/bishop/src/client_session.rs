@@ -1,11 +1,14 @@
 //! Line-oriented TCP protocol handler for Client -> Bishop login & character selection.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{BufReader, Write};
+use std::net::{IpAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use jx_role::net::read_line_capped;
 use jx_role::{normalize_series_sex, starter_role_data, ClientError, RoleSummary};
+
+const MAX_LINE: usize = 4096;
 
 use crate::state::BishopState;
 
@@ -40,7 +43,7 @@ fn format_roles_block(roles: &[RoleSummary], tail: &str) -> String {
     out
 }
 
-fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState) -> String {
+fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState, ip: IpAddr) -> String {
     let mut parts = line.split_whitespace();
     let Some(verb) = parts.next() else {
         return "fail empty\n".to_string();
@@ -68,19 +71,32 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
             let (Some(raw_acct), Some(password)) = (parts.next(), parts.next()) else {
                 return "fail login <account> <password>\n".to_string();
             };
+            if !state.login_allowed(ip) {
+                return "fail rate_limited\n".to_string();
+            }
             let acct_key = raw_acct.trim().to_ascii_lowercase();
-            if acct_key.is_empty() {
+            if acct_key.is_empty()
+                || acct_key.len() > 64
+                || acct_key.chars().any(|c| c.is_control())
+                || password.is_empty()
+                || password.len() > 128
+            {
+                state.record_login(ip, false);
                 return "fail invalid_account\n".to_string();
             }
             match state.goddess.auth_account(&acct_key, password) {
                 Ok((created, roles)) => {
+                    state.record_login(ip, true);
                     println!("bishop: login {acct_key} (created={created}, roles={})", roles.len());
                     let _ = std::io::stdout().flush();
                     *account = Some(acct_key);
                     let tag = if created { "new" } else { "existing" };
                     format_roles_block(&roles, &format!("ok login {tag} {}\n", roles.len()))
                 }
-                Err(err) => map_goddess_error(err),
+                Err(err) => {
+                    state.record_login(ip, false);
+                    map_goddess_error(err)
+                }
             }
         }
         "roles" => {
@@ -186,24 +202,23 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState)
     }
 }
 
-pub fn serve_client(stream: TcpStream, state: Arc<BishopState>) -> std::io::Result<()> {
+pub fn serve_client(stream: TcpStream, state: Arc<BishopState>, peer: IpAddr) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut account: Option<String> = None;
-    let mut line = String::new();
 
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        let Some(line) = read_line_capped(&mut reader, MAX_LINE)? else {
             break;
-        }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let reply = handle_command(trimmed, &mut account, &state);
+        let reply = handle_command(trimmed, &mut account, &state, peer);
         writer.write_all(reply.as_bytes())?;
         writer.flush()?;
         if reply == "bye\n" {

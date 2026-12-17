@@ -1,15 +1,24 @@
 //! Shared Bishop routing state: registered GameServers, map table, handoff tokens, online players.
 
-use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasher;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use jx_role::{BishopToGs, GoddessClient};
 
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
+const LOGIN_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_BLOCK: Duration = Duration::from_secs(120);
+const LOGIN_MAX_FAILS: u32 = 10;
+
+#[derive(Default)]
+struct LoginGuard {
+    failed: u32,
+    window_start: Option<Instant>,
+    blocked_until: Option<Instant>,
+}
 
 pub struct RegisteredGs {
     pub id: u32,
@@ -40,6 +49,7 @@ pub struct BishopState {
     servers: Mutex<HashMap<u32, RegisteredGs>>,
     pending_permits: Mutex<HashMap<String, (u32, mpsc::SyncSender<Result<(), String>>)>>,
     online_accounts: Mutex<HashMap<String, (u32, String)>>,
+    login_guard: Mutex<HashMap<IpAddr, LoginGuard>>,
 }
 
 impl BishopState {
@@ -51,6 +61,48 @@ impl BishopState {
             servers: Mutex::new(HashMap::new()),
             pending_permits: Mutex::new(HashMap::new()),
             online_accounts: Mutex::new(HashMap::new()),
+            login_guard: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn login_allowed(&self, ip: IpAddr) -> bool {
+        let mut guard = self.login_guard.lock().expect("login_guard");
+        let now = Instant::now();
+        let entry = guard.entry(ip).or_default();
+        if let Some(until) = entry.blocked_until {
+            if now < until {
+                return false;
+            }
+            entry.blocked_until = None;
+            entry.failed = 0;
+            entry.window_start = Some(now);
+        }
+        if let Some(start) = entry.window_start {
+            if now.duration_since(start) > LOGIN_WINDOW {
+                entry.failed = 0;
+                entry.window_start = Some(now);
+            }
+        } else {
+            entry.window_start = Some(now);
+        }
+        if guard.len() > 4096 {
+            guard.retain(|_, g| g.blocked_until.map_or(true, |u| u > now));
+        }
+        true
+    }
+
+    pub fn record_login(&self, ip: IpAddr, ok: bool) {
+        let mut guard = self.login_guard.lock().expect("login_guard");
+        let entry = guard.entry(ip).or_default();
+        if ok {
+            entry.failed = 0;
+            entry.blocked_until = None;
+            entry.window_start = Some(Instant::now());
+        } else {
+            entry.failed = entry.failed.saturating_add(1);
+            if entry.failed >= LOGIN_MAX_FAILS {
+                entry.blocked_until = Some(Instant::now() + LOGIN_BLOCK);
+            }
         }
     }
 
@@ -150,17 +202,10 @@ impl BishopState {
     }
 
     fn generate_token(&self) -> String {
-        let seq = self.token_seq.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let h1 = RandomState::new().hash_one((seq, nanos, std::process::id()));
-        let h2 = RandomState::new().hash_one((
-            nanos ^ (seq.rotate_left(17) as u128),
-            std::thread::current().id(),
-        ));
-        format!("{h1:016x}{h2:016x}")
+        let _ = self.token_seq.fetch_add(1, Ordering::Relaxed);
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn pick_server(&self, world: i32) -> Result<(u32, String, mpsc::Sender<BishopToGs>), String> {

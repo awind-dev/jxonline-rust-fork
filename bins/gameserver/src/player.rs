@@ -600,6 +600,17 @@ impl PlayerTables {
 }
 
 /// Canonical official VLTK 1 skill IDs for all 10 sects (matching `skills_table.lua` & F5 grid order).
+
+/// Alignment/camp from sect faction: 1 = Chính phái, 2 = Tà phái, 3 = Trung lập, 0 = chưa nhập phái.
+pub fn faction_camp(faction: &str) -> i32 {
+    match faction.trim() {
+        "少林派" | "峨嵋派" | "丐帮" | "武当派" | "Shaolin" | "Emei" | "Gaibang" | "Wudang" => 1,
+        "五毒教" | "天忍教" | "Wudu" | "Tianren" => 2,
+        "天王帮" | "唐门" | "翠烟门" | "昆仑派" | "Tianwang" | "Tangmen" | "Cuiyan" | "Kunlun" => 3,
+        _ => 0,
+    }
+}
+
 pub fn sect_skill_list(faction: &str) -> &'static [u16] {
     match faction {
         // Thiếu Lâm (18 skills: 10x–120x + Khinh Công)

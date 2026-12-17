@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jx_data::DataRoot;
+use jx_role::net::read_line_capped;
 use jx_role::{
     ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
     SkillData, EQUIP_SLOTS, SCHEMA_VERSION,
@@ -66,6 +67,9 @@ pub(crate) struct Role {
     pub open_shop_id: i32,
     /// Active Kỳ Trân Các session (only allowed while `fight_state == 0`).
     pub open_ktc: bool,
+    /// Anti-cheat timing for movement and attacks (server wall clock).
+    pub last_move_at: Option<Instant>,
+    pub last_attack_at: Option<Instant>,
 }
 
 impl Role {
@@ -280,6 +284,11 @@ impl Role {
         stats.faction = data.faction.clone();
         stats.camp = data.camp;
         stats.cur_camp = data.cur_camp;
+        if stats.camp == 0 && !stats.faction.is_empty() {
+            let c = crate::player::faction_camp(&stats.faction);
+            stats.camp = c;
+            stats.cur_camp = c;
+        }
         stats.rank = data.rank;
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
@@ -371,6 +380,8 @@ impl Role {
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            last_move_at: None,
+            last_attack_at: None,
         }
     }
 }
@@ -447,41 +458,45 @@ fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
     out
 }
 
-struct World {
-    accounts: Mutex<HashMap<String, Account>>,
-    spawn_world: i32,
-    spawn_x: i32,
-    spawn_y: i32,
-    frames: AtomicU64,
+pub(crate) struct World {
+    pub(crate) accounts: Mutex<HashMap<String, Account>>,
+    pub(crate) spawn_world: i32,
+    pub(crate) spawn_x: i32,
+    pub(crate) spawn_y: i32,
+    pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     goddess: Option<Arc<GoddessClient>>,
     save_tx: Option<mpsc::Sender<SaveJob>>,
     tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
     online_count: Arc<AtomicU32>,
     bishop_tx: Option<mpsc::Sender<GsToBishop>>,
-    root: Mutex<DataRoot>,
-    player_tables: PlayerTables,
-    loaded_worlds: HashMap<i32, (i32, i32)>,
+    pub(crate) root: Mutex<DataRoot>,
+    pub(crate) player_tables: PlayerTables,
+    pub(crate) loaded_worlds: HashMap<i32, (i32, i32)>,
     indoor_worlds: HashSet<i32>,
     /// (world, rev_id) -> (x, y) from `\settings\RevivePos.ini`
     revive_positions: HashMap<(i32, i32), (i32, i32)>,
     /// world -> first (x, y) entry in `\settings\RevivePos.ini`
-    default_revive: HashMap<i32, (i32, i32)>,
+    pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
-    npcs: Mutex<Vec<NpcInstance>>,
+    pub(crate) npcs: Mutex<Vec<NpcInstance>>,
     map_objs: Vec<MapObjInstance>,
     gold_templates: NpcGoldTemplateTable,
-    item_catalog: ItemCatalog,
-    ground_items: Mutex<Vec<GroundItem>>,
-    next_uid: AtomicU32,
+    pub(crate) item_catalog: ItemCatalog,
+    pub(crate) ground_items: Mutex<Vec<GroundItem>>,
+    pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
-    obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    /// Server-side player-like bots.
+    pub(crate) bots: Mutex<crate::bot::BotManager>,
+    /// Server-authoritative player/bot trade sessions.
+    pub(crate) trades: Mutex<crate::trade::TradeManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
     trap_scripts: HashMap<u32, String>,
     /// Towns/sects with gate-bounded non-combat safe zones: world_id -> walkable safe cells (gx, gy)
-    safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
+    pub(crate) safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
@@ -897,24 +912,41 @@ pub fn serve(
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
+        bots: Mutex::new(crate::bot::BotManager::default()),
+        trades: Mutex::new(crate::trade::TradeManager::default()),
     });
-    let listener = TcpListener::bind(("0.0.0.0", port))?;
+    crate::bot::init(&world);
+    crate::admin::spawn(Arc::clone(&world));
+    let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let listener = TcpListener::bind((listen_host.as_str(), port))?;
     listener.set_nonblocking(true)?;
-    println!("listening 0.0.0.0:{port}");
-    println!("login:  login <account> <password>");
-    println!("enter:  enter <role name>");
+    println!("listening {listen_host}:{port}");
+    println!("entry:  token <handoff-token> (login via bishop gateway only)");
     println!("spawn world {spawn_world} at {spawn_x},{spawn_y}");
 
+    let max_conns: usize = std::env::var("JX_MAX_CONNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512)
+        .max(1);
+    let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let world = Arc::clone(&world);
-                thread::spawn(move || {
-                    if let Err(err) = client(stream, world) {
-                        eprintln!("client: {err}");
-                    }
-                });
+                if active_conns.fetch_add(1, Ordering::Relaxed) as usize >= max_conns {
+                    active_conns.fetch_sub(1, Ordering::Relaxed);
+                    drop(stream);
+                } else {
+                    let world = Arc::clone(&world);
+                    let guard = Arc::clone(&active_conns);
+                    thread::spawn(move || {
+                        if let Err(err) = client(stream, world) {
+                            eprintln!("client: {err}");
+                        }
+                        guard.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) => return Err(err),
@@ -970,6 +1002,8 @@ pub fn serve(
                 );
             }
             drop(accounts);
+            crate::trade::tick(&world, now);
+            crate::bot::tick(&world, now);
             for data in autosave_batch {
                 queue_save_data(&world, data);
             }
@@ -1037,6 +1071,16 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     let Some(acct_name) = account else { return };
+    {
+        let accounts = world.accounts.lock().expect("accounts");
+        let active = accounts
+            .get(acct_name)
+            .is_some_and(|a| a.active_session == Some(session_id));
+        if !active {
+            return;
+        }
+    }
+    crate::trade::close_for_player(world, acct_name, "disconnected");
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
@@ -1075,14 +1119,26 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut account: Option<String> = None;
+    const MAX_LINE: usize = 4096;
     let res = loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => break Ok(()),
-            Ok(_) => {}
+        let line = match read_line_capped(&mut reader, MAX_LINE) {
+            Ok(Some(l)) => l,
+            Ok(None) => break Ok(()),
             Err(err) => break Err(err),
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
         }
-        let reply = command(line.trim(), &mut account, session_id, &world);
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        if matches!(first, "login" | "enter") {
+            let reply = "fail use_gateway\n";
+            if let Err(err) = writer.write_all(reply.as_bytes()).and_then(|_| writer.flush()) {
+                break Err(err);
+            }
+            continue;
+        }
+        let reply = command(trimmed, &mut account, session_id, &world);
         if reply.is_empty() {
             continue;
         }
@@ -1663,6 +1719,11 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                 s.quick_potions[detail as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level: 5 });
             }
             s.faction = vip_faction.to_string();
+            let camp = crate::player::faction_camp(&s.faction);
+            if s.camp == 0 {
+                s.camp = camp;
+            }
+            s.cur_camp = camp;
             // Place exact canonical sect skillbook first (matching VLTK 1 F5 grid order), then basic attacks
             let basics: Vec<_> = s
                 .skills
@@ -1762,6 +1823,8 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            last_move_at: None,
+            last_attack_at: None,
         };
         let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
         r.stat_dirty = false;
@@ -1903,6 +1966,122 @@ fn format_potion_use_msg(tpl: &PotionTemplate) -> String {
     } else {
         format!("Đã dùng [{}] ({}).", tpl.name, parts.join(", "))
     }
+}
+
+fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, skill_id: u16, now: u64) -> String {
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(target_key) = accounts
+        .iter()
+        .find(|(k, a)| a.role.is_some() && crate::bot::fnv1a(k) == target_hash)
+        .map(|(k, _)| k.clone())
+    else {
+        return "fail no_npc\n".to_string();
+    };
+    if target_key == attacker_name {
+        return "fail no_self\n".to_string();
+    }
+    let [racc, tacc] = accounts.get_disjoint_mut([attacker_name, target_key.as_str()]);
+    let (Some(racc), Some(tacc)) = (racc, tacc) else {
+        return "fail no_npc\n".to_string();
+    };
+    let Some(attacker) = racc.role.as_mut() else {
+        return "fail enter first\n".to_string();
+    };
+    let Some(target) = tacc.role.as_mut() else {
+        return "fail no_npc\n".to_string();
+    };
+    if attacker.stats.is_dead() {
+        return "fail player_dead\n".to_string();
+    }
+    if attacker.stats.fight_state == 0 {
+        return "fail safe_zone\n".to_string();
+    }
+    if target.stats.is_dead() {
+        return "fail target_dead\n".to_string();
+    }
+    if target.stats.fight_state == 0 {
+        return "fail target_safe\n".to_string();
+    }
+    if target.world != attacker.world {
+        return "fail no_npc\n".to_string();
+    }
+    let now_instant = Instant::now();
+    if let Some(last) = attacker.last_attack_at {
+        if now_instant.duration_since(last).as_millis() < 450 {
+            return "fail too_fast\n".to_string();
+        }
+    }
+    let skill_lv = if CharacterStats::is_basic_attack(skill_id) {
+        1
+    } else {
+        let lv = attacker.stats.have_magic(skill_id);
+        if lv < 1 {
+            return "fail skill_not_learned\n".to_string();
+        }
+        lv
+    };
+    let sdef = world.player_tables.skill_def(skill_id);
+    if !CharacterStats::is_basic_attack(skill_id) {
+        if let Some(d) = sdef {
+            if let Err(err_msg) = d.check_horse(attacker.stats.horse) {
+                return format!("msg {err_msg}\nfail horse_limit\n");
+            }
+            if let Err(req_wp) = d.check_weapon(attacker.stats.equipped_weapon_code()) {
+                return format!(
+                    "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                );
+            }
+        }
+    }
+    let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
+        0
+    } else {
+        sdef.map(|d| d.mana_cost(skill_lv)).unwrap_or(4)
+    };
+    if attacker.stats.mana < mana_cost {
+        return "fail no_mana\n".to_string();
+    }
+    let max_range = world.player_tables.skill_range(skill_id) as f64 + 64.0;
+    if scene_dist(target.x, target.y, attacker.x, attacker.y) > max_range {
+        return "fail too_far\n".to_string();
+    }
+    attacker.last_attack_at = Some(now_instant);
+    attacker.stats.mana -= mana_cost;
+    if attacker.stats.move_state == MoveState::Sit {
+        attacker.stats.move_state = MoveState::Stand;
+    }
+    attacker.last_combat_tick = now;
+    let seed = now ^ (target_hash as u64) << 13 ^ (attacker.x as u64);
+    let raw = damage_roll(attacker.stats.damage_min(), attacker.stats.damage_max(), seed ^ 0xA55A).max(1);
+    let dmg = (raw - target.stats.defense() / 4).max(1);
+    target.stats.life = (target.stats.life - dmg).max(0);
+    target.last_combat_tick = now;
+    let attacker_hash = crate::bot::fnv1a(attacker_name);
+    target.pending_events.push(format!("phit {attacker_hash} {dmg}"));
+    let tname = target.name.clone();
+    let thp = target.stats.life;
+    let thp_max = target.stats.life_max;
+    if target.stats.life <= 0 {
+        target.stats.clear_potion_states();
+        let (lost_exp, lost_money, dropped_money) = target.stats.apply_npc_death_punish();
+        target.stats.move_state = MoveState::Stand;
+        target.dialog = None;
+        if dropped_money > 0 {
+            let mut ground = world.ground_items.lock().expect("ground_items");
+            ground.push(GroundItem {
+                id: world.next_uid.fetch_add(1, Ordering::Relaxed),
+                world: target.world,
+                x: target.x,
+                y: target.y,
+                spawned_tick: now,
+                kind: GroundKind::Money(dropped_money),
+            });
+        }
+        target.pending_events.push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
+    }
+    format!(
+        "hit {target_hash} {dmg} {thp} {thp_max}\nmsg Bạn đã tấn công [{tname}] gây {dmg} sát thương!\nok attack {target_hash}\n"
+    )
 }
 
 fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &World) -> String {
@@ -2074,6 +2253,21 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.is_movement_locked() {
                     return format!("fail blocked {} {}\n", role.x, role.y);
                 }
+                // Anti-cheat: cap effective movement speed by wall-clock time budget.
+                // Uses scene units (screen Y scaled by 0.5). Generous slack preserves
+                // legitimate client interpolation/jump packets.
+                let now_instant = Instant::now();
+                let budget_ms = role
+                    .last_move_at
+                    .map(|t| now_instant.duration_since(t).as_millis().min(5000) as f64)
+                    .unwrap_or(1000.0);
+                let dist_scene = scene_dist(role.x, role.y, x, y);
+                let max_scene = 260.0 + 0.42 * budget_ms;
+                if dist_scene > max_scene {
+                    role.last_move_at = Some(now_instant);
+                    return format!("fail speed_hack {} {}\n", role.x, role.y);
+                }
+                role.last_move_at = Some(now_instant);
                 let prev_fight = role.stats.fight_state;
                 role.stats.move_state =
                     if req_state == MoveState::Run && role.stats.fight_state != 0 && role.stats.stamina <= 0 {
@@ -2643,6 +2837,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail not_attack_skill\n".to_string();
             }
             let now = world.frames.load(Ordering::Relaxed);
+            let is_npc = world
+                .npcs
+                .lock()
+                .expect("npcs")
+                .iter()
+                .any(|n| n.id == npc_id);
+            if !is_npc && !crate::bot::contains_hash(world, npc_id) {
+                return attack_player_target(world, &name, npc_id, skill_id, now);
+            }
 
             enum CombatStep {
                 Hit { dmg: i32, hp: i32, hp_max: i32 },
@@ -2675,6 +2878,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
+                // Anti-cheat: limit attack command rate (legit client cadence >= 0.56s).
+                let now_instant = Instant::now();
+                if let Some(last) = role.last_attack_at {
+                    if now_instant.duration_since(last).as_millis() < 450 {
+                        return "fail too_fast\n".to_string();
+                    }
+                }
+                role.last_attack_at = Some(now_instant);
                 let prev_temps = [
                     role.stats.task_temps.get(&28).copied().unwrap_or(0),
                     role.stats.task_temps.get(&29).copied().unwrap_or(0),
@@ -2740,8 +2951,43 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let elem = eval_dmg.elem;
 
                 let mut npcs = world.npcs.lock().expect("npcs");
-                let Some(primary_idx) = npcs.iter().position(|n| n.id == npc_id && n.world == role.world) else {
-                    return "fail no_npc\n".to_string();
+                let primary_idx = match npcs.iter().position(|n| n.id == npc_id && n.world == role.world) {
+                    Some(idx) => idx,
+                    None => {
+                        drop(npcs);
+                        if crate::bot::contains_hash(world, npc_id) {
+                            if role.stats.mana < mana_cost {
+                                return "fail no_mana\n".to_string();
+                            }
+                            role.stats.mana -= mana_cost;
+                            if role.stats.move_state == MoveState::Sit {
+                                role.stats.move_state = MoveState::Stand;
+                            }
+                            role.last_combat_tick = now;
+                            return match crate::bot::damage_bot(
+                                world,
+                                npc_id,
+                                &name,
+                                role.world,
+                                role.x,
+                                role.y,
+                                max_range,
+                                base_dmg,
+                                now,
+                            ) {
+                                Ok((id, _hp, died)) => {
+                                    let mut msg = format!("hit {id} {base_dmg}\n");
+                                    if died {
+                                        msg.push_str("msg Đã hạ gục người chơi!\n");
+                                    }
+                                    msg.push_str(&format!("ok attack {id}\n"));
+                                    msg
+                                }
+                                Err(code) => format!("fail {code}\n"),
+                            };
+                        }
+                        return "fail no_npc\n".to_string();
+                    }
                 };
                 if npcs[primary_idx].kind != 0 {
                     return "fail not_hostile\n".to_string();
@@ -3240,8 +3486,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     .iter()
                     .flatten()
                     .any(|i| i.quality >= 2 && i.detail != 10);
+                let camp = if other.stats.cur_camp != 0 {
+                    other.stats.cur_camp
+                } else if other.stats.camp != 0 {
+                    other.stats.camp
+                } else {
+                    crate::player::faction_camp(&other.stats.faction)
+                };
                 out.push_str(&format!(
-                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                     hash,
                     other.x,
                     other.y,
@@ -3260,8 +3513,21 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     wp_lv,
                     other.name.replace(' ', "_"),
                     other.stats.sex,
-                    if has_gold { 1 } else { 0 }
+                    if has_gold { 1 } else { 0 },
+                    camp
                 ));
+            }
+            {
+                let bots_guard = world.bots.lock().expect("bots");
+                for b in bots_guard.bots.iter() {
+                    if b.role.world != role_world
+                        || (b.role.x - cx).abs() > rx
+                        || (b.role.y - cy).abs() > ry
+                    {
+                        continue;
+                    }
+                    out.push_str(&crate::bot::player_line(b.id, &b.role));
+                }
             }
             out.push_str("players_end\n");
             out.push_str(&format!("ok npcs {n}\n"));
@@ -3276,6 +3542,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail enter first\n".to_string();
             };
             format!("{}ok inv\n", role.stats.inv_lines())
+        }
+        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove" | "trade_cash" | "trade_lock" | "trade_cancel" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            crate::trade::command(world, &name, verb, &mut parts)
         }
         "pickup" => {
             let Some(name) = account.clone() else {
@@ -4894,6 +5166,8 @@ mod tests {
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            last_move_at: None,
+            last_attack_at: None,
         };
         let base_hp = role.stats.life_max;
         role.stats.add_to_bag(ItemInstance {
