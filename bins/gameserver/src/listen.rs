@@ -72,6 +72,8 @@ pub(crate) struct Role {
     /// Anti-cheat timing for movement and attacks (server wall clock).
     pub last_move_at: Option<Instant>,
     pub last_attack_at: Option<Instant>,
+    /// Party id from `World.teams` (0 = no party). Set only by `team::apply`.
+    pub team_id: u32,
 }
 
 impl Role {
@@ -211,7 +213,8 @@ impl Role {
             skill_points: self.stats.skill_points,
             faction: self.stats.faction.clone(),
             camp: self.stats.camp,
-            cur_camp: self.stats.cur_camp,
+            // A party changes cur_camp only while it lasts; parties are not saved (spec R7).
+            cur_camp: if self.team_id != 0 { self.stats.camp } else { self.stats.cur_camp },
             rank: self.stats.rank,
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
@@ -389,6 +392,7 @@ impl Role {
             active_aura: None,
             last_move_at: None,
             last_attack_at: None,
+            team_id: 0,
         }
     }
 }
@@ -498,6 +502,8 @@ pub(crate) struct World {
     pub(crate) bots: Mutex<crate::bot::BotManager>,
     /// Server-authoritative player/bot trade sessions.
     pub(crate) trades: Mutex<crate::trade::TradeManager>,
+    /// In-memory parties. Lock order: accounts -> bots -> trades -> teams -> ground_items.
+    pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -921,6 +927,7 @@ pub fn serve(
         next_uid: AtomicU32::new(1),
         bots: Mutex::new(crate::bot::BotManager::default()),
         trades: Mutex::new(crate::trade::TradeManager::default()),
+        teams: Mutex::new(crate::team::TeamManager::default()),
     });
     crate::bot::init(&world);
     crate::admin::spawn(Arc::clone(&world));
@@ -1025,6 +1032,7 @@ pub fn serve(
                 finalize_background_npc_death(&world, now, ev);
             }
             crate::trade::tick(&world, now);
+            crate::team::tick(&world, now);
             crate::bot::tick(&world, now);
             for data in autosave_batch {
                 queue_save_data(&world, data);
@@ -1266,6 +1274,7 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
         }
     }
     crate::trade::close_for_player(world, acct_name, "disconnected");
+    crate::team::on_disconnect(world, acct_name);
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
@@ -1747,6 +1756,17 @@ fn resolve_starter_spawn(
 
 fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
     let mut cached_reply: Option<(String, bool)> = None;
+    // Switching to another role of this account leaves the party (spec R5).
+    let switching = world
+        .accounts
+        .lock()
+        .expect("accounts")
+        .get(acct_name)
+        .and_then(|a| a.role.as_ref())
+        .is_some_and(|r| r.name != role_name);
+    if switching {
+        crate::team::on_disconnect(world, acct_name);
+    }
     // If switching away from a different loaded role on this account, flush + unlock the old role first.
     let old_role_data = {
         let mut accounts = world.accounts.lock().expect("accounts");
@@ -2011,6 +2031,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             active_aura: None,
             last_move_at: None,
             last_attack_at: None,
+            team_id: 0,
         };
         let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
         r.stat_dirty = false;
@@ -3626,6 +3647,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail enter first\n".to_string();
             };
             format!("{}ok inv\n", role.stats.inv_lines())
+        }
+        "team_invite" | "team_reply" | "team_leave" | "team_dismiss" | "team_kick" | "team_captain" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            crate::team::command(world, &name, verb, &mut parts)
         }
         "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove" | "trade_cash" | "trade_lock" | "trade_cancel" => {
             let Some(name) = account.clone() else {
@@ -5261,6 +5288,7 @@ mod tests {
             active_aura: None,
             last_move_at: None,
             last_attack_at: None,
+            team_id: 0,
         };
         let base_hp = role.stats.life_max;
         role.stats.add_to_bag(ItemInstance {

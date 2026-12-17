@@ -11,7 +11,6 @@ mod map_spawns;
 mod pak_overlay;
 mod player;
 mod quest_guide;
-#[allow(dead_code)] // wired into listen.rs in the next step (jxonline-rust-op9.2)
 mod team;
 mod trade;
 mod region;

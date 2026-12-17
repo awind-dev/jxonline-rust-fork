@@ -1155,6 +1155,7 @@ mod tests {
             active_aura: None,
             last_move_at: None,
             last_attack_at: None,
+            team_id: 0,
         };
 
         let mut accounts = HashMap::new();
