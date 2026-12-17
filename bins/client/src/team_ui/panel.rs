@@ -28,6 +28,22 @@ impl TeamState {
         }
     }
 
+    /// Sprite frame of a button. `CloseTeam` has no action; it shows the party state:
+    /// checked (`Down`) in a party, else the dimmed empty box (`DisableFrame`).
+    pub fn panel_btn_frame(&self, my_name: &str, b: PanelBtn, hot: bool, pressed: bool) -> usize {
+        let s = b.spec();
+        if b == PanelBtn::CloseTeam {
+            return if self.id != 0 { s.down } else { s.disable.unwrap_or(s.up) };
+        }
+        match (self.panel_btn_enabled(my_name, b), s.disable) {
+            (false, Some(d)) => d,
+            (false, None) => s.up,
+            (true, _) if hot && pressed => s.down,
+            (true, _) if hot => s.over.unwrap_or(s.up),
+            _ => s.up,
+        }
+    }
+
     /// Server lines a panel button sends. `Invite` loads the nearby list again after the invite.
     pub fn panel_btn_commands(&self, b: PanelBtn) -> Vec<String> {
         let one = |c: Option<String>| c.into_iter().collect();
@@ -66,6 +82,9 @@ const ROW_H: f32 = 140.0 / LIST_ROWS as f32;
 /// `[NearbyList]`: same rows as `MemberList`.
 const NEAR_LEFT: f32 = 210.0;
 const NEAR_W: f32 = 110.0;
+/// `[LeaderAbility]` (left, top, width, height): Left=80 Width=50 Height=13 of the ini. The ini
+/// Top=207 is 28 px below the art (as the bottom buttons), so the text sits in the box at 179.
+const CAP_RECT: (f32, f32, f32, f32) = (80.0, 179.0, 50.0, 13.0);
 const LIST_COLOR: Color = Color::srgb_u8(218, 255, 165);
 const LIST_SEL_COLOR: Color = Color::srgb_u8(255, 253, 122);
 const LIST_SEL_BG: Color = Color::srgb_u8(150, 142, 105);
@@ -256,14 +275,17 @@ pub fn spawn_team_panel(
                         ));
                     }
                 });
-            // `[LeaderAbility]`: Left=80 Top=207 Width=50, centered.
+            // `[LeaderAbility]`, centered in its box.
+            let (cap_l, cap_t, cap_w, cap_h) = CAP_RECT;
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(80.0),
-                    top: px(205.0),
-                    width: px(50.0),
+                    left: px(cap_l),
+                    top: px(cap_t),
+                    width: px(cap_w),
+                    height: px(cap_h),
                     justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
                 },
                 Text::new(""),
@@ -413,14 +435,7 @@ pub fn sync_team_panel(
         set_if_neq!(node.display, if visible { Display::Flex } else { Display::None });
         let s = btn.spec();
         let enabled = team.panel_btn_enabled(me, *btn);
-        let hot = team.panel_hovered == Some(*btn);
-        let idx = match (enabled, s.disable) {
-            (false, Some(d)) => d,
-            (false, None) => s.up,
-            (true, _) if hot && pressed => s.down,
-            (true, _) if hot => s.over.unwrap_or(s.up),
-            _ => s.up,
-        };
+        let idx = team.panel_btn_frame(me, *btn, team.panel_hovered == Some(*btn), pressed);
         if let Some(h) = frames.0.get(idx) {
             if img.image != *h {
                 img.image = h.clone();
@@ -564,6 +579,46 @@ mod tests {
             let n = files.spr(s.path).map(|spr| spr.frames.len()).unwrap_or(0);
             let max = [Some(s.up), Some(s.down), s.over, s.disable].into_iter().flatten().max().unwrap_or(0);
             assert!(max < n, "{b:?}: frame {max} of {n}");
+        }
+    }
+
+    #[test]
+    fn close_team_box_is_checked_in_a_party() {
+        let mut t = TeamState::default();
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 1, "no party: dimmed empty box");
+        party(&mut t);
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 2, "leader: checked");
+        assert_eq!(t.panel_btn_frame("B", PanelBtn::CloseTeam, true, true), 2, "member: checked, no hover change");
+        // Other buttons keep the ini frames.
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::Dismiss, false, false), 0);
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::Dismiss, true, false), 3);
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::Dismiss, true, true), 1);
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::Kick, true, true), 2, "disabled: DisableFrame");
+    }
+
+    /// `LeaderAbility` sits in its box in the art (x 68-129, y 179-191), under no button.
+    #[test]
+    fn leader_ability_sits_in_its_box() {
+        let (l, t, w, h) = CAP_RECT;
+        for b in PanelBtn::ALL {
+            let s = b.spec();
+            let apart = s.left >= l + w || s.left + s.w <= l || s.top >= t + h || s.top + s.h <= t;
+            assert!(apart, "{b:?} covers LeaderAbility");
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = crate::files::Files::scan(&root);
+        let bg = files.spr(PANEL_IMG).expect("panel image");
+        let bg = bg.frame(0).unwrap();
+        let px = |x: f32, y: f32| {
+            let o = ((y as usize) * bg.width as usize + x as usize) * 4;
+            [bg.rgba[o], bg.rgba[o + 1], bg.rgba[o + 2]]
+        };
+        let inside = px(l + w / 2.0, t + h / 2.0);
+        for (x, y) in [(l, t), (l + w - 1.0, t), (l, t + h - 1.0), (l + w - 1.0, t + h - 1.0)] {
+            assert_eq!(px(x, y), inside, "({x},{y}) is outside the box");
         }
     }
 
