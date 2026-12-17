@@ -27,7 +27,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
@@ -507,7 +506,6 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(bevy::ui::UiScale(1.8))
         .insert_resource(files)
         .insert_resource(form)
         .insert_resource(char_ui::CharSelectState::default())
@@ -888,13 +886,7 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical { viewport_height: 600.0 },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+    commands.spawn(Camera2d);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -2412,9 +2404,8 @@ fn walk(
         .iter()
         .next()
         .and_then(|w| w.cursor_position().map(|c| {
-            let scale = (w.height() / 600.0).max(0.01);
-            let sx = ct.translation.x + (c.x - w.width() / 2.0) / scale;
-            let sy = -(ct.translation.y) + (c.y - w.height() / 2.0) / scale;
+            let sx = ct.translation.x + c.x - w.width() / 2.0;
+            let sy = -(ct.translation.y) + c.y - w.height() / 2.0;
             Vec2::new(sx, sy)
         }));
 
