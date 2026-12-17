@@ -106,6 +106,11 @@ pub struct SkillData {
     pub level: i32,
 }
 
+/// Leadership level of a new role (`KPlayer::m_dwLeadLevel` starts at 1).
+fn default_lead_level() -> i32 {
+    1
+}
+
 fn default_portals() -> i32 {
     5
 }
@@ -162,6 +167,12 @@ pub struct RoleData {
     pub portals: i32,
     #[serde(default)]
     pub quick_potions: [Option<QuickPotionRef>; 3],
+    /// Leadership (统率) level; sets how many party members the role can lead.
+    #[serde(default = "default_lead_level")]
+    pub lead_level: i32,
+    /// Cumulative leadership EXP (`KPlayer::m_dwLeadExp`).
+    #[serde(default)]
+    pub lead_exp: i64,
     pub saved_at_unix: u64,
 }
 
@@ -284,6 +295,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
             Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
             Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
         ],
+        lead_level: 1,
+        lead_exp: 0,
         saved_at_unix: 0,
     }
 }

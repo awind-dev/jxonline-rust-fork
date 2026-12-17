@@ -994,6 +994,11 @@ lua_cb!(cb_get_level, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_lead_level, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.lead_level as i64);
+    1
+});
+
 lua_cb!(cb_get_sex, |ctx, lib, l| {
     (lib.pushinteger)(l, ctx.player.stats.sex as i64);
     1
@@ -1405,7 +1410,7 @@ fn register_jx_api(st: &LuaState) {
         ("AddRepute", cb_noop_zero),
         ("GetRepute", cb_noop_zero),
         ("LeaveTeam", cb_noop_zero),
-        ("GetLeadLevel", cb_noop_zero),
+        ("GetLeadLevel", cb_get_lead_level),
         ("GetName", cb_get_name),
     ];
     for &(name, f) in funcs {

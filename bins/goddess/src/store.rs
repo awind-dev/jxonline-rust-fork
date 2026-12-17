@@ -594,6 +594,8 @@ mod tests {
             store_cash: 0,
             portals: 5,
             quick_potions: [None; 3],
+            lead_level: 1,
+            lead_exp: 0,
             saved_at_unix: 0,
         }
     }

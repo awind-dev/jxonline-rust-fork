@@ -249,6 +249,8 @@ impl Role {
             store_cash: self.stats.store_cash,
             portals: self.stats.portals,
             quick_potions: self.stats.quick_potions,
+            lead_level: self.stats.lead_level,
+            lead_exp: self.stats.lead_exp,
             saved_at_unix: 0,
         }
     }
@@ -318,6 +320,8 @@ impl Role {
         stats.ensure_grids_placed();
         stats.store_cash = data.store_cash.max(0);
         stats.portals = data.portals.max(0);
+        stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
+        stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
             for d in 0..=2u8 {
                 let lv = stats
@@ -2594,7 +2598,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail enter first\n".to_string();
             };
             role.stat_dirty = false;
-            format!("{}ok stats\n", role.stats.stat_line(&world.player_tables))
+            format!(
+                "{}{}ok stats\n",
+                role.stats.stat_line(&world.player_tables),
+                role.stats.lead_line(&world.player_tables)
+            )
         }
         "skills" => {
             let Some(name) = account.clone() else {
