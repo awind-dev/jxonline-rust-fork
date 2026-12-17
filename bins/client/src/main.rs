@@ -89,9 +89,12 @@ struct LoginInputBox {
     is_pass: bool,
 }
 
-#[derive(Component, Clone, Copy)]
-struct LoginActionBtn {
-    is_submit: bool,
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum LoginActionBtn {
+    Submit,
+    Clear,
+    /// Close the program, like the original `KUiInit` `[ExitGame]` (`UiPostQuitMsg`).
+    Quit,
 }
 
 #[derive(Clone, Debug)]
@@ -861,28 +864,34 @@ pub(crate) fn spawn_login_screen(
                                 flex_direction: FlexDirection::Row,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::Center,
-                                column_gap: Val::Px(20.0),
+                                column_gap: Val::Px(14.0),
                                 margin: UiRect::top(Val::Px(4.0)),
                                 ..default()
                             })
                             .with_children(|btns| {
-                                for (caption, is_submit, bg_col, border_col) in [
+                                for (caption, kind, bg_col, border_col) in [
                                     (
                                         "Đăng nhập",
-                                        true,
+                                        LoginActionBtn::Submit,
                                         Color::srgb_u8(122, 86, 42),
                                         gold,
                                     ),
                                     (
                                         "Làm mới",
-                                        false,
+                                        LoginActionBtn::Clear,
+                                        Color::srgb_u8(72, 62, 50),
+                                        Color::srgb_u8(140, 122, 92),
+                                    ),
+                                    (
+                                        "Thoát",
+                                        LoginActionBtn::Quit,
                                         Color::srgb_u8(72, 62, 50),
                                         Color::srgb_u8(140, 122, 92),
                                     ),
                                 ] {
                                     btns.spawn((
                                         Node {
-                                            width: Val::Px(170.0),
+                                            width: Val::Px(130.0),
                                             height: Val::Px(42.0),
                                             justify_content: JustifyContent::Center,
                                             align_items: AlignItems::Center,
@@ -892,7 +901,7 @@ pub(crate) fn spawn_login_screen(
                                         },
                                         BackgroundColor(bg_col),
                                         BorderColor::all(border_col),
-                                        LoginActionBtn { is_submit },
+                                        kind,
                                     ))
                                     .with_children(|b| {
                                         b.spawn((
@@ -1020,6 +1029,7 @@ fn handle_clicks(
         (&LoginActionBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
         Without<LoginInputBox>,
     >,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if f.phase != char_ui::LoginPhase::Login {
         return;
@@ -1041,7 +1051,7 @@ fn handle_clicks(
 
     for (btn, cn, tf, mut bg) in &mut btns_q {
         let hot = phys_cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if btn.is_submit {
+        bg.0 = if *btn == LoginActionBtn::Submit {
             if hot && pressed {
                 Color::srgb_u8(92, 64, 30)
             } else if hot {
@@ -1059,12 +1069,16 @@ fn handle_clicks(
 
         if hot && just_released {
             audio.play_ui(audio::UiSound::WndOpenClose);
-            if btn.is_submit {
-                submit(&mut f, &net);
-            } else {
-                f.account.clear();
-                f.password.clear();
-                f.status.clear();
+            match btn {
+                LoginActionBtn::Submit => submit(&mut f, &net),
+                LoginActionBtn::Clear => {
+                    f.account.clear();
+                    f.password.clear();
+                    f.status.clear();
+                }
+                LoginActionBtn::Quit => {
+                    exit.write(AppExit::Success);
+                }
             }
         }
     }
