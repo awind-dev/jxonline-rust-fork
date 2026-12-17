@@ -993,7 +993,7 @@ pub fn serve(
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                {
+                let mut deaths = {
                     let root = world.root.lock().expect("root");
                     crate::aura::tick_auras(
                         now,
@@ -1002,9 +1002,9 @@ pub fn serve(
                         &world.safe_zones,
                         &mut accounts,
                         &mut npcs,
-                    );
-                }
-                tick_npcs(
+                    )
+                };
+                deaths.extend(tick_npcs(
                     now,
                     &mut accounts,
                     &mut npcs,
@@ -1013,7 +1013,8 @@ pub fn serve(
                     &world.next_uid,
                     &world.obstacles,
                     &world.safe_zones,
-                )
+                ));
+                deaths
             };
             drop(accounts);
             for ev in &poison_deaths {
@@ -3219,7 +3220,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
                                 target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
                                 target.poison_interval = mixed_c;
-                                target.next_poison_tick = now + mixed_c;
+                                target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
                             } else {
                                 target.poison_ticks = new_ticks;
                                 target.poison_dmg = d2;

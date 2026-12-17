@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::combat::{scene_dist, NpcInstance};
+use crate::combat::{scene_dist, NpcDeathEvent, NpcInstance, NpcState};
 use crate::listen::Account;
 use crate::player::{PlayerTables, SkillDef, SkillElement};
 
@@ -165,7 +165,7 @@ fn apply_aura_poison(
         npc.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
         npc.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 255) as u8;
         npc.poison_interval = mixed_c;
-        npc.next_poison_tick = now + mixed_c;
+        npc.next_poison_tick = npc.next_poison_tick.min(now + mixed_c);
     } else {
         npc.poison_ticks = ticks;
         npc.poison_dmg = dmg;
@@ -209,7 +209,7 @@ pub fn tick_auras(
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
-) {
+) -> Vec<NpcDeathEvent> {
     struct PulseJob {
         caster_acct: String,
         world: i32,
@@ -254,6 +254,7 @@ pub fn tick_auras(
         }
     }
 
+    let mut deaths: Vec<NpcDeathEvent> = Vec::new();
     for job in &jobs {
         if job.spec.target_enemy && job.spec.poison_dmg > 0 {
             for npc in npcs.iter_mut() {
@@ -261,6 +262,54 @@ pub fn tick_auras(
                     continue;
                 }
                 if scene_dist(job.x, job.y, npc.x, npc.y) <= job.spec.radius {
+                    // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
+                    let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
+                    npc.hp = (npc.hp - imm_dmg).max(0);
+                    if npc.aggro.is_none() {
+                        npc.aggro = Some(job.caster_acct.clone());
+                    }
+                    if let Some(role) = accounts.get_mut(&job.caster_acct).and_then(|a| a.role.as_mut()) {
+                        role.pending_events
+                            .push(format!("hit {} {} {} {}", npc.id, imm_dmg, npc.hp, npc.hp_max));
+                    }
+                    if npc.hp <= 0 {
+                        npc.state = NpcState::Dead {
+                            death_tick: now,
+                            revive_at: now + npc.revive_ticks,
+                        };
+                        npc.aggro = None;
+                        npc.poison_ticks = 0;
+                        npc.poison_dmg = 0;
+                        npc.poison_interval = 0;
+                        let prev_temps = accounts
+                            .get(&job.caster_acct)
+                            .and_then(|a| a.role.as_ref())
+                            .map(|r| {
+                                [
+                                    r.stats.task_temps.get(&28).copied().unwrap_or(0),
+                                    r.stats.task_temps.get(&29).copied().unwrap_or(0),
+                                    r.stats.task_temps.get(&30).copied().unwrap_or(0),
+                                ]
+                            })
+                            .unwrap_or([0, 0, 0]);
+                        deaths.push(NpcDeathEvent {
+                            acct: job.caster_acct.clone(),
+                            npc_id: npc.id,
+                            exp: npc.exp,
+                            npc_level: npc.level,
+                            npc_elite: npc.elite,
+                            npc_name: npc.name.clone(),
+                            npc_world: npc.world,
+                            npc_x: npc.x,
+                            npc_y: npc.y,
+                            has_drops: npc.has_drops,
+                            drop_rate_file: npc.drop_rate_file.clone(),
+                            script: npc.script.clone(),
+                            prev_temps,
+                        });
+                        npc.recover_gold_data();
+                        continue;
+                    }
                     apply_aura_poison(
                         npc,
                         now,
@@ -306,13 +355,13 @@ pub fn tick_auras(
             }
         }
     }
-    let _ = SkillElement::Poison;
+    deaths
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::{NpcGoldTemplateTable, NpcState};
+    use crate::combat::NpcGoldTemplateTable;
     use crate::listen::Role;
     use crate::player::CharacterStats;
     use std::path::Path;
@@ -442,6 +491,7 @@ mod tests {
             &mut npcs,
         );
 
+        assert!(npcs[0].hp < 500, "near NPC should take immediate aura poison hit");
         assert!(npcs[0].poison_ticks > 0 && npcs[0].poison_dmg > 0, "near NPC should get poisoned");
         assert_eq!(npcs[0].aggro.as_deref(), Some("wudu_test"));
         assert_eq!(npcs[1].poison_ticks, 0, "far NPC outside aura radius must not get poisoned");
@@ -488,6 +538,6 @@ mod tests {
         apply_aura_poison(&mut npc, 124, "wudu", 15, 20, 25);
         assert_eq!(npc.poison_dmg, 30);
         assert_eq!(npc.poison_interval, 25);
-        assert_eq!(npc.next_poison_tick, 149);
+        assert_eq!(npc.next_poison_tick, 125);
     }
 }

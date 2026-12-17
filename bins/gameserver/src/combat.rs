@@ -688,6 +688,7 @@ pub fn tick_npcs(
 
         // Five-Elements Poison DoT (Độc sát)
         if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
+            let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
             npc.poison_ticks -= 1;
             let iv = if npc.poison_interval > 0 { npc.poison_interval } else { 18 };
             npc.next_poison_tick = now + iv;
@@ -695,7 +696,6 @@ pub fn tick_npcs(
                 npc.poison_dmg = 0;
                 npc.poison_interval = 0;
             }
-            let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
             npc.hp = (npc.hp - pdmg).max(0);
             if let Some(ref acct) = npc.aggro.clone() {
                 if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
