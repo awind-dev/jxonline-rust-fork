@@ -20,6 +20,7 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 
 ## Key Features
 
+- **Discord Community**: [https://discord.gg/ycahSAPd66](https://discord.gg/ycahSAPd66)
 - **100% Vietnamese Localization**: Authentic VLTK 1 Vietnamese UI3 art (`data/client/Spr/Ui3/vltk_vi/`) and official dictionary (`data/client/settings/vi_dict.tsv`: 1,973 translated skills, NPCs, items, and maps).
 - **56 Loaded World Maps**: Iconic cities, sects, and legendary zones (Ba Lăng Huyện, Biện Kinh, Lâm An, Thành Đô, Phượng Tường, Đại Lý, Thiếu Lâm, Nga Mi, Cái Bang, Côn Lôn, Thúy Yên, Hoa Sơn, Tần Lăng, Vĩnh Lạc, Long Môn, Thạch Cổ, etc.) with interactive 29-node World Map (`[G]`).
 - **Male & Female Characters (`MA_*` & `FM_*`)**: Full multi-part layered animations, gender-specific equipment silhouettes, and gender/mounted combat & hoofbeat SFX.
