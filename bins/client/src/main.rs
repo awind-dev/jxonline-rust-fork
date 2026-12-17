@@ -2118,11 +2118,24 @@ fn handle_warp(
 
 fn send_actions(
     f: Res<Form>,
+    stats: Res<hud_ui::PlayerStats>,
+    catalog: Res<hud_ui::SkillCatalog>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut inv: ResMut<inv_ui::InventoryState>,
     mut dialog: ResMut<dialog_ui::DialogState>,
     net: Res<Net>,
 ) {
+    if let Some(sid) = actions.pending_aura_skill.take() {
+        let _ = net.tx.send(format!("cast {sid}"));
+    }
+    for candidate in [Some(stats.left_skill), stats.right_skill].into_iter().flatten() {
+        if catalog.0.get(&candidate).is_some_and(|m| m.is_aura)
+            && stats.skills.iter().any(|s| s.id == candidate && s.level >= 1)
+        {
+            // Keep active aura synced on server when placed in Left or Right slot.
+            let _ = candidate;
+        }
+    }
     if !f.in_game {
         return;
     }

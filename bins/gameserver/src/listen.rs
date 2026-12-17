@@ -2972,8 +2972,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let is_aura = sdef.is_some_and(|d| d.is_aura);
             let msg = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
-                    role.active_aura = None;
-                    "Đã tắt vòng sáng hỗ trợ!".to_string()
+                    role.active_aura = Some((skill_id, lv));
+                    "Vòng sáng hỗ trợ đang bật!".to_string()
                 } else {
                     role.stats.mana -= mana_cost;
                     role.active_aura = Some((skill_id, lv));

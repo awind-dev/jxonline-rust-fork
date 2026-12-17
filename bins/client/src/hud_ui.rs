@@ -1076,6 +1076,7 @@ pub struct HudActions {
     pub toggle_horse: bool,
     pub open_shop: bool,
     pub use_potion: Option<u8>,
+    pub pending_aura_skill: Option<u16>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
     pub pending_hit_impacts: Vec<(u16, Vec2)>,
     pub pending_buffs: Vec<u16>,
@@ -2766,6 +2767,10 @@ pub fn update_ui_input(
                         || catalog.0.get(&entry.id).is_some_and(|m| m.skill_style == 3);
                     if entry.level >= 1 && !is_passive {
                         stats.right_skill = Some(entry.id);
+                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
+                        if is_aura {
+                            actions.pending_aura_skill = Some(entry.id);
+                        }
                         audio.play_ui(UiSound::WndOpenClose);
                     }
                 }
@@ -2792,6 +2797,10 @@ pub fn update_ui_input(
                                 stats.right_skill = Some(entry.id);
                             }
                             None => {}
+                        }
+                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
+                        if entry.level >= 1 && is_aura {
+                            actions.pending_aura_skill = Some(entry.id);
                         }
                         ui_state.skill_picker = None;
                     }

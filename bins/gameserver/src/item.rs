@@ -589,9 +589,7 @@ pub struct DropItemParam {
 pub struct DropRateTable {
     pub rand_range: i32,
     pub magic_rate: i32,
-    #[allow(dead_code)]
     pub money_rate: i32,
-    #[allow(dead_code)]
     pub money_scale: i32,
     pub min_item_level: i32,
     pub max_item_level: i32,
@@ -1680,7 +1678,41 @@ impl ItemCatalog {
     pub fn roll_money_drop(npc_level: i16, seed: u64) -> i32 {
         let lv = (npc_level as i32).clamp(1, 100);
         let r = splitmix(seed ^ 0x4D4F_4E45);
-        15 + (lv - 1) * 8 + (r % 26) as i32
+        if (r % 100) >= 20 {
+            return 0;
+        }
+        15 + (lv - 1) * 8 + ((r >> 8) % 26) as i32
+    }
+
+    /// Rolls ground money according to `[Main] MoneyRate` and `MoneyScale` from the NPC's
+    /// drop-rate INI (`npcdroprate.ini` / `armydroprate.ini`), returning `0` when no money drops.
+    pub fn roll_money_drop_from_file(
+        &self,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        seed: u64,
+    ) -> i32 {
+        let default_key = jx_data::normalize(r"\settings\item\npcdroprate.ini");
+        let table = drop_file
+            .filter(|s| !s.trim().is_empty())
+            .map(jx_data::normalize)
+            .and_then(|k| self.drop_rates.get(&k))
+            .or_else(|| self.drop_rates.get(&default_key));
+        let (money_rate, money_scale) = table
+            .map(|t| (t.money_rate.clamp(0, 100), t.money_scale.max(1)))
+            .unwrap_or((20, 50));
+        if money_rate <= 0 {
+            return 0;
+        }
+        let roll_pct = (splitmix(seed ^ 0x4D4F_4E45) % 100) as i32;
+        if roll_pct >= money_rate {
+            return 0;
+        }
+        let lv = (npc_level as i32).clamp(1, 100);
+        let span = ((lv * money_scale) / 50).max(1) as u64;
+        let base = ((lv * money_scale) / 10).max(1);
+        let jitter = (splitmix(seed ^ 0x5343_414C) % span) as i32;
+        (base + jitter).max(1)
     }
 
     pub fn roll_equip_drop(&self, npc_level: i16, uid: u32, seed: u64) -> Option<ItemInstance> {
@@ -1936,9 +1968,12 @@ mod tests {
         let cat = ItemCatalog::load(&root);
         let mut saw_item = false;
         let mut saw_lv1_wearable = false;
+        let mut saw_money = false;
         for seed in 1..=2000u64 {
-            let cash = ItemCatalog::roll_money_drop(1, seed);
-            assert!((15..=40).contains(&cash), "unexpected cash drop {cash}");
+            let cash = cat.roll_money_drop_from_file(None, 1, seed);
+            if cash > 0 {
+                saw_money = true;
+            }
             if let Some(it) = cat.roll_equip_drop(1, seed as u32, seed) {
                 saw_item = true;
                 assert!(it.series < 5);
@@ -1949,11 +1984,29 @@ mod tests {
             }
         }
         assert!(
-            saw_item && saw_lv1_wearable,
-            "expected drops from SHXT 2006 npcdroprate.ini"
+            saw_item && saw_lv1_wearable && saw_money,
+            "expected money and equipment drops from SHXT 2006 npcdroprate.ini"
         );
     }
 
+
+    #[test]
+    fn money_drop_respects_money_rate_and_money_scale_from_ini() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        let mut zero_count = 0usize;
+        let mut positive_count = 0usize;
+        for seed in 1..=500u64 {
+            let amt = cat.roll_money_drop_from_file(None, 25, seed);
+            if amt == 0 {
+                zero_count += 1;
+            } else {
+                positive_count += 1;
+                assert!(amt >= 1, "positive money drop should be >= 1, got {amt}");
+            }
+        }
+        assert!(zero_count > 0 && positive_count > 0, "expected mixed money drops per MoneyRate, got zero={zero_count} pos={positive_count}");
+    }
     #[test]
     fn builds_hoang_kim_equipment_sets_for_both_genders() {
         for sex in [0u8, 1u8] {
