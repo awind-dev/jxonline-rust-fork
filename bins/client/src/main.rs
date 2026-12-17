@@ -6,6 +6,7 @@ mod audio;
 mod char_ui;
 mod dialog_ui;
 mod esc_menu;
+mod team_ui;
 mod files;
 mod hud_ui;
 mod inv_ui;
@@ -553,6 +554,7 @@ fn main() {
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
+        .insert_resource(team_ui::TeamState::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .insert_resource(jx_features::WorldMapState::default())
@@ -600,6 +602,7 @@ fn main() {
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
                         jx_features::update_chat_ui,
+                        team_ui::update_team_ui,
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
@@ -637,6 +640,7 @@ fn main() {
                         dialog_ui::sync_dialog_ui,
                         quest_ui::sync_quest_ui,
                         esc_menu::sync_esc_menu,
+                        team_ui::sync_team_ui,
                     )
                         .chain(),
                 )
@@ -1174,6 +1178,8 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("player ")
                         || l == "players_end"
                         || l.starts_with("trade_")
+                        || l.starts_with("team_")
+                        || l.starts_with("lead ")
                         || l.starts_with("role ")
                         || l.starts_with("server ")
                         || l.starts_with("handoff ");
@@ -1200,6 +1206,7 @@ struct NetExtras<'w> {
     trade_ui: ResMut<'w, TradeUiState>,
     audio: Res<'w, audio::Audio>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
+    team: ResMut<'w, team_ui::TeamState>,
 }
 
 fn network(
@@ -1224,12 +1231,19 @@ fn network(
         mut trade_ui,
         audio,
         skill_catalog,
+        mut team,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         if f.leaving_game {
             if msg == LEFT_GAME_ECHO {
                 f.leaving_game = false;
+            }
+            continue;
+        }
+        if team.handle_line(&msg) {
+            if msg.starts_with("team_invited ") {
+                audio.play_ui(audio::UiSound::PopupOutgameWnd);
             }
             continue;
         }
@@ -1964,6 +1978,7 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
+    team_ui::spawn_team_ui(&mut commands, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
@@ -2301,6 +2316,7 @@ struct NavParams<'w> {
     catalog: Res<'w, hud_ui::SkillCatalog>,
     inv: Res<'w, inv_ui::InventoryState>,
     remote: Res<'w, RemotePlayers>,
+    team: ResMut<'w, team_ui::TeamState>,
 }
 
 fn resolve_hud_coord_target(
@@ -2648,6 +2664,15 @@ fn walk(
 
     if !nav.dialog.open && p.jump.is_none() {
         let right_click = !ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
+        // Ctrl+right-click on another player opens the player menu instead of casting.
+        let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+        let people_click = right_click && ctrl && hovered_remote.is_some();
+        if people_click && nav.team.can_invite(&f.role) {
+            if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
+                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos });
+            }
+        }
+        let right_click = right_click && !people_click;
         let quick_cast = actions.cast_skill.take();
         let space_jump = (allow_keys && keys.just_pressed(KeyCode::Space))
             || std::mem::take(&mut actions.trigger_jump);
@@ -4614,6 +4639,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(ui_manager::UiPointerState::default());
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
+    world.insert_resource(team_ui::TeamState::default());
     world.insert_resource(char_ui::CharSelectState::default());
 
     {

@@ -66,6 +66,8 @@ pub enum UiSurfaceKind {
     DialogModal,
     DeathModal,
     EscMenu,
+    TeamMenu,
+    TeamInvite,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -541,6 +543,7 @@ pub struct EscapeParams<'w> {
     minimap: ResMut<'w, MinimapState>,
     p0: ResMut<'w, P0State>,
     quest: ResMut<'w, QuestJournalState>,
+    team: ResMut<'w, crate::team_ui::TeamState>,
 }
 
 /// Unified top-most Escape key handler: closes strictly ONE highest-priority active layer per press.
@@ -555,6 +558,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         return;
     }
     if p.chat.typing || p.minimap.blocks_keyboard() || p.p0.blocks_keyboard() || p.dialog.dead {
+        return;
+    }
+    if p.team.menu.is_some() {
+        p.team.menu = None;
         return;
     }
 
