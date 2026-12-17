@@ -15,8 +15,8 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcGoldTemplateTable,
-    NpcInstance, NpcState, NpcTemplateTable,
+    build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
+    NpcGoldTemplateTable, NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate,
@@ -955,7 +955,7 @@ pub fn serve(
                     }
                 }
             }
-            {
+            let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
                 tick_npcs(
@@ -967,9 +967,12 @@ pub fn serve(
                     &world.next_uid,
                     &world.obstacles,
                     &world.safe_zones,
-                );
-            }
+                )
+            };
             drop(accounts);
+            for ev in &poison_deaths {
+                finalize_background_npc_death(&world, now, ev);
+            }
             for data in autosave_batch {
                 queue_save_data(&world, data);
             }
@@ -1033,6 +1036,185 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
     if let Some(data) = data {
         queue_save_data(world, data);
     }
+}
+
+/// Runs the NPC's `OnDeath` Lua script (if any) without holding `accounts` or `npcs` locks,
+/// commits the resulting `stats` snapshot back to the killer's role, and returns any
+/// death messages plus whether learned skills changed.
+fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<String>, bool) {
+    if ev.script.is_empty() {
+        return (Vec::new(), false);
+    }
+    let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") else {
+        return (Vec::new(), false);
+    };
+    let mut death_msgs = outcome.messages;
+    let death_skills_changed = outcome.skills_changed;
+    let mut accounts = world.accounts.lock().expect("accounts");
+    if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
+        role.stats = snap.stats;
+        for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
+            .iter()
+            .enumerate()
+        {
+            let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
+            if cur > ev.prev_temps[idx] {
+                if cur >= 50 {
+                    let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
+                    death_msgs.push(format!(
+                        "Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"
+                    ));
+                } else {
+                    death_msgs.push(format!("Luyện công {label}: {cur}/50"));
+                }
+            }
+        }
+    }
+    (death_msgs, death_skills_changed)
+}
+
+/// Unified post-death rewards for any kill path (direct hit, AOE splash, or Poison DoT):
+/// awards combat EXP + level-ups, Dã Tẩu progress, money/equip drops, `OnDeath` messages,
+/// updated skill list, and F12 quest guide lines. Caller holds `accounts` lock (`npcs` unlocked).
+fn apply_npc_death_rewards(
+    world: &World,
+    now: u64,
+    role: &mut Role,
+    ev: &NpcDeathEvent,
+    death_msgs: Vec<String>,
+    death_skills_changed: bool,
+    out: &mut String,
+) {
+    let (gained, levels) =
+        role.stats
+            .add_combat_exp(ev.exp, ev.npc_level as i32, &world.player_tables);
+    out.push_str(&format!("kill {} {gained} {levels}\n", ev.npc_id));
+    if gained > 0 {
+        let display_npc = {
+            let root = world.root.lock().expect("root");
+            crate::combat::translate_npc_name_vi(&root, &ev.npc_name)
+        };
+        out.push_str(&format!(
+            "msg Đánh bại {display_npc}, nhận được {gained} điểm kinh nghiệm!\n"
+        ));
+    }
+    if levels > 0 {
+        out.push_str(&format!(
+            "msg Chúc mừng bạn đã lên cấp {}!\n",
+            role.stats.level
+        ));
+    }
+    datau_on_kill(role, out);
+    if ev.has_drops || ev.npc_elite > 0 {
+        let seed = now ^ ((ev.npc_id as u64) << 16) ^ (ev.npc_x as u64);
+        let money_mult = match ev.npc_elite {
+            2 => 10,
+            1 => 3,
+            _ => 1,
+        };
+        let money_amt = ItemCatalog::roll_money_drop(ev.npc_level, seed).saturating_mul(money_mult);
+        let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
+        let mut drops_to_spawn = vec![GroundItem {
+            id: money_id,
+            world: ev.npc_world,
+            x: ev.npc_x,
+            y: ev.npc_y,
+            spawned_tick: now,
+            kind: GroundKind::Money(money_amt),
+        }];
+        let mut drop_notice = format!("Rơi {money_amt} lượng bạc");
+        let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+        let rolled_item = if ev.npc_elite == 2 {
+            Some(ItemCatalog::roll_gold_equip(
+                item_uid,
+                role.stats.sex as u8,
+                seed ^ 0x7777,
+            ))
+        } else if ev.npc_elite == 1 {
+            let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
+            world
+                .item_catalog
+                .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933)
+                .or_else(|| {
+                    if (seed & 1) == 0 {
+                        Some(ItemCatalog::roll_gold_equip(
+                            item_uid,
+                            role.stats.sex as u8,
+                            seed ^ 0x55AA,
+                        ))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
+            world
+                .item_catalog
+                .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933)
+        };
+        if let Some(item) = rolled_item {
+            let ((rx, ry), cell) = jx_data::locate(ev.npc_x + 28, ev.npc_y + 20);
+            let offset_ok = world
+                .obstacles
+                .get(&(ev.npc_world, rx, ry))
+                .is_some_and(|g| !jx_data::is_blocked(g, cell));
+            let (ix, iy) = if offset_ok {
+                (ev.npc_x + 28, ev.npc_y + 20)
+            } else {
+                (ev.npc_x, ev.npc_y)
+            };
+            drop_notice.push_str(&format!(" và [{}]", item.name));
+            drops_to_spawn.push(GroundItem {
+                id: item_uid,
+                world: ev.npc_world,
+                x: ix,
+                y: iy,
+                spawned_tick: now,
+                kind: GroundKind::Item(item),
+            });
+        }
+        {
+            let mut ground = world.ground_items.lock().expect("ground_items");
+            ground.extend(drops_to_spawn);
+        }
+        out.push_str(&format!(
+            "msg {drop_notice} — bấm chuột vào vật phẩm để nhặt!\n"
+        ));
+    }
+    for m in death_msgs {
+        out.push_str(&format!("msg {}\n", clean_line(&m)));
+    }
+    if death_skills_changed {
+        out.push_str(&role.stats.skill_lines(&world.player_tables));
+        out.push_str("skills_end\n");
+    }
+    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+    role.stat_dirty = true;
+}
+
+/// Completes a background kill (Poison DoT tick or AOE splash kill) with NO locks held,
+/// queueing all protocol lines onto `role.pending_events` and persisting the snapshot.
+fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
+    let (death_msgs, death_skills_changed) = run_ondeath_script(world, ev);
+    let mut buf = String::new();
+    {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
+            apply_npc_death_rewards(
+                world,
+                now,
+                role,
+                ev,
+                death_msgs,
+                death_skills_changed,
+                &mut buf,
+            );
+            for line in buf.lines() {
+                role.pending_events.push(line.to_string());
+            }
+        }
+    }
+    save_account_snapshot(world, &ev.acct);
 }
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
@@ -2649,21 +2831,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 Kill {
                     dmg: i32,
                     hp_max: i32,
-                    exp: i32,
-                    npc_level: i16,
-                    npc_elite: u8,
-                    npc_name: String,
-                    npc_world: i32,
-                    npc_x: i32,
-                    npc_y: i32,
-                    has_drops: bool,
-                    drop_rate_file: String,
-                    script: String,
-                    prev_temps: [i32; 3],
+                    ev: NpcDeathEvent,
                 },
                 Miss,
             }
 
+            let mut splash_deaths: Vec<NpcDeathEvent> = Vec::new();
             let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -2827,17 +3000,21 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             let kill_step = CombatStep::Kill {
                                 dmg,
                                 hp_max: npc.hp_max,
-                                exp: npc.exp,
-                                npc_level: npc.level,
-                                npc_elite: npc.elite,
-                                npc_name: npc.name.clone(),
-                                npc_world: npc.world,
-                                npc_x: npc.x,
-                                npc_y: npc.y,
-                                has_drops: npc.has_drops,
-                                drop_rate_file: npc.drop_rate_file.clone(),
-                                script: npc.script.clone(),
-                                prev_temps,
+                                ev: NpcDeathEvent {
+                                    acct: name.clone(),
+                                    npc_id: npc.id,
+                                    exp: npc.exp,
+                                    npc_level: npc.level,
+                                    npc_elite: npc.elite,
+                                    npc_name: npc.name.clone(),
+                                    npc_world: npc.world,
+                                    npc_x: npc.x,
+                                    npc_y: npc.y,
+                                    has_drops: npc.has_drops,
+                                    drop_rate_file: npc.drop_rate_file.clone(),
+                                    script: npc.script.clone(),
+                                    prev_temps,
+                                },
                             };
                             // Mirrors KNpc.cpp:1076 (`m_cGold.RecoverBackData()` on death)
                             npc.recover_gold_data();
@@ -2890,25 +3067,25 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 revive_at: now + other.revive_ticks,
                             };
                             other.aggro = None;
-                            let exp_gain = other.exp;
                             let hp_max = other.hp_max;
+                            splash_deaths.push(NpcDeathEvent {
+                                acct: name.clone(),
+                                npc_id: other.id,
+                                exp: other.exp,
+                                npc_level: other.level,
+                                npc_elite: other.elite,
+                                npc_name: other.name.clone(),
+                                npc_world: other.world,
+                                npc_x: other.x,
+                                npc_y: other.y,
+                                has_drops: other.has_drops,
+                                drop_rate_file: other.drop_rate_file.clone(),
+                                script: other.script.clone(),
+                                prev_temps,
+                            });
                             other.recover_gold_data();
-                            let levels = if exp_gain > 0 {
-                                role.stats
-                                    .add_combat_exp(exp_gain, other.level as i32, &world.player_tables)
-                                    .1
-                            } else {
-                                0
-                            };
                             role.pending_events
                                 .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
-                            role.pending_events
-                                .push(format!("kill {} {} {}", other.id, exp_gain, levels));
-                            let mut dt_ev = String::new();
-                            datau_on_kill(role, &mut dt_ev);
-                            for line in dt_ev.lines() {
-                                role.pending_events.push(line.to_string());
-                            }
                         } else {
                             if !matches!(other.state, NpcState::Attack { .. }) {
                                 other.state = NpcState::Hurt { until: now + 4 };
@@ -2931,31 +3108,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 primary_step
             };
 
-            let mut death_msgs = Vec::new();
-            let mut death_skills_changed = false;
-            if let CombatStep::Kill { ref script, prev_temps, .. } = step {
-                if !script.is_empty() {
-                    if let Ok((outcome, snap)) = run_role_script(world, &name, script, "OnDeath") {
-                        death_msgs = outcome.messages;
-                        death_skills_changed = outcome.skills_changed;
-                        let mut accounts = world.accounts.lock().expect("accounts");
-                        if let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
-                            role.stats = snap.stats;
-                            for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")].iter().enumerate() {
-                                let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
-                                if cur > prev_temps[idx] {
-                                    if cur >= 50 {
-                                        let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
-                                        death_msgs.push(format!("Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"));
-                                    } else {
-                                        death_msgs.push(format!("Luyện công {label}: {cur}/50"));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            for sev in &splash_deaths {
+                finalize_background_npc_death(world, now, sev);
             }
+
+            let (death_msgs, death_skills_changed) = if let CombatStep::Kill { ref ev, .. } = step {
+                run_ondeath_script(world, ev)
+            } else {
+                (Vec::new(), false)
+            };
 
             let was_kill = matches!(step, CombatStep::Kill { .. });
             let out = {
@@ -2980,20 +3141,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         }
                         out.push_str(&format!("hit {npc_id} {dmg} {hp} {hp_max}\n"));
                     }
-                    CombatStep::Kill {
-                        dmg,
-                        hp_max,
-                        exp,
-                        npc_level,
-                        npc_elite,
-                        npc_name,
-                        npc_world,
-                        npc_x,
-                        npc_y,
-                        has_drops,
-                        drop_rate_file,
-                        ..
-                    } => {
+                    CombatStep::Kill { dmg, hp_max, ev } => {
                         let eb = role.stats.compute_equip_bonuses();
                         if eb.steal_life_pct > 0 && role.stats.life > 0 {
                             let leech = (dmg * eb.steal_life_pct / 100).max(1);
@@ -3004,95 +3152,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             role.stats.mana = (role.stats.mana + leech).min(role.stats.mana_max);
                         }
                         out.push_str(&format!("hit {npc_id} {dmg} 0 {hp_max}\n"));
-                        let (gained, levels) =
-                            role.stats
-                                .add_combat_exp(exp, npc_level as i32, &world.player_tables);
-                        out.push_str(&format!("kill {npc_id} {gained} {levels}\n"));
-                        if gained > 0 {
-                            let display_npc = {
-                                let root = world.root.lock().expect("root");
-                                crate::combat::translate_npc_name_vi(&root, &npc_name)
-                            };
-                            out.push_str(&format!("msg Đánh bại {display_npc}, nhận được {gained} điểm kinh nghiệm!\n"));
-                        }
-                        if levels > 0 {
-                            out.push_str(&format!("msg Chúc mừng bạn đã lên cấp {}!\n", role.stats.level));
-                        }
-                        datau_on_kill(role, &mut out);
-                        if has_drops || npc_elite > 0 {
-                            let seed = now ^ ((npc_id as u64) << 16) ^ (npc_x as u64);
-                            let money_mult = match npc_elite {
-                                2 => 10,
-                                1 => 3,
-                                _ => 1,
-                            };
-                            let money_amt = ItemCatalog::roll_money_drop(npc_level, seed).saturating_mul(money_mult);
-                            let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                            let mut drops_to_spawn = vec![GroundItem {
-                                id: money_id,
-                                world: npc_world,
-                                x: npc_x,
-                                y: npc_y,
-                                spawned_tick: now,
-                                kind: GroundKind::Money(money_amt),
-                            }];
-                            let mut drop_notice = format!("Rơi {money_amt} lượng bạc");
-                            let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                            let rolled_item = if npc_elite == 2 {
-                                Some(ItemCatalog::roll_gold_equip(item_uid, role.stats.sex as u8, seed ^ 0x7777))
-                            } else if npc_elite == 1 {
-                                let df = (!drop_rate_file.is_empty()).then_some(drop_rate_file.as_str());
-                                world
-                                    .item_catalog
-                                    .roll_equip_drop_from_file(df, npc_level, item_uid, seed ^ 0x9933)
-                                    .or_else(|| {
-                                        if (seed & 1) == 0 {
-                                            Some(ItemCatalog::roll_gold_equip(
-                                                item_uid,
-                                                role.stats.sex as u8,
-                                                seed ^ 0x55AA,
-                                            ))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                            } else {
-                                let df = (!drop_rate_file.is_empty()).then_some(drop_rate_file.as_str());
-                                world
-                                    .item_catalog
-                                    .roll_equip_drop_from_file(df, npc_level, item_uid, seed ^ 0x9933)
-                            };
-                            if let Some(item) = rolled_item {
-                                let ((rx, ry), cell) = jx_data::locate(npc_x + 28, npc_y + 20);
-                                let offset_ok = world
-                                    .obstacles
-                                    .get(&(npc_world, rx, ry))
-                                    .is_some_and(|g| !jx_data::is_blocked(g, cell));
-                                let (ix, iy) = if offset_ok {
-                                    (npc_x + 28, npc_y + 20)
-                                } else {
-                                    (npc_x, npc_y)
-                                };
-                                drop_notice.push_str(&format!(" và [{}]", item.name));
-                                drops_to_spawn.push(GroundItem {
-                                    id: item_uid,
-                                    world: npc_world,
-                                    x: ix,
-                                    y: iy,
-                                    spawned_tick: now,
-                                    kind: GroundKind::Item(item),
-                                });
-                            }
-                            {
-                                let mut ground = world.ground_items.lock().expect("ground_items");
-                                ground.extend(drops_to_spawn);
-                            }
-                            out.push_str(&format!("msg {drop_notice} — bấm chuột vào vật phẩm để nhặt!\n"));
-                        }
+                        apply_npc_death_rewards(
+                            world,
+                            now,
+                            role,
+                            &ev,
+                            death_msgs,
+                            death_skills_changed,
+                            &mut out,
+                        );
                     }
-                }
-                for m in death_msgs {
-                    out.push_str(&format!("msg {}\n", clean_line(&m)));
                 }
                 let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
                 let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
@@ -3102,13 +3171,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 role.stat_dirty = true;
                 flush_pending(role, &world.player_tables, &mut out);
-                if death_skills_changed {
-                    out.push_str(&role.stats.skill_lines(&world.player_tables));
-                    out.push_str("skills_end\n");
-                }
-                if was_kill {
-                    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
-                }
                 out.push_str(&format!("ok attack {npc_id}\n"));
                 out
             };

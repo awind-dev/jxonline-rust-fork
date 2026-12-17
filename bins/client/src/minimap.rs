@@ -780,13 +780,13 @@ pub fn sync_minimap_asset(
 
 fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::jx_features::ChatState, audio: &Audio) {
     let Some((hx, hy)) = parse_coord_input(&state.coord_input) else {
-        chat.push_sys("Nhập 2 số tọa độ hợp lệ, ví dụ: 478 999 hoặc 478, 999");
+        chat.push_sys("Nhập 2 số tọa độ hợp lệ, ví dụ: 186 195 hoặc 186, 195");
         return;
     };
-    let sx = hx as f32 * 100.0 + 50.0;
-    let sy = hy as f32 * 100.0 + 50.0;
+    let sx = hx as f32 * 256.0 + 128.0;
+    let sy = hy as f32 * 512.0 + 256.0;
     if let Some((min_x, min_y, max_x, max_y)) = state.world_bounds {
-        if sx < min_x - 100.0 || sx > max_x + 100.0 || sy < min_y - 100.0 || sy > max_y + 100.0 {
+        if sx < min_x - 256.0 || sx > max_x + 256.0 || sy < min_y - 512.0 || sy > max_y + 512.0 {
             chat.push_sys(format!("Tọa độ ({hx}, {hy}) nằm ngoài bản đồ hiện tại."));
             return;
         }
@@ -1280,12 +1280,12 @@ pub fn sync_minimap_ui(
     let map_name = display_map_name(view.dir.as_deref());
     let title_str = if state.expanded {
         if let Some((hx, hy)) = state.hover_coords {
-            format!("Bản đồ · {map_name}  ({}, {})", hx / 100, hy / 100)
+            format!("Bản đồ · {map_name}  ({}, {})", hx / 256, hy / 512)
         } else {
             format!(
                 "Bản đồ · {map_name}  ({}, {})",
-                player.pos.x as i32 / 100,
-                player.pos.y as i32 / 100
+                player.pos.x as i32 / 256,
+                player.pos.y as i32 / 512
             )
         }
     } else {
