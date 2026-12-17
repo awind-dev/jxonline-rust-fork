@@ -12,7 +12,7 @@ impl TeamState {
         }
     }
 
-    /// `Invite`, `Refresh` and `CloseTeam` have no action in V1 and stay disabled.
+    /// `CloseTeam` has no action in V1 and stays disabled.
     pub fn panel_btn_enabled(&self, my_name: &str, b: PanelBtn) -> bool {
         let me = wire_name(my_name);
         let other_selected = self
@@ -22,19 +22,26 @@ impl TeamState {
             PanelBtn::Kick | PanelBtn::Appoint => self.is_leader(my_name) && other_selected,
             PanelBtn::Leave => self.id != 0 && !self.is_leader(my_name),
             PanelBtn::Dismiss => self.is_leader(my_name),
-            PanelBtn::Cancel => true,
-            PanelBtn::Invite | PanelBtn::Refresh | PanelBtn::CloseTeam => false,
+            PanelBtn::Cancel | PanelBtn::Refresh => true,
+            PanelBtn::Invite => self.can_invite(my_name) && self.near_selected.is_some(),
+            PanelBtn::CloseTeam => false,
         }
     }
 
-    /// Server line a panel button sends.
-    pub fn panel_btn_command(&self, b: PanelBtn) -> Option<String> {
+    /// Server lines a panel button sends. `Invite` loads the nearby list again after the invite.
+    pub fn panel_btn_commands(&self, b: PanelBtn) -> Vec<String> {
+        let one = |c: Option<String>| c.into_iter().collect();
         match b {
-            PanelBtn::Kick => self.selected.map(|id| format!("team_kick {id}")),
-            PanelBtn::Appoint => self.selected.map(|id| format!("team_captain {id}")),
-            PanelBtn::Leave => Some("team_leave".into()),
-            PanelBtn::Dismiss => Some("team_dismiss".into()),
-            _ => None,
+            PanelBtn::Kick => one(self.selected.map(|id| format!("team_kick {id}"))),
+            PanelBtn::Appoint => one(self.selected.map(|id| format!("team_captain {id}"))),
+            PanelBtn::Leave => one(Some("team_leave".into())),
+            PanelBtn::Dismiss => one(Some("team_dismiss".into())),
+            PanelBtn::Refresh => one(Some(NEARBY_CMD.into())),
+            PanelBtn::Invite => match self.near_selected {
+                Some(id) => vec![format!("team_invite {id}"), NEARBY_CMD.into()],
+                None => Vec::new(),
+            },
+            PanelBtn::CloseTeam | PanelBtn::Cancel => Vec::new(),
         }
     }
 }
@@ -42,7 +49,10 @@ impl TeamState {
 /// `[Main]` of `UiTeamManage.ini`, copied from the VLOFFLINE client with the original names.
 const PANEL_IMG: &str = r"\Spr\Ui3\组队\组队2.spr";
 const PANEL_W: f32 = 340.0;
-const PANEL_H: f32 = 257.0;
+/// The art height. `[Main]` says 257, but the art is 229 and has the buttons drawn in.
+const PANEL_H: f32 = 229.0;
+/// Asks the server for the `NearbyList` lines.
+const NEARBY_CMD: &str = "team_nearby";
 /// Original pixels (800x600 UI) scaled like the Esc menu.
 const SCALE: f32 = 1.24;
 /// Above other windows, below the menu and the invite prompt.
@@ -53,6 +63,9 @@ const LIST_TOP: f32 = 54.0;
 const LIST_W: f32 = 125.0;
 const LIST_ROWS: usize = 8;
 const ROW_H: f32 = 140.0 / LIST_ROWS as f32;
+/// `[NearbyList]`: same rows as `MemberList`.
+const NEAR_LEFT: f32 = 210.0;
+const NEAR_W: f32 = 110.0;
 const LIST_COLOR: Color = Color::srgb_u8(218, 255, 165);
 const LIST_SEL_COLOR: Color = Color::srgb_u8(255, 253, 122);
 const LIST_SEL_BG: Color = Color::srgb_u8(150, 142, 105);
@@ -149,6 +162,10 @@ pub struct TeamPanelRoot;
 #[derive(Component, Clone, Copy)]
 pub struct TeamPanelRow(usize);
 
+/// `NearbyList` line `i`.
+#[derive(Component, Clone, Copy)]
+pub struct TeamPanelNearRow(usize);
+
 /// `LeaderAbility` text.
 #[derive(Component)]
 pub struct TeamPanelCap;
@@ -193,7 +210,7 @@ pub fn spawn_team_panel(
         .with_children(|panel| {
             if let Some(bg) = bg {
                 panel.spawn((
-                    Node { position_type: PositionType::Absolute, width: px(PANEL_W), height: px(229.0), ..default() },
+                    Node { position_type: PositionType::Absolute, width: px(PANEL_W), height: px(PANEL_H), ..default() },
                     ImageNode::new(bg),
                 ));
             }
@@ -215,6 +232,27 @@ pub fn spawn_team_panel(
                             TextColor(LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelRow(i),
+                        ));
+                    }
+                });
+            panel
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: px(NEAR_LEFT),
+                    top: px(LIST_TOP),
+                    width: px(NEAR_W),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|list| {
+                    for i in 0..LIST_ROWS {
+                        list.spawn((
+                            Node { width: px(NEAR_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
+                            Text::new(""),
+                            text_font(13.0),
+                            TextColor(LIST_COLOR),
+                            BackgroundColor(Color::NONE),
+                            TeamPanelNearRow(i),
                         ));
                     }
                 });
@@ -285,6 +323,7 @@ pub fn update_team_panel(
     mut pointer: ResMut<UiPointerState>,
     btn_q: Query<(&PanelBtn, &ComputedNode, &UiGlobalTransform)>,
     row_q: Query<(&TeamPanelRow, &ComputedNode, &UiGlobalTransform)>,
+    near_q: Query<(&TeamPanelNearRow, &ComputedNode, &UiGlobalTransform)>,
 ) {
     if !f.in_game {
         team.panel_open = false;
@@ -293,10 +332,14 @@ pub fn update_team_panel(
     if keys.toggle_pressed() {
         team.panel_open = !team.panel_open;
         audio.play_ui(UiSound::WndOpenClose);
+        if team.panel_open {
+            let _ = net.tx.send(NEARBY_CMD.into());
+        }
     }
     if !team.panel_open || !pointer.allows(UiSurfaceKind::TeamPanel) {
         team.panel_hovered = None;
         team.row_hovered = None;
+        team.near_hovered = None;
         return;
     }
 
@@ -311,6 +354,9 @@ pub fn update_team_panel(
     team.row_hovered = row_q
         .iter()
         .find_map(|(r, cn, tf)| (r.0 < team.members.len() && under_cursor(&pointer, cn, tf)).then_some(r.0));
+    team.near_hovered = near_q
+        .iter()
+        .find_map(|(r, cn, tf)| (r.0 < team.nearby.len() && under_cursor(&pointer, cn, tf)).then_some(r.0));
 
     if !(mouse.just_released(MouseButton::Left) && pointer.allows_left(UiSurfaceKind::TeamPanel)) {
         return;
@@ -320,12 +366,18 @@ pub fn update_team_panel(
         team.selected = team.members.get(row).map(|m| m.id);
         return;
     }
+    if let Some(row) = team.near_hovered {
+        team.near_selected = team.nearby.get(row).map(|m| m.id);
+        return;
+    }
     let Some(btn) = hovered.filter(|b| team.panel_btn_enabled(&me, *b)) else { return };
     audio.play_ui(UiSound::WndOpenClose);
     if btn == PanelBtn::Cancel {
         team.panel_open = false;
-    } else if let Some(cmd) = team.panel_btn_command(btn) {
-        let _ = net.tx.send(cmd);
+    } else {
+        for cmd in team.panel_btn_commands(btn) {
+            let _ = net.tx.send(cmd);
+        }
     }
 }
 
@@ -335,8 +387,15 @@ pub fn sync_team_panel(
     mouse: Res<ButtonInput<MouseButton>>,
     mut root_q: Query<&mut Node, (With<TeamPanelRoot>, Without<PanelBtn>)>,
     mut btn_q: Query<(&PanelBtn, &TeamBtnFrames, &mut ImageNode, &mut Node), Without<TeamPanelRoot>>,
-    mut row_q: Query<(&TeamPanelRow, &mut Text, &mut TextColor, &mut BackgroundColor), Without<TeamPanelCap>>,
-    mut cap_q: Query<&mut Text, (With<TeamPanelCap>, Without<TeamPanelRow>)>,
+    mut row_q: Query<
+        (&TeamPanelRow, &mut Text, &mut TextColor, &mut BackgroundColor),
+        (Without<TeamPanelCap>, Without<TeamPanelNearRow>),
+    >,
+    mut near_q: Query<
+        (&TeamPanelNearRow, &mut Text, &mut TextColor, &mut BackgroundColor),
+        (Without<TeamPanelCap>, Without<TeamPanelRow>),
+    >,
+    mut cap_q: Query<&mut Text, (With<TeamPanelCap>, Without<TeamPanelRow>, Without<TeamPanelNearRow>)>,
 ) {
     for mut n in &mut root_q {
         let want = if team.panel_open { Display::Flex } else { Display::None };
@@ -380,6 +439,16 @@ pub fn sync_team_panel(
         set_if_neq!(color.0, if selected { LIST_SEL_COLOR } else { LIST_COLOR });
         set_if_neq!(bg.0, if selected { LIST_SEL_BG } else { Color::NONE });
     }
+    for (row, mut text, mut color, mut bg) in &mut near_q {
+        let person = team.nearby.get(row.0);
+        let label = person.map(TeamMember::row_label).unwrap_or_default();
+        if text.0 != label {
+            text.0 = label;
+        }
+        let selected = person.is_some_and(|m| team.near_selected == Some(m.id));
+        set_if_neq!(color.0, if selected { LIST_SEL_COLOR } else { LIST_COLOR });
+        set_if_neq!(bg.0, if selected { LIST_SEL_BG } else { Color::NONE });
+    }
     let cap = if team.id != 0 { team.cap.to_string() } else { String::new() };
     for mut t in &mut cap_q {
         if t.0 != cap {
@@ -401,7 +470,7 @@ mod tests {
     fn panel_buttons_without_party() {
         let t = TeamState::default();
         for b in PanelBtn::ALL {
-            assert_eq!(t.panel_btn_enabled("A", b), b == PanelBtn::Cancel, "{b:?}");
+            assert_eq!(t.panel_btn_enabled("A", b), matches!(b, PanelBtn::Cancel | PanelBtn::Refresh), "{b:?}");
         }
         assert!(t.panel_btn_visible("A", PanelBtn::Leave));
         assert!(!t.panel_btn_visible("A", PanelBtn::Dismiss));
@@ -422,9 +491,7 @@ mod tests {
         assert!(!t.panel_btn_enabled("A", PanelBtn::Kick), "self selected");
         t.selected = Some(22);
         assert!(t.panel_btn_enabled("A", PanelBtn::Kick) && t.panel_btn_enabled("A", PanelBtn::Appoint));
-        for b in [PanelBtn::Invite, PanelBtn::Refresh, PanelBtn::CloseTeam] {
-            assert!(!t.panel_btn_enabled("A", b), "{b:?} has no action in V1");
-        }
+        assert!(!t.panel_btn_enabled("A", PanelBtn::CloseTeam), "CloseTeam has no action in V1");
     }
 
     #[test]
@@ -432,11 +499,42 @@ mod tests {
         let mut t = TeamState::default();
         party(&mut t);
         t.selected = Some(22);
-        assert_eq!(t.panel_btn_command(PanelBtn::Kick).as_deref(), Some("team_kick 22"));
-        assert_eq!(t.panel_btn_command(PanelBtn::Appoint).as_deref(), Some("team_captain 22"));
-        assert_eq!(t.panel_btn_command(PanelBtn::Leave).as_deref(), Some("team_leave"));
-        assert_eq!(t.panel_btn_command(PanelBtn::Dismiss).as_deref(), Some("team_dismiss"));
-        assert_eq!(t.panel_btn_command(PanelBtn::Cancel), None);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Kick), ["team_kick 22"]);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Appoint), ["team_captain 22"]);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Leave), ["team_leave"]);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Dismiss), ["team_dismiss"]);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Refresh), ["team_nearby"]);
+        assert!(t.panel_btn_commands(PanelBtn::Invite).is_empty(), "no nearby line selected");
+        t.near_selected = Some(33);
+        assert_eq!(t.panel_btn_commands(PanelBtn::Invite), ["team_invite 33", "team_nearby"]);
+        assert!(t.panel_btn_commands(PanelBtn::Cancel).is_empty());
+    }
+
+    #[test]
+    fn nearby_list_replaces_on_each_reply_and_keeps_a_selection_still_there() {
+        let mut t = TeamState::default();
+        feed(&mut t, &["team_near_begin", "team_near 33 12 Ho_Bat", "team_near 44 9 Bot_X", "team_near_end"]);
+        assert_eq!(t.nearby.iter().map(|m| m.row_label()).collect::<Vec<_>>(), ["Ho Bat (12)", "Bot X (9)"]);
+        t.near_selected = Some(44);
+        feed(&mut t, &["team_near_begin", "team_near 44 10 Bot_X", "team_near_end"]);
+        assert_eq!(t.nearby.len(), 1);
+        assert_eq!(t.near_selected, Some(44));
+        feed(&mut t, &["team_near_begin", "team_near_end"]);
+        assert!(t.nearby.is_empty());
+        assert_eq!(t.near_selected, None, "the selected person is gone");
+    }
+
+    #[test]
+    fn invite_and_refresh_buttons() {
+        let mut t = TeamState::default();
+        assert!(t.panel_btn_enabled("A", PanelBtn::Refresh));
+        assert!(!t.panel_btn_enabled("A", PanelBtn::Invite), "nothing selected");
+        t.near_selected = Some(33);
+        assert!(t.panel_btn_enabled("A", PanelBtn::Invite), "no party: anyone can invite");
+        party(&mut t);
+        assert!(t.panel_btn_enabled("A", PanelBtn::Invite), "leader below cap");
+        assert!(!t.panel_btn_enabled("B", PanelBtn::Invite), "a member cannot invite");
+        assert!(!t.panel_btn_enabled("A", PanelBtn::CloseTeam));
     }
 
     #[test]

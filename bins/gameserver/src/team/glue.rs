@@ -171,6 +171,32 @@ fn fail(code: &str, text: &str) -> String {
     format!("msg {text}\nfail {code}\n")
 }
 
+/// Most lines in a `team_nearby` reply: the 8 rows of the panel `NearbyList`.
+pub const NEARBY_MAX: usize = 8;
+
+/// `team_nearby`: players and bots that `name` can invite by place (R2), not `name` and not
+/// `name`'s party, nearest first, at most [`NEARBY_MAX`].
+fn nearby_lines(people: &People, teams: &TeamManager, name: &str, me: (i32, i32, i32)) -> Vec<String> {
+    let mine = teams.team_of(name).map(|t| t.people()).unwrap_or_default();
+    let players = people.accounts.iter().filter_map(|(k, a)| Some((k.as_str(), a.role.as_ref()?)));
+    let bots = people.bots.bots.iter().map(|b| (b.account_key.as_str(), &b.role));
+    let mut near: Vec<(i64, &str, &Role)> = players
+        .chain(bots)
+        .filter(|(k, r)| *k != name && !mine.iter().any(|m| m == k) && around(me, (r.world, r.x, r.y)))
+        .map(|(k, r)| {
+            let (dx, dy) = ((r.x - me.1) as i64, (r.y - me.2) as i64);
+            (dx * dx + dy * dy, k, r)
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    let mut lines = vec!["team_near_begin".to_string()];
+    for (_, k, r) in near.into_iter().take(NEARBY_MAX) {
+        lines.push(format!("team_near {} {} {}", fnv1a(k), r.stats.level, wire_name(&r.name)));
+    }
+    lines.push("team_near_end".to_string());
+    lines
+}
+
 /// `team_invite`. A bot target answers at once with yes (R10).
 fn invite(
     people: &mut People,
@@ -211,6 +237,11 @@ pub fn handle(
         people.find(hash).ok_or_else(|| fail("no_target", "Không tìm thấy người chơi đó."))
     };
     let result = match verb {
+        "team_nearby" => {
+            let mut out = nearby_lines(people, teams, name, my_pos).join("\n");
+            out.push_str("\nok team_nearby\n");
+            return out;
+        }
         "team_invite" => {
             if teams.last_invite.get(name).is_some_and(|&at| now < at + INVITE_INTERVAL) {
                 return fail("team_wait", "Thao tác quá nhanh, hãy đợi một giây.");
@@ -679,6 +710,51 @@ mod glue_tests {
         assert!(b_lines.contains(&"team_none".to_string()), "{b_lines:?}");
         assert_eq!(r(&acc, "b").team_id, 0);
         assert_eq!(r(&acc, "b").stats.cur_camp, 3);
+    }
+
+    #[test]
+    fn nearby_lists_who_can_be_invited_nearest_first() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(
+            &t,
+            &[
+                ("a", 53, 1000, 2000, 1),
+                ("m", 53, 1010, 2000, 1),
+                ("near", 53, 1000 + 512, 2000 + 1024, 1),
+                ("close", 53, 1100, 2000, 1),
+                ("far", 53, 1000 + 2 * 512, 2000, 1),
+                ("other", 54, 1000, 2000, 1),
+            ],
+        );
+        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1200, 2000, 1)]);
+        let mut teams = TeamManager::default();
+        run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &fnv1a("m").to_string());
+        run_b(&mut acc, &mut bm, &mut teams, &t, "m", "team_reply", &format!("{} 1", fnv1a("a")));
+        let reply = run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_nearby", "");
+        let lv = r(&acc, "a").stats.level;
+        let near = |acct: &str, name: &str| format!("team_near {} {lv} {name}", fnv1a(acct));
+        let want = [
+            "team_near_begin".to_string(),
+            near("close", "Role_close"),
+            near("bot_53_1", "Bot_bot_53_1"),
+            near("near", "Role_near"),
+            "team_near_end".to_string(),
+            "ok team_nearby".to_string(),
+        ];
+        assert_eq!(reply.lines().collect::<Vec<_>>(), want, "not a, not the member m, not far or other world");
+    }
+
+    #[test]
+    fn nearby_sends_at_most_eight() {
+        let Some(t) = tables() else { return };
+        let list: Vec<(String, i32, i32, i32, i32)> =
+            (0..10).map(|i| (format!("p{i}"), 53, 1000 + i * 10, 2000, 1)).collect();
+        let list: Vec<(&str, i32, i32, i32, i32)> = list.iter().map(|(a, w, x, y, c)| (a.as_str(), *w, *x, *y, *c)).collect();
+        let mut acc = accounts(&t, &list);
+        let mut teams = TeamManager::default();
+        let reply = run(&mut acc, &mut teams, &t, "p0", "team_nearby", "");
+        let names: Vec<&str> = reply.lines().filter(|l| l.starts_with("team_near ")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+        assert_eq!(names, ["Role_p1", "Role_p2", "Role_p3", "Role_p4", "Role_p5", "Role_p6", "Role_p7", "Role_p8"]);
     }
 
     #[test]

@@ -93,6 +93,12 @@ pub struct TeamState {
     pub selected: Option<u32>,
     panel_hovered: Option<PanelBtn>,
     row_hovered: Option<usize>,
+    /// `NearbyList` ("Người chơi"): the last `team_nearby` reply, nearest first.
+    pub nearby: Vec<TeamMember>,
+    near_building: Option<Vec<TeamMember>>,
+    /// Selected `NearbyList` line (player id).
+    pub near_selected: Option<u32>,
+    near_hovered: Option<usize>,
 }
 
 fn wire_name(s: &str) -> String {
@@ -139,6 +145,26 @@ impl TeamState {
                 self.hp.clear();
                 self.building = None;
                 self.selected = None;
+            }
+            Some("team_near_begin") => self.near_building = Some(Vec::new()),
+            Some("team_near") => {
+                if let Some(list) = self.near_building.as_mut() {
+                    list.push(TeamMember {
+                        id: num(1) as u32,
+                        level: num(2) as i32,
+                        leader: false,
+                        world: 0,
+                        name: parts.get(3..).map(|p| p.join("_")).unwrap_or_default(),
+                    });
+                }
+            }
+            Some("team_near_end") => {
+                if let Some(list) = self.near_building.take() {
+                    if self.near_selected.is_some_and(|id| !list.iter().any(|m| m.id == id)) {
+                        self.near_selected = None;
+                    }
+                    self.nearby = list;
+                }
             }
             Some("team_hp") => {
                 self.hp.insert(num(1) as u32, (num(2) as i32, num(3) as i32, num(4) as i32));
