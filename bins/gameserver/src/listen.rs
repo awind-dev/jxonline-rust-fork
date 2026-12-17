@@ -1158,34 +1158,10 @@ fn apply_npc_death_rewards(
         }];
         let mut drop_notice = format!("Rơi {money_amt} lượng bạc");
         let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-        let rolled_item = if ev.npc_elite == 2 {
-            Some(ItemCatalog::roll_gold_equip(
-                item_uid,
-                role.stats.sex as u8,
-                seed ^ 0x7777,
-            ))
-        } else if ev.npc_elite == 1 {
-            let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
-            world
-                .item_catalog
-                .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933)
-                .or_else(|| {
-                    if (seed & 1) == 0 {
-                        Some(ItemCatalog::roll_gold_equip(
-                            item_uid,
-                            role.stats.sex as u8,
-                            seed ^ 0x55AA,
-                        ))
-                    } else {
-                        None
-                    }
-                })
-        } else {
-            let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
-            world
-                .item_catalog
-                .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933)
-        };
+        let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
+        let rolled_item = world
+            .item_catalog
+            .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933);
         if let Some(item) = rolled_item {
             let ((rx, ry), cell) = jx_data::locate(ev.npc_x + 28, ev.npc_y + 20);
             let offset_ok = world
