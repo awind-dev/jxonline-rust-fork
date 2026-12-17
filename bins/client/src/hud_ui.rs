@@ -3026,8 +3026,8 @@ pub fn sync_top_and_bars(
         "{} · {}  {}, {}",
         map_display,
         zone_str,
-        ui_state.player_coords.0 / 100,
-        ui_state.player_coords.1 / 100
+        ui_state.player_coords.0 / 256,
+        ui_state.player_coords.1 / 512
     );
 
     for (tag, mut t, mut color) in &mut texts {

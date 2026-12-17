@@ -2175,17 +2175,17 @@ fn resolve_hud_coord_target(
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
 ) -> Vec2 {
-    let center = Vec2::new(hx as f32 * 100.0 + 50.0, hy as f32 * 100.0 + 50.0);
-    let min_gx = (hx * 100).div_euclid(32);
-    let max_gx = (hx * 100 + 99).div_euclid(32);
-    let min_gy = (hy * 100).div_euclid(32);
-    let max_gy = (hy * 100 + 99).div_euclid(32);
+    let center = Vec2::new(hx as f32 * 256.0 + 128.0, hy as f32 * 512.0 + 256.0);
+    let min_gx = (hx * 256).div_euclid(32);
+    let max_gx = (hx * 256 + 255).div_euclid(32);
+    let min_gy = (hy * 512).div_euclid(32);
+    let max_gy = (hy * 512 + 511).div_euclid(32);
     let mut best: Option<(f32, Vec2)> = None;
     for gx in min_gx..=max_gx {
         for gy in min_gy..=max_gy {
             let cx = gx * 32 + 16;
             let cy = gy * 32 + 16;
-            if cx.div_euclid(100) != hx || cy.div_euclid(100) != hy {
+            if cx.div_euclid(256) != hx || cy.div_euclid(512) != hy {
                 continue;
             }
             if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
@@ -2539,7 +2539,7 @@ fn walk(
                     nav.chat.push_sys(if is_blink {
                         "Chưa học Mê Ảnh Tung!"
                     } else {
-                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (534, 953) để học."
+                        "Chưa học Khinh Công! Hãy gặp Võ Sư ở Đông Bắc cổng Bắc Ba Lăng Huyện (208, 186) để học."
                     });
                 } else if p.jump_cd <= 0.0 {
                     if let Some(Err(horse_msg)) = nav

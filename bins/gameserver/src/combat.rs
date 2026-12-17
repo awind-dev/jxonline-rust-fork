@@ -631,7 +631,28 @@ fn step_toward(
     }
 }
 
+/// Snapshot of an NPC killed by a player (direct hit, AOE splash, or Poison DoT),
+/// used by `listen::process_npc_death` so every death path runs `OnDeath`, EXP/level-up,
+/// drops, Dã Tẩu progress, and F12 quest sync uniformly (mirrors `KNpc::DeathPunish` / `KNpc.cpp:1070`).
+#[derive(Debug, Clone)]
+pub struct NpcDeathEvent {
+    pub acct: String,
+    pub npc_id: u32,
+    pub exp: i32,
+    pub npc_level: i16,
+    pub npc_elite: u8,
+    pub npc_name: String,
+    pub npc_world: i32,
+    pub npc_x: i32,
+    pub npc_y: i32,
+    pub has_drops: bool,
+    pub drop_rate_file: String,
+    pub script: String,
+    pub prev_temps: [i32; 3],
+}
+
 /// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` -> `npcs` -> `ground_items`.
+/// Returns any NPCs killed by Poison DoT this tick so the caller can run unified death handling (`OnDeath`, drops, EXP, F12).
 pub fn tick_npcs(
     now: u64,
     accounts: &mut HashMap<String, Account>,
@@ -641,7 +662,8 @@ pub fn tick_npcs(
     next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
-) {
+) -> Vec<NpcDeathEvent> {
+    let mut poison_deaths = Vec::new();
     // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
     // can scan nearby targets in O(players_on_map) without scanning accounts on empty maps.
     let mut combat_players: HashMap<i32, Vec<(String, i32, i32)>> = HashMap::new();
@@ -663,7 +685,6 @@ pub fn tick_npcs(
             .or_default()
             .push((acct.clone(), role.x, role.y));
     }
-
     for npc in npcs.iter_mut() {
         match npc.state {
             NpcState::Dead { revive_at, .. } => {
@@ -716,20 +737,35 @@ pub fn tick_npcs(
                     death_tick: now,
                     revive_at: now + npc.revive_ticks,
                 };
-                let aggro_acct = npc.aggro.take();
-                let exp_gain = npc.exp;
-                let npc_level = npc.level as i32;
-                let npc_id = npc.id;
-                npc.recover_gold_data();
-                if let Some(acct) = aggro_acct {
-                    if let Some(role) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) {
-                        if exp_gain > 0 {
-                            role.stats.exp = role.stats.exp.saturating_add(exp_gain);
-                        }
-                        role.pending_events
-                            .push(format!("kill {} {} 0", npc_id, exp_gain));
-                    }
+                if let Some(acct) = npc.aggro.take() {
+                    let prev_temps = accounts
+                        .get(&acct)
+                        .and_then(|a| a.role.as_ref())
+                        .map(|r| {
+                            [
+                                r.stats.task_temps.get(&28).copied().unwrap_or(0),
+                                r.stats.task_temps.get(&29).copied().unwrap_or(0),
+                                r.stats.task_temps.get(&30).copied().unwrap_or(0),
+                            ]
+                        })
+                        .unwrap_or([0, 0, 0]);
+                    poison_deaths.push(NpcDeathEvent {
+                        acct,
+                        npc_id: npc.id,
+                        exp: npc.exp,
+                        npc_level: npc.level,
+                        npc_elite: npc.elite,
+                        npc_name: npc.name.clone(),
+                        npc_world: npc.world,
+                        npc_x: npc.x,
+                        npc_y: npc.y,
+                        has_drops: npc.has_drops,
+                        drop_rate_file: npc.drop_rate_file.clone(),
+                        script: npc.script.clone(),
+                        prev_temps,
+                    });
                 }
+                npc.recover_gold_data();
                 continue;
             }
         }
@@ -946,6 +982,7 @@ pub fn tick_npcs(
             }
         }
     }
+    poison_deaths
 }
 
 #[cfg(test)]
@@ -1076,9 +1113,6 @@ mod tests {
             script: String::new(),
             kind: 0,
             level: 10,
-            elite: 0,
-            can_be_gold: false,
-            gold_type: None,
             cur_frame: 0,
             spawn_x: x,
             spawn_y: y,
@@ -1095,6 +1129,9 @@ mod tests {
             ai_mode,
             vision_radius: 400,
             active_radius: 700,
+            can_be_gold: false,
+            elite: 0,
+            gold_type: None,
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,
@@ -1213,5 +1250,93 @@ mod tests {
             &safe_zones,
         );
         assert_eq!(npcs_safe[0].aggro, None, "must not aggro player with fight_state == 0");
+    }
+
+    #[test]
+    fn poison_dot_kill_emits_npc_death_event_with_script_and_drops() {
+        let mut npc = NpcInstance {
+            id: 42,
+            template: 1,
+            world: 179,
+            x: 57909,
+            y: 83279,
+            spawn_x: 57909,
+            spawn_y: 83279,
+            name: "罗宵七鬼".into(),
+            base_name: "罗宵七鬼".into(),
+            level: 30,
+            cur_frame: 0,
+            kind: 0,
+            script: r"\script\江南区\罗霄山\罗霄山
+pc\战斗_wul20_罗宵七鬼.lua".into(),
+            hp: 5,
+            hp_max: 500,
+            exp: 350,
+            ar: 100,
+            def: 20,
+            min_dmg: 10,
+            max_dmg: 20,
+            walk_speed: 6,
+            ai_mode: 3,
+            vision_radius: 400,
+            active_radius: 700,
+            can_be_gold: false,
+            elite: 0,
+            gold_type: None,
+            phys_res: 0,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 0,
+            base_hp_max: 500,
+            base_exp: 350,
+            base_ar: 100,
+            base_def: 20,
+            base_min_dmg: 10,
+            base_max_dmg: 20,
+            base_walk_speed: 6,
+            base_has_drops: true,
+            revive_ticks: 960,
+            has_drops: true,
+            drop_rate_file: String::new(),
+            state: NpcState::Stand,
+            aggro: Some("matansat".into()),
+            next_attack_tick: 999,
+            patrol_target: None,
+            next_patrol_tick: 999,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 2,
+            poison_dmg: 25,
+            next_poison_tick: 100,
+        };
+        let mut accounts = HashMap::new();
+        let gold_templates = NpcGoldTemplateTable::default();
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let obstacles = HashMap::new();
+        let safe_zones = HashMap::new();
+
+        let deaths = tick_npcs(
+            100,
+            &mut accounts,
+            std::slice::from_mut(&mut npc),
+            &gold_templates,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert!(npc.state.is_dead());
+        assert_eq!(deaths.len(), 1);
+        assert_eq!(deaths[0].acct, "matansat");
+        assert_eq!(deaths[0].npc_id, 42);
+        assert_eq!(deaths[0].exp, 350);
+        assert_eq!(
+            deaths[0].script,
+            r"\script\江南区\罗霄山\罗霄山
+pc\战斗_wul20_罗宵七鬼.lua"
+        );
+        assert!(deaths[0].has_drops);
     }
 }

@@ -1791,6 +1791,56 @@ mod tests {
     }
 
     #[test]
+    fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::new();
+        let boss_script = r"\script\江南区\罗霄山\罗霄山\npc\战斗_wul20_罗宵七鬼.lua";
+        let npc_script = r"\script\江南区\五毒教\银蟾寨\npc\路人_白莹莹.lua";
+
+        let mut pv = ScriptPlayerView {
+            world: 179,
+            x: 57909,
+            y: 83279,
+            stats: {
+                let mut s = CharacterStats::new_wood(&tables);
+                s.level = 20;
+                s.series = 1;
+                s.faction = "wudu".into();
+                s.tasks.insert(10, 20 * 256 + 10);
+                s
+            },
+        };
+
+        // 7 kills increment event item "85" from 1 to 7 and emit progress messages; 7th kill adds note
+        for expected in 1..=7 {
+            let out = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
+                .expect("La Tieu That Quy OnDeath should succeed");
+            assert_eq!(pv.stats.event_items.get("85").copied(), Some(expected));
+            assert!(
+                !out.messages.is_empty(),
+                "expected Msg2Player on kill {expected}/7"
+            );
+            if expected == 7 {
+                assert!(out.notes_changed, "7th kill should call AddNote");
+            }
+        }
+
+        // 8th kill must not exceed 7 heads
+        let out_extra = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
+            .expect("8th OnDeath should succeed");
+        assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+        assert!(out_extra.messages.is_empty());
+
+        // Returning to Bạch Doanh Doanh with 7/7 heads completes Lv.20 quest
+        let out_handin = run_script(&root, &tables, &loaded_worlds, npc_script, "L20_prise", &mut pv)
+            .expect("Bai Yingying L20_prise should succeed");
+        assert_eq!(pv.stats.tasks.get(&10).copied(), Some(30 * 256));
+        assert_eq!(pv.stats.event_items.get("85").copied().unwrap_or(0), 0);
+        assert!(out_handin.skills_changed);
+    }
+
+    #[test]
     fn all_117_worlds_dialog_npcs_and_callbacks_work() {
         let Some(root) = server_data() else { return };
         let tables = PlayerTables::load(&root);
