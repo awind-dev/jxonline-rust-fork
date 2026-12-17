@@ -338,11 +338,11 @@ impl Role {
         stats.run_speed = tables.run_speed;
         stats.recalc_equip_bonuses(tables);
 
-        let ((rx, ry), cell) = jx_data::locate(data.x, data.y);
+        let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(data.x, data.y);
         let pos_valid = (data.x != 0 || data.y != 0)
             && obstacles
                 .get(&(data.world, rx, ry))
-                .is_some_and(|g| !jx_data::is_blocked(g, cell));
+                .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
         let (mut world_id, mut x, mut y) = if pos_valid {
             (data.world, data.x, data.y)
         } else {
@@ -1158,11 +1158,12 @@ fn apply_npc_death_rewards(
             .item_catalog
             .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933);
         if let Some(item) = rolled_item {
-            let ((rx, ry), cell) = jx_data::locate(ev.npc_x + 28, ev.npc_y + 20);
+            let ((rx, ry), cell, dx, dy) =
+                jx_data::locate_with_offset(ev.npc_x + 28, ev.npc_y + 20);
             let offset_ok = world
                 .obstacles
                 .get(&(ev.npc_world, rx, ry))
-                .is_some_and(|g| !jx_data::is_blocked(g, cell));
+                .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
             let (ix, iy) = if offset_ok {
                 (ev.npc_x + 28, ev.npc_y + 20)
             } else {
@@ -1570,7 +1571,7 @@ fn compute_jump_pos(
     for i in 1..=steps {
         let sx = x0 + (ux * JUMP_STEP * i as f64).round() as i32;
         let sy = y0 + (uy * JUMP_STEP * i as f64).round() as i32;
-        let ((rx, ry), cell) = jx_data::locate(sx, sy);
+        let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(sx, sy);
         let Some(grid) = obstacles.get(&(world_id, rx, ry)) else {
             break;
         };
@@ -1580,7 +1581,7 @@ fn compute_jump_pos(
         {
             break;
         }
-        match jx_data::obstacle_kind(grid, cell) {
+        match jx_data::obstacle_kind_at(grid, cell, dx, dy) {
             jx_data::OBSTACLE_NULL => last_valid = Some((sx, sy)),
             jx_data::OBSTACLE_NORMAL | jx_data::OBSTACLE_FLY => break,
             _ => {} // OBSTACLE_JUMP | OBSTACLE_JUMP_FLY: leap over
@@ -1596,10 +1597,10 @@ fn is_walkable_pos(
     x: i32,
     y: i32,
 ) -> bool {
-    let ((rx, ry), cell) = jx_data::locate(x, y);
+    let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
     obstacles
         .get(&(world_id, rx, ry))
-        .is_some_and(|g| !jx_data::is_blocked(g, cell))
+        .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy))
 }
 
 const MIN_OUTDOOR_OPEN_CELLS: usize = 64;
@@ -2429,12 +2430,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         req_state
                     };
                 // A region with no file is empty: treat it as blocked. Inside
-                // a loaded region only the cell's obstacle kind matters.
-                let ((rx, ry), cell) = jx_data::locate(x, y);
+                // a loaded region check both obstacle kind and half-diagonal shape.
+                let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
                 let free = world
                     .obstacles
                     .get(&(role.world, rx, ry))
-                    .is_some_and(|g| !jx_data::is_blocked(g, cell));
+                    .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
                 if !free || (x - role.x).abs() > 1200 || (y - role.y).abs() > 2400 {
                     return format!("fail blocked {} {}\n", role.x, role.y);
                 }

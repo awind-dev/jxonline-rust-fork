@@ -105,16 +105,7 @@ impl ObstacleMap {
         }
     }
 
-    pub fn is_walkable_cell(
-        &self,
-        gx: i32,
-        gy: i32,
-        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
-    ) -> bool {
-        self.obstacle_kind_at(gx, gy, fallback) == jx_data::OBSTACLE_NULL
-    }
-
-    pub fn obstacle_kind_at(
+    pub fn obstacle_raw_at(
         &self,
         gx: i32,
         gy: i32,
@@ -130,12 +121,90 @@ impl ObstacleMap {
         let idx = cx * (REGION_CELLS_H as usize) + cy;
 
         if let Some(grid) = self.regions.get(&(rx, ry)) {
-            return jx_data::obstacle_kind(grid, idx);
+            return jx_data::obstacle_raw(grid, idx);
         }
         fallback
             .and_then(|fb| fb.get(&(rx, ry)))
-            .map(|grid| jx_data::obstacle_kind(grid, idx))
+            .map(|grid| jx_data::obstacle_raw(grid, idx))
             .unwrap_or(jx_data::OBSTACLE_NORMAL)
+    }
+
+    pub fn is_walkable_cell(
+        &self,
+        gx: i32,
+        gy: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        let raw = self.obstacle_raw_at(gx, gy, fallback);
+        if jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL {
+            return true;
+        }
+        jx_data::is_half_diagonal_type(jx_data::raw_obstacle_type(raw))
+    }
+
+    pub fn is_walkable_cell_offset(
+        &self,
+        gx: i32,
+        gy: i32,
+        dx: i32,
+        dy: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        let raw = self.obstacle_raw_at(gx, gy, fallback);
+        jx_data::raw_obstacle_kind_at_offset(raw, dx, dy) == jx_data::OBSTACLE_NULL
+    }
+
+    pub fn obstacle_kind_at(
+        &self,
+        gx: i32,
+        gy: i32,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> u8 {
+        jx_data::raw_obstacle_kind(self.obstacle_raw_at(gx, gy, fallback))
+    }
+
+    pub fn obstacle_kind_at_point(
+        &self,
+        p: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> u8 {
+        let ix = p.x.floor() as i32;
+        let iy = p.y.floor() as i32;
+        let gx = ix.div_euclid(32);
+        let gy = iy.div_euclid(32);
+        let dx = ix.rem_euclid(32);
+        let dy = iy.rem_euclid(32);
+        jx_data::raw_obstacle_kind_at_offset(self.obstacle_raw_at(gx, gy, fallback), dx, dy)
+    }
+
+    pub fn is_walkable_point(
+        &self,
+        p: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> bool {
+        self.obstacle_kind_at_point(p, fallback) == jx_data::OBSTACLE_NULL
+    }
+
+    /// Walkable scene anchor inside `cell`: center `(16, 16)` for full-open cells, or the
+    /// centroid of the walkable half-triangle for `LT`/`RT`/`LB`/`RB` diagonal cells.
+    pub fn cell_anchor(
+        &self,
+        cell: (i32, i32),
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+    ) -> Vec2 {
+        let raw = self.obstacle_raw_at(cell.0, cell.1, fallback);
+        let (ox, oy) = if jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL {
+            (16.0, 16.0)
+        } else {
+            match jx_data::raw_obstacle_type(raw) {
+                jx_data::OBSTACLE_TYPE_LT => (24.0, 24.0),
+                jx_data::OBSTACLE_TYPE_RT => (8.0, 24.0),
+                jx_data::OBSTACLE_TYPE_LB => (24.0, 8.0),
+                jx_data::OBSTACLE_TYPE_RB => (8.0, 8.0),
+                _ => (16.0, 16.0),
+            }
+        };
+        Vec2::new(cell.0 as f32 * SCENE_CELL + ox, cell.1 as f32 * SCENE_CELL + oy)
     }
 
     /// Khinh Công raycast matching server `compute_jump_pos`: leaps over `Jump`/`JumpFly` cells up to 400 scene units.
@@ -161,8 +230,7 @@ impl ObstacleMap {
         let mut last_valid = None;
         for i in 1..=steps {
             let p = start + dir * (JUMP_STEP * i as f32);
-            let c = scene_to_cell(p);
-            match self.obstacle_kind_at(c.0, c.1, fallback) {
+            match self.obstacle_kind_at_point(p, fallback) {
                 jx_data::OBSTACLE_NULL => last_valid = Some(p),
                 jx_data::OBSTACLE_NORMAL | jx_data::OBSTACLE_FLY => break,
                 _ => {}
@@ -207,51 +275,25 @@ impl ObstacleMap {
         best.map(|(_, c)| c)
     }
 
-    /// Conservative grid line-of-sight check that rejects diagonal corner-cutting and caps hop length.
+    /// Conservative grid line-of-sight check between cell anchors.
     pub fn line_clear(
         &self,
         a: (i32, i32),
         b: (i32, i32),
         fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
     ) -> bool {
-        let dx = b.0 - a.0;
-        let dy = b.1 - a.1;
-        if dx.abs().max(dy.abs()) > MAX_SEGMENT_CELLS {
+        if (b.0 - a.0).abs().max((b.1 - a.1).abs()) > MAX_SEGMENT_CELLS {
             return false;
         }
-        if dx == 0 && dy == 0 {
-            return self.is_walkable_cell(a.0, a.1, fallback);
-        }
-        let steps = (dx.abs() + dy.abs()).max(1) * 4;
-        let mut prev = a;
-        if !self.is_walkable_cell(a.0, a.1, fallback) {
-            return false;
-        }
-        for i in 1..=steps {
-            let t = i as f32 / steps as f32;
-            let fx = a.0 as f32 + 0.5 + dx as f32 * t;
-            let fy = a.1 as f32 + 0.5 + dy as f32 * t;
-            let cur = (fx.floor() as i32, fy.floor() as i32);
-            if cur == prev {
-                continue;
-            }
-            if !self.is_walkable_cell(cur.0, cur.1, fallback) {
-                return false;
-            }
-            // Also check orthogonal corners whenever moving diagonally across a grid vertex.
-            if cur.0 != prev.0 && cur.1 != prev.1 {
-                if !self.is_walkable_cell(cur.0, prev.1, fallback)
-                    || !self.is_walkable_cell(prev.0, cur.1, fallback)
-                {
-                    return false;
-                }
-            }
-            prev = cur;
-        }
-        true
+        self.scene_line_clear(
+            self.cell_anchor(a, fallback),
+            self.cell_anchor(b, fallback),
+            fallback,
+        )
     }
 
-    /// Exact scene-space straight-line walkability check (samples every <= 6 scene units and rejects diagonal corner cutting).
+    /// Exact scene-space straight-line walkability check (samples every <= 4 scene units,
+    /// checks sub-cell `(dx, dy)` triangles, and rejects diagonal corner cutting).
     pub fn scene_line_clear(
         &self,
         a: Vec2,
@@ -264,27 +306,35 @@ impl ObstacleMap {
         if (end.0 - prev.0).abs().max((end.1 - prev.1).abs()) > MAX_SEGMENT_CELLS {
             return false;
         }
-        if !self.is_walkable_cell(prev.0, prev.1, fallback)
-            || !self.is_walkable_cell(end.0, end.1, fallback)
-        {
+        if !self.is_walkable_point(a, fallback) || !self.is_walkable_point(b, fallback) {
             return false;
         }
-        let steps = (dist / 6.0).ceil().max(1.0) as i32;
+        let steps = dist.ceil().max(1.0) as i32;
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
-            let cur = scene_to_cell(a.lerp(b, t));
+            let pt = a.lerp(b, t);
+            if !self.is_walkable_point(pt, fallback) {
+                return false;
+            }
+            let cur = scene_to_cell(pt);
             if cur == prev {
                 continue;
             }
-            if !self.is_walkable_cell(cur.0, cur.1, fallback) {
-                return false;
-            }
-            if cur.0 != prev.0
-                && cur.1 != prev.1
-                && (!self.is_walkable_cell(cur.0, prev.1, fallback)
-                    || !self.is_walkable_cell(prev.0, cur.1, fallback))
-            {
-                return false;
+            if cur.0 != prev.0 && cur.1 != prev.1 {
+                // Check the exact corners touching the shared grid vertex `(max(prev.0, cur.0)*32, max(prev.1, cur.1)*32)`.
+                let (dx1, dy1) = (
+                    if cur.0 > prev.0 { 0 } else { 31 },
+                    if cur.1 > prev.1 { 0 } else { 31 },
+                );
+                let (dx2, dy2) = (
+                    if cur.0 > prev.0 { 31 } else { 0 },
+                    if cur.1 > prev.1 { 31 } else { 0 },
+                );
+                if !self.is_walkable_cell_offset(cur.0, prev.1, dx1, dy1, fallback)
+                    || !self.is_walkable_cell_offset(prev.0, cur.1, dx2, dy2, fallback)
+                {
+                    return false;
+                }
             }
             prev = cur;
         }
@@ -313,15 +363,16 @@ impl ObstacleMap {
         let raw_start = scene_to_cell(start_scene);
         let raw_goal = scene_to_cell(goal_scene);
         let start = self.nearest_walkable(raw_start, MAX_START_SNAP, fallback)?;
-        let exact_goal_walkable = self.is_walkable_cell(raw_goal.0, raw_goal.1, fallback);
+        let exact_goal_walkable = self.is_walkable_point(goal_scene, fallback);
         let goal = self.nearest_walkable(raw_goal, MAX_GOAL_SNAP, fallback)?;
 
         if start == goal {
+            let goal_anchor = self.cell_anchor(goal, fallback);
             return Some(vec![
                 if exact_goal_walkable && self.scene_line_clear(start_scene, goal_scene, fallback) {
                     goal_scene
                 } else {
-                    cell_center(goal)
+                    goal_anchor
                 },
             ]);
         }
@@ -376,15 +427,38 @@ impl ObstacleMap {
                 break;
             }
 
+            let u_half = jx_data::is_half_diagonal_type(jx_data::raw_obstacle_type(
+                self.obstacle_raw_at(ux, uy, fallback),
+            ));
+
             for (dx, dy, cost) in DIRS {
                 let v = (ux + dx, uy + dy);
                 if closed.contains(&v) || !self.is_walkable_cell(v.0, v.1, fallback) {
                     continue;
                 }
-                if dx != 0
-                    && dy != 0
-                    && (!self.is_walkable_cell(ux + dx, uy, fallback)
-                        || !self.is_walkable_cell(ux, uy + dy, fallback))
+                if dx != 0 && dy != 0 {
+                    if !self.is_walkable_cell(ux + dx, uy, fallback)
+                        || !self.is_walkable_cell(ux, uy + dy, fallback)
+                    {
+                        continue;
+                    }
+                    let (cdx1, cdy1) = (if dx > 0 { 0 } else { 31 }, if dy > 0 { 0 } else { 31 });
+                    let (cdx2, cdy2) = (if dx > 0 { 31 } else { 0 }, if dy > 0 { 31 } else { 0 });
+                    if !self.is_walkable_cell_offset(ux + dx, uy, cdx1, cdy1, fallback)
+                        || !self.is_walkable_cell_offset(ux, uy + dy, cdx2, cdy2, fallback)
+                    {
+                        continue;
+                    }
+                }
+                let v_half = jx_data::is_half_diagonal_type(jx_data::raw_obstacle_type(
+                    self.obstacle_raw_at(v.0, v.1, fallback),
+                ));
+                if (u_half || v_half)
+                    && !self.scene_line_clear(
+                        self.cell_anchor(u, fallback),
+                        self.cell_anchor(v, fallback),
+                        fallback,
+                    )
                 {
                     continue;
                 }
@@ -416,25 +490,26 @@ impl ObstacleMap {
 
         // Greedy string-pull smoothing along walkable line-of-sight segments.
         // For the first hop, test directly from the player's exact `start_scene` so we never
-        // backtrack to `cell_center(start)` behind the player when a forward cell is clear.
+        // backtrack to `cell_anchor(start)` behind the player when a forward cell is clear.
         let mut pts: Vec<Vec2> = Vec::new();
         let mut idx = 0usize;
         if cells.len() >= 2 {
             let mut first_clear: Option<usize> = None;
             for cand in (1..cells.len()).rev() {
-                let target_pt = cell_center(cells[cand]);
+                let target_pt = self.cell_anchor(cells[cand], fallback);
                 if self.scene_line_clear(start_scene, target_pt, fallback) {
                     first_clear = Some(cand);
                     break;
                 }
             }
             if let Some(first_idx) = first_clear {
-                pts.push(cell_center(cells[first_idx]));
+                pts.push(self.cell_anchor(cells[first_idx], fallback));
                 idx = first_idx;
             } else {
-                // Rare corner case: player is wedged against a wall corner; step via cell center first.
-                if start_scene.distance(cell_center(start)) > 1.0 {
-                    pts.push(cell_center(start));
+                // Rare corner case: player is wedged against a wall corner; step via cell anchor first.
+                let start_anchor = self.cell_anchor(start, fallback);
+                if start_scene.distance(start_anchor) > 1.0 {
+                    pts.push(start_anchor);
                 }
                 let mut next = 1usize;
                 for cand in (2..cells.len()).rev() {
@@ -443,7 +518,7 @@ impl ObstacleMap {
                         break;
                     }
                 }
-                pts.push(cell_center(cells[next]));
+                pts.push(self.cell_anchor(cells[next], fallback));
                 idx = next;
             }
         }
@@ -455,7 +530,7 @@ impl ObstacleMap {
                     break;
                 }
             }
-            pts.push(cell_center(cells[next]));
+            pts.push(self.cell_anchor(cells[next], fallback));
             idx = next;
         }
 
@@ -472,7 +547,7 @@ impl ObstacleMap {
                 if let Some(last) = pts.last_mut() {
                     *last = goal_scene;
                 }
-            } else if self.scene_line_clear(cell_center(goal), goal_scene, fallback) {
+            } else if self.scene_line_clear(self.cell_anchor(goal, fallback), goal_scene, fallback) {
                 pts.push(goal_scene);
             }
         }
@@ -581,12 +656,14 @@ mod tests {
                 .find_path(spawn, goal, None)
                 .unwrap_or_else(|| panic!("expected path for {label}"));
             assert!(!path.is_empty(), "{label} empty path");
-            let mut prev = scene_to_cell(spawn);
+            let mut prev_pt = spawn;
             for pt in &path {
-                let c = scene_to_cell(*pt);
-                assert!(map.is_walkable_cell(c.0, c.1, None), "{label} blocked waypoint {c:?}");
-                assert!(map.line_clear(prev, c, None), "{label} non-clear segment {prev:?}->{c:?}");
-                prev = c;
+                assert!(map.is_walkable_point(*pt, None), "{label} blocked waypoint {pt:?}");
+                assert!(
+                    map.scene_line_clear(prev_pt, *pt, None),
+                    "{label} non-clear segment {prev_pt:?}->{pt:?}"
+                );
+                prev_pt = *pt;
             }
         }
     }
@@ -599,16 +676,19 @@ mod tests {
                 let d = wp - pos;
                 let dist = d.length();
                 if dist <= max_step {
-                    let c = scene_to_cell(wp);
-                    assert!(map.is_walkable_cell(c.0, c.1, None), "blocked waypoint {wp:?} cell {c:?}");
+                    assert!(
+                        map.is_walkable_point(wp, None),
+                        "blocked waypoint {wp:?} cell {:?}",
+                        scene_to_cell(wp)
+                    );
                     pos = wp;
                     break;
                 }
                 let next = pos + (d / dist) * max_step;
-                let c = scene_to_cell(next);
                 assert!(
-                    map.is_walkable_cell(c.0, c.1, None),
-                    "walked into blocked cell {c:?} at {next:?} moving from {pos:?} toward {wp:?}"
+                    map.is_walkable_point(next, None),
+                    "walked into blocked point {next:?} (cell {:?}) moving from {pos:?} toward {wp:?}",
+                    scene_to_cell(next)
                 );
                 pos = next;
             }
@@ -653,9 +733,8 @@ mod tests {
 
         // Main-map clicks near Baling spawn behind real buildings/fences must route cleanly.
         let spawn = Vec2::new(50432.0, 100864.0);
-        for goal in [Vec2::new(49936.0, 100624.0), Vec2::new(50960.0, 100496.0)] {
-            let gc = scene_to_cell(goal);
-            assert!(map.is_walkable_cell(gc.0, gc.1, None), "goal {goal:?} walkable");
+        for goal in [Vec2::new(49936.0, 100624.0), Vec2::new(50960.0, 100592.0)] {
+            assert!(map.is_walkable_point(goal, None), "goal {goal:?} walkable");
             assert!(!map.scene_line_clear(spawn, goal, None), "expected obstacle between spawn and {goal:?}");
             let path = map.find_path(spawn, goal, None).expect("route around town building");
             assert!(path.len() >= 2, "expected multi-waypoint detour, got {path:?}");
@@ -714,5 +793,45 @@ mod tests {
             .find_path_with_budget(wudu_entry, rev65, None, 35_000)
             .expect("path from Wudu warp entry into Long Tuyen Thon");
         assert!(!path.is_empty());
+    }
+
+    #[test]
+    fn wudu_148_174_bridges_path_and_walk_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/五毒教/五毒");
+        if !dir.is_dir() {
+            return;
+        }
+        let map = ObstacleMap::load_dir(&dir);
+
+        // Standing on the upper wooden bridge at HUD (148, 174) -> cell (1187, 2784) (OBSTACLE_TYPE_RB = 0x51)
+        let on_upper_bridge = map.cell_anchor((1187, 2784), None);
+        assert!(
+            map.is_walkable_point(on_upper_bridge, None),
+            "upper bridge anchor {on_upper_bridge:?} must be walkable"
+        );
+
+        // Cross upper bridge SW to open bank (1181, 2789) and NE to (1188, 2782)
+        let sw_bank = cell_center((1181, 2789));
+        let ne_bank = cell_center((1188, 2782));
+        let p_sw = map
+            .find_path(on_upper_bridge, sw_bank, None)
+            .expect("path across upper bridge SW");
+        let end_sw = simulate_walk_strict(&map, on_upper_bridge, &p_sw);
+        assert!(end_sw.distance(sw_bank) <= 8.0);
+
+        let p_ne = map
+            .find_path(end_sw, ne_bank, None)
+            .expect("path across upper bridge NE");
+        let end_ne = simulate_walk_strict(&map, end_sw, &p_ne);
+        assert!(end_ne.distance(ne_bank) <= 8.0);
+
+        // Cross lower bridge from NW bank (1179, 2791) to SE bank (1186, 2798)
+        let nw_lower = cell_center((1179, 2791));
+        let se_lower = cell_center((1186, 2798));
+        let p_lower = map
+            .find_path(nw_lower, se_lower, None)
+            .expect("path across lower bridge");
+        let end_lower = simulate_walk_strict(&map, nw_lower, &p_lower);
+        assert!(end_lower.distance(se_lower) <= 8.0);
     }
 }

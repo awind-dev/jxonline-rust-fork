@@ -160,11 +160,11 @@ pub fn fnv1a(s: &str) -> u32 {
 }
 
 fn is_walkable(world: &World, w: i32, x: i32, y: i32) -> bool {
-    let ((rx, ry), cell) = jx_data::locate(x, y);
+    let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
     world
         .obstacles
         .get(&(w, rx, ry))
-        .is_some_and(|g| !jx_data::is_blocked(g, cell))
+        .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy))
 }
 
 fn find_open_near(world: &World, w: i32, cx: i32, cy: i32) -> (i32, i32) {
