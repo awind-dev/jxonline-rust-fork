@@ -23,6 +23,9 @@ const MAX_PENDING: usize = 16;
 #[derive(Resource, Default)]
 pub struct MapView {
     pub dir: Option<PathBuf>,
+    region_pixels: HashMap<(i32, i32), Vec<u8>>,
+    region_ground_handles: HashMap<(i32, i32), Handle<Image>>,
+    region_missing_cells: HashMap<(i32, i32), Vec<(i32, i32)>>,
     /// regions being decoded on worker threads
     pending: HashMap<(i32, i32), Task<Option<Prepared>>>,
     /// one GPU image per (sprite, frame), shared by every object using it
@@ -46,6 +49,9 @@ impl MapView {
         }
         self.missing.clear();
         self.obstacles.clear();
+        self.region_pixels.clear();
+        self.region_ground_handles.clear();
+        self.region_missing_cells.clear();
         // Release cached frame images from the previous map so animated sprites do not leak VRAM.
         self.images.clear();
     }
@@ -136,7 +142,124 @@ fn section(d: &[u8], index: usize) -> Option<&[u8]> {
 
 /// Render only the `KSPRCrunode` base terrain tiles into a 512x512 RGBA buffer.
 /// `KSPRCoverGroundObj` sprites routinely cross region boundaries and are spawned unclipped.
-pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
+fn fallback_tile_sprite<'a>(files: &'a Files, missing_name: &str) -> Option<(Arc<Spr>, usize)> {
+    let lower = missing_name.to_ascii_lowercase();
+    if lower.contains("regiontiledefault") {
+        let candidates = [
+            r"\maps\江南区\罗霄山\罗霄山\地面01.spr",
+            r"\maps\江南区\罗霄山\罗霄山\地面02.spr",
+            r"\maps\江南区\罗霄山\罗霄山\草地01.spr",
+            r"\system\spr\tiledefault.spr",
+        ];
+        for cand in candidates {
+            if let Some(s) = files.spr(cand) {
+                if !s.frames.is_empty() {
+                    return Some((s, 0));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fill_missing_cell_from_buf(
+    canvas: &mut [u8],
+    h: i32,
+    v: i32,
+    src_buf: &[u8],
+) {
+    let expected_len = (REGION_W * REGION_H * 4) as usize;
+    if src_buf.len() < expected_len || canvas.len() < expected_len {
+        return;
+    }
+    let stride = (REGION_W * 4) as usize;
+    let max_cell_x = (REGION_W / CELL).max(1);
+    let max_cell_y = (REGION_H / CELL).max(1);
+    let dst_x0 = h * CELL;
+    let dst_y0 = v * CELL;
+    if dst_x0 < 0 || dst_x0 >= REGION_W || dst_y0 < 0 || dst_y0 >= REGION_H {
+        return;
+    }
+    let sh = ((h + 1) % max_cell_x).max(0);
+    let sv = ((v + 1) % max_cell_y).max(0);
+    let src_x0 = sh * CELL;
+    let src_y0 = sv * CELL;
+
+    for py in 0..CELL {
+        let dy = dst_y0 + py;
+        let sy = src_y0 + py;
+        if dy < 0 || dy >= REGION_H || sy < 0 || sy >= REGION_H {
+            continue;
+        }
+        for px in 0..CELL {
+            let dx = dst_x0 + px;
+            let sx = src_x0 + px;
+            if dx < 0 || dx >= REGION_W || sx < 0 || sx >= REGION_W {
+                continue;
+            }
+            let s_off = sy as usize * stride + sx as usize * 4;
+            let d_off = dy as usize * stride + dx as usize * 4;
+            canvas[d_off..d_off + 4].copy_from_slice(&src_buf[s_off..s_off + 4]);
+        }
+    }
+}
+
+fn fill_missing_cell_fallback_color(canvas: &mut [u8], h: i32, v: i32) {
+    let expected_len = (REGION_W * REGION_H * 4) as usize;
+    if canvas.len() < expected_len {
+        return;
+    }
+    let stride = (REGION_W * 4) as usize;
+    let dst_x0 = h * CELL;
+    let dst_y0 = v * CELL;
+    // Natural earthy/mossy terrain fallback instead of solid black when no neighbor buffer is available yet
+    let jitter = (((h.wrapping_mul(31) ^ v.wrapping_mul(17)) & 0x0F) as i32) - 7;
+    let r = (66 + jitter).clamp(24, 140) as u8;
+    let g = (78 + jitter).clamp(28, 150) as u8;
+    let b = (52 + jitter).clamp(20, 120) as u8;
+
+    for py in 0..CELL {
+        let dy = dst_y0 + py;
+        if dy < 0 || dy >= REGION_H {
+            continue;
+        }
+        for px in 0..CELL {
+            let dx = dst_x0 + px;
+            if dx < 0 || dx >= REGION_W {
+                continue;
+            }
+            let d_off = dy as usize * stride + dx as usize * 4;
+            canvas[d_off] = r;
+            canvas[d_off + 1] = g;
+            canvas[d_off + 2] = b;
+            canvas[d_off + 3] = 255;
+        }
+    }
+}
+
+fn patch_missing_tiles_from_neighbors(
+    canvas: &mut [u8],
+    missing_cells: &[(i32, i32)],
+    neighbor_pixels: &[&[u8]],
+) {
+    if missing_cells.is_empty() {
+        return;
+    }
+    if neighbor_pixels.is_empty() {
+        for &(h, v) in missing_cells {
+            fill_missing_cell_fallback_color(canvas, h, v);
+        }
+        return;
+    }
+
+    for &(h, v) in missing_cells {
+        let n_idx = ((h.unsigned_abs() as usize).wrapping_mul(7) ^ (v.unsigned_abs() as usize).wrapping_mul(13))
+            % neighbor_pixels.len();
+        fill_missing_cell_from_buf(canvas, h, v, neighbor_pixels[n_idx]);
+    }
+}
+
+fn render_region_with_missing(files: &Files, d: &[u8]) -> Option<(Vec<u8>, Vec<(i32, i32)>)> {
     let g = section(d, 4)?; // Ground.dat
     let mut canvas = vec![0u8; (REGION_W * REGION_H * 4) as usize];
     for px in canvas.chunks_exact_mut(4) {
@@ -144,11 +267,12 @@ pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
     }
     let nodes = u32_at(g, 0)?;
     let mut p = 12;
+    let mut missing_cells: Vec<(i32, i32)> = Vec::new();
     for _ in 0..nodes {
         let (h, v, frame, len) = (u16_at(g, p)?, u16_at(g, p + 2)?, u16_at(g, p + 4)?, u16_at(g, p + 6)?);
         let name = name_of(g.get(p + 8..p + 8 + len)?);
         p += 8 + len;
-        if let Some(s) = files.spr(&name) {
+        if let Some(s) = files.spr(&name).or_else(|| fallback_tile_sprite(files, &name).map(|(sp, _)| sp)) {
             if let Some(f) = s.frame(frame) {
                 blit(
                     &mut canvas,
@@ -158,10 +282,18 @@ pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
                     h as i32 * CELL + f.offset_x as i32,
                     v as i32 * CELL + f.offset_y as i32,
                 );
+            } else {
+                missing_cells.push((h as i32, v as i32));
             }
+        } else {
+            missing_cells.push((h as i32, v as i32));
         }
     }
-    Some(canvas)
+    Some((canvas, missing_cells))
+}
+
+pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
+    render_region_with_missing(files, d).map(|(pixels, _)| pixels)
 }
 
 pub struct CoverObj {
@@ -269,6 +401,7 @@ pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
 /// Everything about a region that can be computed off the main thread.
 struct Prepared {
     pixels: Vec<u8>,
+    missing_cells: Vec<(i32, i32)>,
     covers: Vec<(CoverObj, Arc<Spr>)>,
     bios: Vec<(Bio, Arc<Spr>)>,
     obstacles: Option<jx_data::Obstacles>,
@@ -279,7 +412,7 @@ fn prepare(files: &Files, path: &Path) -> Option<Prepared> {
         let rel = path.strip_prefix(&files.root).ok()?;
         files.read(&rel.to_string_lossy())
     })?; // holes in the bounding rect are normal
-    let pixels = render_region(files, &bytes)?;
+    let (pixels, missing_cells) = render_region_with_missing(files, &bytes)?;
     let covers = cover_objects(&bytes)
         .into_iter()
         .filter_map(|c| files.spr(&c.name).map(|s| (c, s)))
@@ -290,6 +423,7 @@ fn prepare(files: &Files, path: &Path) -> Option<Prepared> {
         .collect();
     Some(Prepared {
         pixels,
+        missing_cells,
         covers,
         bios,
         obstacles: jx_data::obstacles_of(&bytes),
@@ -380,12 +514,35 @@ fn spawn_prepared(
     images: &mut Assets<Image>,
     view: &mut MapView,
     k: (i32, i32),
-    p: Prepared,
+    mut p: Prepared,
 ) {
     if let Some(g) = p.obstacles {
         view.obstacles.insert(k, g);
     }
-    let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, p.pixels));
+    if !p.missing_cells.is_empty() {
+        let neighbor_offsets = [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ];
+        let neighbors: Vec<&[u8]> = neighbor_offsets
+            .iter()
+            .filter_map(|(dx, dy)| view.region_pixels.get(&(k.0 + dx, k.1 + dy)).map(Vec::as_slice))
+            .collect();
+        patch_missing_tiles_from_neighbors(&mut p.pixels, &p.missing_cells, &neighbors);
+    }
+    if !p.missing_cells.is_empty() {
+        view.region_missing_cells.insert(k, p.missing_cells.clone());
+    }
+    let img = images.add(rgba_image(REGION_W as u32, REGION_H as u32, p.pixels.clone()));
+    view.region_ground_handles.insert(k, img.clone());
+    view.region_pixels.insert(k, p.pixels);
+
     let e = commands
         .spawn((
             Sprite::from_image(img),
@@ -393,6 +550,44 @@ fn spawn_prepared(
             Transform::from_xyz((k.0 * REGION_W) as f32, -((k.1 * REGION_H) as f32), GROUND_Z),
         ))
         .id();
+
+    // Backfill any already-spawned adjacent regions that had missing cells before `k` existed
+    // by creating a fresh `Image` asset and updating their `Sprite` handle so Bevy re-uploads to GPU.
+    let neighbor_offsets = [
+        (-1, 0),
+        (1, 0),
+        (0, -1),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+    ];
+    if let Some(src_buf) = view.region_pixels.get(&k).cloned() {
+        for (dx, dy) in neighbor_offsets {
+            let nk = (k.0 + dx, k.1 + dy);
+            let Some(n_missing) = view.region_missing_cells.get(&nk).cloned() else {
+                continue;
+            };
+            let Some(&n_entity) = view.loaded.get(&nk) else {
+                continue;
+            };
+            let Some(n_stored) = view.region_pixels.get_mut(&nk) else {
+                continue;
+            };
+            for &(h, v) in &n_missing {
+                fill_missing_cell_from_buf(n_stored, h, v, &src_buf);
+            }
+            let updated_handle = images.add(rgba_image(
+                REGION_W as u32,
+                REGION_H as u32,
+                n_stored.clone(),
+            ));
+            view.region_ground_handles.insert(nk, updated_handle.clone());
+            commands.entity(n_entity).insert(Sprite::from_image(updated_handle));
+        }
+    }
+
 
     for (cov, spr) in p.covers {
         let pos = Vec3::new(
@@ -647,6 +842,9 @@ pub fn stream(
             commands.entity(e).despawn();
         }
         view.obstacles.remove(&k);
+        view.region_pixels.remove(&k);
+        view.region_ground_handles.remove(&k);
+        view.region_missing_cells.remove(&k);
     }
     view.pending.retain(|k, _| !far(k));
 

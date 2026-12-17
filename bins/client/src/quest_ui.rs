@@ -279,9 +279,15 @@ pub fn sync_quest_ui(
             TextColor(TEXT_GOLD),
         ));
 
-        if state.entries.is_empty() {
+        let active_entries: Vec<&ClientQuestEntry> = state
+            .entries
+            .iter()
+            .filter(|q| q.status != "done")
+            .collect();
+
+        if active_entries.is_empty() {
             body.spawn((
-                Text::new("Chưa có mục tiêu nhiệm vụ nào."),
+                Text::new("Hiện không có nhiệm vụ nào chưa hoàn thành."),
                 TextFont {
                     font: font_h.clone().into(),
                     font_size: FontSize::Px(12.5),
@@ -290,7 +296,7 @@ pub fn sync_quest_ui(
                 TextColor(TEXT_MUTED),
             ));
         } else {
-            for q in &state.entries {
+            for q in active_entries {
                 let (badge, badge_color) = status_badge(&q.status);
                 body.spawn((
                     Node {
@@ -340,39 +346,29 @@ pub fn sync_quest_ui(
             }
         }
 
-        // Divider
-        body.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(1.0),
-                margin: UiRect::vertical(Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(BORDER_DIM),
-        ));
-
-        body.spawn((
-            Text::new("NHẬT KÝ NHIỆM VỤ (HỆ THỐNG)"),
-            txt_nowrap(),
-            TextFont {
-                font: font_h.clone().into(),
-                font_size: FontSize::Px(12.0),
-                ..default()
-            },
-            TextColor(TEXT_GOLD),
-        ));
-
-        if state.notes.is_empty() {
+        if !state.notes.is_empty() {
+            // Divider
             body.spawn((
-                Text::new("Chưa có ghi chép nào. Khi nhận hoặc hoàn thành nhiệm vụ, tiến độ sẽ tự động lưu tại đây."),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(1.0),
+                    margin: UiRect::vertical(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(BORDER_DIM),
+            ));
+
+            body.spawn((
+                Text::new("NHẬT KÝ NHIỆM VỤ ĐANG LÀM"),
+                txt_nowrap(),
                 TextFont {
                     font: font_h.clone().into(),
                     font_size: FontSize::Px(12.0),
                     ..default()
                 },
-                TextColor(TEXT_MUTED),
+                TextColor(TEXT_GOLD),
             ));
-        } else {
+
             for note in state.notes.iter().take(10) {
                 body.spawn((
                     Text::new(format!("• {note}")),
