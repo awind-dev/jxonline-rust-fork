@@ -34,7 +34,7 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
    - (Nếu map dùng sprite nền thiếu trong `.pak` như `\system\spr\RegionTileDefault.spr`, `bins/client/src/world.rs` đã có sẵn cơ chế fallback lấy ô nền từ region lân cận).
 
 4. **Đăng ký tên & điểm dịch chuyển trên UI**
-   - **Bản đồ thế giới (`G`):** Thêm `(<map_id>, "<Tên tiếng Việt>", x, y)` vào `WORLD_MAP_NODES` trong `bins/client/src/jx_features.rs`.
+   - **Bản đồ thế giới (`G`):** Thêm `WorldMapNode { world_id: <map_id>, name: "<Tên tiếng Việt>", x: <MapPos.x>, y: <MapPos.y>, kind: WorldMapKind::<City|Town|Sect|Field> }` vào `WORLD_MAP_NODES` trong `bins/client/src/jx_features.rs` (lấy thẳng `<map_id>_MapPos=x,y` từ `/home/serenity/server1/settings/maplist.ini`, layout tự chiếu lên canvas và tách chống đè hộp).
    - **Tên trên Minimap:** Thêm `"<Tên chữ Hán>" => "<Tên tiếng Việt>".to_string(),` vào `display_map_name_str` trong `bins/client/src/minimap.rs`.
    - **Từ điển tiếng Việt (`vi_dict.tsv`):** Thêm các dòng map vào **cả hai** file `data/server/settings/vi_dict.tsv` và `data/client/settings/vi_dict.tsv`:
      ```tsv
