@@ -1,5 +1,6 @@
 pub mod bishop;
 pub mod client;
+pub mod net;
 pub mod protocol;
 pub mod schema;
 
@@ -207,6 +208,7 @@ mod tests {
             public_port: 6666,
             maps: vec![53, 54],
             capacity: 500,
+            auth: "test-token".into(),
         };
         let reg_json = serde_json::to_string(&reg).unwrap();
         assert_eq!(serde_json::from_str::<GsToBishop>(&reg_json).unwrap(), reg);

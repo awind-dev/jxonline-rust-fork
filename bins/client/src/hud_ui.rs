@@ -1856,57 +1856,6 @@ pub fn spawn_in_game_ui(
                     }
                 });
 
-                // Chat / Zone status line inside `[InputEdit]` (Left=210, Top=575 -> y=40, Width=300)
-                bar.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(210.0),
-                        top: Val::Px(40.0),
-                        width: Val::Px(300.0),
-                        height: Val::Px(16.0),
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                ))
-                .with_children(|inp| {
-                    inp.spawn((
-                        Text::new("Ba Lăng Huyện · Trong thành"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                        TextColor(Color::srgb_u8(254, 255, 160)),
-                        HudTextTag(HudTextKind::MapLabel),
-                    ));
-                    inp.spawn((
-                        Text::new("Âm lượng 80%"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                        TextColor(TEXT_MUTED),
-                        HudTextTag(HudTextKind::VolLabel),
-                    ));
-                });
-
-                // Original bottom-bar utility buttons (`Face` 517, `SendBtn` 542, `Friend` 567, `Options` 592, y=38)
-                for (left, spr_path) in [
-                    (517.0, r"\Spr\Ui3\表情\01.spr"),
-                    (542.0, r"\Spr\Ui3\主界面\主界面按钮-聊天发送.spr"),
-                    (567.0, r"\Spr\Ui3\主界面\主界面按钮-好友.spr"),
-                ] {
-                    if let Some(h) = crate::ui::load_spr_frame(files, images, spr_path, 0) {
-                        bar.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(left),
-                                top: Val::Px(38.0),
-                                width: Val::Px(20.0),
-                                height: Val::Px(20.0),
-                                ..default()
-                            },
-                            ImageNode::new(h),
-                        ));
-                    }
-                }
                 // System Options button (592, 38) -> toggles mute
                 if let Some(frames) = SprBtnFrames::from_spr(files, images, r"\Spr\Ui3\主界面\主界面按钮－系统选项.spr") {
                     let init = frames.up.clone();

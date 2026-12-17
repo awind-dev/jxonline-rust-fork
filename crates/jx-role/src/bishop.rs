@@ -14,6 +14,8 @@ pub enum GsToBishop {
         public_port: u16,
         maps: Vec<i32>,
         capacity: u32,
+        #[serde(default)]
+        auth: String,
     },
     Heartbeat {
         online: u32,

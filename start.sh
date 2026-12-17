@@ -15,6 +15,13 @@ JX_CLIENT_DATA="${JX_CLIENT_DATA:-data/client}"
 JX_LOG_DIR="${JX_LOG_DIR:-logs}"
 JX_RUN_DIR="${JX_RUN_DIR:-.run}"
 JX_RELEASE="${JX_RELEASE:-0}"
+JX_BIND_HOST="${JX_BIND_HOST:-127.0.0.1}"
+JX_GS_LINK_HOST="${JX_GS_LINK_HOST:-127.0.0.1}"
+JX_GS_LISTEN_HOST="${JX_GS_LISTEN_HOST:-127.0.0.1}"
+if [[ -z "${JX_INTERNAL_TOKEN:-}" ]]; then
+    JX_INTERNAL_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+fi
+export JX_INTERNAL_TOKEN JX_BIND_HOST JX_GS_LINK_HOST JX_GS_LISTEN_HOST
 if [[ -z "${JX_PAK_ROOT:-}" ]]; then
     for cand in "$ROOT/VLOFFLINE/Client" "$HOME/Downloads/VLOFFLINE/Client" "$ROOT/VoLam_Client" "$HOME/Downloads/VoLam_Client"; do
         if [[ -f "$cand/package.ini" || -f "$cand/Package.ini" ]]; then

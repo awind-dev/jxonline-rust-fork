@@ -27,13 +27,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
+use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::sprite::Anchor;
 
 use files::Files;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
-use ui::{Clicked, LoginUi, Rect4, H, W};
+use ui::{Clicked, LoginUi, Rect4, Widget, H, W};
 
 #[derive(Resource)]
 struct Layout {
@@ -115,6 +117,7 @@ pub(crate) struct Player {
     anim_t: f32,
     prev_action: Option<PlayerAction>,
     pub(crate) attack_target: Option<u32>,
+    pub(crate) pvp_target: Option<(u32, Vec2)>,
     pub(crate) attack_skill: u16,
     last_attack_skill: u16,
     pub(crate) talk_target: Option<u32>,
@@ -333,13 +336,31 @@ struct NetRemotePlayer {
     name: String,
     sex: i32,
     gold: bool,
+    camp: i32,
 }
 
 #[derive(Resource, Default)]
-struct RemotePlayers {
+pub(crate) struct RemotePlayers {
     incoming: Vec<NetRemotePlayer>,
     fresh: Option<Vec<NetRemotePlayer>>,
     active: HashMap<u32, Entity>,
+    pub(crate) names: HashMap<u32, String>,
+    pub(crate) positions: HashMap<u32, Vec2>,
+    pub(crate) camps: HashMap<u32, i32>,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct TradeUiState {
+    pub(crate) active: bool,
+    pub(crate) id: u32,
+    pub(crate) other: String,
+    pub(crate) my_items: Vec<(u32, String)>,
+    pub(crate) their_items: Vec<(u32, String)>,
+    pub(crate) my_cash: i32,
+    pub(crate) their_cash: i32,
+    pub(crate) my_locked: bool,
+    pub(crate) their_locked: bool,
+    pub(crate) pending_invite: Option<(u32, String)>,
 }
 
 #[derive(Component)]
@@ -362,6 +383,9 @@ struct RemotePlayerMark {
 
 #[derive(Component)]
 struct RemotePlayerShadow(u32);
+
+#[derive(Component)]
+struct RemotePlayerName(u32);
 
 #[derive(Component)]
 struct RemotePlayerPart(u32, u8);
@@ -476,13 +500,14 @@ fn main() {
         }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "JX Online".into(),
-                resolution: (W as u32, H as u32).into(),
+                resolution: (1920, 1080).into(),
                 resizable: true,
                 ..default()
             }),
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(bevy::ui::UiScale(1.8))
         .insert_resource(files)
         .insert_resource(form)
         .insert_resource(char_ui::CharSelectState::default())
@@ -492,6 +517,7 @@ fn main() {
         .insert_resource(AnimCache::default())
         .insert_resource(NpcRegistry::default())
         .insert_resource(RemotePlayers::default())
+        .init_resource::<TradeUiState>()
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
@@ -587,7 +613,6 @@ fn main() {
                         minimap::sync_minimap_ui,
                         minimap::sync_minimap_coord_ui,
                         minimap::sync_minimap_path_dots,
-                        minimap::sync_minimap_pois,
                         dialog_ui::sync_dialog_ui,
                         quest_ui::sync_quest_ui,
                     )
@@ -604,13 +629,57 @@ fn main() {
                 animate_player,
                 sync_player_hp_bar,
                 report,
-                (show_npcs, interpolate_npcs, animate_npcs, sync_map_objs, sync_ground_drops, sync_remote_players, animate_remote_players).chain(),
+                (show_npcs, interpolate_npcs, animate_npcs, sync_map_objs, sync_ground_drops, sync_remote_players, sync_remote_player_name_colors, animate_remote_players).chain(),
                 animate_floating_text,
                 world::stream,
+                world::animate_world_sprites,
                 (autologin, shot).chain(),
             ),
         )
         .run();
+}
+
+fn login_sprite(commands: &mut Commands, x: f32, y: f32, w: f32, h: f32, color: Color, z: f32) {
+    commands.spawn((
+        Sprite { color, custom_size: Some(Vec2::new(w, h)), ..default() },
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(x - W / 2.0, H / 2.0 - y, z),
+        LoginUi,
+    ));
+}
+
+fn login_text(
+    commands: &mut Commands,
+    font: &Handle<Font>,
+    text: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    anchor: Anchor,
+    z: f32,
+) -> Entity {
+    commands
+        .spawn((
+            Text2d::new(text),
+            TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() },
+            TextColor(color),
+            anchor,
+            Transform::from_xyz(x - W / 2.0, H / 2.0 - y, z),
+            LoginUi,
+        ))
+        .id()
+}
+
+fn solid_image(images: &mut Assets<Image>, rgba: [u8; 4]) -> Handle<Image> {
+    let img = Image::new(
+        bevy::render::render_resource::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        rgba.to_vec(),
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    images.add(img)
 }
 
 pub(crate) fn spawn_login_screen(
@@ -619,45 +688,197 @@ pub(crate) fn spawn_login_screen(
     images: &mut Assets<Image>,
     cjk_font: &Handle<Font>,
 ) {
-    if let Some(bg) = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg")
-    {
+    if let Some(bg) = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg") {
+        let view_w = H * 16.0 / 9.0;
         commands.spawn((
-            Sprite::from_image(bg),
-            bevy::sprite::Anchor::TOP_LEFT,
-            Transform::from_xyz(-W / 2.0, H / 2.0, -1.0),
+            Sprite { image: bg, custom_size: Some(Vec2::new(view_w, H)), ..default() },
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(-view_w / 2.0, H / 2.0, -1.0),
             LoginUi,
         ));
     }
-    let sections = ui::spawn_ui(commands, files, images, "Ui/ui3/登陆.ini");
-    let rect_of = |n: &str| {
-        sections
-            .iter()
-            .find(|s| s.name.eq_ignore_ascii_case(n))
-            .map(|s| s.rect())
-            .unwrap_or(Rect4 { x: 350.0, y: if n == "Account" { 238.0 } else { 278.0 }, w: 156.0, h: 14.0 })
-    };
-    let layout = Layout { account: rect_of("Account"), password: rect_of("Password") };
+    // Cover the baked-in Chinese copyright strip from the legacy background image.
+    login_sprite(commands, 0.0, 516.0, W, 84.0, Color::srgb_u8(8, 7, 6), 0.0);
 
-    let text = |s: &str, c: Color, r: Rect4, label: Label, z: f32| {
-        let mut pos = r.top_left();
-        pos.y -= r.h / 2.0;
-        pos.x += 3.0;
-        pos.z = z;
-        (
-            Text2d::new(s),
-            TextFont { font: cjk_font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
-            TextColor(c),
-            bevy::sprite::Anchor::CENTER_LEFT,
-            Transform::from_translation(pos),
-            label,
-            LoginUi,
-        )
-    };
+    // Vietnamese login panel (replaces the Chinese sprite panel).
+    let gold = Color::srgb_u8(198, 154, 76);
+    let dark_panel = Color::srgb_u8(24, 18, 12);
+    let inner_panel = Color::srgb_u8(34, 26, 18);
+    let input_bg = Color::srgb_u8(235, 225, 197);
+    login_sprite(commands, 146.0, 104.0, 508.0, 402.0, gold, 1.0);
+    login_sprite(commands, 150.0, 108.0, 500.0, 394.0, dark_panel, 1.5);
+    login_sprite(commands, 166.0, 124.0, 468.0, 362.0, inner_panel, 2.0);
+
+    login_text(
+        commands,
+        cjk_font,
+        "VÕ LÂM TRUYỀN KỲ",
+        400.0,
+        158.0,
+        30.0,
+        Color::srgb_u8(255, 214, 120),
+        Anchor::CENTER,
+        5.0,
+    );
+    login_text(
+        commands,
+        cjk_font,
+        "Đăng nhập để bước vào giang hồ",
+        400.0,
+        188.0,
+        14.0,
+        Color::srgb_u8(210, 190, 150),
+        Anchor::CENTER,
+        5.0,
+    );
+    login_sprite(commands, 195.0, 204.0, 410.0, 1.0, Color::srgba_u8(198, 154, 76, 150), 3.0);
+
+    let account_rect = Rect4 { x: 310.0, y: 248.0, w: 270.0, h: 30.0 };
+    let password_rect = Rect4 { x: 310.0, y: 312.0, w: 270.0, h: 30.0 };
+    let layout = Layout { account: account_rect, password: password_rect };
+
+    login_text(
+        commands,
+        cjk_font,
+        "Tài khoản",
+        190.0,
+        263.0,
+        16.0,
+        Color::srgb_u8(244, 228, 186),
+        Anchor::CENTER_LEFT,
+        5.0,
+    );
+    login_text(
+        commands,
+        cjk_font,
+        "Mật khẩu",
+        190.0,
+        327.0,
+        16.0,
+        Color::srgb_u8(244, 228, 186),
+        Anchor::CENTER_LEFT,
+        5.0,
+    );
+    for rect in [account_rect, password_rect] {
+        login_sprite(commands, rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0, gold, 3.0);
+        login_sprite(commands, rect.x, rect.y, rect.w, rect.h, input_bg, 3.5);
+    }
     let dark = Color::srgb_u8(22, 15, 9);
-    commands.spawn(text("", dark, layout.account, Label::Account, 5.0));
-    commands.spawn(text("", dark, layout.password, Label::Password, 5.0));
-    let st = Rect4 { x: 261.0, y: 365.0, w: 280.0, h: 20.0 };
-    commands.spawn(text("", Color::srgb(1.0, 0.4, 0.4), st, Label::Status, 5.0));
+    let acc_ent = login_text(
+        commands,
+        cjk_font,
+        "",
+        account_rect.x + 10.0,
+        account_rect.y + account_rect.h / 2.0,
+        16.0,
+        dark,
+        Anchor::CENTER_LEFT,
+        5.0,
+    );
+    commands.entity(acc_ent).insert(Label::Account);
+    let pass_ent = login_text(
+        commands,
+        cjk_font,
+        "",
+        password_rect.x + 10.0,
+        password_rect.y + password_rect.h / 2.0,
+        16.0,
+        dark,
+        Anchor::CENTER_LEFT,
+        5.0,
+    );
+    commands.entity(pass_ent).insert(Label::Password);
+
+    login_text(
+        commands,
+        cjk_font,
+        "Tài khoản mới sẽ được tạo tự động khi đăng nhập",
+        400.0,
+        362.0,
+        12.5,
+        Color::srgb_u8(176, 162, 138),
+        Anchor::CENTER,
+        5.0,
+    );
+
+    let spawn_button = |commands: &mut Commands,
+                        images: &mut Assets<Image>,
+                        name: &str,
+                        rect: Rect4,
+                        label: &str,
+                        palette: [[u8; 4]; 3]| {
+        let frames: Vec<Handle<Image>> = palette.iter().map(|rgba| solid_image(images, *rgba)).collect();
+        commands.spawn((
+            Sprite { image: frames[0].clone(), custom_size: Some(Vec2::new(rect.w, rect.h)), ..default() },
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(rect.x - W / 2.0, H / 2.0 - rect.y, 4.0),
+            Widget {
+                name: name.to_string(),
+                rect,
+                frames,
+                up: 0,
+                down: 1,
+                over: 2,
+                checkbox: false,
+                checked: false,
+                was_hot: false,
+            },
+            LoginUi,
+        ));
+        login_text(
+            commands,
+            cjk_font,
+            label,
+            rect.x + rect.w / 2.0,
+            rect.y + rect.h / 2.0,
+            16.0,
+            Color::srgb_u8(255, 244, 214),
+            Anchor::CENTER,
+            5.0,
+        );
+    };
+    spawn_button(
+        commands,
+        images,
+        "Login",
+        Rect4 { x: 225.0, y: 392.0, w: 165.0, h: 42.0 },
+        "Đăng nhập",
+        [[122, 86, 42, 255], [92, 64, 30, 255], [156, 114, 58, 255]],
+    );
+    spawn_button(
+        commands,
+        images,
+        "Cancel",
+        Rect4 { x: 410.0, y: 392.0, w: 165.0, h: 42.0 },
+        "Làm mới",
+        [[72, 62, 50, 255], [52, 45, 36, 255], [98, 84, 66, 255]],
+    );
+
+    let st_pos_x = 400.0;
+    let st_ent = login_text(
+        commands,
+        cjk_font,
+        "",
+        st_pos_x,
+        458.0,
+        14.0,
+        Color::srgb_u8(255, 120, 110),
+        Anchor::CENTER,
+        6.0,
+    );
+    commands.entity(st_ent).insert(Label::Status);
+
+    login_text(
+        commands,
+        cjk_font,
+        "Bản quyền © 2003 Kingsoft · Bản Việt hóa Võ Lâm Truyền Kỳ",
+        400.0,
+        582.0,
+        12.0,
+        Color::srgb_u8(180, 170, 150),
+        Anchor::CENTER,
+        1.0,
+    );
     commands.insert_resource(layout);
 }
 
@@ -667,7 +888,13 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    commands.spawn(Camera2d);
+    commands.spawn((
+        Camera2d,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical { viewport_height: 600.0 },
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -849,6 +1076,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
+                        || l.starts_with("trade_")
                         || l.starts_with("role ")
                         || l.starts_with("server ")
                         || l.starts_with("handoff ");
@@ -869,6 +1097,13 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 }
 
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct NetExtras<'w> {
+    remote_players: ResMut<'w, RemotePlayers>,
+    trade_ui: ResMut<'w, TradeUiState>,
+    audio: Res<'w, audio::Audio>,
+}
+
 fn network(
     net: Res<Net>,
     mut f: ResMut<Form>,
@@ -884,9 +1119,13 @@ fn network(
     mut chat: ResMut<jx_features::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
-    mut remote_players: ResMut<RemotePlayers>,
-    audio: Res<audio::Audio>,
+    extras: NetExtras,
 ) {
+    let NetExtras {
+        mut remote_players,
+        mut trade_ui,
+        audio,
+    } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         if p0.handle_server_line(&msg) {
@@ -909,6 +1148,77 @@ fn network(
             continue;
         }
         let parts: Vec<&str> = msg.split_whitespace().collect();
+        if let Some(kind) = parts.first().copied().filter(|k| k.starts_with("trade_")) {
+            match kind {
+                "trade_request" if parts.len() >= 3 => {
+                    let id = parts[1].parse::<u32>().unwrap_or(0);
+                    let from = parts[2].replace('_', " ");
+                    trade_ui.pending_invite = Some((id, from.clone()));
+                    chat.push_sys(format!("[{from}] muốn giao dịch với bạn. Gõ /nhan để đồng ý hoặc /tu để từ chối."));
+                }
+                "trade_open" if parts.len() >= 3 => {
+                    trade_ui.active = true;
+                    trade_ui.id = parts[1].parse::<u32>().unwrap_or(0);
+                    trade_ui.other = parts[2].replace('_', " ");
+                    trade_ui.my_items.clear();
+                    trade_ui.their_items.clear();
+                    trade_ui.my_cash = 0;
+                    trade_ui.their_cash = 0;
+                    trade_ui.my_locked = false;
+                    trade_ui.their_locked = false;
+                    trade_ui.pending_invite = None;
+                    chat.push_sys(format!("Mở giao dịch với [{}]. Gõ /dua <uid> [sl] để đưa đồ, /tien <số> để đưa tiền, /khoa để khóa và /huy để hủy.", trade_ui.other));
+                }
+                "trade_item" if parts.len() >= 6 => {
+                    let side = parts[1];
+                    let uid = parts[2].parse::<u32>().unwrap_or(0);
+                    let count = parts[3];
+                    let price = parts[4];
+                    let name = parts[5..].join(" ").replace('_', " ");
+                    let label = format!("{name} x{count} ({price} lượng)");
+                    let list = if side == "me" { &mut trade_ui.my_items } else { &mut trade_ui.their_items };
+                    if let Some(e) = list.iter_mut().find(|e| e.0 == uid) { e.1 = label; } else { list.push((uid, label)); }
+                }
+                "trade_item_remove" if parts.len() >= 3 => {
+                    let side = parts[1];
+                    let uid = parts[2].parse::<u32>().unwrap_or(0);
+                    let list = if side == "me" { &mut trade_ui.my_items } else { &mut trade_ui.their_items };
+                    list.retain(|e| e.0 != uid);
+                }
+                "trade_cash" if parts.len() >= 3 => {
+                    let side = parts[1];
+                    let amount = parts[2].parse::<i32>().unwrap_or(0);
+                    if side == "me" { trade_ui.my_cash = amount; } else { trade_ui.their_cash = amount; }
+                }
+                "trade_locked" if parts.len() >= 3 => {
+                    let side = parts[1];
+                    let locked = parts[2] == "1";
+                    if side == "me" { trade_ui.my_locked = locked; } else { trade_ui.their_locked = locked; }
+                    if locked {
+                        chat.push_sys(format!("[{}] đã khóa giao dịch.", if side == "me" { "Bạn" } else { &trade_ui.other }));
+                    }
+                }
+                "trade_result" => {
+                    let outcome = parts.get(1).copied().unwrap_or("");
+                    let reason = parts.get(2).copied().unwrap_or("");
+                    if outcome == "ok" {
+                        chat.push_sys("Giao dịch thành công!");
+                    } else {
+                        chat.push_sys(format!("Giao dịch thất bại: {reason}"));
+                    }
+                }
+                "trade_closed" => {
+                    trade_ui.active = false;
+                    trade_ui.pending_invite = None;
+                    trade_ui.my_items.clear();
+                    trade_ui.their_items.clear();
+                    trade_ui.my_locked = false;
+                    trade_ui.their_locked = false;
+                }
+                _ => {}
+            }
+            continue;
+        }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
             let leveled = stats.apply_stat_line(&msg);
@@ -970,11 +1280,15 @@ fn network(
                 name: parts[17].replace('_', " "),
                 sex: if parts.len() >= 19 { n(18) } else { 0 },
                 gold: if parts.len() >= 20 { n(19) != 0 } else { false },
+                camp: if parts.len() >= 21 { n(20) } else { 0 },
             });
             continue;
         }
         if msg == "players_end" {
-            remote_players.fresh = Some(std::mem::take(&mut remote_players.incoming));
+            let list = std::mem::take(&mut remote_players.incoming);
+            remote_players.names = list.iter().map(|r| (r.id, r.name.clone())).collect();
+            remote_players.camps = list.iter().map(|r| (r.id, r.camp)).collect();
+            remote_players.fresh = Some(list);
             continue;
         }
         if parts.first() == Some(&"drop") && parts.len() >= 9 {
@@ -1557,6 +1871,7 @@ fn enter_game(
                 anim_t: 0.0,
                 prev_action: None,
                 attack_target: None,
+                pvp_target: None,
                 attack_skill: 53,
                 last_attack_skill: 53,
                 talk_target: None,
@@ -1851,6 +2166,7 @@ struct NavParams<'w> {
     shop: Res<'w, jx_features::ShopState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
     inv: Res<'w, inv_ui::InventoryState>,
+    remote: Res<'w, RemotePlayers>,
 }
 
 fn resolve_hud_coord_target(
@@ -1986,6 +2302,7 @@ fn walk(
         p.last_click_cell = None;
         p.jump = None;
         p.attack_target = None;
+        p.pvp_target = None;
         p.talk_target = None;
         p.pickup_target = None;
         p.obj_target = None;
@@ -2095,8 +2412,9 @@ fn walk(
         .iter()
         .next()
         .and_then(|w| w.cursor_position().map(|c| {
-            let sx = ct.translation.x + c.x - w.width() / 2.0;
-            let sy = -(ct.translation.y) + c.y - w.height() / 2.0;
+            let scale = (w.height() / 600.0).max(0.01);
+            let sx = ct.translation.x + (c.x - w.width() / 2.0) / scale;
+            let sy = -(ct.translation.y) + (c.y - w.height() / 2.0) / scale;
             Vec2::new(sx, sy)
         }));
 
@@ -2126,6 +2444,28 @@ fn walk(
                 }
             }
             best.map(|(id, _, _)| id)
+        })
+    };
+
+    let hovered_remote: Option<(u32, Vec2)> = if ui_pointer.pointer_over_ui || p.hovered_npc.is_some() {
+        None
+    } else {
+        cursor_screen.and_then(|sc| {
+            let mut best: Option<(u32, Vec2, i32, f32)> = None;
+            for (&mid, &pos) in &nav.remote.positions {
+                let dx = (sc.x - pos.x).abs();
+                let dy = sc.y - pos.y * 0.5;
+                if dx <= 42.0 && (-88.0..=22.0).contains(&dy) {
+                    let dist2 = dx * dx + (dy + 30.0) * (dy + 30.0);
+                    let ykey = pos.y as i32;
+                    let replace = match best {
+                        None => true,
+                        Some((_, _, by, bd)) => ykey > by || (ykey == by && dist2 < bd),
+                    };
+                    if replace { best = Some((mid, pos, ykey, dist2)); }
+                }
+            }
+            best.map(|(id, pos, _, _)| (id, pos))
         })
     };
 
@@ -2466,9 +2806,27 @@ fn walk(
                 }
             }
             if !picked_entity {
+                if let Some((rid, rpos)) = hovered_remote {
+                    p.sitting = false;
+                    p.pvp_target = Some((rid, rpos));
+                    p.attack_target = None;
+                    p.talk_target = None;
+                    p.pickup_target = None;
+                    p.obj_target = None;
+                    p.target = None;
+                    p.path.clear();
+                    p.path_goal = None;
+                    p.last_click_cell = None;
+                    p.hold_replan_cd = 0.0;
+                    f.mouse_armed = false;
+                    picked_entity = true;
+                }
+            }
+            if !picked_entity {
                 if let Some(sc) = cursor_screen {
                     p.pickup_target = None;
                     p.attack_target = None;
+                    p.pvp_target = None;
                     p.talk_target = None;
                     p.obj_target = None;
                     p.path_retries = 0;
@@ -2911,6 +3269,52 @@ fn walk(
                 p.path_goal = None;
                 p.target = None;
                 p.last_click_cell = None;
+            }
+        } else if let Some((pid, cached_pos)) = p.pvp_target {
+            let goal = nav.remote.positions.get(&pid).copied().unwrap_or(cached_pos);
+            let to = goal - p.pos;
+            if to.length() <= 100.0 {
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
+                if to.length_squared() > 1.0 {
+                    p.dir = dir8_from_screen(to.x, to.y * 0.5);
+                }
+                if stats.fight_state == 0 {
+                    if p.attack_cd <= 0.0 {
+                        p.attack_cd = 1.0;
+                        nav.chat.push_sys("Khu vực an toàn không thể tấn công người chơi khác!");
+                    }
+                    p.pvp_target = None;
+                } else if p.attack_cd <= 0.0 {
+                    p.attack_cd = 0.56;
+                    p.pvp_target = Some((pid, goal));
+                    let _ = net.tx.send(format!("attack {pid} 53"));
+                }
+            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                p.path.clear();
+                p.path_goal = None;
+                p.target = None;
+                delta = hud_ui::scene_step(to, cur_speed, dt);
+            } else {
+                let goal_cell = pathfind::scene_to_cell(goal);
+                let mut ok = true;
+                if (p.target.is_none() && p.path.is_empty())
+                    || (p.last_click_cell != Some(goal_cell) && p.hold_replan_cd <= 0.0)
+                {
+                    p.hold_replan_cd = 0.25;
+                    p.last_click_cell = Some(goal_cell);
+                    p.path_retries = 0;
+                    ok = plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
+                    if !ok {
+                        p.pvp_target = None;
+                        p.last_click_cell = None;
+                    }
+                }
+                if ok {
+                    delta = step_along_target(&mut p, cur_speed, dt);
+                }
             }
         } else if p.target.is_some() {
             delta = step_along_target(&mut p, cur_speed, dt);
@@ -4077,6 +4481,7 @@ fn sync_remote_players(
     for rp in list {
         seen.insert(rp.id);
         let pos = Vec2::new(rp.x as f32, rp.y as f32);
+        remote.positions.insert(rp.id, pos);
         if let Some(&ent) = remote.active.get(&rp.id) {
             if let Ok(mut m) = marks.get_mut(ent) {
                 let delta = pos - m.target_pos;
@@ -4148,9 +4553,10 @@ fn sync_remote_players(
                         font_size: FontSize::Px(13.0),
                         ..default()
                     },
-                    TextColor(Color::srgb(0.45, 0.98, 0.55)),
+                    TextColor(hud_ui::camp_name_color(rp.camp)),
                     bevy::sprite::Anchor::BOTTOM_CENTER,
                     Transform::from_xyz(0.0, 76.0, 150.0),
+                    RemotePlayerName(rp.id),
                 ));
             })
             .id();
@@ -4164,9 +4570,21 @@ fn sync_remote_players(
         .filter(|id| !seen.contains(id))
         .collect();
     for id in gone {
+        remote.positions.remove(&id);
+        remote.camps.remove(&id);
         if let Some(ent) = remote.active.remove(&id) {
             commands.entity(ent).despawn();
         }
+    }
+}
+
+fn sync_remote_player_name_colors(
+    remote: Res<RemotePlayers>,
+    mut labels: Query<(&RemotePlayerName, &mut TextColor)>,
+) {
+    for (name, mut color) in &mut labels {
+        let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
+        color.0 = hud_ui::camp_name_color(camp);
     }
 }
 

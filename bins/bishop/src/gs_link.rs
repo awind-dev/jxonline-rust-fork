@@ -1,24 +1,27 @@
 //! TCP listener session handler for GameServer -> Bishop control links.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::TcpStream;
 use std::sync::{mpsc, Arc};
 use std::thread;
 
+use jx_role::net::{constant_time_eq, read_line_capped};
 use jx_role::{BishopToGs, GsToBishop};
 
 use crate::state::BishopState;
 
-pub fn serve_gs(stream: TcpStream, state: Arc<BishopState>) -> std::io::Result<()> {
+const MAX_LINE: usize = 64 * 1024;
+
+pub fn serve_gs(stream: TcpStream, state: Arc<BishopState>, internal_token: Arc<String>) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(60)));
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
 
-    let mut first_line = String::new();
-    if reader.read_line(&mut first_line)? == 0 {
+    let Some(first_line) = read_line_capped(&mut reader, MAX_LINE)? else {
         // Silent exit for readiness/port probes.
         return Ok(());
-    }
+    };
 
     let first_msg = match serde_json::from_str::<GsToBishop>(first_line.trim()) {
         Ok(msg) => msg,
@@ -34,11 +37,16 @@ pub fn serve_gs(stream: TcpStream, state: Arc<BishopState>) -> std::io::Result<(
         public_port,
         maps,
         capacity,
+        auth,
     } = first_msg
     else {
         eprintln!("bishop: expected Register on gs link, got {first_msg:?}");
         return Ok(());
     };
+    if !internal_token.is_empty() && !constant_time_eq(auth.as_bytes(), internal_token.as_bytes()) {
+        eprintln!("bishop: rejecting gs link with invalid internal token");
+        return Ok(());
+    }
 
     let map_count = maps.len();
     let (tx, rx) = mpsc::channel::<BishopToGs>();
@@ -68,13 +76,10 @@ pub fn serve_gs(stream: TcpStream, state: Arc<BishopState>) -> std::io::Result<(
     );
     let _ = std::io::stdout().flush();
 
-    let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
+        let Ok(Some(line)) = read_line_capped(&mut reader, MAX_LINE) else {
+            break;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

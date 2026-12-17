@@ -96,6 +96,10 @@ impl DataRoot {
         }
         let mut current = self.root.clone();
         for part in key.split('/').filter(|part| !part.is_empty()) {
+            if part == "." || part == ".." {
+                self.cache.borrow_mut().insert(key, None);
+                return None;
+            }
             current = match find_child(&current, part) {
                 Some(next) => next,
                 None => {
@@ -112,6 +116,9 @@ impl DataRoot {
     fn resolve_dir(&self, key: &str) -> Option<PathBuf> {
         let mut current = self.root.clone();
         for part in key.split('/').filter(|part| !part.is_empty()) {
+            if part == "." || part == ".." {
+                return None;
+            }
             current = find_child(&current, part)?;
             if !current.is_dir() {
                 return None;
@@ -172,6 +179,19 @@ pub fn normalize(virtual_path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_path_traversal() {
+        let dir = std::env::temp_dir().join(format!("jx-data-vfs-trav-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("settings")).unwrap();
+        fs::write(dir.join("secret.txt"), b"secret").unwrap();
+        let root = DataRoot::open(&dir).unwrap();
+        assert!(!root.exists(r"..\secret.txt"));
+        assert!(!root.exists(r"settings\..\..\secret.txt"));
+        assert!(root.read_text(r"..\secret.txt").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ascii_case_and_slashes() {

@@ -270,6 +270,7 @@ pub struct PointerResolveParams<'w, 's> {
     f: Res<'w, Form>,
     win: Query<'w, 's, &'static Window>,
     dialog: Res<'w, DialogState>,
+    ui_scale: Res<'w, bevy::ui::UiScale>,
     shop: Res<'w, ShopState>,
     wm: Res<'w, WorldMapState>,
     minimap: Res<'w, MinimapState>,
@@ -319,16 +320,17 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         ))
         .unwrap_or((1280.0, 720.0, None, None));
 
+    let ui_scale = p.ui_scale.0.max(0.01);
     *p.layout = compute_layout(
-        win_w,
-        win_h,
+        win_w / ui_scale,
+        win_h / ui_scale,
         p.ui_state.inventory_open,
         p.ui_state.skills_open,
         p.p0.box_open,
     );
 
     p.pointer.cursor_phys = cursor_phys;
-    p.pointer.cursor_logical = cursor_logical;
+    p.pointer.cursor_logical = cursor_logical.map(|c| c / ui_scale);
 
     let active_modal = if p.dialog.dead {
         Some(UiSurfaceKind::DeathModal)
