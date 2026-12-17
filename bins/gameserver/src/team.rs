@@ -87,8 +87,9 @@ impl Team {
 pub struct TeamManager {
     next_id: u32,
     pub teams: Vec<Team>,
-    /// Last snapshot content per party: (account, level, world). A change triggers a new snapshot.
-    sigs: HashMap<u32, Vec<(String, i32, i32)>>,
+    /// Last snapshot content per party: leader cap and (account, level, world) of each person.
+    /// A change triggers a new snapshot.
+    sigs: HashMap<u32, Signature>,
 }
 
 /// Protocol name: spaces become `_`, as in `trade.rs`.
@@ -536,8 +537,13 @@ pub fn facts_of(accounts: &HashMap<String, Account>, tables: &PlayerTables, acct
     })
 }
 
-fn signature(accounts: &HashMap<String, Account>, team: &Team) -> Vec<(String, i32, i32)> {
-    team.people()
+type Signature = (usize, Vec<(String, i32, i32)>);
+
+/// Leader member cap (it follows the leader's lead level) and what each `team_member` line shows.
+fn signature(accounts: &HashMap<String, Account>, tables: &PlayerTables, team: &Team) -> Signature {
+    let cap = facts_of(accounts, tables, &team.leader).map(|f| member_cap(&f)).unwrap_or(0);
+    let people = team
+        .people()
         .into_iter()
         .map(|p| {
             let (level, world) = accounts
@@ -547,7 +553,8 @@ fn signature(accounts: &HashMap<String, Account>, team: &Team) -> Vec<(String, i
                 .unwrap_or((0, 0));
             (p, level, world)
         })
-        .collect()
+        .collect();
+    (cap, people)
 }
 
 /// Send the full snapshot of party `id` to every person in it.
@@ -555,8 +562,8 @@ fn send_snapshot(accounts: &mut HashMap<String, Account>, teams: &mut TeamManage
     let Some(team) = teams.team_by_id(id).cloned() else {
         return;
     };
-    let cap = facts_of(accounts, tables, &team.leader).map(|f| member_cap(&f)).unwrap_or(0);
-    let mut lines = vec![format!("team_begin {id} {cap}")];
+    let sig = signature(accounts, tables, &team);
+    let mut lines = vec![format!("team_begin {id} {}", sig.0)];
     for p in team.people() {
         if let Some(r) = accounts.get(&p).and_then(|a| a.role.as_ref()) {
             lines.push(format!(
@@ -570,7 +577,7 @@ fn send_snapshot(accounts: &mut HashMap<String, Account>, teams: &mut TeamManage
         }
     }
     lines.push("team_end".to_string());
-    teams.sigs.insert(id, signature(accounts, &team));
+    teams.sigs.insert(id, sig);
     for p in team.people() {
         if let Some(r) = accounts.get_mut(&p).and_then(|a| a.role.as_mut()) {
             r.team_id = id;
@@ -734,7 +741,7 @@ pub fn tick_once(accounts: &mut HashMap<String, Account>, teams: &mut TeamManage
     let changed: Vec<u32> = teams
         .teams
         .iter()
-        .filter(|t| teams.sigs.get(&t.id) != Some(&signature(accounts, t)))
+        .filter(|t| teams.sigs.get(&t.id) != Some(&signature(accounts, tables, t)))
         .map(|t| t.id)
         .collect();
     for id in changed {
@@ -1023,6 +1030,22 @@ mod glue_tests {
     }
 
     #[test]
+    fn tick_resnapshots_when_the_leader_cap_changes() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1)]);
+        let mut teams = TeamManager::default();
+        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
+        run(&mut acc, &mut teams, &t, "b", "team_reply", &format!("{} 1", fnv1a("a")));
+        drain(&mut acc, "b");
+        // Lead level 6 raises the member cap from 3 to 4 (level_lead_exp.txt).
+        acc.get_mut("a").unwrap().role.as_mut().unwrap().stats.lead_level = 6;
+        tick_once(&mut acc, &mut teams, &t);
+        let id = r(&acc, "b").team_id;
+        let b_lines = drain(&mut acc, "b");
+        assert!(b_lines.contains(&format!("team_begin {id} 4")), "{b_lines:?}");
+    }
+
+    #[test]
     fn share_kill_exp_gives_members_exp_and_leader_lead_exp() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("solo", 53, 1000, 2000, 1)]);
@@ -1259,6 +1282,18 @@ mod tests {
         assert_eq!(e.text, "[N b] không đủ thống lĩnh để làm đội trưởng.");
         assert_eq!(m.change_leader("a", "c", &lookup(&w)).unwrap_err().code, "team_camp");
         assert_eq!(m.team_of("a").unwrap().leader, "a");
+    }
+
+    #[test]
+    fn change_leader_accepts_cap_equal_to_member_count() {
+        // b can lead 2 members and the party has exactly 2 (b, c): R4 fails only when cap < count.
+        let w = world(&[("a", 1, 3), ("b", 1, 2), ("c", 1, 3)]);
+        let mut m = TeamManager::default();
+        let id = party_ab(&mut m, &w);
+        m.invite("a", "c", &lookup(&w)).unwrap();
+        m.reply("c", "a", true, &lookup(&w)).unwrap();
+        m.change_leader("a", "b", &lookup(&w)).unwrap();
+        assert_eq!(m.team_by_id(id).unwrap().leader, "b");
     }
 
     #[test]
