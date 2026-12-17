@@ -321,6 +321,7 @@ pub fn display_map_name_str(raw: &str) -> String {
         "龙泉村" => "Long Tuyền Thôn".to_string(),
         "罗霄山" => "La Tiêu Sơn".to_string(),
         "雁荡山" => "Nhạn Đãng Sơn".to_string(),
+        "武夷山" => "Vũ Di Sơn".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),
         // 10 sect outdoor maps
@@ -1392,5 +1393,18 @@ mod tests {
     fn wudu_map_names_match_official_vltk_minimap() {
         assert_eq!(display_map_name_str("墨蛛寨"), "Mặc Thù Trại");
         assert_eq!(display_map_name_str("赤蝎寨"), "Xích Yết Trại");
+        assert_eq!(display_map_name_str("武夷山"), "Vũ Di Sơn");
+    }
+
+    #[test]
+    fn loads_vu_di_son_minimap_jpg_from_client_tree() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/武夷山/武夷山");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut images = Assets::<Image>::default();
+        let (_, w, h, lt_x, lt_y) = load_map_jpg(&dir, None, &mut images).expect("vu di son 24.jpg");
+        assert!(w > 0.0 && h > 0.0);
+        assert_eq!((lt_x as i32, lt_y as i32), (52 * 512, 72 * 1024));
     }
 }

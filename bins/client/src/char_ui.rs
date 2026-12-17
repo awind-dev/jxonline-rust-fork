@@ -452,6 +452,48 @@ pub enum CharPortraitKind {
     CreateGender(i32),
 }
 
+#[derive(Component, Clone, Copy)]
+pub struct CoverBgImage {
+    pub img_w: f32,
+    pub img_h: f32,
+}
+
+pub fn cover_bg_node(win_w: f32, win_h: f32, img_w: f32, img_h: f32) -> Node {
+    let w = win_w.max(1.0);
+    let h = win_h.max(1.0);
+    let scale = (w / img_w.max(1.0)).max(h / img_h.max(1.0));
+    let target_w = img_w * scale;
+    let target_h = img_h * scale;
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px((w - target_w) * 0.5),
+        top: Val::Px((h - target_h) * 0.5),
+        width: Val::Px(target_w),
+        height: Val::Px(target_h),
+        ..default()
+    }
+}
+
+pub fn sync_cover_bg_images(
+    win: Query<&Window>,
+    mut q: Query<(&CoverBgImage, &mut Node)>,
+) {
+    let Some(w) = win.iter().next() else {
+        return;
+    };
+    let win_w = w.width().max(1.0);
+    let win_h = w.height().max(1.0);
+    for (bg, mut node) in &mut q {
+        let scale = (win_w / bg.img_w.max(1.0)).max(win_h / bg.img_h.max(1.0));
+        let target_w = bg.img_w * scale;
+        let target_h = bg.img_h * scale;
+        node.width = Val::Px(target_w);
+        node.height = Val::Px(target_h);
+        node.left = Val::Px((win_w - target_w) * 0.5);
+        node.top = Val::Px((win_h - target_h) * 0.5);
+    }
+}
+
 #[derive(Component)]
 pub struct CharPortraitTag(pub CharPortraitKind);
 
@@ -636,7 +678,13 @@ fn spawn_btn(
         });
 }
 
-fn spawn_char_screen(commands: &mut Commands, font: Handle<Font>, assets: &CharUiAssets) {
+fn spawn_char_screen(
+    commands: &mut Commands,
+    font: Handle<Font>,
+    assets: &CharUiAssets,
+    win_w: f32,
+    win_h: f32,
+) {
     commands
         .spawn((
             Node {
@@ -645,6 +693,7 @@ fn spawn_char_screen(commands: &mut Commands, font: Handle<Font>, assets: &CharU
                 top: Val::Px(0.0),
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
+                overflow: Overflow::clip(),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -657,14 +706,8 @@ fn spawn_char_screen(commands: &mut Commands, font: Handle<Font>, assets: &CharU
             if let Some(bg) = &assets.bg_login2 {
                 root.spawn((
                     ImageNode::new(bg.clone()),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(0.0),
-                        top: Val::Px(0.0),
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
+                    cover_bg_node(win_w, win_h, 800.0, 600.0),
+                    CoverBgImage { img_w: 800.0, img_h: 600.0 },
                 ));
             }
 
@@ -1444,8 +1487,10 @@ fn spawn_char_screen(commands: &mut Commands, font: Handle<Font>, assets: &CharU
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn sync_char_screen_lifecycle(
     mut commands: Commands,
+    win: Query<&Window>,
     f: Res<Form>,
     mut char_ui: ResMut<CharSelectState>,
     files: Res<Files>,
@@ -1456,6 +1501,11 @@ pub fn sync_char_screen_lifecycle(
     login_q: Query<Entity, (With<LoginUi>, Without<CharSelectUi>)>,
     char_q: Query<Entity, (With<CharSelectUi>, Without<LoginUi>)>,
 ) {
+    let (win_w, win_h) = win
+        .iter()
+        .next()
+        .map(|w| (w.width(), w.height()))
+        .unwrap_or((1920.0, 1080.0));
     match f.phase {
         LoginPhase::Login => {
             if char_ui.spawned || !char_q.is_empty() {
@@ -1465,7 +1515,7 @@ pub fn sync_char_screen_lifecycle(
                 char_ui.spawned = false;
             }
             if login_q.is_empty() {
-                crate::spawn_login_screen(&mut commands, &files, &mut images, &font.0);
+                crate::spawn_login_screen(&mut commands, &files, &mut images, &font.0, win_w, win_h);
             }
         }
         LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate => {
@@ -1473,7 +1523,7 @@ pub fn sync_char_screen_lifecycle(
                 commands.entity(e).despawn();
             }
             if !char_ui.spawned || char_q.is_empty() {
-                spawn_char_screen(&mut commands, font.0.clone(), &assets);
+                spawn_char_screen(&mut commands, font.0.clone(), &assets, win_w, win_h);
                 char_ui.spawned = true;
                 if f.phase == LoginPhase::CharSelect {
                     if let Some(role) = char_ui.selected_role().cloned() {

@@ -142,56 +142,50 @@ fn section(d: &[u8], index: usize) -> Option<&[u8]> {
 
 /// Render only the `KSPRCrunode` base terrain tiles into a 512x512 RGBA buffer.
 /// `KSPRCoverGroundObj` sprites routinely cross region boundaries and are spawned unclipped.
-fn fallback_tile_sprite<'a>(files: &'a Files, missing_name: &str) -> Option<(Arc<Spr>, usize)> {
-    let lower = missing_name.to_ascii_lowercase();
-    if lower.contains("regiontiledefault") {
-        let candidates = [
-            r"\maps\江南区\罗霄山\罗霄山\地面01.spr",
-            r"\maps\江南区\罗霄山\罗霄山\地面02.spr",
-            r"\maps\江南区\罗霄山\罗霄山\草地01.spr",
-            r"\system\spr\tiledefault.spr",
-        ];
-        for cand in candidates {
-            if let Some(s) = files.spr(cand) {
-                if !s.frames.is_empty() {
-                    return Some((s, 0));
-                }
-            }
-        }
-    }
-    None
+/// Each ground tile in `Ground.dat` is 64x64 (`2*CELL x 2*CELL`) on even `(h, v)` coordinates.
+const TILE_SIZE: i32 = CELL * 2;
+
+fn is_placeholder_tile(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.ends_with("regiontiledefault.spr") || lower.ends_with("tiledefault.spr")
 }
 
-fn fill_missing_cell_from_buf(
+fn fill_missing_tile_from_buf(
     canvas: &mut [u8],
     h: i32,
     v: i32,
     src_buf: &[u8],
+    src_h: i32,
+    src_v: i32,
 ) {
     let expected_len = (REGION_W * REGION_H * 4) as usize;
     if src_buf.len() < expected_len || canvas.len() < expected_len {
         return;
     }
     let stride = (REGION_W * 4) as usize;
-    let max_cell_x = (REGION_W / CELL).max(1);
-    let max_cell_y = (REGION_H / CELL).max(1);
     let dst_x0 = h * CELL;
     let dst_y0 = v * CELL;
-    if dst_x0 < 0 || dst_x0 >= REGION_W || dst_y0 < 0 || dst_y0 >= REGION_H {
+    let src_x0 = src_h * CELL;
+    let src_y0 = src_v * CELL;
+    if dst_x0 < 0
+        || dst_x0 >= REGION_W
+        || dst_y0 < 0
+        || dst_y0 >= REGION_H
+        || src_x0 < 0
+        || src_x0 >= REGION_W
+        || src_y0 < 0
+        || src_y0 >= REGION_H
+    {
         return;
     }
-    let sh = ((h + 1) % max_cell_x).max(0);
-    let sv = ((v + 1) % max_cell_y).max(0);
-    let src_x0 = sh * CELL;
-    let src_y0 = sv * CELL;
 
-    for py in 0..CELL {
+    for py in 0..TILE_SIZE {
         let dy = dst_y0 + py;
         let sy = src_y0 + py;
         if dy < 0 || dy >= REGION_H || sy < 0 || sy >= REGION_H {
             continue;
         }
-        for px in 0..CELL {
+        for px in 0..TILE_SIZE {
             let dx = dst_x0 + px;
             let sx = src_x0 + px;
             if dx < 0 || dx >= REGION_W || sx < 0 || sx >= REGION_W {
@@ -204,7 +198,7 @@ fn fill_missing_cell_from_buf(
     }
 }
 
-fn fill_missing_cell_fallback_color(canvas: &mut [u8], h: i32, v: i32) {
+fn fill_missing_tile_fallback_color(canvas: &mut [u8], h: i32, v: i32) {
     let expected_len = (REGION_W * REGION_H * 4) as usize;
     if canvas.len() < expected_len {
         return;
@@ -212,18 +206,18 @@ fn fill_missing_cell_fallback_color(canvas: &mut [u8], h: i32, v: i32) {
     let stride = (REGION_W * 4) as usize;
     let dst_x0 = h * CELL;
     let dst_y0 = v * CELL;
-    // Natural earthy/mossy terrain fallback instead of solid black when no neighbor buffer is available yet
+    // Natural earthy/mossy terrain fallback instead of solid black when no valid tile is available yet
     let jitter = (((h.wrapping_mul(31) ^ v.wrapping_mul(17)) & 0x0F) as i32) - 7;
     let r = (66 + jitter).clamp(24, 140) as u8;
     let g = (78 + jitter).clamp(28, 150) as u8;
     let b = (52 + jitter).clamp(20, 120) as u8;
 
-    for py in 0..CELL {
+    for py in 0..TILE_SIZE {
         let dy = dst_y0 + py;
         if dy < 0 || dy >= REGION_H {
             continue;
         }
-        for px in 0..CELL {
+        for px in 0..TILE_SIZE {
             let dx = dst_x0 + px;
             if dx < 0 || dx >= REGION_W {
                 continue;
@@ -247,15 +241,19 @@ fn patch_missing_tiles_from_neighbors(
     }
     if neighbor_pixels.is_empty() {
         for &(h, v) in missing_cells {
-            fill_missing_cell_fallback_color(canvas, h, v);
+            fill_missing_tile_fallback_color(canvas, h, v);
         }
         return;
     }
 
+    let tiles_per_axis = (REGION_W / TILE_SIZE).max(1);
     for &(h, v) in missing_cells {
-        let n_idx = ((h.unsigned_abs() as usize).wrapping_mul(7) ^ (v.unsigned_abs() as usize).wrapping_mul(13))
-            % neighbor_pixels.len();
-        fill_missing_cell_from_buf(canvas, h, v, neighbor_pixels[n_idx]);
+        let hash = (h.unsigned_abs() as usize).wrapping_mul(7)
+            ^ (v.unsigned_abs() as usize).wrapping_mul(13);
+        let n_idx = hash % neighbor_pixels.len();
+        let src_h = ((hash % tiles_per_axis as usize) as i32) * 2;
+        let src_v = (((hash / 3) % tiles_per_axis as usize) as i32) * 2;
+        fill_missing_tile_from_buf(canvas, h, v, neighbor_pixels[n_idx], src_h, src_v);
     }
 }
 
@@ -268,26 +266,46 @@ fn render_region_with_missing(files: &Files, d: &[u8]) -> Option<(Vec<u8>, Vec<(
     let nodes = u32_at(g, 0)?;
     let mut p = 12;
     let mut missing_cells: Vec<(i32, i32)> = Vec::new();
+    let mut valid_tiles: Vec<(i32, i32)> = Vec::new();
     for _ in 0..nodes {
         let (h, v, frame, len) = (u16_at(g, p)?, u16_at(g, p + 2)?, u16_at(g, p + 4)?, u16_at(g, p + 6)?);
         let name = name_of(g.get(p + 8..p + 8 + len)?);
         p += 8 + len;
-        if let Some(s) = files.spr(&name).or_else(|| fallback_tile_sprite(files, &name).map(|(sp, _)| sp)) {
+        let (hi, vi) = (h as i32, v as i32);
+        if is_placeholder_tile(&name) {
+            missing_cells.push((hi, vi));
+            continue;
+        }
+        if let Some(s) = files.spr(&name) {
             if let Some(f) = s.frame(frame) {
                 blit(
                     &mut canvas,
                     &f.rgba,
                     f.width as i32,
                     f.height as i32,
-                    h as i32 * CELL + f.offset_x as i32,
-                    v as i32 * CELL + f.offset_y as i32,
+                    hi * CELL + f.offset_x as i32,
+                    vi * CELL + f.offset_y as i32,
                 );
+                valid_tiles.push((hi, vi));
             } else {
-                missing_cells.push((h as i32, v as i32));
+                missing_cells.push((hi, vi));
             }
         } else {
-            missing_cells.push((h as i32, v as i32));
+            missing_cells.push((hi, vi));
         }
+    }
+    // If this region already has valid 64x64 terrain tiles, clone from its own nearest valid
+    // tile so partially-painted border regions stay seamless without cross-biome seams.
+    if !missing_cells.is_empty() && !valid_tiles.is_empty() {
+        let snapshot = canvas.clone();
+        for &(h, v) in &missing_cells {
+            let &(sh, sv) = valid_tiles
+                .iter()
+                .min_by_key(|&&(vh, vv)| (vh - h).pow(2) + (vv - v).pow(2))
+                .unwrap();
+            fill_missing_tile_from_buf(&mut canvas, h, v, &snapshot, sh, sv);
+        }
+        missing_cells.clear();
     }
     Some((canvas, missing_cells))
 }
@@ -552,6 +570,7 @@ fn spawn_prepared(
         .id();
 
     // Backfill any already-spawned adjacent regions that had missing cells before `k` existed
+    // (only when `k` itself has real rendered terrain tiles, not synthetic fallback colors)
     // by creating a fresh `Image` asset and updating their `Sprite` handle so Bevy re-uploads to GPU.
     let neighbor_offsets = [
         (-1, 0),
@@ -563,28 +582,32 @@ fn spawn_prepared(
         (-1, 1),
         (1, 1),
     ];
-    if let Some(src_buf) = view.region_pixels.get(&k).cloned() {
-        for (dx, dy) in neighbor_offsets {
-            let nk = (k.0 + dx, k.1 + dy);
-            let Some(n_missing) = view.region_missing_cells.get(&nk).cloned() else {
-                continue;
-            };
-            let Some(&n_entity) = view.loaded.get(&nk) else {
-                continue;
-            };
-            let Some(n_stored) = view.region_pixels.get_mut(&nk) else {
-                continue;
-            };
-            for &(h, v) in &n_missing {
-                fill_missing_cell_from_buf(n_stored, h, v, &src_buf);
+    if p.missing_cells.is_empty() {
+        if let Some(src_buf) = view.region_pixels.get(&k).cloned() {
+            for (dx, dy) in neighbor_offsets {
+                let nk = (k.0 + dx, k.1 + dy);
+                let Some(n_missing) = view.region_missing_cells.get(&nk).cloned() else {
+                    continue;
+                };
+                let Some(&n_entity) = view.loaded.get(&nk) else {
+                    continue;
+                };
+                let Some(n_stored) = view.region_pixels.get_mut(&nk) else {
+                    continue;
+                };
+                patch_missing_tiles_from_neighbors(
+                    n_stored,
+                    &n_missing,
+                    &[src_buf.as_slice()],
+                );
+                let updated_handle = images.add(rgba_image(
+                    REGION_W as u32,
+                    REGION_H as u32,
+                    n_stored.clone(),
+                ));
+                view.region_ground_handles.insert(nk, updated_handle.clone());
+                commands.entity(n_entity).insert(Sprite::from_image(updated_handle));
             }
-            let updated_handle = images.add(rgba_image(
-                REGION_W as u32,
-                REGION_H as u32,
-                n_stored.clone(),
-            ));
-            view.region_ground_handles.insert(nk, updated_handle.clone());
-            commands.entity(n_entity).insert(Sprite::from_image(updated_handle));
         }
     }
 

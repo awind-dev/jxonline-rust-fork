@@ -715,4 +715,27 @@ mod tests {
             .expect("path from Wudu warp entry into Long Tuyen Thon");
         assert!(!path.is_empty());
     }
+
+    #[test]
+    fn vu_di_son_grass_regions_fill_rect_and_walk_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/武夷山/武夷山");
+        if !dir.is_dir() {
+            return;
+        }
+        let map = ObstacleMap::load_dir(&dir);
+        assert_eq!(
+            map.regions.len(),
+            2376,
+            "expected all 72x33=2376 regions in rect(52..123, 72..104)"
+        );
+        // Walk across the supplemented flat grass regions from (156, 170) through (152, 167)
+        let start = Vec2::new(156.0 * 256.0 + 128.0, 170.0 * 512.0 + 256.0);
+        let goal = Vec2::new(152.0 * 256.0 + 128.0, 167.0 * 512.0 + 256.0);
+        let path = map
+            .find_path_with_budget(start, goal, None, 35_000)
+            .expect("path across supplemented grass regions in Vu Di Son");
+        assert!(!path.is_empty());
+        let end = simulate_walk_strict(&map, start, &path);
+        assert!(end.distance(goal) <= 8.0, "ended at {end:?}, goal {goal:?}");
+    }
 }
