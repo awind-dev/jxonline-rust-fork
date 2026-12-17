@@ -1139,6 +1139,7 @@ mod tests {
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            active_aura: None,
             last_move_at: None,
             last_attack_at: None,
         };

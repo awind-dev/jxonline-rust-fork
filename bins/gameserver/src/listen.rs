@@ -67,6 +67,8 @@ pub(crate) struct Role {
     pub open_shop_id: i32,
     /// Active Kỳ Trân Các session (only allowed while `fight_state == 0`).
     pub open_ktc: bool,
+    /// Active toggleable aura skill (`(skill_id, level)`) toggled via `cast <sid>` when `is_aura` is set in `Skills.txt`.
+    pub active_aura: Option<(u16, i32)>,
     /// Anti-cheat timing for movement and attacks (server wall clock).
     pub last_move_at: Option<Instant>,
     pub last_attack_at: Option<Instant>,
@@ -380,6 +382,7 @@ impl Role {
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            active_aura: None,
             last_move_at: None,
             last_attack_at: None,
         }
@@ -990,6 +993,17 @@ pub fn serve(
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
+                {
+                    let root = world.root.lock().expect("root");
+                    crate::aura::tick_auras(
+                        now,
+                        &root,
+                        &world.player_tables,
+                        &world.safe_zones,
+                        &mut accounts,
+                        &mut npcs,
+                    );
+                }
                 tick_npcs(
                     now,
                     &mut accounts,
@@ -1977,6 +1991,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            active_aura: None,
             last_move_at: None,
             last_attack_at: None,
         };
@@ -2954,24 +2969,36 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             if role.stats.mana < mana_cost {
                 return "fail no_mana\n".to_string();
             }
-            role.stats.mana -= mana_cost;
-            let msg = match skill_id {
-                // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
-                93 | 269 | 332 | 712 => {
-                    let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
-                    role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
-                    format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
+            let is_aura = sdef.is_some_and(|d| d.is_aura);
+            let msg = if is_aura {
+                if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
+                    role.active_aura = None;
+                    "Đã tắt vòng sáng hỗ trợ!".to_string()
+                } else {
+                    role.stats.mana -= mana_cost;
+                    role.active_aura = Some((skill_id, lv));
+                    "Đã bật vòng sáng hỗ trợ!".to_string()
                 }
-                89 => {
-                    let mp_gain = (role.stats.mana_max * (20 + lv).min(50)) / 100;
-                    role.stats.mana = (role.stats.mana + mp_gain).min(role.stats.mana_max);
-                    format!("Thi triển Mộng Điệp hồi phục +{mp_gain} Nội lực!")
-                }
-                _ => {
-                    let hp_gain = (role.stats.life_max / 10).max(40);
-                    role.stats.life = (role.stats.life + hp_gain).min(role.stats.life_max);
-                    role.stats.stamina = role.stats.stamina_max;
-                    "Kích hoạt võ công hỗ trợ thành công!".to_string()
+            } else {
+                role.stats.mana -= mana_cost;
+                match skill_id {
+                    // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
+                    93 | 269 | 332 | 712 => {
+                        let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
+                        role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
+                        format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
+                    }
+                    89 => {
+                        let mp_gain = (role.stats.mana_max * (20 + lv).min(50)) / 100;
+                        role.stats.mana = (role.stats.mana + mp_gain).min(role.stats.mana_max);
+                        format!("Thi triển Mộng Điệp hồi phục +{mp_gain} Nội lực!")
+                    }
+                    _ => {
+                        let hp_gain = (role.stats.life_max / 10).max(40);
+                        role.stats.life = (role.stats.life + hp_gain).min(role.stats.life_max);
+                        role.stats.stamina = role.stats.stamina_max;
+                        "Kích hoạt võ công hỗ trợ thành công!".to_string()
+                    }
                 }
             };
             format!(
@@ -5208,6 +5235,7 @@ mod tests {
             open_shop_at: None,
             open_shop_id: 0,
             open_ktc: false,
+            active_aura: None,
             last_move_at: None,
             last_attack_at: None,
         };

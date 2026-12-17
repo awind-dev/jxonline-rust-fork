@@ -1165,6 +1165,7 @@ struct NetExtras<'w> {
     remote_players: ResMut<'w, RemotePlayers>,
     trade_ui: ResMut<'w, TradeUiState>,
     audio: Res<'w, audio::Audio>,
+    skill_catalog: Res<'w, hud_ui::SkillCatalog>,
 }
 
 fn network(
@@ -1188,6 +1189,7 @@ fn network(
         mut remote_players,
         mut trade_ui,
         audio,
+        skill_catalog,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
@@ -1390,7 +1392,11 @@ fn network(
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             let sid = n(1) as u16;
-            let sstyle = if matches!(sid, 60 | 62) { 3 } else { 0 };
+            let sstyle = skill_catalog
+                .0
+                .get(&sid)
+                .map(|m| m.skill_style)
+                .unwrap_or(0);
             sync.incoming_skills.push(hud_ui::SkillEntry {
                 id: sid,
                 level: n(2),

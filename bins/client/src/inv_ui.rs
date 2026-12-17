@@ -39,7 +39,7 @@ const BG_WHITE_EQ: Color = Color::srgba(0.20, 0.20, 0.22, 0.56);
 const BG_MAGIC: Color = Color::srgba(0.11, 0.16, 0.25, 0.96);
 const BG_HOANG_KIM: Color = Color::srgba(0.30, 0.21, 0.03, 0.94);
 const BG_HOANG_KIM_EQ: Color = Color::srgba(0.38, 0.27, 0.04, 0.62);
-const BG_BROKEN: Color = Color::srgba(0.32, 0.07, 0.07, 0.85);
+const BG_SELECTED_GREEN: Color = Color::srgba(0.14, 0.55, 0.24, 0.28);
 const BG_TOOLTIP: Color = Color::srgba(0.05, 0.04, 0.04, 0.96);
 const TEXT_BLUE: Color = Color::srgb_u8(116, 199, 255);
 const TEXT_HOANG_KIM: Color = Color::srgb_u8(255, 220, 68);
@@ -1553,7 +1553,7 @@ pub fn sync_inventory_ui(
             if hot {
                 Color::srgba(0.42, 0.34, 0.12, 0.68)
             } else if it.is_broken() {
-                BG_BROKEN
+                Color::srgba(0.32, 0.07, 0.07, 0.85)
             } else if it.quality >= 2 {
                 BG_HOANG_KIM_EQ
             } else if it.quality > 0 {
@@ -1654,33 +1654,19 @@ pub fn sync_inventory_ui(
                 origin: HeldOrigin::Bag,
                 uid: it.uid,
             });
-        bg.0 = if held {
-            Color::srgba(0.42, 0.34, 0.10, 0.72)
-        } else if hot {
-            BG_BTN_HOVER
-        } else if it.is_broken() {
-            BG_BROKEN
-        } else if it.quality >= 2 {
-            BG_HOANG_KIM
-        } else if it.quality > 0 {
-            BG_MAGIC
-        } else if it.genre == 0 {
-            BG_WHITE
+        bg.0 = if selected {
+            BG_SELECTED_GREEN
         } else {
-            BG_BTN
+            Color::NONE
         };
-        *border = BorderColor::all(if held || hot || selected {
-            BORDER_GOLD_HI
-        } else if it.is_broken() {
+        *border = BorderColor::all(if it.is_broken() {
             BORDER_BROKEN
         } else if it.quality >= 2 {
             BORDER_HOANG_KIM
         } else if it.quality > 0 {
             BORDER_BLUE
-        } else if it.genre == 0 {
-            BORDER_WHITE
         } else {
-            BORDER_GOLD
+            BORDER_WHITE
         });
     }
 

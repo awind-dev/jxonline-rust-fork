@@ -2762,7 +2762,9 @@ pub fn update_ui_input(
         if hot && right_released {
             if let HudBtnAction::SkillRowAction(idx) = btn.action {
                 if let Some(entry) = visible.get(idx) {
-                    if entry.level >= 1 {
+                    let is_passive = entry.skill_style == 3
+                        || catalog.0.get(&entry.id).is_some_and(|m| m.skill_style == 3);
+                    if entry.level >= 1 && !is_passive {
                         stats.right_skill = Some(entry.id);
                         audio.play_ui(UiSound::WndOpenClose);
                     }
