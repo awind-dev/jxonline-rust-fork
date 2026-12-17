@@ -83,7 +83,7 @@ impl NpcTables {
         }
         if let Some(types) = files.text("settings/NpcRes/人物类型.txt") {
             for row in rows(&types).iter().skip(1) {
-                if row.len() > 2 && row[1] == "普通npc" {
+                if row.len() > 2 && (row[1] == "普通npc" || row[1].eq_ignore_ascii_case("NormalNpc")) {
                     t.folders.insert(row[0].clone(), row[2].clone());
                 }
             }
@@ -328,23 +328,28 @@ fn load_gender_res(
         }
     }
 
-    let part_names = [
-        (0u8, "头部"),
-        (1u8, "发型"),
-        (4u8, "肩膀"),
-        (5u8, "躯体"),
-        (6u8, "左手"),
-        (7u8, "右手"),
-        (8u8, "左手武器"),
-        (9u8, "右手武器"),
-        (12u8, "马前"),
-        (13u8, "马中"),
-        (14u8, "马后"),
+    let part_names: &[(u8, &[&str])] = &[
+        (0u8, &["Head", "头部"]),
+        (1u8, &["Hair", "发型"]),
+        (4u8, &["Shoulder", "肩膀"]),
+        (5u8, &["Body", "躯体"]),
+        (6u8, &["LeftHand", "左手"]),
+        (7u8, &["RightHead", "RightHand", "右手"]),
+        (8u8, &["LeftWeapon", "左手武器"]),
+        (9u8, &["RightWeapon", "右手武器"]),
+        (12u8, &["HorseFront", "马前"]),
+        (13u8, &["HorseMiddle", "马中"]),
+        (14u8, &["HorseBack", "马后"]),
     ];
 
     let mut total_sprites = 0usize;
-    for (part_id, col_name) in part_names {
-        let Some(col) = types_hdr.iter().position(|h| h == col_name) else { continue };
+    for &(part_id, col_candidates) in part_names {
+        let Some(col) = col_candidates
+            .iter()
+            .find_map(|c| types_hdr.iter().position(|h| h == *c))
+        else {
+            continue;
+        };
         let Some(tbl_file) = type_row.get(col).filter(|s| !s.is_empty()) else { continue };
         let Some(tbl_txt) = files.text(&format!("settings/npcres/{tbl_file}")) else { continue };
         let tbl = rows(&tbl_txt);
@@ -540,14 +545,24 @@ impl PlayerRes {
             return out;
         };
         let mut male_sprites = 0usize;
-        if let Some(man_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("男主角")) {
-            let (g, n) = load_gender_res(files, types_hdr, man_row, "男主角", "spr\\npcres\\man");
+        if let Some(man_row) = types_rows
+            .iter()
+            .skip(1)
+            .find(|r| matches!(r.first().map(|s| s.as_str()), Some("男主角") | Some("MainMan")))
+        {
+            let key_name = man_row.first().map(|s| s.as_str()).unwrap_or("男主角");
+            let (g, n) = load_gender_res(files, types_hdr, man_row, key_name, "spr\\npcres\\man");
             out.male = g;
             male_sprites = n;
         }
         let mut female_sprites = 0usize;
-        if let Some(woman_row) = types_rows.iter().skip(1).find(|r| r.first().map(|s| s.as_str()) == Some("女主角")) {
-            let (g, n) = load_gender_res(files, types_hdr, woman_row, "女主角", "spr\\npcres\\woman");
+        if let Some(woman_row) = types_rows
+            .iter()
+            .skip(1)
+            .find(|r| matches!(r.first().map(|s| s.as_str()), Some("女主角") | Some("MainLady")))
+        {
+            let key_name = woman_row.first().map(|s| s.as_str()).unwrap_or("女主角");
+            let (g, n) = load_gender_res(files, types_hdr, woman_row, key_name, "spr\\npcres\\woman");
             out.female = g;
             female_sprites = n;
         }
