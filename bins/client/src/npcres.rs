@@ -236,7 +236,7 @@ fn load_gender_res(
         .filter(|s| !s.is_empty())
         .unwrap_or(default_res_path);
 
-    if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表") {
+    if let Some(sort_col) = types_hdr.iter().position(|h| h == "动作贴图顺序表" || h == "ActionRenderOrderTab") {
         if let Some(sort_file) = type_row.get(sort_col).filter(|s| !s.is_empty()) {
             if let Some(sort_txt) = files.text(&format!("settings/npcres/{sort_file}")) {
                 if let Some(parsed) = parse_sort_dirs(&sort_txt) {
@@ -246,24 +246,24 @@ fn load_gender_res(
         }
     }
 
-    // Load unmounted weapon -> action table (`武器行为关联表1`)
-    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1") {
+    // Load unmounted weapon -> action table (`武器行为关联表1` / `WeaponActionTab1`)
+    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表1" || h == "WeaponActionTab1") {
         if let Some(rel_file) = type_row.get(rel_col).filter(|s| !s.is_empty()) {
             if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
                 let rel_rows = rows(&rel_txt);
                 if let Some(hdr) = rel_rows.first() {
-                    let col_of = |name: &str| hdr.iter().position(|h| h == name);
-                    let c_stand_fight = col_of("战斗站立");
-                    let c_stand_norm = col_of("普通站立2").or_else(|| col_of("普通站立1"));
-                    let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
-                    let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
-                    let c_sit = col_of("打坐");
-                    let c_jump = col_of("跳跃");
-                    let c_attack = col_of("攻击1");
-                    let c_attack2 = col_of("攻击2");
-                    let c_magic = col_of("魔法");
-                    let c_hurt = col_of("受伤");
-                    let c_dead = col_of("死亡");
+                    let col_of = |names: &[&str]| names.iter().find_map(|n| hdr.iter().position(|h| h == *n));
+                    let c_stand_fight = col_of(&["战斗站立", "FightStand"]);
+                    let c_stand_norm = col_of(&["普通站立2", "NormalStand2", "普通站立1", "NormalStand1"]);
+                    let c_walk = col_of(&["普通行走", "NormalWalk", "战斗行走", "FightWalk"]);
+                    let c_run = col_of(&["普通跑步", "NormalRun", "战斗跑步", "FightRun"]);
+                    let c_sit = col_of(&["打坐", "SitDown"]);
+                    let c_jump = col_of(&["跳跃", "JunpFly", "JumpFly"]);
+                    let c_attack = col_of(&["攻击1", "Attack1"]);
+                    let c_attack2 = col_of(&["攻击2", "Attack2"]);
+                    let c_magic = col_of(&["魔法", "Magic"]);
+                    let c_hurt = col_of(&["受伤", "Wound"]);
+                    let c_dead = col_of(&["死亡", "Die"]);
                     for (w_idx, row) in rel_rows.iter().skip(1).enumerate() {
                         let mut map = HashMap::new();
                         let get_cell = |c: Option<usize>| {
@@ -290,21 +290,21 @@ fn load_gender_res(
         }
     }
 
-    // Load mounted weapon -> action table (`武器行为关联表2`)
-    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表2") {
+    // Load mounted weapon -> action table (`武器行为关联表2` / `WeaponActionTab2`)
+    if let Some(rel_col) = types_hdr.iter().position(|h| h == "武器行为关联表2" || h == "WeaponActionTab2") {
         if let Some(rel_file) = type_row.get(rel_col).filter(|s| !s.is_empty()) {
             if let Some(rel_txt) = files.text(&format!("settings/npcres/{rel_file}")) {
                 let rel_rows = rows(&rel_txt);
                 if let Some(hdr) = rel_rows.first() {
-                    let col_of = |name: &str| hdr.iter().position(|h| h == name);
-                    let c_stand = col_of("战斗站立").or_else(|| col_of("普通站立1"));
-                    let c_walk = col_of("普通行走").or_else(|| col_of("战斗行走"));
-                    let c_run = col_of("普通跑步").or_else(|| col_of("战斗跑步"));
-                    let c_attack = col_of("攻击1");
-                    let c_attack2 = col_of("攻击2");
-                    let c_magic = col_of("魔法");
-                    let c_hurt = col_of("受伤");
-                    let c_dead = col_of("死亡");
+                    let col_of = |names: &[&str]| names.iter().find_map(|n| hdr.iter().position(|h| h == *n));
+                    let c_stand = col_of(&["战斗站立", "FightStand", "普通站立1", "NormalStand1"]);
+                    let c_walk = col_of(&["普通行走", "NormalWalk", "战斗行走", "FightWalk"]);
+                    let c_run = col_of(&["普通跑步", "NormalRun", "战斗跑步", "FightRun"]);
+                    let c_attack = col_of(&["攻击1", "Attack1"]);
+                    let c_attack2 = col_of(&["攻击2", "Attack2"]);
+                    let c_magic = col_of(&["魔法", "Magic"]);
+                    let c_hurt = col_of(&["受伤", "Wound"]);
+                    let c_dead = col_of(&["死亡", "Die"]);
                     for row in rel_rows.iter().skip(1) {
                         let mut map = HashMap::new();
                         let get_cell = |c: Option<usize>| {
@@ -379,13 +379,21 @@ fn load_gender_res(
             };
             let act_pairs = [
                 ("骑马站立", "RD01"),
+                ("RideStand", "RD01"),
                 ("骑马走动", "HW01"),
+                ("RideWalk", "HW01"),
                 ("骑马跑步", "HR01"),
+                ("RideRun", "HR01"),
                 ("骑马攻击劈", "HA01"),
+                ("RideCut", "HA01"),
                 ("骑马攻击刺", "HA02"),
+                ("RidePuncture", "HA02"),
                 ("骑马魔法", "HM01"),
+                ("RideMagic", "HM01"),
                 ("骑马受伤", "HI01"),
+                ("RideWound", "HI01"),
                 ("骑马死亡", "HD01"),
+                ("RideDie", "HD01"),
             ];
             for num in 11..=14 {
                 let mut act_map = HashMap::new();
@@ -734,6 +742,17 @@ impl PlayerRes {
             "短武器砍" => &["短武器刺", "空手攻击"],
             "短武器刺" => &["短武器砍", "空手攻击"],
             "短武器魔法" => &["空手魔法"],
+            "RangeWPuncture" => &["MeleeWPuncture", "FreeAttack"],
+            "RangeWCut" => &["MeleeWCut", "FreeAttack"],
+            "DoubleWPull" => &["MeleeWCut", "FreeAttack"],
+            "DoubleWPound" => &["MeleeWPuncture", "FreeAttack"],
+            "RangeWMagic" | "DoubleWMagic" => &["MeleeWMagic", "FreeMagic"],
+            "RidePuncture" => &["RideCut"],
+            "RideCut" => &["RidePuncture"],
+            "DartThrow" => &["FreeMagic", "FreeAttack"],
+            "MeleeWCut" => &["MeleeWPuncture", "FreeAttack"],
+            "MeleeWPuncture" => &["MeleeWCut", "FreeAttack"],
+            "MeleeWMagic" => &["FreeMagic"],
             _ => &[],
         }
     }
@@ -1052,5 +1071,37 @@ mod tests {
         assert_eq!(act_of(368, false), PlayerAction::Attack2, "Nhân Kiếm Hợp Nhất (368)");
         assert_eq!(act_of(372, false), PlayerAction::Attack, "Ngạo Tuyết Tiêu Phong (372)");
         assert_eq!(act_of(375, false), PlayerAction::Magic, "Lôi Động Cửu Thiên (375)");
+    }
+}
+
+#[cfg(test)]
+mod shxt_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn player_res_loads_shxt_english_headers_and_resolves_body_head() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.exists() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let res = PlayerRes::load(&files);
+        for sex in [0, 1] {
+            let mut app = res.default_appearance();
+            app.sex = sex;
+            assert!(
+                res.part_path(PlayerAction::Stand, 5, app).is_some(),
+                "expected Stand body sprite for sex={sex}"
+            );
+            assert!(
+                res.part_path(PlayerAction::Stand, 0, app).is_some(),
+                "expected Stand head sprite for sex={sex}"
+            );
+            assert!(
+                res.part_path(PlayerAction::Run, 5, app).is_some(),
+                "expected Run body sprite for sex={sex}"
+            );
+        }
     }
 }
