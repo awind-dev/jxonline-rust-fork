@@ -354,6 +354,173 @@ impl TeamManager {
 }
 
 // ---------------------------------------------------------------------------
+// Kill EXP share (spec R6): KNpcDeathCalcExp::CalcExp + KPlayer::AddExp.
+// ---------------------------------------------------------------------------
+
+/// `PLAYER_SHARE_EXP_DISTANCE` in `GameDataDef.h`, in scene units.
+pub const SHARE_EXP_DISTANCE: i64 = 768;
+
+/// One party person as the EXP split sees it.
+#[derive(Clone, Debug)]
+pub struct Sharer {
+    pub acct: String,
+    pub level: i32,
+    pub series: u8,
+    pub dead: bool,
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShareResult {
+    /// Raw EXP per living sharer, before the level-difference penalty of `add_combat_exp`.
+    pub exp: Vec<(String, i32)>,
+    /// Lead EXP for the leader, when the leader is a sharer.
+    pub lead: Option<(String, i64)>,
+}
+
+/// Split `exp` of a monster killed at `npc` (world, x, y). `people` is the party, leader first.
+pub fn split_kill_exp(exp: i32, npc: (i32, i32, i32), people: &[Sharer], leader: &str, lead_share: &[i32; 5]) -> ShareResult {
+    let dist2 = |w: i32, x: i32, y: i32, p: &Sharer| -> Option<i64> {
+        (p.world == w).then(|| {
+            let (dx, dy) = ((p.x - x) as i64, (p.y - y) as i64);
+            dx * dx + dy * dy
+        })
+    };
+    let max2 = SHARE_EXP_DISTANCE * SHARE_EXP_DISTANCE;
+    // CalcExp: nearest person to the NPC with distance < 768 (strict; first found wins a tie).
+    let mut anchor: Option<&Sharer> = None;
+    let mut best = max2;
+    for p in people {
+        if let Some(d) = dist2(npc.0, npc.1, npc.2, p) {
+            if d < best {
+                best = d;
+                anchor = Some(p);
+            }
+        }
+    }
+    let Some(anchor) = anchor else {
+        return ShareResult::default();
+    };
+    // AddExp: everyone in the anchor's world within 768 (inclusive) of the anchor.
+    let sharers: Vec<&Sharer> = people
+        .iter()
+        .filter(|p| dist2(anchor.world, anchor.x, anchor.y, p).is_some_and(|d| d <= max2))
+        .collect();
+    let n = sharers.len() as i64;
+    if n <= 1 {
+        let exp = if anchor.dead { Vec::new() } else { vec![(anchor.acct.clone(), exp)] };
+        return ShareResult { exp, lead: None };
+    }
+    let total_level: i64 = sharers.iter().map(|p| p.level.max(0) as i64).sum::<i64>().max(1);
+    let k = 100 + n * 15;
+    let exp64 = exp as i64;
+    let shares = sharers
+        .iter()
+        .filter(|p| !p.dead)
+        .map(|p| {
+            let pct = (k * p.level.max(0) as i64 / total_level).max(5);
+            (p.acct.clone(), (exp64 * pct / 100) as i32)
+        })
+        .collect();
+    // LeadExp = exp * k * LeadExpShare(anchor series) * (L - anchor level) / (L * 10000).
+    let lead = sharers.iter().any(|p| p.acct == leader).then(|| {
+        let share = lead_share[(anchor.series as usize).min(4)] as i64;
+        let gain = exp64 * k * share * (total_level - anchor.level as i64) / (total_level * 10000);
+        (leader.to_string(), gain)
+    });
+    ShareResult { exp: shares, lead }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    fn p(acct: &str, level: i32, x: i32) -> Sharer {
+        Sharer { acct: acct.into(), level, series: 1, dead: false, world: 53, x, y: 0 }
+    }
+
+    const NPC: (i32, i32, i32) = (53, 0, 0);
+    const SHARE: [i32; 5] = [25; 5];
+
+    fn exp_of(r: &ShareResult, acct: &str) -> Option<i32> {
+        r.exp.iter().find(|(a, _)| a == acct).map(|(_, e)| *e)
+    }
+
+    #[test]
+    fn equal_levels_get_65_percent_each() {
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 10, 100)], "a", &SHARE);
+        assert_eq!(exp_of(&r, "a"), Some(650));
+        assert_eq!(exp_of(&r, "b"), Some(650));
+    }
+
+    #[test]
+    fn level_weights_and_5_percent_floor() {
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 30, 0)], "a", &SHARE);
+        assert_eq!((exp_of(&r, "a"), exp_of(&r, "b")), (Some(320), Some(970)));
+        let r = split_kill_exp(1000, NPC, &[p("a", 1, 0), p("b", 99, 0)], "a", &SHARE);
+        assert_eq!((exp_of(&r, "a"), exp_of(&r, "b")), (Some(50), Some(1280)));
+    }
+
+    #[test]
+    fn share_range_is_inclusive_768_from_anchor() {
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 10, 767), p("c", 10, 768), p("d", 10, 769)], "a", &SHARE);
+        // n = 3 (a, b, c): k = 145, each 145 * 10 / 30 = 48%.
+        assert_eq!(exp_of(&r, "a"), Some(480));
+        assert_eq!(exp_of(&r, "b"), Some(480));
+        assert_eq!(exp_of(&r, "c"), Some(480));
+        assert_eq!(exp_of(&r, "d"), None);
+    }
+
+    #[test]
+    fn other_world_does_not_share() {
+        let mut b = p("b", 10, 0);
+        b.world = 54;
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), b], "a", &SHARE);
+        assert_eq!(r.exp, vec![("a".to_string(), 1000)], "alone in range: full EXP");
+        assert_eq!(r.lead, None, "n == 1 gives no lead EXP (AddSelfExp path)");
+    }
+
+    #[test]
+    fn nobody_near_the_npc_gets_nothing() {
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 768), p("b", 10, 900)], "a", &SHARE);
+        assert_eq!(r, ShareResult::default());
+    }
+
+    #[test]
+    fn anchor_is_the_member_nearest_to_the_npc() {
+        // b is nearest; a is 700 from b (shares), c is 800 from b but 100 from a (does not share).
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, -650), p("b", 10, 50), p("c", 10, -750)], "a", &SHARE);
+        assert!(exp_of(&r, "a").is_some());
+        assert!(exp_of(&r, "b").is_some());
+        assert_eq!(exp_of(&r, "c"), None);
+    }
+
+    #[test]
+    fn dead_sharer_counts_but_gets_nothing() {
+        let mut b = p("b", 10, 0);
+        b.dead = true;
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), b], "a", &SHARE);
+        assert_eq!(r.exp, vec![("a".to_string(), 650)]);
+    }
+
+    #[test]
+    fn leader_lead_exp_uses_anchor_series_and_level() {
+        // Anchor a (leader, level 10): 1000 * 130 * 25 * (20 - 10) / (20 * 10000) = 162.
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 10, 100)], "a", &SHARE);
+        assert_eq!(r.lead, Some(("a".to_string(), 162)));
+        // Anchor b (level 30): 1000 * 130 * 25 * (40 - 30) / (40 * 10000) = 81.
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 300), p("b", 30, 0)], "a", &SHARE);
+        assert_eq!(r.lead, Some(("a".to_string(), 81)));
+        // Leader out of range: no lead EXP.
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 5000), p("b", 10, 0), p("c", 10, 0)], "a", &SHARE);
+        assert_eq!(r.lead, None);
+        assert_eq!(exp_of(&r, "a"), None);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Server glue: apply effects to roles, protocol commands, disconnect, tick.
 // ---------------------------------------------------------------------------
 
@@ -606,6 +773,64 @@ pub fn tick(world: &World, now: u64) {
     tick_once(&mut accounts, &mut teams, &world.player_tables);
 }
 
+/// Party EXP for a kill by `killer` (spec R6). `None` when the killer has no party (solo path).
+/// Otherwise gives every sharer the EXP, queues their messages and the leader's `lead` line,
+/// and returns the killer's own `(gained, levels)` (`(0, 0)` when the killer got nothing).
+pub fn share_kill_exp(
+    accounts: &mut HashMap<String, Account>,
+    teams: &TeamManager,
+    tables: &PlayerTables,
+    killer: &str,
+    exp: i32,
+    npc_level: i32,
+    npc: (i32, i32, i32),
+) -> Option<(i32, i32)> {
+    let team = teams.team_of(killer)?;
+    let people: Vec<Sharer> = team
+        .people()
+        .into_iter()
+        .filter_map(|p| {
+            let r = accounts.get(&p)?.role.as_ref()?;
+            Some(Sharer {
+                level: r.stats.level,
+                series: r.stats.series,
+                dead: r.stats.is_dead(),
+                world: r.world,
+                x: r.x,
+                y: r.y,
+                acct: p,
+            })
+        })
+        .collect();
+    let split = split_kill_exp(exp, npc, &people, &team.leader, &tables.lead_exp_share);
+    let mut killer_result = (0, 0);
+    for (acct, raw) in split.exp {
+        let Some(r) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) else {
+            continue;
+        };
+        let (gained, levels) = r.stats.add_combat_exp(raw, npc_level, tables);
+        if acct == killer {
+            killer_result = (gained, levels);
+            continue;
+        }
+        if gained > 0 {
+            r.pending_events.push(format!("msg Nhận được {gained} điểm kinh nghiệm."));
+        }
+        if levels > 0 {
+            r.pending_events.push(format!("msg Chúc mừng bạn đã lên cấp {}!", r.stats.level));
+        }
+        r.stat_dirty = true;
+    }
+    if let Some((leader, gain)) = split.lead {
+        if let Some(r) = accounts.get_mut(&leader).and_then(|a| a.role.as_mut()) {
+            if r.stats.add_lead_exp(gain, tables) {
+                r.pending_events.push(r.stats.lead_line(tables).trim_end().to_string());
+            }
+        }
+    }
+    Some(killer_result)
+}
+
 #[cfg(test)]
 mod glue_tests {
     use super::*;
@@ -799,6 +1024,43 @@ mod glue_tests {
         acc.get_mut("b").unwrap().role = None;
         tick_once(&mut acc, &mut teams, &t);
         assert_eq!(teams.team_of("a").unwrap().size(), 1);
+    }
+
+    #[test]
+    fn share_kill_exp_gives_members_exp_and_leader_lead_exp() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("solo", 53, 1000, 2000, 1)]);
+        for who in ["a", "b"] {
+            let st = &mut acc.get_mut(who).unwrap().role.as_mut().unwrap().stats;
+            st.level = 50;
+            st.next_exp = t.next_exp(50);
+        }
+        let mut teams = TeamManager::default();
+        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
+        run(&mut acc, &mut teams, &t, "b", "team_reply", &format!("{} 1", fnv1a("a")));
+        drain(&mut acc, "a");
+        drain(&mut acc, "b");
+        let a_exp = r(&acc, "a").stats.exp;
+        let b_exp = r(&acc, "b").stats.exp;
+
+        assert_eq!(share_kill_exp(&mut acc, &teams, &t, "solo", 1000, 50, (53, 1000, 2000)), None);
+        let res = share_kill_exp(&mut acc, &teams, &t, "b", 1000, 50, (53, 1000, 2000));
+        assert_eq!(res, Some((650, 0)));
+        assert_eq!(r(&acc, "a").stats.exp, a_exp + 650);
+        assert_eq!(r(&acc, "b").stats.exp, b_exp + 650);
+        // 1000 * 130 * 25 * (100 - 50) / (100 * 10000) = 162 -> lead level 2 (threshold 100).
+        assert_eq!((r(&acc, "a").stats.lead_level, r(&acc, "a").stats.lead_exp), (2, 162));
+        let a_lines = drain(&mut acc, "a");
+        assert!(a_lines.contains(&"msg Nhận được 650 điểm kinh nghiệm.".to_string()), "{a_lines:?}");
+        assert!(a_lines.contains(&format!("lead 2 162 {}", t.lead_threshold(2))), "{a_lines:?}");
+        assert!(r(&acc, "a").stat_dirty);
+        // The killer's message comes from apply_npc_death_rewards, not from here.
+        assert!(drain(&mut acc, "b").is_empty());
+
+        // Killer far from the NPC and from the party: nobody near the NPC gets EXP.
+        acc.get_mut("a").unwrap().role.as_mut().unwrap().x = 9000;
+        acc.get_mut("b").unwrap().role.as_mut().unwrap().x = 9000;
+        assert_eq!(share_kill_exp(&mut acc, &teams, &t, "b", 1000, 50, (53, 1000, 2000)), Some((0, 0)));
     }
 }
 

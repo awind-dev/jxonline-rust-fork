@@ -1142,13 +1142,18 @@ fn apply_npc_death_rewards(
     now: u64,
     role: &mut Role,
     ev: &NpcDeathEvent,
+    party_exp: Option<(i32, i32)>,
     death_msgs: Vec<String>,
     death_skills_changed: bool,
     out: &mut String,
 ) {
-    let (gained, levels) =
-        role.stats
-            .add_combat_exp(ev.exp, ev.npc_level as i32, &world.player_tables);
+    // `party_exp` is the killer's share from `team::share_kill_exp` (spec R6); None = solo kill.
+    let (gained, levels) = match party_exp {
+        Some(share) => share,
+        None => role
+            .stats
+            .add_combat_exp(ev.exp, ev.npc_level as i32, &world.player_tables),
+    };
     out.push_str(&format!("kill {} {gained} {levels}\n", ev.npc_id));
     if gained > 0 {
         let display_npc = {
@@ -1237,6 +1242,20 @@ fn apply_npc_death_rewards(
     role.stat_dirty = true;
 }
 
+/// Party EXP share of a kill. Caller holds `accounts`; this takes `teams` after it (lock order).
+fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &NpcDeathEvent) -> Option<(i32, i32)> {
+    let teams = world.teams.lock().expect("teams");
+    crate::team::share_kill_exp(
+        accounts,
+        &teams,
+        &world.player_tables,
+        &ev.acct,
+        ev.exp,
+        ev.npc_level as i32,
+        (ev.npc_world, ev.npc_x, ev.npc_y),
+    )
+}
+
 /// Completes a background kill (Poison DoT tick or AOE splash kill) with NO locks held,
 /// queueing all protocol lines onto `role.pending_events` and persisting the snapshot.
 fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
@@ -1244,12 +1263,14 @@ fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
     let mut buf = String::new();
     {
         let mut accounts = world.accounts.lock().expect("accounts");
+        let party_exp = party_kill_exp(world, &mut accounts, ev);
         if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
             apply_npc_death_rewards(
                 world,
                 now,
                 role,
                 ev,
+                party_exp,
                 death_msgs,
                 death_skills_changed,
                 &mut buf,
@@ -3410,6 +3431,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let was_kill = matches!(step, CombatStep::Kill { .. });
             let out = {
                 let mut accounts = world.accounts.lock().expect("accounts");
+                let party_exp = match &step {
+                    CombatStep::Kill { ev, .. } => party_kill_exp(world, &mut accounts, ev),
+                    _ => None,
+                };
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
@@ -3446,6 +3471,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             now,
                             role,
                             &ev,
+                            party_exp,
                             death_msgs,
                             death_skills_changed,
                             &mut out,
