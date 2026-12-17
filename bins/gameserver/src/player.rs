@@ -63,7 +63,11 @@ pub struct SkillDef {
     pub horse_limit: i32,
     pub skill_style: i32,
     pub missles_form: i32,
+    pub child_skill_id: i32,
     pub child_skill_num: i32,
+    pub missle_dmg_range: i32,
+    pub missle_is_range_dmg: bool,
+    pub missle_col_vanish: bool,
     pub is_physical: bool,
     pub is_melee: bool,
     pub is_use_ar: bool,
@@ -137,7 +141,16 @@ impl SkillDef {
         if self.is_passive() || self.is_buff_or_heal() {
             return 0.0;
         }
-        match self.missles_form {
+        // In `KMissle::ProcessCollision`, `nRangeX = DmgRange / 2` cells (~32px/cell).
+        // `DmgRange <= 1` with `IsRangeDmg == false` and `ColVanish == true` is single-target (e.g. Độc Sa Chưởng id=63 -> child=30).
+        let cell_radius = if self.missle_dmg_range > 1 {
+            (self.missle_dmg_range as f64 * 0.5) * 32.0
+        } else if self.missle_is_range_dmg {
+            64.0
+        } else {
+            0.0
+        };
+        let form_radius = match self.missles_form {
             3 | 4 | 5 | 6 | 12 => {
                 if self.req_level >= 150 {
                     260.0
@@ -151,7 +164,13 @@ impl SkillDef {
             _ if self.req_level >= 150 => 220.0,
             _ if self.req_level >= 80 => 180.0,
             _ => 0.0,
-        }
+        };
+        let multi_bolt_bonus = if self.child_skill_num > 1 && cell_radius > 0.0 {
+            32.0
+        } else {
+            0.0
+        };
+        cell_radius.max(form_radius) + multi_bolt_bonus
     }
 
     pub fn mana_cost(&self, level: i32) -> i32 {
@@ -492,6 +511,20 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
+        let mut missle_meta: HashMap<i32, (i32, bool, bool)> = HashMap::new();
+        if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
+            let tab = TabFile::parse(&txt);
+            for row in 2..=tab.height() {
+                let mid = tab.get_int(row, "MissleId", 0);
+                if mid <= 0 {
+                    continue;
+                }
+                let dmg_range = tab.get_int(row, "DmgRange", 1).max(0);
+                let is_range_dmg = tab.get_int(row, "IsRangeDmg", 0) != 0;
+                let col_vanish = tab.get_int(row, "ColVanish", 1) != 0;
+                missle_meta.insert(mid, (dmg_range, is_range_dmg, col_vanish));
+            }
+        }
         if let Ok(txt) = root.read_text(r"\settings\Skills.txt") {
             let tab = TabFile::parse(&txt);
             for row in 2..=tab.height() {
@@ -508,7 +541,12 @@ impl PlayerTables {
                 let horse_limit = tab.get_int(row, "HorseLimit", 0);
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
+                let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
+                let (missle_dmg_range, missle_is_range_dmg, missle_col_vanish) = missle_meta
+                    .get(&child_skill_id)
+                    .copied()
+                    .unwrap_or((1, false, true));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -543,7 +581,11 @@ impl PlayerTables {
                         horse_limit,
                         skill_style,
                         missles_form,
+                        child_skill_id,
                         child_skill_num,
+                        missle_dmg_range,
+                        missle_is_range_dmg,
+                        missle_col_vanish,
                         is_physical,
                         is_melee,
                         is_use_ar,
@@ -2971,5 +3013,28 @@ mod tests {
         npc.poison_res = 80;
         let dmg_inner_high_pois_res = npc.apply_split_resist(ev_inner.phys_dmg, ev_inner.elem_dmg, ev_inner.elem);
         assert!(dmg_inner_high_pois_res < dmg_inner);
+    }
+
+    #[test]
+    fn missles_txt_aoe_matches_wudu_dusha_vs_u_minh_and_chu_cap() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+
+        let dusha = tables.skills.get(&63).expect("skill 63 Độc Sa Chưởng");
+        assert_eq!(dusha.missle_dmg_range, 1);
+        assert!(!dusha.missle_is_range_dmg);
+        assert!(dusha.missle_col_vanish);
+        assert_eq!(dusha.aoe_radius(), 0.0, "Độc Sa Chưởng is single-target");
+
+        let u_minh = tables.skills.get(&68).expect("skill 68 U Minh Khô Lâu");
+        assert_eq!(u_minh.missle_dmg_range, 1);
+        assert!(!u_minh.missle_is_range_dmg);
+
+        let chu_cap = tables.skills.get(&74).expect("skill 74 Chu Cáp Thanh Minh");
+        assert_eq!(chu_cap.missle_dmg_range, 2);
+        assert!(chu_cap.missle_is_range_dmg);
+        assert_eq!(chu_cap.child_skill_num, 2);
+        assert!(chu_cap.aoe_radius() > 0.0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
     }
 }

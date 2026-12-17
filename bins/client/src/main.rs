@@ -27,7 +27,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
@@ -507,7 +506,6 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(bevy::ui::UiScale(1.8))
         .insert_resource(files)
         .insert_resource(form)
         .insert_resource(char_ui::CharSelectState::default())
@@ -888,13 +886,7 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
 ) {
-    commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical { viewport_height: 600.0 },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+    commands.spawn(Camera2d);
     let (pak_n, pak_entries, pak_loose) = files.pak_summary();
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
@@ -2412,9 +2404,8 @@ fn walk(
         .iter()
         .next()
         .and_then(|w| w.cursor_position().map(|c| {
-            let scale = (w.height() / 600.0).max(0.01);
-            let sx = ct.translation.x + (c.x - w.width() / 2.0) / scale;
-            let sy = -(ct.translation.y) + (c.y - w.height() / 2.0) / scale;
+            let sx = ct.translation.x + c.x - w.width() / 2.0;
+            let sy = -(ct.translation.y) + c.y - w.height() / 2.0;
             Vec2::new(sx, sy)
         }));
 
@@ -3836,10 +3827,10 @@ fn show_npcs(
                 n.name.clone()
             };
             let base_color = if n.kind == 0 {
-                match elite {
-                    2 => Color::srgb(1.0, 0.86, 0.22),
-                    1 => Color::srgb(0.35, 0.80, 1.0),
-                    _ => Color::srgb(1.0, 0.72, 0.72),
+                if elite > 0 {
+                    Color::srgb(1.0, 0.86, 0.22)
+                } else {
+                    Color::srgb(1.0, 0.72, 0.72)
                 }
             } else {
                 Color::srgb(1.0, 1.0, 0.6)
@@ -3910,10 +3901,10 @@ fn show_npcs(
                         } else {
                             Visibility::Hidden
                         };
-                        let (bar_w, bar_color) = match elite {
-                            2 => (62.0, Color::srgb(1.0, 0.74, 0.12)),
-                            1 => (50.0, Color::srgb(0.24, 0.68, 1.0)),
-                            _ => (42.0, Color::srgb(0.88, 0.16, 0.16)),
+                        let (bar_w, bar_color) = if elite > 0 {
+                            (62.0, Color::srgb(1.0, 0.74, 0.12))
+                        } else {
+                            (42.0, Color::srgb(0.88, 0.16, 0.16))
                         };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
@@ -3980,10 +3971,10 @@ fn show_npcs(
                 Color::srgb(0.55, 1.0, 0.55)
             }
         } else if kind == 0 {
-            match elite {
-                2 => Color::srgb(1.0, 0.86, 0.22),
-                1 => Color::srgb(0.35, 0.80, 1.0),
-                _ => Color::srgb(1.0, 0.72, 0.72),
+            if elite > 0 {
+                Color::srgb(1.0, 0.86, 0.22)
+            } else {
+                Color::srgb(1.0, 0.72, 0.72)
             }
         } else {
             Color::srgb(1.0, 1.0, 0.6)
