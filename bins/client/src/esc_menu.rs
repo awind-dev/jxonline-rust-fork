@@ -3,23 +3,36 @@
 //! Esc opens the menu when no other window is left to close (see
 //! `ui_manager::handle_escape_key`). Only the two working buttons of the original
 //! are kept: "Thoát game" returns to the login screen, "Trở lại game" closes the menu.
+//!
+//! The look follows the original: the `系统2.spr` frame cropped to two slots, and the
+//! original stone button sprites with their baked Chinese text painted out at load time,
+//! with the Vietnamese label drawn on top.
 
 use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
+use crate::files::{full_frame_image, Files};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
-const BG_PANEL: Color = Color::srgba(0.075, 0.068, 0.060, 0.95);
-const BG_HEADER: Color = Color::srgb_u8(34, 28, 22);
-const BG_BTN: Color = Color::srgb_u8(46, 39, 31);
-const BG_BTN_HOVER: Color = Color::srgb_u8(76, 63, 45);
-const BG_BTN_PRESS: Color = Color::srgb_u8(32, 26, 20);
-const BORDER_GOLD: Color = Color::srgb_u8(186, 149, 86);
-const BORDER_GOLD_HI: Color = Color::srgb_u8(244, 210, 126);
-const BORDER_DIM: Color = Color::srgb_u8(88, 74, 54);
-const TEXT_GOLD: Color = Color::srgb_u8(248, 216, 120);
+/// Original pixels (800x600 UI) scaled like the top HUD bar.
+const SCALE: f32 = 1.24;
+const FRAME_SPR: &str = r"\Spr\Ui3\系统\系统2.spr";
+/// `[Main]` is 214x144 with four 28px slots; two slots end at row 68.
+const FRAME_W: u32 = 214;
+const FRAME_H: u32 = 68;
+const BTN_W: f32 = 212.0;
+const BTN_H: f32 = 28.0;
+/// Rect inside the button sprite that holds the four teal tiles with Chinese text.
+/// The medallions at both ends stay.
+const LABEL_X: (usize, usize) = (36, 177);
+const LABEL_Y: (usize, usize) = (1, 27);
+/// Button frames from the ini: Up=0, Down=1, Over=2.
+const FRAME_UP: usize = 0;
+const FRAME_DOWN: usize = 1;
+const FRAME_OVER: usize = 2;
+const TEXT_INK: Color = Color::srgb_u8(24, 18, 10);
 
 #[derive(Resource, Default)]
 pub struct EscMenuState {
@@ -45,9 +58,115 @@ impl EscMenuBtn {
             EscMenuBtn::BackToGame => "Trở lại game",
         }
     }
+    /// Section in `ESC打开的界面.ini`: `[ExitGame]` and `[ContiumeGame]`.
+    fn sprite(self) -> &'static str {
+        match self {
+            EscMenuBtn::ExitGame => r"\Spr\Ui3\系统\系统－退出.spr",
+            EscMenuBtn::BackToGame => r"\Spr\Ui3\系统\系统－返回.spr",
+        }
+    }
+    /// `Top=` of the slot the button uses (first and second slot).
+    fn top(self) -> f32 {
+        match self {
+            EscMenuBtn::ExitGame => 1.0,
+            EscMenuBtn::BackToGame => 39.0,
+        }
+    }
 }
 
-pub fn spawn_esc_menu(commands: &mut Commands, font: Handle<Font>) {
+/// Button frames (Up/Down/Over) for one button.
+#[derive(Component)]
+pub struct EscBtnFrames(Vec<Handle<Image>>);
+
+/// Load every frame of an original button sprite and paint out its baked text:
+/// inside the label rect, pixels of the teal tiles and the ink (and a 2px border round
+/// them) are replaced, per row, by a blend of the nearest stone pixels left and right.
+fn load_blank_button(files: &Files, images: &mut Assets<Image>, vpath: &str) -> Vec<Handle<Image>> {
+    let Some(spr) = files.spr(vpath) else {
+        warn!("missing Esc menu sprite {vpath}");
+        return Vec::new();
+    };
+    (0..spr.frames.len())
+        .filter_map(|f| full_frame_image(&spr, f))
+        .map(|mut img| {
+            let w = img.width() as usize;
+            let h = img.height() as usize;
+            if let Some(px) = img.data.as_mut() {
+                paint_out_label(px, w, h);
+            }
+            images.add(img)
+        })
+        .collect()
+}
+
+fn paint_out_label(px: &mut [u8], w: usize, h: usize) {
+    let (x0, x1) = (LABEL_X.0.min(w), LABEL_X.1.min(w));
+    let (y0, y1) = (LABEL_Y.0.min(h), LABEL_Y.1.min(h));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let rgb = |px: &[u8], i: usize| (px[i * 4] as i32, px[i * 4 + 1] as i32, px[i * 4 + 2] as i32);
+
+    let mut ink = vec![false; w * h];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (r, g, b) = rgb(px, y * w + x);
+            let lum = (r + g + b) / 3;
+            let teal = g - r > 12 && b - r > 8;
+            ink[y * w + x] = lum < 95 || lum > 165 || teal;
+        }
+    }
+    let mut mask = vec![false; w * h];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if !ink[y * w + x] {
+                continue;
+            }
+            for yy in y.saturating_sub(2).max(y0)..(y + 3).min(y1) {
+                for xx in x.saturating_sub(2).max(x0)..(x + 3).min(x1) {
+                    mask[yy * w + xx] = true;
+                }
+            }
+        }
+    }
+    for y in y0..y1 {
+        let mut x = x0;
+        while x < x1 {
+            if !mask[y * w + x] {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < x1 && mask[y * w + x] {
+                x += 1;
+            }
+            let left = (start > x0).then(|| start - 1);
+            let right = (x < x1).then_some(x);
+            for k in start..x {
+                for ch in 0..3 {
+                    let v = match (left, right) {
+                        (Some(l), Some(r)) => {
+                            let t = (k - l) as f32 / (r - l) as f32;
+                            px[(y * w + l) * 4 + ch] as f32 * (1.0 - t) + px[(y * w + r) * 4 + ch] as f32 * t
+                        }
+                        (Some(l), None) => px[(y * w + l) * 4 + ch] as f32,
+                        (None, Some(r)) => px[(y * w + r) * 4 + ch] as f32,
+                        (None, None) => 128.0,
+                    };
+                    px[(y * w + k) * 4 + ch] = v as u8;
+                }
+            }
+        }
+    }
+}
+
+pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, font: Handle<Font>) {
+    let frame = crate::ui::load_spr_crop(files, images, FRAME_SPR, 0, 0, 0, FRAME_W, FRAME_H);
+    let buttons: Vec<(EscMenuBtn, Vec<Handle<Image>>)> = [EscMenuBtn::ExitGame, EscMenuBtn::BackToGame]
+        .into_iter()
+        .map(|b| (b, load_blank_button(files, images, b.sprite())))
+        .collect();
+
     commands
         .spawn((
             Node {
@@ -61,73 +180,53 @@ pub fn spawn_esc_menu(commands: &mut Commands, font: Handle<Font>) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
             GlobalZIndex(UiLayer::MODAL_ESC),
             UiSurface::new(UiSurfaceKind::EscMenu, UiLayer::MODAL_ESC),
             EscMenuOverlay,
         ))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(260.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(10.0),
-                    padding: UiRect::all(Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
-                    ..default()
-                },
-                BackgroundColor(BG_PANEL),
-                BorderColor::all(BORDER_GOLD),
-            ))
-            .with_children(|panel| {
-                panel
-                    .spawn((
+            let mut panel = root.spawn(Node {
+                width: Val::Px(FRAME_W as f32 * SCALE),
+                height: Val::Px(FRAME_H as f32 * SCALE),
+                ..default()
+            });
+            if let Some(img) = frame {
+                panel.insert(ImageNode::new(img));
+            } else {
+                panel.insert(BackgroundColor(Color::BLACK));
+            }
+            panel.with_children(|panel| {
+                for (btn, frames) in buttons {
+                    let mut b = panel.spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(1.0 * SCALE),
+                            top: Val::Px(btn.top() * SCALE),
+                            width: Val::Px(BTN_W * SCALE),
+                            height: Val::Px(BTN_H * SCALE),
                             justify_content: JustifyContent::Center,
-                            border: UiRect::bottom(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            align_items: AlignItems::Center,
                             ..default()
                         },
-                        BackgroundColor(BG_HEADER),
-                        BorderColor::all(BORDER_DIM),
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            Text::new("Hệ thống"),
+                        btn,
+                    ));
+                    match frames.get(FRAME_UP).cloned() {
+                        Some(up) => {
+                            b.insert(ImageNode::new(up));
+                        }
+                        None => {
+                            b.insert(BackgroundColor(Color::srgb_u8(120, 120, 104)));
+                        }
+                    }
+                    b.insert(EscBtnFrames(frames));
+                    b.with_children(|b| {
+                        b.spawn((
+                            Text::new(btn.label()),
                             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(17.0), ..default() },
-                            TextColor(TEXT_GOLD),
+                            TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0 * SCALE), ..default() },
+                            TextColor(TEXT_INK),
                         ));
                     });
-
-                for btn in [EscMenuBtn::ExitGame, EscMenuBtn::BackToGame] {
-                    panel
-                        .spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Px(40.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.5)),
-                                border_radius: BorderRadius::all(Val::Px(8.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BG_BTN),
-                            BorderColor::all(BORDER_DIM),
-                            btn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                Text::new(btn.label()),
-                                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(15.5), ..default() },
-                                TextColor(TEXT_GOLD),
-                            ));
-                        });
                 }
             });
         });
@@ -197,7 +296,7 @@ pub fn sync_esc_menu(
     esc: Res<EscMenuState>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut overlay_q: Query<&mut Node, With<EscMenuOverlay>>,
-    mut btn_q: Query<(&EscMenuBtn, &mut BackgroundColor, &mut BorderColor)>,
+    mut btn_q: Query<(&EscMenuBtn, &EscBtnFrames, &mut ImageNode)>,
 ) {
     for mut n in &mut overlay_q {
         let want = if esc.open { Display::Flex } else { Display::None };
@@ -209,13 +308,16 @@ pub fn sync_esc_menu(
         return;
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (btn, mut bg, mut border) in &mut btn_q {
-        let hot = esc.hovered == Some(*btn);
-        bg.0 = match (hot, pressed) {
-            (true, true) => BG_BTN_PRESS,
-            (true, false) => BG_BTN_HOVER,
-            _ => BG_BTN,
+    for (btn, frames, mut img) in &mut btn_q {
+        let idx = match (esc.hovered == Some(*btn), pressed) {
+            (true, true) => FRAME_DOWN,
+            (true, false) => FRAME_OVER,
+            _ => FRAME_UP,
         };
-        *border = BorderColor::all(if hot { BORDER_GOLD_HI } else { BORDER_DIM });
+        if let Some(h) = frames.0.get(idx) {
+            if img.image != *h {
+                img.image = h.clone();
+            }
+        }
     }
 }
