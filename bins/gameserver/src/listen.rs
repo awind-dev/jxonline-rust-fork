@@ -1155,19 +1155,25 @@ fn apply_npc_death_rewards(
     datau_on_kill(role, out);
     if ev.has_drops || ev.npc_elite > 0 {
         let seed = now ^ ((ev.npc_id as u64) << 16) ^ (ev.npc_x as u64);
-        let money_amt = ItemCatalog::roll_money_drop(ev.npc_level, seed);
-        let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
-        let mut drops_to_spawn = vec![GroundItem {
-            id: money_id,
-            world: ev.npc_world,
-            x: ev.npc_x,
-            y: ev.npc_y,
-            spawned_tick: now,
-            kind: GroundKind::Money(money_amt),
-        }];
-        let mut drop_notice = format!("Rơi {money_amt} lượng bạc");
-        let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
         let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
+        let money_amt = world
+            .item_catalog
+            .roll_money_drop_from_file(df, ev.npc_level, seed);
+        let mut drops_to_spawn = Vec::new();
+        let mut drop_notice = String::new();
+        if money_amt > 0 {
+            let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
+            drops_to_spawn.push(GroundItem {
+                id: money_id,
+                world: ev.npc_world,
+                x: ev.npc_x,
+                y: ev.npc_y,
+                spawned_tick: now,
+                kind: GroundKind::Money(money_amt),
+            });
+            drop_notice = format!("Rơi {money_amt} lượng bạc");
+        }
+        let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
         let rolled_item = world
             .item_catalog
             .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933);
@@ -1178,12 +1184,16 @@ fn apply_npc_death_rewards(
                 .obstacles
                 .get(&(ev.npc_world, rx, ry))
                 .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
-            let (ix, iy) = if offset_ok {
+            let (ix, iy) = if offset_ok && money_amt > 0 {
                 (ev.npc_x + 28, ev.npc_y + 20)
             } else {
                 (ev.npc_x, ev.npc_y)
             };
-            drop_notice.push_str(&format!(" và [{}]", item.name));
+            if drop_notice.is_empty() {
+                drop_notice = format!("Rơi [{}]", item.name);
+            } else {
+                drop_notice.push_str(&format!(" và [{}]", item.name));
+            }
             drops_to_spawn.push(GroundItem {
                 id: item_uid,
                 world: ev.npc_world,
@@ -1193,13 +1203,15 @@ fn apply_npc_death_rewards(
                 kind: GroundKind::Item(item),
             });
         }
-        {
-            let mut ground = world.ground_items.lock().expect("ground_items");
-            ground.extend(drops_to_spawn);
+        if !drops_to_spawn.is_empty() {
+            {
+                let mut ground = world.ground_items.lock().expect("ground_items");
+                ground.extend(drops_to_spawn);
+            }
+            out.push_str(&format!(
+                "msg {drop_notice} — bấm chuột vào vật phẩm để nhặt!\n"
+            ));
         }
-        out.push_str(&format!(
-            "msg {drop_notice} — bấm chuột vào vật phẩm để nhặt!\n"
-        ));
     }
     for m in death_msgs {
         out.push_str(&format!("msg {}\n", clean_line(&m)));

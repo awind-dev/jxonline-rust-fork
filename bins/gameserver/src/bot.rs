@@ -729,7 +729,7 @@ pub fn tick(world: &World, now: u64) {
                             if npc.hp <= 0 {
                                 npc.state = NpcState::Dead { death_tick: now, revive_at: now + npc.revive_ticks.max(90) };
                                 // Small real drop to keep the world economy natural.
-                                let money = crate::item::ItemCatalog::roll_money_drop(npc.level, seed ^ 0xBEEF);
+                                let money = if npc.has_drops { world.item_catalog.roll_money_drop_from_file((!npc.drop_rate_file.is_empty()).then_some(npc.drop_rate_file.as_str()), npc.level, seed ^ 0xBEEF) } else { 0 };
                                 let drop_uid = world.next_uid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 let df = (!npc.drop_rate_file.is_empty()).then_some(npc.drop_rate_file.as_str());
                                 let equip_drop = if npc.has_drops {
