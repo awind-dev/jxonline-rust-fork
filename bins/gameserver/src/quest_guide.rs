@@ -57,6 +57,8 @@ fn is_completion_note(note: &str) -> bool {
         || low.contains("xuất sư")
 }
 
+const MAX_ACTIVE_NOTES: usize = 10;
+
 fn active_notes<'a>(entries: &[QuestEntry], notes: &'a [String]) -> Vec<&'a str> {
     if !entries.iter().any(|e| e.status == "active") {
         return Vec::new();
@@ -65,7 +67,12 @@ fn active_notes<'a>(entries: &[QuestEntry], notes: &'a [String]) -> Vec<&'a str>
         .iter()
         .rposition(|n| is_completion_note(n))
         .map_or(0, |idx| idx + 1);
-    notes[start..].iter().rev().map(String::as_str).collect()
+    notes[start..]
+        .iter()
+        .rev()
+        .take(MAX_ACTIVE_NOTES)
+        .map(String::as_str)
+        .collect()
 }
 
 fn norm_script(s: &str) -> String {
@@ -1072,6 +1079,21 @@ mod tests {
             "unexpected shaolin Lv.30 location: {}",
             sl_q30.location
         );
+    }
+
+    #[test]
+    fn active_notes_caps_to_ten_most_recent_entries() {
+        let entries = vec![QuestEntry {
+            status: "active",
+            title: "Nhiệm vụ test".into(),
+            location: "Ba Lăng Huyện".into(),
+            desc: "Đang làm".into(),
+        }];
+        let notes: Vec<String> = (1..=15).map(|i| format!("Ghi chú #{i}")).collect();
+        let got = active_notes(&entries, &notes);
+        assert_eq!(got.len(), 10);
+        assert_eq!(got[0], "Ghi chú #15");
+        assert_eq!(got[9], "Ghi chú #6");
     }
 
     #[test]
