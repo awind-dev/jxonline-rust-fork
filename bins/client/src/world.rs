@@ -38,8 +38,11 @@ pub struct MapView {
 impl MapView {
     /// Can the player stand at this scene point? Unknown regions are solid.
     pub fn walkable(&self, x: f32, y: f32) -> bool {
-        let ((rx, ry), cell) = jx_data::locate(x as i32, y as i32);
-        self.obstacles.get(&(rx, ry)).is_some_and(|g| !jx_data::is_blocked(g, cell))
+        let ((rx, ry), cell, dx, dy) =
+            jx_data::locate_with_offset(x.floor() as i32, y.floor() as i32);
+        self.obstacles
+            .get(&(rx, ry))
+            .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy))
     }
 
     pub fn reset_for_warp(&mut self, commands: &mut Commands) {

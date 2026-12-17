@@ -552,10 +552,10 @@ pub fn scene_dist(ax: i32, ay: i32, bx: i32, by: i32) -> f64 {
 }
 
 fn walkable(obstacles: &HashMap<(i32, i32, i32), Obstacles>, world: i32, x: i32, y: i32) -> bool {
-    let ((rx, ry), cell) = locate(x, y);
+    let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
     obstacles
         .get(&(world, rx, ry))
-        .is_some_and(|g| !is_blocked(g, cell))
+        .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy))
 }
 
 fn step_toward(

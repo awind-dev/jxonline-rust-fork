@@ -2255,15 +2255,15 @@ fn resolve_hud_coord_target(
     let mut best: Option<(f32, Vec2)> = None;
     for gx in min_gx..=max_gx {
         for gy in min_gy..=max_gy {
-            let cx = gx * 32 + 16;
-            let cy = gy * 32 + 16;
-            if cx.div_euclid(256) != hx || cy.div_euclid(512) != hy {
-                continue;
-            }
             if !path_grid.map.is_walkable_cell(gx, gy, Some(&view.obstacles)) {
                 continue;
             }
-            let pt = Vec2::new(cx as f32, cy as f32);
+            let pt = path_grid.map.cell_anchor((gx, gy), Some(&view.obstacles));
+            if (pt.x.floor() as i32).div_euclid(256) != hx
+                || (pt.y.floor() as i32).div_euclid(512) != hy
+            {
+                continue;
+            }
             let dist2 = pt.distance_squared(center);
             if best.is_none_or(|(bd, _)| dist2 < bd) {
                 best = Some((dist2, pt));
