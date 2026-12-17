@@ -10,6 +10,7 @@ JX_BISHOP_CLIENT_PORT="${JX_BISHOP_CLIENT_PORT:-5622}"
 JX_BISHOP_GS_PORT="${JX_BISHOP_GS_PORT:-5632}"
 JX_SERVER_DATA="${JX_SERVER_DATA:-data/server}"
 JX_GS_PORT="${JX_GS_PORT:-6666}"
+JX_GS_TIMEOUT="${JX_GS_TIMEOUT:-60}"
 JX_PUBLIC_HOST="${JX_PUBLIC_HOST:-127.0.0.1}"
 JX_CLIENT_DATA="${JX_CLIENT_DATA:-data/client}"
 JX_LOG_DIR="${JX_LOG_DIR:-logs}"
@@ -50,6 +51,7 @@ Biến môi trường tùy chọn:
   JX_BISHOP_CLIENT_PORT=5622   Cổng Bishop cho Client đăng nhập
   JX_BISHOP_GS_PORT=5632       Cổng Bishop cho GameServer kết nối
   JX_GS_PORT=6666              Cổng GameServer cho Client vào game
+  JX_GS_TIMEOUT=60             Số giây tối đa log GameServer được đứng yên khi chờ mở cổng
   JX_PUBLIC_HOST=127.0.0.1     IP công khai GameServer gửi cho Client qua Bishop
   JX_PAK_ROOT=/path/to/Client  (Tùy chọn) Gắn trực tiếp package.ini + .pak từ full Client VLTK 1
 EOF
@@ -66,7 +68,11 @@ wait_for_port() {
     local port="$3"
     local logfile="$4"
     local timeout_s="$5"
+    # 6th arg = 1: timeout_s counts from the last log growth, not from start.
+    local extend_on_log="${6:-0}"
     local deadline=$((SECONDS + timeout_s))
+    local last_size=-1
+    local size
 
     while (( SECONDS < deadline )); do
         if ! kill -0 "$pid" 2>/dev/null; then
@@ -80,10 +86,22 @@ wait_for_port() {
         if port_open "$port"; then
             return 0
         fi
+        if [[ "$extend_on_log" == "1" && -f "$logfile" ]]; then
+            size="$(wc -c <"$logfile" 2>/dev/null || echo 0)"
+            size="${size//[[:space:]]/}"
+            if [[ "$size" != "$last_size" ]]; then
+                last_size="$size"
+                deadline=$((SECONDS + timeout_s))
+            fi
+        fi
         sleep 0.2
     done
 
-    echo "LỖI: Quá thời gian chờ $name mở cổng $port (${timeout_s}s)." >&2
+    if [[ "$extend_on_log" == "1" ]]; then
+        echo "LỖI: $name chưa mở cổng $port và log không thay đổi trong ${timeout_s}s (đặt JX_GS_TIMEOUT để chờ lâu hơn)." >&2
+    else
+        echo "LỖI: Quá thời gian chờ $name mở cổng $port (${timeout_s}s)." >&2
+    fi
     if [[ -f "$logfile" ]]; then
         tail -n 20 "$logfile" >&2 || true
     fi
@@ -296,7 +314,7 @@ JX_PUBLIC_HOST="$JX_PUBLIC_HOST" nohup "$BIN_DIR/gameserver" \
     >"$JX_LOG_DIR/gameserver.log" 2>&1 </dev/null &
 GS_PID=$!
 echo "$GS_PID" > "$JX_RUN_DIR/gameserver.pid"
-wait_for_port "gameserver" "$GS_PID" "$JX_GS_PORT" "$JX_LOG_DIR/gameserver.log" 90
+wait_for_port "gameserver" "$GS_PID" "$JX_GS_PORT" "$JX_LOG_DIR/gameserver.log" "$JX_GS_TIMEOUT" 1
 wait_for_log "gameserver" "$GS_PID" "$JX_LOG_DIR/gameserver.log" "bishop: registered as" 30
 
 echo ""
