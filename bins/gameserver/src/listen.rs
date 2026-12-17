@@ -1295,7 +1295,7 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
         }
     }
     crate::trade::close_for_player(world, acct_name, "disconnected");
-    crate::team::on_disconnect(world, acct_name);
+    crate::team::leave_party(world, acct_name);
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
@@ -1606,7 +1606,7 @@ fn run_role_script_arg(
         )?
     };
     if outcome.leave_team {
-        crate::team::on_disconnect(world, acct_name);
+        crate::team::leave_party(world, acct_name);
     }
     Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
 }
@@ -1802,7 +1802,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         .and_then(|a| a.role.as_ref())
         .is_some_and(|r| r.name != role_name);
     if switching {
-        crate::team::on_disconnect(world, acct_name);
+        crate::team::leave_party(world, acct_name);
     }
     // If switching away from a different loaded role on this account, flush + unlock the old role first.
     let old_role_data = {
@@ -1856,6 +1856,8 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         if relocated {
             save_account_snapshot(world, acct_name);
         }
+        // The role stays in its party; the new client has no party data yet.
+        crate::team::on_enter_same_role(world, acct_name);
         return reply;
     }
     if let Some(old_data) = old_role_data {

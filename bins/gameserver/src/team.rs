@@ -6,10 +6,19 @@
 //!
 //! Spec: docs/spec/to-doi-party-spec.md (R1-R5, R7).
 
+use std::collections::HashMap;
+use std::str::SplitWhitespace;
+use std::time::{Duration, Instant};
+
 use crate::bot::fnv1a;
+use crate::listen::{Account, World};
+use crate::player::PlayerTables;
 
 /// `MAX_TEAM_MEMBER` in `GameDataDef.h`: members, leader not included.
 pub const MAX_TEAM_MEMBER: usize = 7;
+
+/// Least time between two invites of one inviter. Stops invite spam on nearby players.
+pub const INVITE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Camp value of `camp_begin` (newbie camp).
 pub const CAMP_NEWBIE: i32 = 0;
@@ -90,6 +99,8 @@ pub struct TeamManager {
     /// Last snapshot content per party: leader cap and (account, level, world) of each person.
     /// A change triggers a new snapshot.
     sigs: HashMap<u32, Signature>,
+    /// Time of the last accepted `team_invite` per inviter ([`INVITE_INTERVAL`]).
+    last_invite: HashMap<String, Instant>,
 }
 
 /// Protocol name: spaces become `_`, as in `trade.rs`.
@@ -521,12 +532,6 @@ mod share_tests {
 // Server glue: apply effects to roles, protocol commands, disconnect, tick.
 // ---------------------------------------------------------------------------
 
-use std::collections::HashMap;
-use std::str::SplitWhitespace;
-
-use crate::listen::{Account, World};
-use crate::player::PlayerTables;
-
 /// Rules facts of an online player.
 pub fn facts_of(accounts: &HashMap<String, Account>, tables: &PlayerTables, acct: &str) -> Option<Facts> {
     let role = accounts.get(acct)?.role.as_ref()?;
@@ -557,13 +562,10 @@ fn signature(accounts: &HashMap<String, Account>, tables: &PlayerTables, team: &
     (cap, people)
 }
 
-/// Send the full snapshot of party `id` to every person in it.
-fn send_snapshot(accounts: &mut HashMap<String, Account>, teams: &mut TeamManager, tables: &PlayerTables, id: u32) {
-    let Some(team) = teams.team_by_id(id).cloned() else {
-        return;
-    };
-    let sig = signature(accounts, tables, &team);
-    let mut lines = vec![format!("team_begin {id} {}", sig.0)];
+/// `team_begin` .. `team_end` lines of `team`, and the signature they show.
+fn snapshot_lines(accounts: &HashMap<String, Account>, tables: &PlayerTables, team: &Team) -> (Signature, Vec<String>) {
+    let sig = signature(accounts, tables, team);
+    let mut lines = vec![format!("team_begin {} {}", team.id, sig.0)];
     for p in team.people() {
         if let Some(r) = accounts.get(&p).and_then(|a| a.role.as_ref()) {
             lines.push(format!(
@@ -577,6 +579,15 @@ fn send_snapshot(accounts: &mut HashMap<String, Account>, teams: &mut TeamManage
         }
     }
     lines.push("team_end".to_string());
+    (sig, lines)
+}
+
+/// Send the full snapshot of party `id` to every person in it.
+fn send_snapshot(accounts: &mut HashMap<String, Account>, teams: &mut TeamManager, tables: &PlayerTables, id: u32) {
+    let Some(team) = teams.team_by_id(id).cloned() else {
+        return;
+    };
+    let (sig, lines) = snapshot_lines(accounts, tables, &team);
     teams.sigs.insert(id, sig);
     for p in team.people() {
         if let Some(r) = accounts.get_mut(&p).and_then(|a| a.role.as_mut()) {
@@ -633,8 +644,9 @@ fn around(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
     a.0 == b.0 && (ax - bx).abs() <= 1 && (ay - by).abs() <= 1
 }
 
+/// The `msg` line comes first: the client stops reading a reply at `fail`.
 fn fail(code: &str, text: &str) -> String {
-    format!("fail {code}\nmsg {text}\n")
+    format!("msg {text}\nfail {code}\n")
 }
 
 /// One `team_*` command from `name`. Lock-free core of [`command`].
@@ -645,6 +657,7 @@ pub fn handle(
     name: &str,
     verb: &str,
     parts: &mut SplitWhitespace,
+    now: Instant,
 ) -> String {
     let Some(me) = accounts.get(name).and_then(|a| a.role.as_ref()) else {
         return "fail enter first\n".to_string();
@@ -658,6 +671,9 @@ pub fn handle(
     };
     let result = match verb {
         "team_invite" => {
+            if teams.last_invite.get(name).is_some_and(|&at| now < at + INVITE_INTERVAL) {
+                return fail("team_wait", "Thao tác quá nhanh, hãy đợi một giây.");
+            }
             let target = match target_of(parts) {
                 Ok(t) => t,
                 Err(reply) => return reply,
@@ -666,7 +682,11 @@ pub fn handle(
             if !around(my_pos, t) {
                 return fail("team_too_far", "Người chơi đó ở quá xa.");
             }
-            teams.invite(name, &target, &|a| facts_of(accounts, tables, a))
+            let result = teams.invite(name, &target, &|a| facts_of(accounts, tables, a));
+            if result.is_ok() {
+                teams.last_invite.insert(name.to_string(), now);
+            }
+            result
         }
         "team_reply" => {
             let leader = match target_of(parts) {
@@ -712,19 +732,40 @@ pub fn handle(
 pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespace) -> String {
     let mut accounts = world.accounts.lock().expect("accounts");
     let mut teams = world.teams.lock().expect("teams");
-    handle(&mut accounts, &mut teams, &world.player_tables, name, verb, parts)
+    handle(&mut accounts, &mut teams, &world.player_tables, name, verb, parts, Instant::now())
 }
 
 /// Disconnect or role switch: same as leave (spec R5).
 pub fn leave_all(accounts: &mut HashMap<String, Account>, teams: &mut TeamManager, tables: &PlayerTables, acct: &str) {
     let fx = teams.leave(acct, &|a| facts_of(accounts, tables, a));
     apply(accounts, teams, tables, fx);
+    teams.last_invite.remove(acct);
 }
 
-pub fn on_disconnect(world: &World, acct: &str) {
+/// Disconnect, role switch or Lua `LeaveTeam()`: leave the party (spec R5).
+pub fn leave_party(world: &World, acct: &str) {
     let mut accounts = world.accounts.lock().expect("accounts");
     let mut teams = world.teams.lock().expect("teams");
     leave_all(&mut accounts, &mut teams, &world.player_tables, acct);
+}
+
+/// Queue the snapshot of `acct`'s party for `acct` only (same role entered again on a new socket).
+pub fn resend_snapshot(accounts: &mut HashMap<String, Account>, teams: &TeamManager, tables: &PlayerTables, acct: &str) {
+    let Some(team) = teams.team_of(acct) else {
+        return;
+    };
+    let (_, lines) = snapshot_lines(accounts, tables, team);
+    if let Some(r) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
+        r.team_id = team.id;
+        r.pending_events.extend(lines);
+    }
+}
+
+/// [`resend_snapshot`] with the locks (`accounts` -> `teams`).
+pub fn on_enter_same_role(world: &World, acct: &str) {
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let teams = world.teams.lock().expect("teams");
+    resend_snapshot(&mut accounts, &teams, &world.player_tables, acct);
 }
 
 /// Once per second: drop offline people, resend snapshots on level/map change, send member HP.
@@ -837,6 +878,7 @@ pub fn share_kill_exp(
 #[cfg(test)]
 mod glue_tests {
     use super::*;
+    use std::time::{Duration, Instant};
     use crate::listen::Role;
     use crate::player::CharacterStats;
     use jx_data::DataRoot;
@@ -900,7 +942,20 @@ mod glue_tests {
         verb: &str,
         args: &str,
     ) -> String {
-        handle(acc, teams, tables, name, verb, &mut args.split_whitespace())
+        handle(acc, teams, tables, name, verb, &mut args.split_whitespace(), clock())
+    }
+
+    /// Test clock that moves 2 s on each call, so the invite interval blocks only where a test asks.
+    fn clock() -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *START.get_or_init(Instant::now) + Duration::from_secs(2 * n)
+    }
+
+    /// Last reply line: `ok <verb>` or `fail <code>`.
+    fn last(reply: &str) -> &str {
+        reply.lines().last().unwrap_or("")
     }
 
     fn drain(acc: &mut HashMap<String, Account>, who: &str) -> Vec<String> {
@@ -919,7 +974,7 @@ mod glue_tests {
         let (ida, idb) = (fnv1a("a"), fnv1a("b"));
 
         let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", &idb.to_string());
-        assert!(!reply.starts_with("fail"), "{reply}");
+        assert!(!last(&reply).starts_with("fail"), "{reply}");
         assert!(reply.contains("team_begin "), "leader gets the new party snapshot: {reply}");
         assert_eq!(drain(&mut acc, "b"), vec![format!("team_invited {ida} Role_a")]);
 
@@ -937,7 +992,7 @@ mod glue_tests {
         assert_eq!(r(&acc, "b").to_role_data("b").cur_camp, 3);
 
         let reply = run(&mut acc, &mut teams, &t, "a", "team_kick", &idb.to_string());
-        assert!(!reply.starts_with("fail"), "{reply}");
+        assert!(!last(&reply).starts_with("fail"), "{reply}");
         let b_lines = drain(&mut acc, "b");
         assert!(b_lines.contains(&"team_none".to_string()), "{b_lines:?}");
         assert_eq!(r(&acc, "b").team_id, 0);
@@ -959,15 +1014,15 @@ mod glue_tests {
         let mut teams = TeamManager::default();
         for who in ["far", "other"] {
             let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a(who).to_string());
-            assert!(reply.starts_with("fail team_too_far"), "{who}: {reply}");
+            assert_eq!(last(&reply), "fail team_too_far", "{who}: {reply}");
         }
         assert!(teams.team_of("a").is_none(), "a failed invite creates no party");
         let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("near").to_string());
-        assert!(!reply.starts_with("fail"), "{reply}");
+        assert!(!last(&reply).starts_with("fail"), "{reply}");
         let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", "12345");
-        assert!(reply.starts_with("fail no_target"), "{reply}");
+        assert_eq!(last(&reply), "fail no_target", "{reply}");
         let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", "");
-        assert!(reply.starts_with("fail team_invite"), "{reply}");
+        assert_eq!(last(&reply), "fail team_invite <player_id>", "{reply}");
     }
 
     #[test]
@@ -977,10 +1032,13 @@ mod glue_tests {
         let mut teams = TeamManager::default();
         run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
         let reply = run(&mut acc, &mut teams, &t, "b", "team_reply", &format!("{} 1", fnv1a("a")));
-        assert!(reply.starts_with("fail team_camp\n"), "{reply}");
-        assert!(reply.contains("msg Không thể gia nhập đội ngũ của người mới nhập giang hồ."), "{reply}");
+        assert_eq!(
+            reply,
+            "msg Không thể gia nhập đội ngũ của người mới nhập giang hồ.\nfail team_camp\n",
+            "the message comes before fail, so the client reads it with this reply"
+        );
         let reply = run(&mut acc, &mut teams, &t, "b", "team_dismiss", "");
-        assert!(reply.starts_with("fail team_not_leader"), "{reply}");
+        assert_eq!(last(&reply), "fail team_not_leader", "{reply}");
     }
 
     #[test]
@@ -1027,6 +1085,47 @@ mod glue_tests {
         acc.get_mut("b").unwrap().role = None;
         tick_once(&mut acc, &mut teams, &t);
         assert_eq!(teams.team_of("a").unwrap().people().len(), 1);
+    }
+
+    #[test]
+    fn invites_are_limited_to_one_per_second_per_inviter() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("c", 53, 1000, 2000, 1)]);
+        let mut teams = TeamManager::default();
+        let t0 = clock();
+        let invite = |acc: &mut HashMap<String, Account>, teams: &mut TeamManager, who: &str, at: Instant| {
+            handle(acc, teams, &t, "a", "team_invite", &mut fnv1a(who).to_string().split_whitespace(), at)
+        };
+        assert_eq!(last(&invite(&mut acc, &mut teams, "b", t0)), "ok team_invite");
+        let reply = invite(&mut acc, &mut teams, "c", t0 + Duration::from_millis(500));
+        assert_eq!(reply, "msg Thao tác quá nhanh, hãy đợi một giây.\nfail team_wait\n");
+        assert!(drain(&mut acc, "c").is_empty(), "no prompt for c");
+        assert_eq!(last(&invite(&mut acc, &mut teams, "c", t0 + INVITE_INTERVAL)), "ok team_invite");
+        // Leaving forgets the inviter's time.
+        leave_all(&mut acc, &mut teams, &t, "a");
+        assert!(teams.last_invite.is_empty());
+    }
+
+    #[test]
+    fn resend_snapshot_gives_one_player_the_party() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1)]);
+        let mut teams = TeamManager::default();
+        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
+        run(&mut acc, &mut teams, &t, "b", "team_reply", &format!("{} 1", fnv1a("a")));
+        drain(&mut acc, "a");
+        drain(&mut acc, "b");
+        // Same role entered again on a new socket: only that client needs the party.
+        resend_snapshot(&mut acc, &teams, &t, "b");
+        let id = r(&acc, "b").team_id;
+        let b_lines = drain(&mut acc, "b");
+        assert_eq!(b_lines.first(), Some(&format!("team_begin {id} {}", t.lead_member_count(1))));
+        assert_eq!(b_lines.last().map(String::as_str), Some("team_end"));
+        assert!(drain(&mut acc, "a").is_empty());
+        // No party: nothing to send.
+        let mut solo = accounts(&t, &[("z", 53, 0, 0, 1)]);
+        resend_snapshot(&mut solo, &teams, &t, "z");
+        assert!(drain(&mut solo, "z").is_empty());
     }
 
     #[test]
