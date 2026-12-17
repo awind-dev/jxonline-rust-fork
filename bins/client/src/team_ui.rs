@@ -33,6 +33,11 @@ impl TeamMember {
     pub fn display_name(&self) -> String {
         self.name.replace('_', " ")
     }
+
+    /// `MemberList` line: "name (level)".
+    pub fn row_label(&self) -> String {
+        format!("{} ({})", self.display_name(), self.level)
+    }
 }
 
 /// Ctrl+right-click menu on another player, at a logical UI position.
@@ -62,6 +67,12 @@ pub struct TeamState {
     menu_hovered: bool,
     /// Hovered invite button: `true` = "Đồng ý".
     invite_hovered: Option<bool>,
+    /// Party panel (`P`).
+    pub panel_open: bool,
+    /// Selected `MemberList` line (player id).
+    pub selected: Option<u32>,
+    panel_hovered: Option<PanelBtn>,
+    row_hovered: Option<usize>,
 }
 
 fn wire_name(s: &str) -> String {
@@ -96,6 +107,9 @@ impl TeamState {
                     self.id = id;
                     self.cap = cap;
                     self.members = list;
+                    if self.selected.is_some_and(|id| !self.members.iter().any(|m| m.id == id)) {
+                        self.selected = None;
+                    }
                 }
             }
             Some("team_none") => {
@@ -104,6 +118,7 @@ impl TeamState {
                 self.members.clear();
                 self.hp.clear();
                 self.building = None;
+                self.selected = None;
             }
             Some("team_hp") => {
                 self.hp.insert(num(1) as u32, (num(2) as i32, num(3) as i32, num(4) as i32));
@@ -128,7 +143,159 @@ impl TeamState {
     pub fn can_invite(&self, my_name: &str) -> bool {
         self.id == 0 || (self.is_leader(my_name) && (self.members.len() as i32 - 1) < self.cap)
     }
+
+    /// `Leave` and `Dismiss` share one place: `Dismiss` for the leader, `Leave` otherwise.
+    pub fn panel_btn_visible(&self, my_name: &str, b: PanelBtn) -> bool {
+        match b {
+            PanelBtn::Leave => !self.is_leader(my_name),
+            PanelBtn::Dismiss => self.is_leader(my_name),
+            _ => true,
+        }
+    }
+
+    /// `Invite`, `Refresh` and `CloseTeam` have no action in V1 and stay disabled.
+    pub fn panel_btn_enabled(&self, my_name: &str, b: PanelBtn) -> bool {
+        let me = wire_name(my_name);
+        let other_selected = self
+            .selected
+            .is_some_and(|id| self.members.iter().any(|m| m.id == id && m.name != me));
+        match b {
+            PanelBtn::Kick | PanelBtn::Appoint => self.is_leader(my_name) && other_selected,
+            PanelBtn::Leave => self.id != 0 && !self.is_leader(my_name),
+            PanelBtn::Dismiss => self.is_leader(my_name),
+            PanelBtn::Cancel => true,
+            PanelBtn::Invite | PanelBtn::Refresh | PanelBtn::CloseTeam => false,
+        }
+    }
+
+    /// Server line a panel button sends.
+    pub fn panel_btn_command(&self, b: PanelBtn) -> Option<String> {
+        match b {
+            PanelBtn::Kick => self.selected.map(|id| format!("team_kick {id}")),
+            PanelBtn::Appoint => self.selected.map(|id| format!("team_captain {id}")),
+            PanelBtn::Leave => Some("team_leave".into()),
+            PanelBtn::Dismiss => Some("team_dismiss".into()),
+            _ => None,
+        }
+    }
 }
+
+/// `[Main]` of `UiTeamManage.ini`, copied from the VLOFFLINE client with the original names.
+const PANEL_IMG: &str = r"\Spr\Ui3\组队\组队2.spr";
+const PANEL_W: f32 = 340.0;
+const PANEL_H: f32 = 257.0;
+/// Original pixels (800x600 UI) scaled like the Esc menu.
+const SCALE: f32 = 1.24;
+/// Above other windows, below the menu and the invite prompt.
+const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
+/// `[MemberList]`: 8 lines fit 140 px (leader + 7 members).
+const LIST_LEFT: f32 = 5.0;
+const LIST_TOP: f32 = 54.0;
+const LIST_W: f32 = 125.0;
+const LIST_ROWS: usize = 8;
+const ROW_H: f32 = 140.0 / LIST_ROWS as f32;
+const LIST_COLOR: Color = Color::srgb_u8(218, 255, 165);
+const LIST_SEL_COLOR: Color = Color::srgb_u8(255, 253, 122);
+const LIST_SEL_BG: Color = Color::srgb_u8(150, 142, 105);
+
+/// Buttons of `UiTeamManage.ini`.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelBtn {
+    Invite,
+    Kick,
+    Appoint,
+    Refresh,
+    Leave,
+    Dismiss,
+    CloseTeam,
+    Cancel,
+}
+
+/// One ini button section: place and frames.
+struct BtnSpec {
+    path: &'static str,
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+    up: usize,
+    down: usize,
+    over: Option<usize>,
+    disable: Option<usize>,
+}
+
+impl PanelBtn {
+    const ALL: [PanelBtn; 8] = [
+        PanelBtn::Invite,
+        PanelBtn::Kick,
+        PanelBtn::Appoint,
+        PanelBtn::Refresh,
+        PanelBtn::Leave,
+        PanelBtn::Dismiss,
+        PanelBtn::CloseTeam,
+        PanelBtn::Cancel,
+    ];
+
+    fn spec(self) -> BtnSpec {
+        let b = |path, left, top| BtnSpec {
+            path,
+            left,
+            top,
+            w: 60.0,
+            h: 16.0,
+            up: 0,
+            down: 1,
+            over: Some(3),
+            disable: Some(2),
+        };
+        match self {
+            PanelBtn::Invite => b(r"\Spr\Ui3\组队\邀请加入.spr", 140.0, 58.0),
+            PanelBtn::Kick => b(r"\Spr\Ui3\组队\踢出队伍.spr", 140.0, 78.0),
+            // The sprite has one frame only: the disabled state is drawn dimmed.
+            PanelBtn::Appoint => BtnSpec { up: 0, down: 0, over: None, disable: None, ..b(r"\Spr\Ui3\组队\队长移交.spr", 138.0, 96.0) },
+            PanelBtn::Refresh => b(r"\Spr\Ui3\组队\刷新列表.spr", 140.0, 118.0),
+            PanelBtn::Leave => b(r"\Spr\Ui3\组队\离开队伍.spr", 140.0, 138.0),
+            PanelBtn::Dismiss => b(r"\Spr\Ui3\组队\解散队伍.spr", 140.0, 138.0),
+            // Check box: Up=0, Down=2, DisableFrame=1.
+            PanelBtn::CloseTeam => BtnSpec {
+                path: r"\Spr\Ui3\组队\组队开关.spr",
+                left: 4.0,
+                top: 235.0,
+                w: 173.0,
+                h: 18.0,
+                up: 0,
+                down: 2,
+                over: None,
+                disable: Some(1),
+            },
+            PanelBtn::Cancel => BtnSpec {
+                path: r"\spr\Ui3\组队\关闭.spr",
+                left: 177.0,
+                top: 235.0,
+                w: 159.0,
+                h: 18.0,
+                up: 0,
+                down: 1,
+                over: Some(2),
+                disable: None,
+            },
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct TeamPanelRoot;
+
+/// `MemberList` line `i`.
+#[derive(Component, Clone, Copy)]
+pub struct TeamPanelRow(usize);
+
+/// `LeaderAbility` text.
+#[derive(Component)]
+pub struct TeamPanelCap;
+
+#[derive(Component)]
+pub struct TeamBtnFrames(Vec<Handle<Image>>);
 
 #[derive(Component)]
 pub struct TeamMenuRoot;
@@ -327,6 +494,238 @@ pub fn sync_team_ui(
     }
 }
 
+fn px(v: f32) -> Val {
+    Val::Px(v * SCALE)
+}
+
+/// Party panel (`UiTeamManage.ini`), centered like `[Main]` (Left=230, Top=170 of 800x600).
+pub fn spawn_team_panel(
+    commands: &mut Commands,
+    files: &crate::files::Files,
+    images: &mut Assets<Image>,
+    font: Handle<Font>,
+) {
+    let bg = crate::ui::load_spr_frames(files, images, PANEL_IMG).into_iter().next();
+    let buttons: Vec<(PanelBtn, Vec<Handle<Image>>)> = PanelBtn::ALL
+        .into_iter()
+        .map(|b| (b, crate::ui::load_spr_frames(files, images, b.spec().path)))
+        .collect();
+    let text_font = |size: f32| TextFont { font: font.clone().into(), font_size: FontSize::Px(size * SCALE), ..default() };
+
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                margin: UiRect { left: px(-PANEL_W / 2.0), top: px(-PANEL_H / 2.0), ..default() },
+                width: px(PANEL_W),
+                height: px(PANEL_H),
+                display: Display::None,
+                ..default()
+            },
+            GlobalZIndex(PANEL_LAYER),
+            UiSurface::new(UiSurfaceKind::TeamPanel, PANEL_LAYER),
+            TeamPanelRoot,
+        ))
+        .with_children(|panel| {
+            if let Some(bg) = bg {
+                panel.spawn((
+                    Node { position_type: PositionType::Absolute, width: px(PANEL_W), height: px(229.0), ..default() },
+                    ImageNode::new(bg),
+                ));
+            }
+            panel
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: px(LIST_LEFT),
+                    top: px(LIST_TOP),
+                    width: px(LIST_W),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|list| {
+                    for i in 0..LIST_ROWS {
+                        list.spawn((
+                            Node { width: px(LIST_W), height: px(ROW_H), padding: UiRect::left(px(2.0)), ..default() },
+                            Text::new(""),
+                            text_font(13.0),
+                            TextColor(LIST_COLOR),
+                            BackgroundColor(Color::NONE),
+                            TeamPanelRow(i),
+                        ));
+                    }
+                });
+            // `[LeaderAbility]`: Left=80 Top=207 Width=50, centered.
+            panel.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(80.0),
+                    top: px(205.0),
+                    width: px(50.0),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                Text::new(""),
+                text_font(14.0),
+                TextColor(LIST_COLOR),
+                TeamPanelCap,
+            ));
+            for (btn, frames) in buttons {
+                let s = btn.spec();
+                let Some(up) = frames.get(s.up).cloned() else { continue };
+                panel.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(s.left),
+                        top: px(s.top),
+                        width: px(s.w),
+                        height: px(s.h),
+                        ..default()
+                    },
+                    ImageNode::new(up),
+                    TeamBtnFrames(frames),
+                    btn,
+                ));
+            }
+        });
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PanelKeys<'w> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    chat: Res<'w, crate::jx_features::ChatState>,
+    minimap: Res<'w, crate::minimap::MinimapState>,
+    p0: Res<'w, crate::p0_ui::P0State>,
+    dialog: Res<'w, crate::dialog_ui::DialogState>,
+}
+
+impl PanelKeys<'_> {
+    /// `P` toggles the panel when no text input or modal takes the keyboard.
+    fn toggle_pressed(&self) -> bool {
+        !self.chat.typing
+            && !self.minimap.blocks_keyboard()
+            && !self.p0.blocks_keyboard()
+            && !self.dialog.open
+            && !self.dialog.dead
+            && self.keys.just_pressed(KeyCode::KeyP)
+    }
+}
+
+/// `P` key and clicks on the party panel.
+pub fn update_team_panel(
+    f: Res<Form>,
+    keys: PanelKeys,
+    mouse: Res<ButtonInput<MouseButton>>,
+    net: Res<Net>,
+    audio: Res<Audio>,
+    mut team: ResMut<TeamState>,
+    mut pointer: ResMut<UiPointerState>,
+    btn_q: Query<(&PanelBtn, &ComputedNode, &UiGlobalTransform)>,
+    row_q: Query<(&TeamPanelRow, &ComputedNode, &UiGlobalTransform)>,
+) {
+    if !f.in_game {
+        team.panel_open = false;
+        return;
+    }
+    if keys.toggle_pressed() {
+        team.panel_open = !team.panel_open;
+        audio.play_ui(UiSound::WndOpenClose);
+    }
+    if !team.panel_open || !pointer.allows(UiSurfaceKind::TeamPanel) {
+        team.panel_hovered = None;
+        team.row_hovered = None;
+        return;
+    }
+
+    let me = f.role.clone();
+    let hovered = btn_q.iter().find_map(|(b, cn, tf)| {
+        (team.panel_btn_visible(&me, *b) && under_cursor(&pointer, cn, tf)).then_some(*b)
+    });
+    if hovered.is_some_and(|b| team.panel_btn_enabled(&me, b)) && hovered != team.panel_hovered {
+        audio.play_ui(UiSound::OverOutgameBtn);
+    }
+    team.panel_hovered = hovered;
+    team.row_hovered = row_q
+        .iter()
+        .find_map(|(r, cn, tf)| (r.0 < team.members.len() && under_cursor(&pointer, cn, tf)).then_some(r.0));
+
+    if !(mouse.just_released(MouseButton::Left) && pointer.allows_left(UiSurfaceKind::TeamPanel)) {
+        return;
+    }
+    pointer.consume_left();
+    if let Some(row) = team.row_hovered {
+        team.selected = team.members.get(row).map(|m| m.id);
+        return;
+    }
+    let Some(btn) = hovered.filter(|b| team.panel_btn_enabled(&me, *b)) else { return };
+    audio.play_ui(UiSound::WndOpenClose);
+    if btn == PanelBtn::Cancel {
+        team.panel_open = false;
+    } else if let Some(cmd) = team.panel_btn_command(btn) {
+        let _ = net.tx.send(cmd);
+    }
+}
+
+pub fn sync_team_panel(
+    f: Res<Form>,
+    team: Res<TeamState>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut root_q: Query<&mut Node, (With<TeamPanelRoot>, Without<PanelBtn>)>,
+    mut btn_q: Query<(&PanelBtn, &TeamBtnFrames, &mut ImageNode, &mut Node), Without<TeamPanelRoot>>,
+    mut row_q: Query<(&TeamPanelRow, &mut Text, &mut TextColor, &mut BackgroundColor), Without<TeamPanelCap>>,
+    mut cap_q: Query<&mut Text, (With<TeamPanelCap>, Without<TeamPanelRow>)>,
+) {
+    for mut n in &mut root_q {
+        let want = if team.panel_open { Display::Flex } else { Display::None };
+        if n.display != want {
+            n.display = want;
+        }
+    }
+    if !team.panel_open {
+        return;
+    }
+    let me = f.role.as_str();
+    let pressed = mouse.pressed(MouseButton::Left);
+    for (btn, frames, mut img, mut node) in &mut btn_q {
+        let visible = team.panel_btn_visible(me, *btn);
+        node.display = if visible { Display::Flex } else { Display::None };
+        let s = btn.spec();
+        let enabled = team.panel_btn_enabled(me, *btn);
+        let hot = team.panel_hovered == Some(*btn);
+        let idx = match (enabled, s.disable) {
+            (false, Some(d)) => d,
+            (false, None) => s.up,
+            (true, _) if hot && pressed => s.down,
+            (true, _) if hot => s.over.unwrap_or(s.up),
+            _ => s.up,
+        };
+        if let Some(h) = frames.0.get(idx) {
+            if img.image != *h {
+                img.image = h.clone();
+            }
+        }
+        // Sprites without a disabled frame are dimmed instead.
+        img.color = if !enabled && s.disable.is_none() { Color::srgba(1.0, 1.0, 1.0, 0.45) } else { Color::WHITE };
+    }
+    for (row, mut text, mut color, mut bg) in &mut row_q {
+        let member = team.members.get(row.0);
+        let label = member.map(TeamMember::row_label).unwrap_or_default();
+        if text.0 != label {
+            text.0 = label;
+        }
+        let selected = member.is_some_and(|m| team.selected == Some(m.id));
+        color.0 = if selected { LIST_SEL_COLOR } else { LIST_COLOR };
+        bg.0 = if selected { LIST_SEL_BG } else { Color::NONE };
+    }
+    let cap = if team.id != 0 { team.cap.to_string() } else { String::new() };
+    for mut t in &mut cap_q {
+        if t.0 != cap {
+            t.0 = cap.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +792,89 @@ mod tests {
         assert!(!t.handle_line("stat 1 2 3"));
         assert!(!t.handle_line("fail blocked 1 2"));
         assert!(!t.handle_line("msg team_x"));
+    }
+
+    fn party(t: &mut TeamState) {
+        feed(t, &["team_begin 7 3", "team_member 11 20 1 53 A", "team_member 22 9 0 53 B", "team_end"]);
+    }
+
+    #[test]
+    fn panel_buttons_without_party() {
+        let t = TeamState::default();
+        for b in PanelBtn::ALL {
+            assert_eq!(t.panel_btn_enabled("A", b), b == PanelBtn::Cancel, "{b:?}");
+        }
+        assert!(t.panel_btn_visible("A", PanelBtn::Leave));
+        assert!(!t.panel_btn_visible("A", PanelBtn::Dismiss));
+    }
+
+    #[test]
+    fn panel_buttons_for_member_and_leader() {
+        let mut t = TeamState::default();
+        party(&mut t);
+        // Member B: Leave only.
+        assert!(t.panel_btn_visible("B", PanelBtn::Leave) && !t.panel_btn_visible("B", PanelBtn::Dismiss));
+        assert!(t.panel_btn_enabled("B", PanelBtn::Leave));
+        t.selected = Some(11);
+        assert!(!t.panel_btn_enabled("B", PanelBtn::Kick) && !t.panel_btn_enabled("B", PanelBtn::Appoint));
+        // Leader A: Dismiss in the same place; Kick/Appoint need another selected member.
+        assert!(t.panel_btn_visible("A", PanelBtn::Dismiss) && !t.panel_btn_visible("A", PanelBtn::Leave));
+        assert!(t.panel_btn_enabled("A", PanelBtn::Dismiss));
+        assert!(!t.panel_btn_enabled("A", PanelBtn::Kick), "self selected");
+        t.selected = Some(22);
+        assert!(t.panel_btn_enabled("A", PanelBtn::Kick) && t.panel_btn_enabled("A", PanelBtn::Appoint));
+        for b in [PanelBtn::Invite, PanelBtn::Refresh, PanelBtn::CloseTeam] {
+            assert!(!t.panel_btn_enabled("A", b), "{b:?} has no action in V1");
+        }
+    }
+
+    #[test]
+    fn panel_commands() {
+        let mut t = TeamState::default();
+        party(&mut t);
+        t.selected = Some(22);
+        assert_eq!(t.panel_btn_command(PanelBtn::Kick).as_deref(), Some("team_kick 22"));
+        assert_eq!(t.panel_btn_command(PanelBtn::Appoint).as_deref(), Some("team_captain 22"));
+        assert_eq!(t.panel_btn_command(PanelBtn::Leave).as_deref(), Some("team_leave"));
+        assert_eq!(t.panel_btn_command(PanelBtn::Dismiss).as_deref(), Some("team_dismiss"));
+        assert_eq!(t.panel_btn_command(PanelBtn::Cancel), None);
+    }
+
+    #[test]
+    fn selection_is_dropped_when_the_member_leaves() {
+        let mut t = TeamState::default();
+        party(&mut t);
+        t.selected = Some(22);
+        feed(&mut t, &["team_begin 7 3", "team_member 11 20 1 53 A", "team_end"]);
+        assert_eq!(t.selected, None);
+        t.selected = Some(11);
+        feed(&mut t, &["team_none"]);
+        assert_eq!(t.selected, None);
+    }
+
+    #[test]
+    fn member_row_label() {
+        let mut t = TeamState::default();
+        feed(&mut t, &["team_begin 7 3", "team_member 11 20 1 53 Tieu_Phong", "team_end"]);
+        assert_eq!(t.members[0].row_label(), "Tieu Phong (20)");
+    }
+
+    #[test]
+    fn party_panel_art_loads_from_data_client() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = crate::files::Files::scan(&root);
+        let bg = files.spr(PANEL_IMG).expect("panel image");
+        assert_eq!((bg.width, bg.height), (340, 229));
+        // Every frame index the panel uses exists in its sprite.
+        for b in PanelBtn::ALL {
+            let s = b.spec();
+            let n = files.spr(s.path).map(|spr| spr.frames.len()).unwrap_or(0);
+            let max = [Some(s.up), Some(s.down), s.over, s.disable].into_iter().flatten().max().unwrap_or(0);
+            assert!(max < n, "{b:?}: frame {max} of {n}");
+        }
     }
 
     #[test]

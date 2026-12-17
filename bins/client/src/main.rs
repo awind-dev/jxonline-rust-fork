@@ -603,6 +603,7 @@ fn main() {
                         minimap::update_minimap_input,
                         jx_features::update_chat_ui,
                         team_ui::update_team_ui,
+                        team_ui::update_team_panel,
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
@@ -641,6 +642,7 @@ fn main() {
                         quest_ui::sync_quest_ui,
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
+                        team_ui::sync_team_panel,
                     )
                         .chain(),
                 )
@@ -1979,6 +1981,7 @@ fn enter_game(
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands, font.0.clone());
+    team_ui::spawn_team_panel(&mut commands, &files, &mut images, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),

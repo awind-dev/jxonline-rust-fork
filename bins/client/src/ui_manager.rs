@@ -68,6 +68,7 @@ pub enum UiSurfaceKind {
     EscMenu,
     TeamMenu,
     TeamInvite,
+    TeamPanel,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -570,6 +571,11 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.dialog.hovered = None;
         p.dialog.close_hovered = false;
         let _ = p.net.tx.send("dialog_close".into());
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.team.panel_open {
+        p.team.panel_open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
