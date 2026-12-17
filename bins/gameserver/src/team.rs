@@ -70,10 +70,6 @@ impl Team {
         v
     }
 
-    pub fn size(&self) -> usize {
-        self.members.len() + 1
-    }
-
     fn has_invite(&self, acct: &str) -> bool {
         self.invites.iter().flatten().any(|a| a == acct)
     }
@@ -990,7 +986,7 @@ mod glue_tests {
             run(&mut acc, &mut teams, &t, who, "team_reply", &format!("{} 1", fnv1a("a")));
         }
         leave_all(&mut acc, &mut teams, &t, "c");
-        assert_eq!(teams.team_of("a").unwrap().size(), 2);
+        assert_eq!(teams.team_of("a").unwrap().people().len(), 2);
         assert_eq!(r(&acc, "c").team_id, 0);
         drain(&mut acc, "b");
         leave_all(&mut acc, &mut teams, &t, "a");
@@ -1023,7 +1019,7 @@ mod glue_tests {
         // An account without a role (offline) is removed.
         acc.get_mut("b").unwrap().role = None;
         tick_once(&mut acc, &mut teams, &t);
-        assert_eq!(teams.team_of("a").unwrap().size(), 1);
+        assert_eq!(teams.team_of("a").unwrap().people().len(), 1);
     }
 
     #[test]
@@ -1188,7 +1184,7 @@ mod tests {
         m.invite("a", "c", &lookup(&w)).unwrap();
         m.reply("c", "a", true, &lookup(&w)).unwrap();
         assert!(m.team_by_id(old).is_none());
-        assert_eq!(m.team_of("a").unwrap().size(), 3);
+        assert_eq!(m.team_of("a").unwrap().people().len(), 3);
     }
 
     #[test]
@@ -1300,7 +1296,7 @@ mod tests {
         assert_eq!(m.dismiss("b").unwrap_err().code, "team_not_leader");
         // b leaves: a party of one (leader only) stays, as in the original.
         m.leave("b", &lookup(&w));
-        assert_eq!(m.team_by_id(id).unwrap().size(), 1);
+        assert_eq!(m.team_by_id(id).unwrap().people().len(), 1);
         let fx = m.dismiss("a").unwrap();
         assert!(m.team_by_id(id).is_none());
         assert!(fx.contains(&Effect::NoTeam("a".into())));

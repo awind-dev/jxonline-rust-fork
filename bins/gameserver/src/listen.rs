@@ -1573,7 +1573,20 @@ fn run_role_script_arg(
             .get(acct_name)
             .and_then(|a| a.role.as_ref())
             .ok_or_else(|| "enter first".to_string())?;
+        // Lock order: accounts -> teams.
+        let team = world
+            .teams
+            .lock()
+            .expect("teams")
+            .team_of(acct_name)
+            .map(|t| crate::lua_vm::ScriptTeamView {
+                id: t.id,
+                is_leader: t.leader == acct_name,
+                members: t.people().iter().map(|p| crate::bot::fnv1a(p)).collect(),
+            })
+            .unwrap_or_default();
         ScriptPlayerView {
+            team,
             world: role.world,
             x: role.x,
             y: role.y,
@@ -1592,6 +1605,9 @@ fn run_role_script_arg(
             &mut pv,
         )?
     };
+    if outcome.leave_team {
+        crate::team::on_disconnect(world, acct_name);
+    }
     Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
 }
 
