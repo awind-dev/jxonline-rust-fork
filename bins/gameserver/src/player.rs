@@ -3028,13 +3028,13 @@ mod tests {
         assert_eq!(dusha.aoe_radius(), 0.0, "Độc Sa Chưởng is single-target");
 
         let u_minh = tables.skills.get(&68).expect("skill 68 U Minh Khô Lâu");
-        assert_eq!(u_minh.missle_dmg_range, 3);
-        assert!(u_minh.missle_is_range_dmg);
-        assert!(u_minh.aoe_radius() > 0.0, "U Minh Khô Lâu must splash nearby mobs");
+        assert_eq!(u_minh.missle_dmg_range, 1);
+        assert!(!u_minh.missle_is_range_dmg);
 
         let chu_cap = tables.skills.get(&74).expect("skill 74 Chu Cáp Thanh Minh");
-        assert_eq!(chu_cap.missle_dmg_range, 5);
+        assert_eq!(chu_cap.missle_dmg_range, 2);
+        assert!(chu_cap.missle_is_range_dmg);
         assert_eq!(chu_cap.child_skill_num, 2);
-        assert!(chu_cap.aoe_radius() > u_minh.aoe_radius());
+        assert!(chu_cap.aoe_radius() > 0.0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
     }
 }
