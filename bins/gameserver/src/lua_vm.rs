@@ -513,7 +513,44 @@ pub struct NpcComputedStats {
 /// Evaluates `NpcS.txt` level formulas via `\script\NpcLevelScript\*.lua` (cached per script file).
 pub struct NpcLevelScriptEvaluator<'a> {
     root: &'a DataRoot,
-    states: HashMap<String, Option<LuaState>>,
+    states: HashMap<String, Option<(LuaState, bool)>>,
+}
+
+fn detect_get_npc_key_data_takes_series(code: &str) -> bool {
+    if let Some(pos) = code.find("GetNpcKeyData") {
+        let rest = &code[pos + "GetNpcKeyData".len()..];
+        if let Some(open) = rest.find('(') {
+            if let Some(close) = rest[open + 1..].find(')') {
+                let params = &rest[open + 1..open + 1 + close];
+                return params.matches(',').count() >= 5;
+            }
+        }
+    }
+    false
+}
+
+fn extract_include_paths(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(pos) = trimmed.find("Include(") {
+            let rest = &trimmed[pos + "Include(".len()..];
+            if let Some(q1) = rest.find(['"', '\'']) {
+                let quote = rest.as_bytes()[q1] as char;
+                if let Some(q2) = rest[q1 + 1..].find(quote) {
+                    let raw = &rest[q1 + 1..q1 + 1 + q2];
+                    let norm = raw.replace("\\\\", "\\");
+                    if !norm.is_empty() {
+                        out.push(norm);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 impl<'a> NpcLevelScriptEvaluator<'a> {
@@ -525,6 +562,16 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
     }
 
     pub fn eval(&mut self, script_vpath: &str, level: i32, p: &NpcFormulaParams) -> NpcComputedStats {
+        self.eval_with_series(script_vpath, 0, level, p)
+    }
+
+    pub fn eval_with_series(
+        &mut self,
+        script_vpath: &str,
+        series: i32,
+        level: i32,
+        p: &NpcFormulaParams,
+    ) -> NpcComputedStats {
         let lv = level.max(1);
         let key = script_vpath.trim().replace('/', "\\").to_ascii_lowercase();
         let state = if key.is_empty() {
@@ -538,8 +585,8 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         };
 
         let eval_field = |style: &str, param: f64, p1: f64, p2: f64, p3: f64| -> i32 {
-            let base = if let Some(st) = state {
-                call_get_npc_key_data(st, lv, style, p1, p2, p3).unwrap_or_else(|| {
+            let base = if let Some((st, takes_series)) = state {
+                call_get_npc_key_data(st, *takes_series, series, lv, style, p1, p2, p3).unwrap_or_else(|| {
                     let l = lv as f64;
                     p1 * l * l + p2 * l + p3
                 })
@@ -566,18 +613,47 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         }
     }
 
-    fn load_level_script(&self, vpath: &str) -> Option<LuaState> {
+    fn load_level_script(&self, vpath: &str) -> Option<(LuaState, bool)> {
         let code = self.root.read_text(vpath).ok()?;
         let st = LuaState::new().ok()?;
+        let _ = st.exec_chunk("include_noop", "function Include() end");
+        let mut visited = HashSet::new();
+        visited.insert(vpath.trim().replace('/', "\\").to_ascii_lowercase());
+        let mut stack = extract_include_paths(&code);
+        let mut takes_series = detect_get_npc_key_data_takes_series(&code);
+        while let Some(inc) = stack.pop() {
+            let k = inc.trim().replace('/', "\\").to_ascii_lowercase();
+            if !visited.insert(k) {
+                continue;
+            }
+            if let Ok(inc_code) = self.root.read_text(&inc) {
+                if !takes_series {
+                    takes_series = detect_get_npc_key_data_takes_series(&inc_code);
+                }
+                for nested in extract_include_paths(&inc_code) {
+                    stack.push(nested);
+                }
+                let _ = st.exec_chunk(&inc, &inc_code);
+            }
+        }
         if let Err(err) = st.exec_chunk(vpath, &code) {
             eprintln!("npc level script {vpath}: {err}");
             return None;
         }
-        Some(st)
+        Some((st, takes_series))
     }
 }
 
-fn call_get_npc_key_data(st: &LuaState, level: i32, style: &str, p1: f64, p2: f64, p3: f64) -> Option<f64> {
+fn call_get_npc_key_data(
+    st: &LuaState,
+    takes_series: bool,
+    series: i32,
+    level: i32,
+    style: &str,
+    p1: f64,
+    p2: f64,
+    p3: f64,
+) -> Option<f64> {
     let cname = CString::new("GetNpcKeyData").unwrap();
     let cstyle = CString::new(style).unwrap();
     unsafe {
@@ -586,13 +662,19 @@ fn call_get_npc_key_data(st: &LuaState, level: i32, style: &str, p1: f64, p2: f6
             (st.lib.settop)(st.ptr, -2);
             return None;
         }
+        let nargs = if takes_series {
+            (st.lib.pushinteger)(st.ptr, series as i64);
+            6
+        } else {
+            5
+        };
         (st.lib.pushinteger)(st.ptr, level as i64);
         (st.lib.pushlstring)(st.ptr, cstyle.as_ptr(), style.len());
         (st.lib.pushnumber)(st.ptr, p1);
         (st.lib.pushnumber)(st.ptr, p2);
         (st.lib.pushnumber)(st.ptr, p3);
         reset_lua_budget();
-        let rc = (st.lib.pcallk)(st.ptr, 5, 1, 0, 0, ptr::null());
+        let rc = (st.lib.pcallk)(st.ptr, nargs, 1, 0, 0, ptr::null());
         if rc != 0 {
             let _ = pop_err(st.lib, st.ptr);
             return None;
@@ -1568,6 +1650,26 @@ mod tests {
             "local x = 0; while true do x = x + 1 end",
         );
         assert!(res.is_err(), "infinite loop must be stopped by instruction budget");
+    }
+
+    #[test]
+    fn animal_lua_six_arg_computes_nonzero_damage_and_hp() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = jx_data::DataRoot::open(path) else { return };
+        let mut eval = NpcLevelScriptEvaluator::new(&root);
+        let params = NpcFormulaParams {
+            exp_param: 100.0, exp_p1: 0.0, exp_p2: 10.0, exp_p3: 50.0,
+            life_param: 100.0, life_p1: 0.5, life_p2: 20.0, life_p3: 50.0,
+            ar_param: 100.0, ar_p1: 0.07, ar_p2: 2.5, ar_p3: 10.0,
+            def_param: 100.0, def_p1: 0.1, def_p2: 2.5, def_p3: 10.0,
+            min_dmg_param: 100.0, min_dmg_p1: 0.0, min_dmg_p2: 0.0, min_dmg_p3: 0.0,
+            max_dmg_param: 100.0, max_dmg_p1: 0.0, max_dmg_p2: 0.0, max_dmg_p3: 0.0,
+        };
+        let stats = eval.eval_with_series(r"\script\npclevelscript\animal.lua", 1, 14, &params);
+        assert!(stats.hp_max > 100, "expected hp_max > 100, got {:?}", stats);
+        assert!(stats.min_dmg > 0, "expected min_dmg > 0, got {:?}", stats);
+        assert!(stats.max_dmg >= stats.min_dmg && stats.max_dmg > 0, "expected max_dmg > 0, got {:?}", stats);
+        assert!(stats.exp > 0, "expected exp > 0, got {:?}", stats);
     }
 
     #[test]

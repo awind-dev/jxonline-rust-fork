@@ -76,6 +76,7 @@ impl NpcGoldTemplateTable {
 #[derive(Clone, Debug)]
 pub struct NpcTemplate {
     pub kind: i16,
+    pub series: i32,
     pub level_script: String,
     pub params: NpcFormulaParams,
     pub walk_speed: i32,
@@ -107,6 +108,7 @@ impl NpcTemplateTable {
         let mut rows = Vec::with_capacity(tab.data_rows());
         for row in 2..=tab.height() {
             let kind = tab.get_int(row, "Kind", 0) as i16;
+            let series = tab.get_int(row, "Series", 0);
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
             let vision_radius = tab.get_int(row, "VisionRadius", 400);
@@ -151,6 +153,7 @@ impl NpcTemplateTable {
             };
             rows.push(NpcTemplate {
                 kind,
+                series,
                 level_script,
                 params,
                 walk_speed,
@@ -427,7 +430,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             let stats = if kind == 0 {
                 *cache.entry((s.template, lv)).or_insert_with(|| {
                     if let Some(t) = tpl {
-                        eval.eval(&t.level_script, lv as i32, &t.params)
+                        eval.eval_with_series(&t.level_script, t.series, lv as i32, &t.params)
                     } else {
                         NpcComputedStats {
                             hp_max: 50,
