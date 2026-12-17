@@ -79,6 +79,9 @@ pub struct NpcTemplate {
     pub level_script: String,
     pub params: NpcFormulaParams,
     pub walk_speed: i32,
+    pub vision_radius: i32,
+    pub active_radius: i32,
+    pub ai_mode: i32,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
@@ -106,6 +109,9 @@ impl NpcTemplateTable {
             let kind = tab.get_int(row, "Kind", 0) as i16;
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
+            let vision_radius = tab.get_int(row, "VisionRadius", 400);
+            let active_radius = tab.get_int(row, "ActiveRadius", 700);
+            let ai_mode = tab.get_int(row, "AIMode", 4);
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
             let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
             let has_drops = !drop_rate_file.is_empty();
@@ -148,6 +154,9 @@ impl NpcTemplateTable {
                 level_script,
                 params,
                 walk_speed,
+                vision_radius,
+                active_radius,
+                ai_mode,
                 revive_ticks,
                 has_drops,
                 drop_rate_file,
@@ -215,6 +224,10 @@ pub struct NpcInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub walk_speed: i32,
+    /// Authentic `NpcS.txt` `AIMode`: `1..=3` = aggressive (auto-aggro in `vision_radius`), `4..=6` = passive.
+    pub ai_mode: i32,
+    pub vision_radius: i32,
+    pub active_radius: i32,
     pub phys_res: i32,
     pub fire_res: i32,
     pub cold_res: i32,
@@ -244,6 +257,17 @@ pub struct NpcInstance {
 }
 
 impl NpcInstance {
+    /// Mirrors `KNpcAI::ProcessAIType01..03` (`AIMode 1..=3` actively scan for enemies within `VisionRadius`).
+    #[inline]
+    pub fn is_aggressive(&self) -> bool {
+        matches!(self.ai_mode, 1..=3)
+            && self.kind == 0
+            && self.max_dmg > 0
+            && self.walk_speed > 0
+            && self.vision_radius > 0
+            && self.active_radius > 0
+    }
+
     pub fn visible_at(&self, now: u64) -> bool {
         match self.state {
             NpcState::Dead { death_tick, revive_at } => {
@@ -427,6 +451,9 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             };
             let resolved_name = vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone());
             let walk_speed = tpl.map(|t| t.walk_speed).unwrap_or(4);
+            let ai_mode = tpl.map(|t| t.ai_mode).unwrap_or(4);
+            let vision_radius = tpl.map(|t| t.vision_radius).unwrap_or(400);
+            let active_radius = tpl.map(|t| t.active_radius).unwrap_or(700);
             let has_drops = tpl.is_some_and(|t| t.has_drops);
             let drop_rate_file = tpl.map(|t| t.drop_rate_file.clone()).unwrap_or_default();
             // Mirrors KNpcSet::Add (`KNpcSet.cpp:324`): only `bSpecialNpc` spawns get `m_cGold.SetGoldTypeAndBackData()`
@@ -456,6 +483,9 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 min_dmg: stats.min_dmg,
                 max_dmg: stats.max_dmg,
                 walk_speed,
+                ai_mode,
+                vision_radius,
+                active_radius,
                 phys_res: 0,
                 fire_res: 0,
                 cold_res: 0,
@@ -504,6 +534,9 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 let n = &mut out[idx];
                 n.elite = 2;
                 n.can_be_gold = false;
+                if n.ai_mode > 3 {
+                    n.ai_mode = 1;
+                }
                 if !n.name.starts_with("[Boss]") {
                     n.name = format!("[Boss] {}", n.base_name);
                 }
@@ -631,6 +664,27 @@ pub fn tick_npcs(
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
 ) -> Vec<NpcDeathEvent> {
     let mut poison_deaths = Vec::new();
+    // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
+    // can scan nearby targets in O(players_on_map) without scanning accounts on empty maps.
+    let mut combat_players: HashMap<i32, Vec<(String, i32, i32)>> = HashMap::new();
+    for (acct, acc) in accounts.iter() {
+        let Some(role) = acc.role.as_ref() else {
+            continue;
+        };
+        if role.stats.fight_state == 0 || role.stats.is_dead() {
+            continue;
+        }
+        let in_safe = safe_zones
+            .get(&role.world)
+            .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
+        if in_safe {
+            continue;
+        }
+        combat_players
+            .entry(role.world)
+            .or_default()
+            .push((acct.clone(), role.x, role.y));
+    }
     for npc in npcs.iter_mut() {
         match npc.state {
             NpcState::Dead { revive_at, .. } => {
@@ -721,6 +775,37 @@ pub fn tick_npcs(
             continue;
         }
 
+        let leash = if npc.active_radius > 0 {
+            npc.active_radius as f64
+        } else {
+            550.0
+        };
+
+        // Proactive aggro for aggressive monsters (`AIMode 1..=3`, mirrors `KNpcAI::ProcessAIType01..03`).
+        if npc.aggro.is_none() && npc.is_aggressive() {
+            if let Some(players) = combat_players.get(&npc.world) {
+                let vision = npc.vision_radius as f64;
+                let mut best: Option<(f64, &str)> = None;
+                for (acct, px, py) in players {
+                    let dist = scene_dist(npc.x, npc.y, *px, *py);
+                    if dist > vision {
+                        continue;
+                    }
+                    if scene_dist(*px, *py, npc.spawn_x, npc.spawn_y) > leash {
+                        continue;
+                    }
+                    if best.is_none_or(|(bd, _)| dist < bd) {
+                        best = Some((dist, acct.as_str()));
+                    }
+                }
+                if let Some((_, best_acct)) = best {
+                    npc.aggro = Some(best_acct.to_string());
+                    npc.patrol_target = None;
+                    npc.next_attack_tick = now + 8;
+                }
+            }
+        }
+
         if let Some(ref acct) = npc.aggro.clone() {
             npc.patrol_target = None;
             if npc.max_dmg <= 0 {
@@ -734,7 +819,10 @@ pub fn tick_npcs(
                     r.world == npc.world
                         && r.stats.fight_state != 0
                         && !r.stats.is_dead()
-                        && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= 550.0
+                        && !safe_zones
+                            .get(&npc.world)
+                            .is_some_and(|s| s.contains(&(r.x.div_euclid(32), r.y.div_euclid(32))))
+                        && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= leash
                 });
             let Some(role) = target else {
                 npc.aggro = None;
@@ -1002,6 +1090,169 @@ mod tests {
     }
 
     #[test]
+    fn aggressive_npcs_auto_aggro_while_passive_and_safe_zone_stay_calm() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let templates = NpcTemplateTable::load(&root);
+        assert!(
+            templates.rows.iter().any(|t| t.kind == 0 && matches!(t.ai_mode, 1..=3) && t.vision_radius > 0),
+            "expected aggressive Kind=0 templates parsed from NpcS.txt"
+        );
+        assert!(
+            templates.rows.iter().any(|t| t.kind == 0 && t.ai_mode >= 4),
+            "expected passive Kind=0 templates parsed from NpcS.txt"
+        );
+
+        let tables = crate::player::PlayerTables::load(&root);
+        let make_npc = |id: u32, ai_mode: i32, x: i32, y: i32| NpcInstance {
+            id,
+            world: 53,
+            template: 0,
+            name: "TestMob".into(),
+            base_name: "TestMob".into(),
+            script: String::new(),
+            kind: 0,
+            level: 10,
+            cur_frame: 0,
+            spawn_x: x,
+            spawn_y: y,
+            x,
+            y,
+            hp: 500,
+            hp_max: 500,
+            exp: 100,
+            ar: 100,
+            def: 20,
+            min_dmg: 10,
+            max_dmg: 20,
+            walk_speed: 6,
+            ai_mode,
+            vision_radius: 400,
+            active_radius: 700,
+            can_be_gold: false,
+            elite: 0,
+            gold_type: None,
+            phys_res: 0,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 0,
+            base_hp_max: 500,
+            base_exp: 100,
+            base_ar: 100,
+            base_def: 20,
+            base_min_dmg: 10,
+            base_max_dmg: 20,
+            base_walk_speed: 6,
+            base_has_drops: false,
+            revive_ticks: 360,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            state: NpcState::Stand,
+            aggro: None,
+            next_attack_tick: 0,
+            patrol_target: None,
+            next_patrol_tick: 999,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 0,
+            poison_dmg: 0,
+            next_poison_tick: 0,
+        };
+
+        let mut stats = crate::player::CharacterStats::new_wood(&tables);
+        stats.fight_state = 1;
+        let role = crate::listen::Role {
+            name: "tester".into(),
+            world: 53,
+            x: 10_000,
+            y: 10_000,
+            stats,
+            stat_dirty: false,
+            inv_dirty: false,
+            last_combat_tick: 0,
+            last_trap_id: 0,
+            dialog: None,
+            pending_events: Vec::new(),
+            pending_msgs: Vec::new(),
+            pending_warp: None,
+            open_box_at: None,
+            open_shop_at: None,
+            open_shop_id: 0,
+            open_ktc: false,
+            last_move_at: None,
+            last_attack_at: None,
+        };
+
+        let mut accounts = HashMap::new();
+        accounts.insert(
+            "tester".into(),
+            Account {
+                password: String::new(),
+                role: Some(role),
+                active_session: Some(1),
+            },
+        );
+        let gold_templates = NpcGoldTemplateTable::default();
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let obstacles = HashMap::new();
+        let mut safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+
+        // 1. Aggressive mob in vision (dist=200 <= 400) auto-aggros; passive mob (ai_mode=4) & far mob (dist=500 > 400) do not
+        let mut npcs = vec![
+            make_npc(1, 3, 10_200, 10_000),
+            make_npc(2, 4, 10_200, 10_000),
+            make_npc(3, 1, 10_500, 10_000),
+        ];
+        tick_npcs(
+            100,
+            &mut accounts,
+            &mut npcs,
+            &gold_templates,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert_eq!(npcs[0].aggro.as_deref(), Some("tester"), "AIMode=3 must auto-aggro player in VisionRadius");
+        assert_eq!(npcs[1].aggro, None, "AIMode=4 (passive) must not auto-aggro");
+        assert_eq!(npcs[2].aggro, None, "mob outside VisionRadius must not auto-aggro");
+
+        // 2. Player standing in safe zone or with fight_state=0 must not be auto-aggroed
+        let mut npcs_safe = vec![make_npc(4, 1, 10_200, 10_000)];
+        safe_zones
+            .entry(53)
+            .or_default()
+            .insert((10_000_i32.div_euclid(32), 10_000_i32.div_euclid(32)));
+        tick_npcs(
+            101,
+            &mut accounts,
+            &mut npcs_safe,
+            &gold_templates,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert_eq!(npcs_safe[0].aggro, None, "must not aggro player inside safe_zones");
+
+        safe_zones.clear();
+        accounts.get_mut("tester").unwrap().role.as_mut().unwrap().stats.fight_state = 0;
+        tick_npcs(
+            102,
+            &mut accounts,
+            &mut npcs_safe,
+            &gold_templates,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert_eq!(npcs_safe[0].aggro, None, "must not aggro player with fight_state == 0");
+    }
+
+    #[test]
     fn poison_dot_kill_emits_npc_death_event_with_script_and_drops() {
         let mut npc = NpcInstance {
             id: 42,
@@ -1016,7 +1267,8 @@ mod tests {
             level: 30,
             cur_frame: 0,
             kind: 0,
-            script: r"\script\江南区\罗霄山\罗霄山\npc\战斗_wul20_罗宵七鬼.lua".into(),
+            script: r"\script\江南区\罗霄山\罗霄山
+pc\战斗_wul20_罗宵七鬼.lua".into(),
             hp: 5,
             hp_max: 500,
             exp: 350,
@@ -1025,6 +1277,9 @@ mod tests {
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 6,
+            ai_mode: 3,
+            vision_radius: 400,
+            active_radius: 700,
             can_be_gold: false,
             elite: 0,
             gold_type: None,
@@ -1079,7 +1334,8 @@ mod tests {
         assert_eq!(deaths[0].exp, 350);
         assert_eq!(
             deaths[0].script,
-            r"\script\江南区\罗霄山\罗霄山\npc\战斗_wul20_罗宵七鬼.lua"
+            r"\script\江南区\罗霄山\罗霄山
+pc\战斗_wul20_罗宵七鬼.lua"
         );
         assert!(deaths[0].has_drops);
     }
