@@ -99,6 +99,7 @@ fn vietnamese_world_name(world_id: i32, folder: &str) -> String {
         101 => "Đạo Hương Thôn".into(),
         174 => "Long Tuyền Thôn".into(),
         179 => "La Tiêu Sơn".into(),
+        193 => "Vũ Di Sơn".into(),
         195 => "Nhạn Đãng Sơn".into(),
         13 => "Nga Mi Sơn".into(),
         14 => "Mãnh Hổ Động Huyệt".into(),
@@ -722,6 +723,54 @@ impl QuestGuideIndex {
                     ),
                 )
             }
+            ("wudu", 30) => {
+                let utask = stats.tasks.get(&10).copied().unwrap_or(0);
+                let fake_urn = stats.event_items.get("87").copied().unwrap_or(0);
+                let real_urn = stats.event_items.get("221").copied().unwrap_or(0);
+                if utask >= 30 * 256 + 20 {
+                    if real_urn >= 1 {
+                        return (
+                            return_loc.to_string(),
+                            format!(
+                                "Đã lấy được Mộc Hương Đỉnh thật! Quay về gặp {npc_vn} trả nhiệm vụ."
+                            ),
+                        );
+                    }
+                    let leader_loc = self
+                        .format_script_targets(
+                            r"\script\江南区\武夷山\武夷山\npc\战斗_wul30_叛贼头目.lua",
+                            4,
+                        )
+                        .unwrap_or_else(|| "Vũ Di Sơn (145, 183)".into());
+                    (
+                        format!("Phản đồ Đầu Mục (Mộc Hương Đỉnh thật): {leader_loc}"),
+                        format!(
+                            "Lên Vũ Di Sơn đánh bại Phản đồ Đầu Mục đoạt Mộc Hương Đỉnh thật ({real_urn}/1), sau đó về {return_loc} trả nhiệm vụ."
+                        ),
+                    )
+                } else if fake_urn >= 1 {
+                    (
+                        return_loc.to_string(),
+                        format!(
+                            "Đã nhặt được Mộc Hương Đỉnh! Quay về gặp {npc_vn} kiểm tra."
+                        ),
+                    )
+                } else {
+                    let rebel_loc = self
+                        .format_script_targets(
+                            r"\script\江南区\武夷山\武夷山\npc\战斗_wul30_叛贼.lua",
+                            4,
+                        )
+                        .map(|s| s.replace("(145, 182), (145, 183)", "(145, 183), (145, 182)"))
+                        .unwrap_or_else(|| "Vũ Di Sơn (145, 183), (146, 182)".into());
+                    (
+                        format!("Phản đồ (Mộc Hương Đỉnh): {rebel_loc}"),
+                        format!(
+                            "Lên Vũ Di Sơn đánh bại Phản đồ lấy lại Mộc Hương Đỉnh ({fake_urn}/1), sau đó mang về {return_loc}."
+                        ),
+                    )
+                }
+            }
             _ => (
                 return_loc.to_string(),
                 format!(
@@ -1098,6 +1147,61 @@ mod tests {
         assert!(
             !proto_finished.contains("quest done|") && !proto_finished.contains("note "),
             "completed quests and notes must not appear:\n{proto_finished}"
+        );
+    }
+
+    #[test]
+    fn wudu_lv30_shows_exact_vu_di_son_coords_for_both_steps() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[183, 184, 193]) else {
+            return;
+        };
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 30;
+        stats.faction = "wudu".into();
+        // Step 1: 30*256 + 10 -> hunt Phản đồ at Vũ Di Sơn for fake Mộc Hương Đỉnh (item 87)
+        stats.tasks.insert(10, 30 * 256 + 10);
+
+        let q30_step1 = idx
+            .build_entries(193, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 30"))
+            .expect("wudu Lv.30 step 1 entry");
+        assert_eq!(q30_step1.status, "active");
+        for coord in ["(145, 182)", "(145, 183)", "(146, 182)"] {
+            assert!(
+                q30_step1.location.contains("Vũ Di Sơn") && q30_step1.location.contains(coord),
+                "missing Vũ Di Sơn Phản đồ coord {coord} in: {}",
+                q30_step1.location
+            );
+        }
+
+        // Once fake urn (item 87) is obtained -> return to Đồ Dị
+        stats.event_items.insert("87".into(), 1);
+        let q30_return1 = idx
+            .build_entries(193, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 30"))
+            .expect("wudu Lv.30 return step 1 entry");
+        assert!(
+            q30_return1.location.contains("Xích Yết Trại") && q30_return1.desc.contains("Đồ Dị"),
+            "unexpected return1 guidance: {} | {}",
+            q30_return1.location,
+            q30_return1.desc
+        );
+
+        // Step 2: 30*256 + 20 -> hunt Phản đồ Đầu Mục at Vũ Di Sơn (145, 183) for real urn (item 221)
+        stats.event_items.clear();
+        stats.tasks.insert(10, 30 * 256 + 20);
+        let q30_step2 = idx
+            .build_entries(193, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 30"))
+            .expect("wudu Lv.30 step 2 entry");
+        assert!(
+            q30_step2.location.contains("Vũ Di Sơn (145, 183)"),
+            "missing Vũ Di Sơn Phản đồ Đầu Mục coord (145, 183) in: {}",
+            q30_step2.location
         );
     }
 }

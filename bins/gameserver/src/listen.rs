@@ -3817,7 +3817,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             if !world.loaded_worlds.contains_key(&wid) {
                 return "fail map_not_loaded\n".to_string();
             }
-            let (rw, sx, sy) = world.resolve_revive_pos(wid, -1, wid);
+            let (rw, sx, sy) = if wid == 193 {
+                let tx = 145 * 256 + 128;
+                let ty = 183 * 512 + 256;
+                find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
+                    .map(|(nx, ny)| (wid, nx, ny))
+                    .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
+            } else {
+                world.resolve_revive_pos(wid, -1, wid)
+            };
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();

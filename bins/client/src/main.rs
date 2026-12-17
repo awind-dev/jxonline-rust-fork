@@ -30,17 +30,10 @@ use std::sync::Mutex;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
-use bevy::sprite::Anchor;
 
 use files::Files;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
-use ui::{Clicked, LoginUi, Rect4, Widget, H, W};
-
-#[derive(Resource)]
-struct Layout {
-    account: Rect4,
-    password: Rect4,
-}
+use ui::{LoginUi, H, W};
 
 #[derive(Resource)]
 pub(crate) struct Net {
@@ -79,6 +72,16 @@ enum Label {
     Account,
     Password,
     Status,
+}
+
+#[derive(Component, Clone, Copy)]
+struct LoginInputBox {
+    is_pass: bool,
+}
+
+#[derive(Component, Clone, Copy)]
+struct LoginActionBtn {
+    is_submit: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -513,7 +516,6 @@ fn main() {
         .insert_resource(form)
         .insert_resource(char_ui::CharSelectState::default())
         .insert_resource(char_ui::CharUiAssets::default())
-        .insert_resource(Clicked::default())
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
         .insert_resource(NpcRegistry::default())
@@ -553,7 +555,7 @@ fn main() {
             (
                 (
                     typing,
-                    ui::buttons,
+                    char_ui::sync_cover_bg_images,
                     handle_clicks,
                     network,
                     char_ui::sync_char_screen_lifecycle,
@@ -640,251 +642,279 @@ fn main() {
         .run();
 }
 
-fn login_sprite(commands: &mut Commands, x: f32, y: f32, w: f32, h: f32, color: Color, z: f32) {
-    commands.spawn((
-        Sprite { color, custom_size: Some(Vec2::new(w, h)), ..default() },
-        Anchor::TOP_LEFT,
-        Transform::from_xyz(x - W / 2.0, H / 2.0 - y, z),
-        LoginUi,
-    ));
-}
-
-fn login_text(
-    commands: &mut Commands,
-    font: &Handle<Font>,
-    text: &str,
-    x: f32,
-    y: f32,
-    size: f32,
-    color: Color,
-    anchor: Anchor,
-    z: f32,
-) -> Entity {
-    commands
-        .spawn((
-            Text2d::new(text),
-            TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() },
-            TextColor(color),
-            anchor,
-            Transform::from_xyz(x - W / 2.0, H / 2.0 - y, z),
-            LoginUi,
-        ))
-        .id()
-}
-
-fn solid_image(images: &mut Assets<Image>, rgba: [u8; 4]) -> Handle<Image> {
-    let img = Image::new(
-        bevy::render::render_resource::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        bevy::render::render_resource::TextureDimension::D2,
-        rgba.to_vec(),
-        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::default(),
-    );
-    images.add(img)
-}
-
 pub(crate) fn spawn_login_screen(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
     cjk_font: &Handle<Font>,
+    win_w: f32,
+    win_h: f32,
 ) {
-    if let Some(bg) = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg") {
-        let view_w = H * 16.0 / 9.0;
-        commands.spawn((
-            Sprite { image: bg, custom_size: Some(Vec2::new(view_w, H)), ..default() },
-            Anchor::TOP_LEFT,
-            Transform::from_xyz(-view_w / 2.0, H / 2.0, -1.0),
-            LoginUi,
-        ));
-    }
-    // Cover the baked-in Chinese copyright strip from the legacy background image.
-    login_sprite(commands, 0.0, 516.0, W, 84.0, Color::srgb_u8(8, 7, 6), 0.0);
-
-    // Vietnamese login panel (replaces the Chinese sprite panel).
     let gold = Color::srgb_u8(198, 154, 76);
-    let dark_panel = Color::srgb_u8(24, 18, 12);
-    let inner_panel = Color::srgb_u8(34, 26, 18);
+    let gold_hi = Color::srgb_u8(248, 214, 124);
+    let dark_panel = Color::srgba_u8(24, 18, 12, 238);
+    let inner_panel = Color::srgba_u8(34, 26, 18, 245);
     let input_bg = Color::srgb_u8(235, 225, 197);
-    login_sprite(commands, 146.0, 104.0, 508.0, 402.0, gold, 1.0);
-    login_sprite(commands, 150.0, 108.0, 500.0, 394.0, dark_panel, 1.5);
-    login_sprite(commands, 166.0, 124.0, 468.0, 362.0, inner_panel, 2.0);
+    let dark_text = Color::srgb_u8(22, 15, 9);
+    let bg_img = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg");
 
-    login_text(
-        commands,
-        cjk_font,
-        "VÕ LÂM TRUYỀN KỲ",
-        400.0,
-        158.0,
-        30.0,
-        Color::srgb_u8(255, 214, 120),
-        Anchor::CENTER,
-        5.0,
-    );
-    login_text(
-        commands,
-        cjk_font,
-        "Đăng nhập để bước vào giang hồ",
-        400.0,
-        188.0,
-        14.0,
-        Color::srgb_u8(210, 190, 150),
-        Anchor::CENTER,
-        5.0,
-    );
-    login_sprite(commands, 195.0, 204.0, 410.0, 1.0, Color::srgba_u8(198, 154, 76, 150), 3.0);
-
-    let account_rect = Rect4 { x: 310.0, y: 248.0, w: 270.0, h: 30.0 };
-    let password_rect = Rect4 { x: 310.0, y: 312.0, w: 270.0, h: 30.0 };
-    let layout = Layout { account: account_rect, password: password_rect };
-
-    login_text(
-        commands,
-        cjk_font,
-        "Tài khoản",
-        190.0,
-        263.0,
-        16.0,
-        Color::srgb_u8(244, 228, 186),
-        Anchor::CENTER_LEFT,
-        5.0,
-    );
-    login_text(
-        commands,
-        cjk_font,
-        "Mật khẩu",
-        190.0,
-        327.0,
-        16.0,
-        Color::srgb_u8(244, 228, 186),
-        Anchor::CENTER_LEFT,
-        5.0,
-    );
-    for rect in [account_rect, password_rect] {
-        login_sprite(commands, rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0, gold, 3.0);
-        login_sprite(commands, rect.x, rect.y, rect.w, rect.h, input_bg, 3.5);
-    }
-    let dark = Color::srgb_u8(22, 15, 9);
-    let acc_ent = login_text(
-        commands,
-        cjk_font,
-        "",
-        account_rect.x + 10.0,
-        account_rect.y + account_rect.h / 2.0,
-        16.0,
-        dark,
-        Anchor::CENTER_LEFT,
-        5.0,
-    );
-    commands.entity(acc_ent).insert(Label::Account);
-    let pass_ent = login_text(
-        commands,
-        cjk_font,
-        "",
-        password_rect.x + 10.0,
-        password_rect.y + password_rect.h / 2.0,
-        16.0,
-        dark,
-        Anchor::CENTER_LEFT,
-        5.0,
-    );
-    commands.entity(pass_ent).insert(Label::Password);
-
-    login_text(
-        commands,
-        cjk_font,
-        "Tài khoản mới sẽ được tạo tự động khi đăng nhập",
-        400.0,
-        362.0,
-        12.5,
-        Color::srgb_u8(176, 162, 138),
-        Anchor::CENTER,
-        5.0,
-    );
-
-    let spawn_button = |commands: &mut Commands,
-                        images: &mut Assets<Image>,
-                        name: &str,
-                        rect: Rect4,
-                        label: &str,
-                        palette: [[u8; 4]; 3]| {
-        let frames: Vec<Handle<Image>> = palette.iter().map(|rgba| solid_image(images, *rgba)).collect();
-        commands.spawn((
-            Sprite { image: frames[0].clone(), custom_size: Some(Vec2::new(rect.w, rect.h)), ..default() },
-            Anchor::TOP_LEFT,
-            Transform::from_xyz(rect.x - W / 2.0, H / 2.0 - rect.y, 4.0),
-            Widget {
-                name: name.to_string(),
-                rect,
-                frames,
-                up: 0,
-                down: 1,
-                over: 2,
-                checkbox: false,
-                checked: false,
-                was_hot: false,
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                overflow: Overflow::clip(),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
             },
+            BackgroundColor(Color::srgb_u8(8, 7, 6)),
+            GlobalZIndex(35),
             LoginUi,
-        ));
-        login_text(
-            commands,
-            cjk_font,
-            label,
-            rect.x + rect.w / 2.0,
-            rect.y + rect.h / 2.0,
-            16.0,
-            Color::srgb_u8(255, 244, 214),
-            Anchor::CENTER,
-            5.0,
-        );
-    };
-    spawn_button(
-        commands,
-        images,
-        "Login",
-        Rect4 { x: 225.0, y: 392.0, w: 165.0, h: 42.0 },
-        "Đăng nhập",
-        [[122, 86, 42, 255], [92, 64, 30, 255], [156, 114, 58, 255]],
-    );
-    spawn_button(
-        commands,
-        images,
-        "Cancel",
-        Rect4 { x: 410.0, y: 392.0, w: 165.0, h: 42.0 },
-        "Làm mới",
-        [[72, 62, 50, 255], [52, 45, 36, 255], [98, 84, 66, 255]],
-    );
+        ))
+        .with_children(|root| {
+            if let Some(bg) = bg_img {
+                root.spawn((
+                    ImageNode::new(bg),
+                    char_ui::cover_bg_node(win_w, win_h, 800.0, 600.0),
+                    char_ui::CoverBgImage { img_w: 800.0, img_h: 600.0 },
+                ));
+            }
 
-    let st_pos_x = 400.0;
-    let st_ent = login_text(
-        commands,
-        cjk_font,
-        "",
-        st_pos_x,
-        458.0,
-        14.0,
-        Color::srgb_u8(255, 120, 110),
-        Anchor::CENTER,
-        6.0,
-    );
-    commands.entity(st_ent).insert(Label::Status);
+            // Cover the baked-in Chinese copyright strip along the bottom edge across full viewport width.
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    right: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    height: Val::Px(44.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::top(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(8, 7, 6, 232)),
+                BorderColor::all(Color::srgba_u8(198, 154, 76, 70)),
+            ))
+            .with_children(|footer| {
+                footer.spawn((
+                    Text::new("Bản quyền © 2003 Kingsoft · Bản Việt hóa Võ Lâm Truyền Kỳ"),
+                    TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                    TextFont {
+                        font: cjk_font.clone().into(),
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb_u8(180, 170, 150)),
+                ));
+            });
 
-    login_text(
-        commands,
-        cjk_font,
-        "Bản quyền © 2003 Kingsoft · Bản Việt hóa Võ Lâm Truyền Kỳ",
-        400.0,
-        582.0,
-        12.0,
-        Color::srgb_u8(180, 170, 150),
-        Anchor::CENTER,
-        1.0,
-    );
-    commands.insert_resource(layout);
+            // Centered Vietnamese login panel
+            root.spawn((
+                Node {
+                    width: Val::Px(512.0),
+                    max_width: Val::Percent(94.0),
+                    padding: UiRect::all(Val::Px(10.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                    ..default()
+                },
+                BackgroundColor(dark_panel),
+                BorderColor::all(gold),
+            ))
+            .with_children(|outer| {
+                outer
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::axes(Val::Px(28.0), Val::Px(24.0)),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: Val::Px(14.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(7.0)),
+                            ..default()
+                        },
+                        BackgroundColor(inner_panel),
+                        BorderColor::all(Color::srgba_u8(198, 154, 76, 130)),
+                    ))
+                    .with_children(|panel| {
+                        panel.spawn((
+                            Text::new("VÕ LÂM TRUYỀN KỲ"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont {
+                                font: cjk_font.clone().into(),
+                                font_size: FontSize::Px(30.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb_u8(255, 214, 120)),
+                        ));
+                        panel.spawn((
+                            Text::new("Đăng nhập để bước vào giang hồ"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont {
+                                font: cjk_font.clone().into(),
+                                font_size: FontSize::Px(14.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb_u8(210, 190, 150)),
+                        ));
+                        panel.spawn((
+                            Node {
+                                width: Val::Percent(92.0),
+                                height: Val::Px(1.0),
+                                margin: UiRect::vertical(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba_u8(198, 154, 76, 150)),
+                        ));
+
+                        let rows: [(&str, bool, Label); 2] = [
+                            ("Tài khoản", false, Label::Account),
+                            ("Mật khẩu", true, Label::Password),
+                        ];
+                        for (caption, is_pass, label_tag) in rows {
+                            panel
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    flex_direction: FlexDirection::Row,
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(14.0),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    row.spawn((
+                                        Text::new(caption),
+                                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                                        TextFont {
+                                            font: cjk_font.clone().into(),
+                                            font_size: FontSize::Px(16.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::srgb_u8(244, 228, 186)),
+                                    ));
+                                    row.spawn((
+                                        Node {
+                                            width: Val::Px(290.0),
+                                            height: Val::Px(34.0),
+                                            padding: UiRect::horizontal(Val::Px(10.0)),
+                                            align_items: AlignItems::Center,
+                                            overflow: Overflow::clip(),
+                                            border: UiRect::all(Val::Px(2.0)),
+                                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(input_bg),
+                                        BorderColor::all(if is_pass { gold } else { gold_hi }),
+                                        LoginInputBox { is_pass },
+                                    ))
+                                    .with_children(|box_node| {
+                                        box_node.spawn((
+                                            Text::new(""),
+                                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                                            TextFont {
+                                                font: cjk_font.clone().into(),
+                                                font_size: FontSize::Px(16.0),
+                                                ..default()
+                                            },
+                                            TextColor(dark_text),
+                                            label_tag,
+                                        ));
+                                    });
+                                });
+                        }
+
+                        panel.spawn((
+                            Text::new("Tài khoản mới sẽ được tạo tự động khi đăng nhập"),
+                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
+                            TextFont {
+                                font: cjk_font.clone().into(),
+                                font_size: FontSize::Px(12.5),
+                                ..default()
+                            },
+                            TextColor(Color::srgb_u8(176, 162, 138)),
+                        ));
+
+                        panel
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(20.0),
+                                margin: UiRect::top(Val::Px(4.0)),
+                                ..default()
+                            })
+                            .with_children(|btns| {
+                                for (caption, is_submit, bg_col, border_col) in [
+                                    (
+                                        "Đăng nhập",
+                                        true,
+                                        Color::srgb_u8(122, 86, 42),
+                                        gold,
+                                    ),
+                                    (
+                                        "Làm mới",
+                                        false,
+                                        Color::srgb_u8(72, 62, 50),
+                                        Color::srgb_u8(140, 122, 92),
+                                    ),
+                                ] {
+                                    btns.spawn((
+                                        Node {
+                                            width: Val::Px(170.0),
+                                            height: Val::Px(42.0),
+                                            justify_content: JustifyContent::Center,
+                                            align_items: AlignItems::Center,
+                                            border: UiRect::all(Val::Px(1.5)),
+                                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(bg_col),
+                                        BorderColor::all(border_col),
+                                        LoginActionBtn { is_submit },
+                                    ))
+                                    .with_children(|b| {
+                                        b.spawn((
+                                            Text::new(caption),
+                                            TextLayout {
+                                                linebreak: LineBreak::NoWrap,
+                                                ..default()
+                                            },
+                                            TextFont {
+                                                font: cjk_font.clone().into(),
+                                                font_size: FontSize::Px(16.0),
+                                                ..default()
+                                            },
+                                            TextColor(Color::srgb_u8(255, 244, 214)),
+                                        ));
+                                    });
+                                }
+                            });
+
+                        panel.spawn((
+                            Text::new(""),
+                            TextLayout { linebreak: LineBreak::WordBoundary, ..default() },
+                            TextFont {
+                                font: cjk_font.clone().into(),
+                                font_size: FontSize::Px(14.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb_u8(255, 120, 110)),
+                            Label::Status,
+                        ));
+                    });
+            });
+        });
 }
 
 fn setup(
     mut commands: Commands,
+    win: Query<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
@@ -919,7 +949,12 @@ fn setup(
     };
     commands.insert_resource(CjkFont(cjk_font.clone()));
 
-    spawn_login_screen(&mut commands, &files, &mut images, &cjk_font);
+    let (win_w, win_h) = win
+        .iter()
+        .next()
+        .map(|w| (w.width(), w.height()))
+        .unwrap_or((1920.0, 1080.0));
+    spawn_login_screen(&mut commands, &files, &mut images, &cjk_font, win_w, win_h);
 }
 
 fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
@@ -957,32 +992,65 @@ fn submit(f: &mut Form, net: &Net) {
     let _ = net.tx.send(format!("login {} {}", f.account, f.password));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_clicks(
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
-    l: Option<Res<Layout>>,
-    mut clicked: ResMut<Clicked>,
     mut f: ResMut<Form>,
     net: Res<Net>,
+    audio: Res<audio::Audio>,
+    inputs_q: Query<(&LoginInputBox, &ComputedNode, &UiGlobalTransform)>,
+    mut btns_q: Query<
+        (&LoginActionBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
+        Without<LoginInputBox>,
+    >,
 ) {
     if f.phase != char_ui::LoginPhase::Login {
-        clicked.0 = None;
         return;
     }
-    if let (Some(l), true) = (l, mouse.just_pressed(MouseButton::Left)) {
-        if let Some(p) = win.iter().next().and_then(ui::ui_cursor) {
-            if l.account.contains(p) { f.focus_pass = false }
-            if l.password.contains(p) { f.focus_pass = true }
+    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let pressed = mouse.pressed(MouseButton::Left);
+    let just_pressed = mouse.just_pressed(MouseButton::Left);
+    let just_released = mouse.just_released(MouseButton::Left);
+
+    if just_pressed {
+        if let Some(pt) = phys_cursor {
+            for (inp, cn, tf) in &inputs_q {
+                if cn.size.x > 0.0 && cn.contains_point(*tf, pt) {
+                    f.focus_pass = inp.is_pass;
+                }
+            }
         }
     }
-    match clicked.0.take().as_deref() {
-        Some("Login") => submit(&mut f, &net),
-        Some("Cancel") => {
-            f.account.clear();
-            f.password.clear();
-            f.status.clear();
+
+    for (btn, cn, tf, mut bg) in &mut btns_q {
+        let hot = phys_cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        bg.0 = if btn.is_submit {
+            if hot && pressed {
+                Color::srgb_u8(92, 64, 30)
+            } else if hot {
+                Color::srgb_u8(156, 114, 58)
+            } else {
+                Color::srgb_u8(122, 86, 42)
+            }
+        } else if hot && pressed {
+            Color::srgb_u8(52, 45, 36)
+        } else if hot {
+            Color::srgb_u8(98, 84, 66)
+        } else {
+            Color::srgb_u8(72, 62, 50)
+        };
+
+        if hot && just_released {
+            audio.play_ui(audio::UiSound::WndOpenClose);
+            if btn.is_submit {
+                submit(&mut f, &net);
+            } else {
+                f.account.clear();
+                f.password.clear();
+                f.status.clear();
+            }
         }
-        _ => {}
     }
 }
 
@@ -1755,13 +1823,22 @@ fn network(
     }
 }
 
-fn refresh(f: Res<Form>, mut q: Query<(&Label, &mut Text2d)>) {
+fn refresh(
+    f: Res<Form>,
+    mut q: Query<(&Label, &mut Text)>,
+    mut boxes: Query<(&LoginInputBox, &mut BorderColor)>,
+) {
     for (l, mut t) in &mut q {
         t.0 = match l {
             Label::Account => f.account.clone(),
             Label::Password => "*".repeat(f.password.chars().count()),
             Label::Status => f.status.clone(),
         };
+    }
+    let gold = Color::srgb_u8(198, 154, 76);
+    let gold_hi = Color::srgb_u8(248, 214, 124);
+    for (inp, mut border) in &mut boxes {
+        *border = BorderColor::all(if inp.is_pass == f.focus_pass { gold_hi } else { gold });
     }
 }
 

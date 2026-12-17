@@ -122,6 +122,7 @@ pub const WORLD_MAP_NODES: &[WorldMapNode] = &[
     WorldMapNode { world_id: 176, name: "Lâm An Phủ", x: 545.0, y: 342.0, kind: WorldMapKind::City },
     WorldMapNode { world_id: 179, name: "La Tiêu Sơn", x: 543.0, y: 376.0, kind: WorldMapKind::Field },
     WorldMapNode { world_id: 195, name: "Nhạn Đãng Sơn", x: 596.0, y: 367.0, kind: WorldMapKind::Field },
+    WorldMapNode { world_id: 193, name: "Vũ Di Sơn", x: 560.0, y: 414.0, kind: WorldMapKind::Field },
     WorldMapNode { world_id: 174, name: "Long Tuyền Thôn", x: 489.0, y: 431.0, kind: WorldMapKind::Town },
     WorldMapNode { world_id: 183, name: "Ngũ Độc Giáo", x: 553.0, y: 463.0, kind: WorldMapKind::Sect },
 ];
@@ -3999,6 +4000,7 @@ mod tests {
         for (wid, expected_name) in [
             (174, "Long Tuyền Thôn"),
             (179, "La Tiêu Sơn"),
+            (193, "Vũ Di Sơn"),
             (195, "Nhạn Đãng Sơn"),
         ] {
             assert!(
