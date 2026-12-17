@@ -75,6 +75,8 @@ pub struct Bot {
     pub dead_until: u64,
     pub aggro_account: Option<String>,
     pub pending_sale_announce: Option<String>,
+    /// A party bot does not walk back to the leader before this tick: it is fighting (R10).
+    pub engaged_until: u64,
 }
 
 pub struct BotManager {
@@ -439,6 +441,7 @@ fn spawn_bot(world: &World, mgr: &mut BotManager, world_id: i32, level_min: i32,
         dead_until: 0,
         aggro_account: None,
         pending_sale_announce: None,
+        engaged_until: 0,
     });
     true
 }
@@ -502,6 +505,56 @@ fn move_toward(role: &mut Role, world: &World, gx: i32, gy: i32, step: f64, home
     }
 }
 
+/// A party bot stands still this near the leader (R10).
+const FOLLOW_NEAR: f64 = 150.0;
+/// Farther than this from the leader, a party bot moves to an open cell next to the leader.
+const FOLLOW_JUMP: f64 = 1200.0;
+/// A party bot attacks only monsters this near the leader.
+const FOLLOW_FIGHT: f64 = 600.0;
+/// Follow step per AI tick. Bot AI runs on about 2 of 3 server ticks; a running player moves 10.
+const FOLLOW_STEP: f64 = 15.0;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Follow {
+    Stay,
+    Walk,
+    Jump,
+}
+
+/// What a party bot at `bot` does about its leader at `leader` (same map).
+fn follow_move(bot: (i32, i32), leader: (i32, i32)) -> Follow {
+    let d = scene_dist(bot.0, bot.1, leader.0, leader.1);
+    if d > FOLLOW_JUMP {
+        Follow::Jump
+    } else if d > FOLLOW_NEAR {
+        Follow::Walk
+    } else {
+        Follow::Stay
+    }
+}
+
+/// A monster at `npc` (world, x, y) is a target: always with no leader on the map, else only near it.
+fn may_fight(npc: (i32, i32, i32), leader: Option<(i32, i32, i32)>) -> bool {
+    match leader {
+        None => true,
+        Some((w, x, y)) => npc.0 == w && scene_dist(npc.1, npc.2, x, y) <= FOLLOW_FIGHT,
+    }
+}
+
+/// The director may remove a bot of map `spec_world` only when it is not in a party or a trade.
+fn can_despawn(bot_world: i32, team_id: u32, in_trade: bool, spec_world: i32) -> bool {
+    bot_world == spec_world && team_id == 0 && !in_trade
+}
+
+/// Move a party bot to an open cell next to its leader.
+fn jump_to(b: &mut Bot, world: &World, leader: (i32, i32, i32)) {
+    let (x, y) = find_open_near(world, leader.0, leader.1, leader.2);
+    b.role.x = x;
+    b.role.y = y;
+    b.target = (x, y);
+    b.role.stats.move_state = crate::player::MoveState::Stand;
+}
+
 /// Advance all bots by one server tick (18 Hz).
 pub fn tick(world: &World, now: u64) {
     // Count real players per world first (accounts -> bots order harmless as we drop guard).
@@ -520,6 +573,22 @@ pub fn tick(world: &World, now: u64) {
     if !mgr.cfg.enabled && mgr.bots.is_empty() {
         return;
     }
+
+    // Leader position per party, for party bots (R10). Lock order: accounts -> bots -> teams.
+    let leaders: std::collections::HashMap<u32, (i32, i32, i32)> = if mgr.bots.iter().any(|b| b.role.team_id != 0) {
+        let teams = world.teams.lock().expect("teams");
+        teams
+            .teams
+            .iter()
+            .filter_map(|t| {
+                let r = accounts.get(&t.leader)?.role.as_ref()?;
+                Some((t.id, (r.world, r.x, r.y)))
+            })
+            .collect()
+    } else {
+        Default::default()
+    };
+    let mut party_kills: Vec<(String, i32, i32, (i32, i32, i32))> = Vec::new();
 
     // ---- Director: keep population lively and proportionate to map activity ----
     if mgr.cfg.enabled && now.saturating_sub(mgr.last_director_tick) >= mgr.cfg.director_interval {
@@ -540,11 +609,11 @@ pub fn tick(world: &World, now: u64) {
                 // Despawn a bot that is not involved in an active trade.
                 let trades = world.trades.lock().expect("trades");
                 let idx = mgr.bots.iter().position(|b| {
-                    b.role.world == spec.world
-                        && !trades.sessions.iter().any(|s| {
-                            matches!(&s.requester, crate::trade::Party::Bot(id) if *id == b.id)
-                                || matches!(&s.target, crate::trade::Party::Bot(id) if *id == b.id)
-                        })
+                    let in_trade = trades.sessions.iter().any(|s| {
+                        matches!(&s.requester, crate::trade::Party::Bot(id) if *id == b.id)
+                            || matches!(&s.target, crate::trade::Party::Bot(id) if *id == b.id)
+                    });
+                    can_despawn(b.role.world, b.role.team_id, in_trade, spec.world)
                 });
                 drop(trades);
                 match idx {
@@ -584,6 +653,12 @@ pub fn tick(world: &World, now: u64) {
                 continue;
             }
         }
+
+        // Party leader on this map: the bot follows it instead of wandering and looting (R10).
+        let lead = leaders
+            .get(&mgr.bots[idx].role.team_id)
+            .copied()
+            .filter(|l| mgr.bots[idx].role.team_id != 0 && l.0 == mgr.bots[idx].role.world);
 
         // Passive regeneration out of combat
         {
@@ -630,7 +705,7 @@ pub fn tick(world: &World, now: u64) {
         }
 
         // Loot ground drops (yield to real players within 180 units; only items older than 2s)
-        if cfg.loot_enabled && now >= mgr.bots[idx].next_loot_tick {
+        if lead.is_none() && cfg.loot_enabled && now >= mgr.bots[idx].next_loot_tick {
             let stagger_ms = 6 + (idx as u64 % 9);
             mgr.bots[idx].next_loot_tick = now + stagger_ms;
             let bw = mgr.bots[idx].role.world;
@@ -715,6 +790,9 @@ pub fn tick(world: &World, now: u64) {
                         if npc.world != bw || npc.kind != 0 || npc.state.is_dead() || npc.hp <= 0 {
                             continue;
                         }
+                        if !may_fight((npc.world, npc.x, npc.y), lead) {
+                            continue;
+                        }
                         let d = scene_dist(npc.x, npc.y, bx, by);
                         if d < 1600.0 && d < best {
                             best = d;
@@ -728,6 +806,15 @@ pub fn tick(world: &World, now: u64) {
                             npc.state = NpcState::Hurt { until: now + 8 };
                             if npc.hp <= 0 {
                                 npc.state = NpcState::Dead { death_tick: now, revive_at: now + npc.revive_ticks.max(90) };
+                                if b.role.team_id != 0 {
+                                    // Party EXP for the bot's kill (R10 -> R6), shared after the AI loop.
+                                    party_kills.push((
+                                        b.account_key.clone(),
+                                        npc.exp,
+                                        npc.level as i32,
+                                        (npc.world, npc.x, npc.y),
+                                    ));
+                                }
                                 // Small real drop to keep the world economy natural.
                                 let money = if npc.has_drops { world.item_catalog.roll_money_drop_from_file((!npc.drop_rate_file.is_empty()).then_some(npc.drop_rate_file.as_str()), npc.level, seed ^ 0xBEEF) } else { 0 };
                                 let drop_uid = world.next_uid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -767,6 +854,7 @@ pub fn tick(world: &World, now: u64) {
                     }
                 }
                 if let Some((_, nx, ny, in_range)) = target_npc {
+                    mgr.bots[idx].engaged_until = now + 18;
                     let home = mgr.bots[idx].home;
                     if in_range {
                         mgr.bots[idx].role.last_combat_tick = now;
@@ -838,6 +926,32 @@ pub fn tick(world: &World, now: u64) {
             }
         }
 
+        // Follow the party leader (R10).
+        if let Some(l) = lead {
+            let b = &mut mgr.bots[idx];
+            match follow_move((b.role.x, b.role.y), (l.1, l.2)) {
+                Follow::Jump => jump_to(b, world, l),
+                Follow::Walk if now >= b.engaged_until => {
+                    let home = b.home;
+                    let mut tgt = b.target;
+                    if !move_toward(&mut b.role, world, l.1, l.2, FOLLOW_STEP, home, &mut tgt) {
+                        // The way is blocked.
+                        jump_to(b, world, l);
+                    } else {
+                        b.target = (l.1, l.2);
+                    }
+                }
+                Follow::Walk => {}
+                Follow::Stay => {
+                    if now >= b.engaged_until {
+                        b.target = (b.role.x, b.role.y);
+                        b.role.stats.move_state = crate::player::MoveState::Stand;
+                    }
+                }
+            }
+            continue;
+        }
+
         // Wander (or follow loot/combat targets set above)
         let interval = cfg.move_interval.max(1);
         if idx == 0 || (idx as u64) % interval == now % interval {
@@ -858,6 +972,15 @@ pub fn tick(world: &World, now: u64) {
             let mut tgt = b.target;
             move_toward(&mut b.role, world, tx, ty, 6.0, home, &mut tgt);
             b.target = tgt;
+        }
+    }
+
+    // ---- Party EXP of bot kills (R10) ----
+    if !party_kills.is_empty() {
+        let teams = world.teams.lock().expect("teams");
+        let mut people = crate::team::People::new(&mut accounts, &mut mgr);
+        for (key, exp, npc_level, pos) in party_kills {
+            crate::team::share_kill_exp(&mut people, &teams, &world.player_tables, &key, exp, npc_level, pos);
         }
     }
 
@@ -1103,4 +1226,35 @@ pub fn status_text(world: &World) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod party_tests {
+    use super::*;
+
+    #[test]
+    fn follow_stays_near_walks_mid_and_jumps_far() {
+        let leader = (1000, 1000);
+        assert_eq!(follow_move((1100, 1000), leader), Follow::Stay);
+        assert_eq!(follow_move((1150, 1000), leader), Follow::Stay);
+        assert_eq!(follow_move((1151, 1000), leader), Follow::Walk);
+        assert_eq!(follow_move((2200, 1000), leader), Follow::Walk);
+        assert_eq!(follow_move((2201, 1000), leader), Follow::Jump);
+    }
+
+    #[test]
+    fn director_keeps_bots_in_a_party_or_a_trade() {
+        assert!(can_despawn(53, 0, false, 53));
+        assert!(!can_despawn(53, 7, false, 53), "a party bot stays (R10)");
+        assert!(!can_despawn(53, 0, true, 53), "a trading bot stays");
+        assert!(!can_despawn(20, 0, false, 53), "other map");
+    }
+
+    #[test]
+    fn party_bot_fights_only_near_the_leader() {
+        let leader = Some((53, 1000, 1000));
+        assert!(may_fight((53, 1500, 1000), leader));
+        assert!(!may_fight((53, 1700, 1000), leader));
+        assert!(may_fight((53, 9000, 9000), None), "no party leader on the map: normal AI");
+    }
 }

@@ -4,7 +4,7 @@
 //! every operation returns [`Effect`]s that the caller applies (send a line, change `cur_camp`,
 //! send a party snapshot). Players are keyed by account name; the protocol id is `fnv1a(account)`.
 //!
-//! Spec: docs/spec/to-doi-party-spec.md (R1-R5, R7).
+//! Spec: docs/spec/to-doi-party-spec.md (R1-R5, R7, R10).
 //!
 //! `share`: kill EXP split (R6). `glue`: roles, protocol commands, tick and disconnect.
 
@@ -39,6 +39,8 @@ pub struct Facts {
     pub camp: i32,
     /// Members this player can lead (`PlayerTables::lead_member_count(lead_level)`).
     pub lead_cap: i32,
+    /// A server bot (R10): it never leads.
+    pub bot: bool,
 }
 
 /// One change the caller must apply after a party operation.
@@ -209,6 +211,13 @@ impl TeamManager {
         Ok(fx)
     }
 
+    /// Forget the invite of `target` in the party of `leader`, with no message.
+    pub fn drop_invite(&mut self, leader: &str, target: &str) {
+        if let Some(t) = self.teams.iter_mut().find(|t| t.leader == leader) {
+            t.drop_invite(target);
+        }
+    }
+
     /// `team_reply`: the target answers the invite of `leader` (KPlayerTeam::GetInviteReply).
     pub fn reply(
         &mut self,
@@ -342,6 +351,12 @@ impl TeamManager {
         let no_target = || err("no_target", "Không tìm thấy người chơi đó.");
         let leader_facts = facts(leader).ok_or_else(no_target)?;
         let target_facts = facts(target).ok_or_else(no_target)?;
+        if target_facts.bot {
+            return Err(err(
+                "team_bot_leader",
+                format!("Không thể giao quyền đội trưởng cho [{}].", target_facts.name),
+            ));
+        }
         if target_facts.camp == CAMP_NEWBIE && leader_facts.camp != CAMP_NEWBIE {
             return Err(err("team_camp", "Không thể giao quyền đội trưởng cho người mới nhập giang hồ."));
         }
@@ -378,7 +393,7 @@ mod tests {
         entries
             .iter()
             .map(|&(acct, camp, lead_cap)| {
-                (acct.to_string(), Facts { name: format!("N {acct}"), camp, lead_cap })
+                (acct.to_string(), Facts { name: format!("N {acct}"), camp, lead_cap, bot: false })
             })
             .collect()
     }
@@ -444,7 +459,7 @@ mod tests {
 
     #[test]
     fn member_cap_never_exceeds_seven() {
-        let f = Facts { name: "x".into(), camp: 1, lead_cap: 99 };
+        let f = Facts { name: "x".into(), camp: 1, lead_cap: 99, bot: false };
         assert_eq!(member_cap(&f), MAX_TEAM_MEMBER);
         let f = Facts { lead_cap: 3, ..f };
         assert_eq!(member_cap(&f), 3);
@@ -580,6 +595,18 @@ mod tests {
         m.reply("c", "a", true, &lookup(&w)).unwrap();
         m.change_leader("a", "b", &lookup(&w)).unwrap();
         assert_eq!(m.team_by_id(id).unwrap().leader, "b");
+    }
+
+    #[test]
+    fn change_leader_refuses_a_bot() {
+        let mut w = world(&[("a", 1, 3), ("b", 1, 3)]);
+        w.get_mut("b").unwrap().bot = true;
+        let mut m = TeamManager::default();
+        let id = party_ab(&mut m, &w);
+        let e = m.change_leader("a", "b", &lookup(&w)).unwrap_err();
+        assert_eq!(e.code, "team_bot_leader");
+        assert_eq!(e.text, "Không thể giao quyền đội trưởng cho [N b].");
+        assert_eq!(m.team_by_id(id).unwrap().leader, "a");
     }
 
     #[test]

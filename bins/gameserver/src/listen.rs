@@ -1242,11 +1242,12 @@ fn apply_npc_death_rewards(
     role.stat_dirty = true;
 }
 
-/// Party EXP share of a kill. Caller holds `accounts`; this takes `teams` after it (lock order).
+/// Party EXP share of a kill. Caller holds `accounts`; this takes `bots`, then `teams` (lock order).
 fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &NpcDeathEvent) -> Option<(i32, i32)> {
+    let mut bots = world.bots.lock().expect("bots");
     let teams = world.teams.lock().expect("teams");
     crate::team::share_kill_exp(
-        accounts,
+        &mut crate::team::People::new(accounts, &mut bots),
         &teams,
         &world.player_tables,
         &ev.acct,
