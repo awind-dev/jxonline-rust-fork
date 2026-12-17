@@ -153,7 +153,7 @@ fn apply_aura_poison(
     let iv = interval.max(1);
     if npc.poison_ticks > 0 && npc.poison_dmg > 0 {
         let d1 = npc.poison_dmg as u64;
-        let c1 = npc.next_poison_tick.saturating_sub(now).max(1).min(120);
+        let c1 = (if npc.poison_interval > 0 { npc.poison_interval } else { iv }).clamp(1, 120);
         let t1 = (npc.poison_ticks as u64).saturating_mul(c1).max(c1);
         let d2 = dmg as u64;
         let c2 = iv;
@@ -164,10 +164,12 @@ fn apply_aura_poison(
         let mixed_c = ((c1 + c2) / 2).max(1);
         npc.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
         npc.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 255) as u8;
+        npc.poison_interval = mixed_c;
         npc.next_poison_tick = now + mixed_c;
     } else {
         npc.poison_ticks = ticks;
         npc.poison_dmg = dmg;
+        npc.poison_interval = iv;
         npc.next_poison_tick = now + iv;
     }
     if npc.aggro.is_none() {
@@ -371,6 +373,7 @@ mod tests {
             poison_ticks: 0,
             poison_dmg: 0,
             next_poison_tick: 0,
+            poison_interval: 0,
         }
     }
 
@@ -468,5 +471,23 @@ mod tests {
             .and_then(|a| a.role.as_ref())
             .and_then(|r| r.active_aura);
         assert_eq!(aura_after_safe, None, "aura must clear inside safe zone");
+    }
+
+    #[test]
+    fn poison_mix_uses_stored_interval_not_remaining_ticks() {
+        let mut npc = make_test_npc(1, 193, 1000, 1000, 5000);
+        // Apply initial poison: dmg=15, ticks=20, interval=25 at tick 100
+        apply_aura_poison(&mut npc, 100, "wudu", 15, 20, 25);
+        assert_eq!(npc.poison_dmg, 15);
+        assert_eq!(npc.poison_interval, 25);
+        assert_eq!(npc.next_poison_tick, 125);
+
+        // Re-apply right before the next tick fires (remaining = 1 tick: now=124, next_poison_tick=125).
+        // With stored c1=25 (matching KNpc::ReceivePoisonDamage), same-interval mix must be d1+d2 = 30,
+        // NOT spiked by 13x as if c1 were 1.
+        apply_aura_poison(&mut npc, 124, "wudu", 15, 20, 25);
+        assert_eq!(npc.poison_dmg, 30);
+        assert_eq!(npc.poison_interval, 25);
+        assert_eq!(npc.next_poison_tick, 149);
     }
 }

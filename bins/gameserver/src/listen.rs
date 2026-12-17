@@ -3208,7 +3208,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
                             if target.poison_ticks > 0 && target.poison_dmg > 0 {
                                 let d1 = target.poison_dmg as u64;
-                                let c1 = target.next_poison_tick.saturating_sub(now).max(1).min(120);
+                                let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
                                 let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
                                 let d2u = d2 as u64;
                                 // Mix/stack poison intensity & duration modeled after KNpc::ReceivePoisonDamage
@@ -3218,10 +3218,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 let mixed_c = ((c1 + c2) / 2).max(1);
                                 target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
                                 target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
+                                target.poison_interval = mixed_c;
                                 target.next_poison_tick = now + mixed_c;
                             } else {
                                 target.poison_ticks = new_ticks;
                                 target.poison_dmg = d2;
+                                target.poison_interval = c2;
                                 target.next_poison_tick = now + c2;
                             }
                             base

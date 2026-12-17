@@ -3002,6 +3002,7 @@ mod tests {
             poison_ticks: 0,
             poison_dmg: 0,
             next_poison_tick: 0,
+            poison_interval: 0,
         };
 
         // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel

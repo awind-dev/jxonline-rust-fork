@@ -257,6 +257,7 @@ pub struct NpcInstance {
     pub poison_ticks: u8,
     pub poison_dmg: i32,
     pub next_poison_tick: u64,
+    pub poison_interval: u64,
 }
 
 impl NpcInstance {
@@ -515,6 +516,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_ticks: 0,
                 poison_dmg: 0,
                 next_poison_tick: 0,
+                poison_interval: 0,
             });
             next_id += 1;
         }
@@ -662,6 +664,8 @@ pub fn tick_npcs(
                     npc.slow_until = 0;
                     npc.stun_until = 0;
                     npc.poison_ticks = 0;
+                    npc.poison_dmg = 0;
+                    npc.poison_interval = 0;
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                     npc.rand_change_gold(seed, gold_templates);
@@ -685,7 +689,12 @@ pub fn tick_npcs(
         // Five-Elements Poison DoT (Độc sát)
         if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
             npc.poison_ticks -= 1;
-            npc.next_poison_tick = now + 18;
+            let iv = if npc.poison_interval > 0 { npc.poison_interval } else { 18 };
+            npc.next_poison_tick = now + iv;
+            if npc.poison_ticks == 0 {
+                npc.poison_dmg = 0;
+                npc.poison_interval = 0;
+            }
             let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
             npc.hp = (npc.hp - pdmg).max(0);
             if let Some(ref acct) = npc.aggro.clone() {
@@ -1120,6 +1129,7 @@ mod tests {
             poison_ticks: 0,
             poison_dmg: 0,
             next_poison_tick: 0,
+            poison_interval: 0,
         };
 
         let mut stats = crate::player::CharacterStats::new_wood(&tables);
@@ -1272,6 +1282,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_ticks: 2,
             poison_dmg: 25,
             next_poison_tick: 100,
+            poison_interval: 18,
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
