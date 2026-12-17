@@ -5,6 +5,7 @@
 mod audio;
 mod char_ui;
 mod dialog_ui;
+mod esc_menu;
 mod files;
 mod hud_ui;
 mod inv_ui;
@@ -62,7 +63,16 @@ struct Form {
     shot_at: Option<u32>,
     shot_taken: bool,
     frame: u32,
+    /// After "Thoát game": drop stale GameServer replies until [`LEFT_GAME_ECHO`] arrives.
+    leaving_game: bool,
 }
+
+/// Marker the net thread echoes back once every command queued before it has been sent.
+const LEFT_GAME_ECHO: &str = "::echo left_game";
+
+/// Entities that existed before entering the game; `return_to_login` keeps these.
+#[derive(Resource, Default)]
+struct PreGameEntities(HashSet<Entity>);
 
 #[derive(Resource)]
 pub(crate) struct CjkFont(pub(crate) Handle<Font>);
@@ -539,6 +549,8 @@ fn main() {
         .insert_resource(MapObjs::default())
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
+        .insert_resource(esc_menu::EscMenuState::default())
+        .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
@@ -550,6 +562,8 @@ fn main() {
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
+        .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
+        .add_systems(PostUpdate, return_to_login)
         .add_systems(
             Update,
             (
@@ -583,6 +597,7 @@ fn main() {
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
                         jx_features::update_chat_ui,
+                        esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
                         .chain(),
@@ -618,6 +633,7 @@ fn main() {
                         minimap::sync_minimap_path_dots,
                         dialog_ui::sync_dialog_ui,
                         quest_ui::sync_quest_ui,
+                        esc_menu::sync_esc_menu,
                     )
                         .chain(),
                 )
@@ -1058,6 +1074,10 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
     let mut current_addr = addr;
     let mut conn: Option<(TcpStream, BufReader<TcpStream>)> = None;
     while let Ok(cmd) = cmds.recv() {
+        if let Some(mark) = cmd.strip_prefix("::echo ") {
+            let _ = replies.send(format!("::echo {mark}"));
+            continue;
+        }
         if let Some(new_addr) = cmd.strip_prefix("::connect ") {
             conn = None;
             current_addr = new_addr.trim().to_string();
@@ -1193,6 +1213,12 @@ fn network(
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if f.leaving_game {
+            if msg == LEFT_GAME_ECHO {
+                f.leaving_game = false;
+            }
+            continue;
+        }
         if p0.handle_server_line(&msg) {
             if msg == "box_open" {
                 ui_state.inventory_open = true;
@@ -1864,11 +1890,13 @@ fn enter_game(
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
     _potions: Res<hud_ui::PotionCatalog>,
+    (all_entities, mut pregame): (Query<Entity>, ResMut<PreGameEntities>),
 ) {
     if !f.in_game || f.started {
         return;
     }
     f.started = true;
+    pregame.0 = all_entities.iter().collect();
     sync.since_report = 10.0;
     sync.since_move = 0.25;
     let Some((wid, x, y)) = f.spawn else { return };
@@ -1921,6 +1949,7 @@ fn enter_game(
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
     jx_features::spawn_chat_ui(&mut commands, font.0.clone());
+    esc_menu::spawn_esc_menu(&mut commands, font.0.clone());
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
@@ -4510,6 +4539,90 @@ fn animate_floating_text(
             color.0 = color.0.with_alpha(a);
         }
     }
+}
+
+/// "Thoát game" in the Esc menu: leave the GameServer and go back to the login screen,
+/// like the original `KUiESCDlg` exit button (`GOI_EXIT_GAME` + `KUiInit::OpenWindow`).
+/// Runs in `PostUpdate`, after every `Update` command has been applied.
+fn return_to_login(world: &mut World) {
+    if !world.resource::<esc_menu::EscMenuState>().exit_requested {
+        return;
+    }
+
+    // The GameServer saves and unlocks the role when it gets "quit".
+    let bishop_addr = world.resource::<Form>().bishop_addr.clone();
+    {
+        let net = world.resource::<Net>();
+        let _ = net.tx.send("quit".into());
+        let _ = net.tx.send(format!("::connect {bishop_addr}"));
+        let _ = net.tx.send(LEFT_GAME_ECHO.into());
+    }
+
+    // Despawn everything spawned since entering the game (map, NPCs, player, in-game UI).
+    let keep = std::mem::take(&mut world.resource_mut::<PreGameEntities>().0);
+    let mut roots = world.query_filtered::<Entity, (
+        Without<ChildOf>,
+        Without<Window>,
+        Without<bevy::window::Monitor>,
+        Without<Camera>,
+        Without<bevy::ecs::observer::Observer>,
+    )>();
+    let doomed: Vec<Entity> = roots.iter(world).filter(|e| !keep.contains(e)).collect();
+    for e in doomed {
+        if let Ok(em) = world.get_entity_mut(e) {
+            em.despawn();
+        }
+    }
+    let mut cams = world.query_filtered::<&mut Transform, With<Camera2d>>();
+    for mut t in cams.iter_mut(world) {
+        t.translation = Vec3::ZERO;
+    }
+
+    // Per-session state back to its startup value. Static catalogs and caches stay loaded.
+    world.insert_resource(Sync::default());
+    world.insert_resource(NpcRegistry::default());
+    world.insert_resource(RemotePlayers::default());
+    world.insert_resource(TradeUiState::default());
+    world.insert_resource(hud_ui::PlayerStats::default());
+    world.insert_resource(hud_ui::InGameUiState::default());
+    world.insert_resource(hud_ui::HudActions::default());
+    world.insert_resource(minimap::MinimapState::default());
+    world.insert_resource(pathfind::PathGrid::default());
+    world.insert_resource(inv_ui::InventoryState::default());
+    world.insert_resource(MapObjs::default());
+    world.insert_resource(GroundLoot::default());
+    world.insert_resource(dialog_ui::DialogState::default());
+    world.insert_resource(quest_ui::QuestJournalState::default());
+    world.insert_resource(jx_features::WorldMapState::default());
+    world.insert_resource(jx_features::ShopState::default());
+    world.insert_resource(jx_features::ChatState::default());
+    world.insert_resource(p0_ui::P0State::default());
+    world.insert_resource(ui_manager::UiPointerState::default());
+    world.insert_resource(world::MapView::default());
+    world.insert_resource(esc_menu::EscMenuState::default());
+    world.insert_resource(char_ui::CharSelectState::default());
+
+    {
+        let mut f = world.resource_mut::<Form>();
+        f.in_game = false;
+        f.started = false;
+        f.spawn = None;
+        f.role.clear();
+        f.account.clear();
+        f.password.clear();
+        f.focus_pass = false;
+        f.incoming_roles.clear();
+        f.auto_enter = false;
+        f.handoff_in_flight = false;
+        f.reauth_after_handoff_fail = false;
+        f.leaving_game = true;
+        f.status = "Đã thoát game.".into();
+        f.phase = char_ui::LoginPhase::Login;
+    }
+
+    let mut audio = world.resource_mut::<audio::Audio>();
+    audio.play_ui(audio::UiSound::WndOpenClose);
+    audio.play_title_music();
 }
 
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {

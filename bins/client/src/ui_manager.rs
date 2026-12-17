@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
+use crate::esc_menu::EscMenuState;
 use crate::hud_ui::{InGameUiState, KtcButtonRoot, SkillsPanel, StatusPanel};
 use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
 use crate::jx_features::{ChatState, ShopState, WorldMapState};
@@ -37,6 +38,7 @@ impl UiLayer {
     pub const MODAL_SHOP: i32 = 52;
     pub const MODAL_DIALOG: i32 = 60;
     pub const MODAL_DEATH: i32 = 70;
+    pub const MODAL_ESC: i32 = 80;
     pub const TOOLTIP: i32 = 90;
     pub const CHAR_SELECT: i32 = 100;
 }
@@ -63,6 +65,7 @@ pub enum UiSurfaceKind {
     SplitModal,
     DialogModal,
     DeathModal,
+    EscMenu,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -270,6 +273,7 @@ pub struct PointerResolveParams<'w, 's> {
     f: Res<'w, Form>,
     win: Query<'w, 's, &'static Window>,
     dialog: Res<'w, DialogState>,
+    esc: Res<'w, EscMenuState>,
     ui_scale: Res<'w, bevy::ui::UiScale>,
     shop: Res<'w, ShopState>,
     wm: Res<'w, WorldMapState>,
@@ -332,7 +336,9 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
     p.pointer.cursor_phys = cursor_phys;
     p.pointer.cursor_logical = cursor_logical.map(|c| c / ui_scale);
 
-    let active_modal = if p.dialog.dead {
+    let active_modal = if p.esc.open {
+        Some(UiSurfaceKind::EscMenu)
+    } else if p.dialog.dead {
         Some(UiSurfaceKind::DeathModal)
     } else if p.dialog.open {
         Some(UiSurfaceKind::DialogModal)
@@ -527,6 +533,7 @@ pub struct EscapeParams<'w> {
     audio: Res<'w, Audio>,
     chat: Res<'w, ChatState>,
     dialog: ResMut<'w, DialogState>,
+    esc: ResMut<'w, EscMenuState>,
     inv: ResMut<'w, InventoryState>,
     ui_state: ResMut<'w, InGameUiState>,
     shop: ResMut<'w, ShopState>,
@@ -542,6 +549,11 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         return;
     }
     // Text inputs handle their own Escape to unfocus first.
+    if p.esc.open {
+        p.esc.open = false;
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
     if p.chat.typing || p.minimap.blocks_keyboard() || p.p0.blocks_keyboard() || p.dialog.dead {
         return;
     }
@@ -622,7 +634,11 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     if p.ui_state.status_open {
         p.ui_state.status_open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
+        return;
     }
+    // Nothing left to close: open the system menu (original `KUiESCDlg`).
+    p.esc.open = true;
+    p.audio.play_ui(UiSound::WndOpenClose);
 }
 
 #[derive(SystemParam)]
