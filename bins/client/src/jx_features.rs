@@ -3796,13 +3796,17 @@ pub fn tick_player_buff_effects(
     mut cache: ResMut<crate::AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut actions: ResMut<HudActions>,
-    player_q: Query<&crate::Player>,
+    player_q: Query<Ref<crate::Player>>,
     mut last_right_aura: Local<Option<u16>>,
     mut effects: Query<(Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut PlayerBuffEffect)>,
 ) {
     let Ok(player) = player_q.single() else {
         return;
     };
+    // New player entity (game entered again after "Thoát game"): re-apply the aura.
+    if player.is_added() {
+        *last_right_aura = None;
+    }
 
     // Authentic VLTK 1 behavior: selecting an Aura skill (`IsAura == 1`) onto the Right-Click slot
     // immediately activates its foot aura under the character!
