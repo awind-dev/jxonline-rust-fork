@@ -23,14 +23,6 @@ if [[ -z "${JX_INTERNAL_TOKEN:-}" ]]; then
     JX_INTERNAL_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 fi
 export JX_INTERNAL_TOKEN JX_BIND_HOST JX_GS_LINK_HOST JX_GS_LISTEN_HOST
-if [[ -z "${JX_PAK_ROOT:-}" ]]; then
-    for cand in "$ROOT/VLOFFLINE/Client" "$HOME/Downloads/VLOFFLINE/Client" "$ROOT/VoLam_Client" "$HOME/Downloads/VoLam_Client"; do
-        if [[ -f "$cand/package.ini" || -f "$cand/Package.ini" ]]; then
-            export JX_PAK_ROOT="$cand"
-            break
-        fi
-    done
-fi
 
 usage() {
     cat <<'EOF'
@@ -53,7 +45,7 @@ Biến môi trường tùy chọn:
   JX_GS_PORT=6666              Cổng GameServer cho Client vào game
   JX_GS_TIMEOUT=60             Số giây tối đa log GameServer được đứng yên khi chờ mở cổng
   JX_PUBLIC_HOST=127.0.0.1     IP công khai GameServer gửi cho Client qua Bishop
-  JX_PAK_ROOT=/path/to/Client  (Tùy chọn) Gắn trực tiếp package.ini + .pak từ full Client VLTK 1
+  JX_PAK_ROOT=/path/to/Client  Gắn .pak khi đặt biến này. Mặc định dùng dữ liệu trong project.
 EOF
 }
 

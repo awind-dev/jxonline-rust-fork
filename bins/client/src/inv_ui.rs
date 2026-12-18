@@ -37,7 +37,8 @@ const BORDER_HOANG_KIM: Color = Color::srgb_u8(255, 212, 48);
 // [Settings] BGBorderColor and BGSpriteColor in the VLOFFLINE item panels.
 const HOANG_KIM_GLOW_BASE: Color = Color::srgb_u8(100, 80, 30);
 const HOANG_KIM_GLOW_LIGHT: Color = Color::srgb_u8(243, 194, 70);
-const ITEM_GLOW_PERIOD: f32 = 1.8;
+const ITEM_GLOW_PERIOD: f32 = 6.0;
+const ITEM_GLOW_GAP: f32 = 1.0 / 3.0;
 const BORDER_BROKEN: Color = Color::srgb_u8(235, 72, 72);
 const BG_WHITE: Color = Color::srgba(0.18, 0.18, 0.20, 0.94);
 const BG_WHITE_EQ: Color = Color::srgba(0.20, 0.20, 0.22, 0.56);
@@ -1413,9 +1414,12 @@ pub(crate) fn hoang_kim_border_glow() -> BorderGradient {
         UiPosition::CENTER,
         vec![
             AngularColorStop::new(HOANG_KIM_GLOW_BASE, 0.0),
-            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * 0.14),
-            AngularColorStop::new(Color::srgb_u8(255, 244, 183), TAU * 0.17),
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * 0.21),
+            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * 0.065),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * 0.105),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.015)),
+            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * (ITEM_GLOW_GAP + 0.04)),
+            AngularColorStop::new(Color::srgb_u8(255, 244, 183), TAU * (ITEM_GLOW_GAP + 0.065)),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.105)),
             AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU),
         ],
     )
@@ -1708,6 +1712,18 @@ mod tests {
                 panic!("expected a single conic border gradient");
             };
             assert!((sweep.start - expected).abs() < 1e-5);
+            let bright_stops = sweep.stops.iter().filter(|stop| stop.color != HOANG_KIM_GLOW_BASE);
+            let [trailing, leading_tail, leading] = bright_stops.collect::<Vec<_>>()[..] else {
+                panic!("expected two highlights with a brighter leading tip");
+            };
+            let trailing_angle = trailing.angle.unwrap();
+            let leading_tail_angle = leading_tail.angle.unwrap();
+            assert!(sweep.stops.iter().any(|stop| {
+                let angle = stop.angle.unwrap();
+                stop.color == HOANG_KIM_GLOW_BASE
+                    && (trailing_angle..leading_tail_angle).contains(&angle)
+            }));
+            assert!((leading.angle.unwrap() - trailing_angle - TAU / 3.0).abs() < 1e-5);
         }
     }
 
