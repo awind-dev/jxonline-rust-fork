@@ -2076,6 +2076,7 @@ fn enter_game(
                 TextLayout { linebreak: LineBreak::NoWrap, ..default() },
                 TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
                 TextColor(hud_ui::camp_name_color(0)),
+                bevy::sprite::Anchor::CENTER,
                 Transform::from_xyz(0.0, 82.0, 150.0),
                 PlayerNameTag,
             ));
@@ -4177,6 +4178,7 @@ fn show_npcs(
             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
             TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
             TextColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            bevy::sprite::Anchor::CENTER,
             Transform::from_xyz(wx + 1.5, wy - 1.5, 209.5),
             FloatingText { ttl: 1.6, max_ttl: 1.6 },
         ));
@@ -4185,6 +4187,7 @@ fn show_npcs(
             TextLayout { linebreak: LineBreak::NoWrap, ..default() },
             TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
             TextColor(color),
+            bevy::sprite::Anchor::CENTER,
             Transform::from_xyz(wx, wy, 210.0),
             FloatingText { ttl: 1.6, max_ttl: 1.6 },
         ));
@@ -4214,16 +4217,26 @@ fn show_npcs(
                 }
             }
             CombatEvent::Kill { id, exp, levels } => {
-                if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
+                let npc = state_by_id.get(&id).copied();
+                if let Some((_, _, _, _, _, _, tpl, _)) = npc {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Dead);
                     }
-                    if exp > 0 {
-                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 15.5);
-                    }
+                }
+                // Same column, stacked: level-up sits above EXP so the two lines stay centered.
+                let player_wy = -player_pos.y * 0.5;
+                if exp > 0 {
+                    let (fx, fy) = if levels > 0 {
+                        (player_pos.x, player_wy)
+                    } else if let Some((_, _, _, _, nx, ny, _, _)) = npc {
+                        (nx as f32, -(ny as f32) * 0.5)
+                    } else {
+                        (player_pos.x, player_wy)
+                    };
+                    spawn_float(fx, fy + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 15.5);
                 }
                 if levels > 0 {
-                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 104.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 22.0);
+                    spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 15.5);
                 }
             }
             CombatEvent::PlayerHit { npc_id, dmg } => {
