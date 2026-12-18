@@ -1476,6 +1476,7 @@ fn network(
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
             shop.shop_id = rest.trim().parse().unwrap_or(0);
+            shop.loaded_shop_id = -1;
             if shop.qty == 0 {
                 shop.qty = 1;
             }
@@ -3679,9 +3680,9 @@ fn animate_player(
         None
     };
     let appearance = player_res.appearance_from_equipped(
-        inv.equipped[0].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[3].as_ref().map(|i| (i.particular, i.level)),
-        inv.equipped[2].as_ref().map(|i| (i.detail, i.particular, i.level)),
+        inv.equipped[0].as_ref().map(|i| (i.particular as u8, i.level)),
+        inv.equipped[3].as_ref().map(|i| (i.particular as u8, i.level)),
+        inv.equipped[2].as_ref().map(|i| (i.detail as u8, i.particular as u8, i.level)),
         horse_idx,
         stats.sex,
     );
