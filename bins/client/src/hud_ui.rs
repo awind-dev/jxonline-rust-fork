@@ -2458,7 +2458,7 @@ pub fn sync_button_states(
     }
 }
 
-/// Processes hotkeys (`C`, `I`, `S`, `F2`..`F8`, `Esc`, `F9`), blocks clicks over UI panels, and dispatches button actions.
+/// Processes hotkeys (`C`, `I`, `S`, `F2`..`F8`, `F9`; Esc is in `ui_manager::handle_escape_key`), blocks clicks over UI panels, and dispatches button actions.
 pub fn update_ui_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -2518,15 +2518,6 @@ pub fn update_ui_input(
             if ui_state.skills_open {
                 ui_state.inventory_open = false;
             }
-            audio.play_ui(UiSound::WndOpenClose);
-        }
-        if keys.just_pressed(KeyCode::Escape)
-            && (ui_state.status_open || ui_state.skills_open || ui_state.inventory_open || ui_state.skill_picker.is_some())
-        {
-            ui_state.status_open = false;
-            ui_state.skills_open = false;
-            ui_state.inventory_open = false;
-            ui_state.skill_picker = None;
             audio.play_ui(UiSound::WndOpenClose);
         }
         if keys.just_pressed(KeyCode::F9) {

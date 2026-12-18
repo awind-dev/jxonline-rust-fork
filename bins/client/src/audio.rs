@@ -1075,6 +1075,19 @@ pub struct Audio {
 }
 
 impl Audio {
+    /// An `Audio` with no sound tables and no mixer thread, for system tests.
+    #[cfg(test)]
+    pub fn silent() -> Self {
+        Self {
+            tx: channel::<AudioCmd>().0,
+            tables: AudioTables::default(),
+            current_music: None,
+            master_vol: 0.0,
+            muted: true,
+            files: Files::scan_with_pak(std::path::Path::new("no-client-data"), None),
+        }
+    }
+
     pub fn start(files: Files) -> Self {
         let tables = AudioTables::load(&files);
         let (tx, rx) = channel::<AudioCmd>();
