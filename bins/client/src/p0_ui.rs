@@ -1256,15 +1256,11 @@ pub fn handle_p0_buttons_and_keys(
 
     if p0.split.is_some() {
         let mut confirm_split = false;
-        let mut cancel_split = false;
         for ev in kb.read() {
             if !ev.state.is_pressed() {
                 continue;
             }
             match &ev.logical_key {
-                Key::Escape => {
-                    cancel_split = true;
-                }
                 Key::Enter => {
                     confirm_split = true;
                 }
@@ -1294,11 +1290,7 @@ pub fn handle_p0_buttons_and_keys(
                 }
             }
         }
-        if cancel_split {
-            p0.split = None;
-            p0.ui_dirty = true;
-            audio.play_ui(UiSound::WndOpenClose);
-        } else if confirm_split {
+        if confirm_split {
             if let Some(sp) = p0.split.take() {
                 let qty = sp.input.parse::<u16>().unwrap_or(0);
                 if qty >= 1 && qty <= sp.max_qty {
@@ -1325,10 +1317,6 @@ pub fn handle_p0_buttons_and_keys(
                     if p0.cash_input.pop().is_some() {
                         p0.ui_dirty = true;
                     }
-                }
-                Key::Escape => {
-                    p0.cash_focused = false;
-                    p0.ui_dirty = true;
                 }
                 _ => {
                     if let Some(t) = &ev.text {

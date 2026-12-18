@@ -549,17 +549,30 @@ pub struct EscapeParams<'w> {
 }
 
 /// Unified top-most Escape key handler: closes strictly ONE highest-priority active layer per press.
+/// The system menu opens only when no layer is left. Other systems must not close a window on
+/// Esc: this one runs after them in the same frame, so it would then act on the next layer too.
 pub fn handle_escape_key(mut p: EscapeParams) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    // Text inputs handle their own Escape to unfocus first.
     if p.esc.open {
         p.esc.open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
-    if p.chat.typing || p.minimap.blocks_keyboard() || p.p0.blocks_keyboard() || p.dialog.dead {
+    if p.p0.split.is_some() {
+        p.p0.split = None;
+        p.p0.ui_dirty = true;
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.p0.box_open && p.p0.cash_focused {
+        p.p0.cash_focused = false;
+        p.p0.ui_dirty = true;
+        return;
+    }
+    // The minimap coordinate input unfocuses itself and blocks the keyboard for that frame.
+    if p.chat.typing || p.minimap.blocks_keyboard() || p.dialog.dead {
         return;
     }
     if p.team.menu.is_some() {
@@ -572,6 +585,12 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.dialog.hovered = None;
         p.dialog.close_hovered = false;
         let _ = p.net.tx.send("dialog_close".into());
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    // Esc on the party invite is "Từ chối": the server waits for a reply.
+    if let Some((leader, _)) = p.team.invite.take() {
+        let _ = p.net.tx.send(format!("team_reply {leader} 0"));
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
@@ -964,5 +983,128 @@ mod tests {
         let pos_l = place_tooltip_near_cursor(Vec2::new(100.0, 680.0), tip, win);
         assert!(pos_l.x > 100.0);
         assert!(pos_l.y + tip.y <= win.y - 72.0);
+    }
+
+    /// A world with the two systems that read Esc in game, in their order in `main.rs`.
+    /// Returns the receiver of the commands that the client sends to the server.
+    fn esc_world() -> (World, Schedule, std::sync::mpsc::Receiver<String>) {
+        let mut world = World::new();
+        let (tx, sent) = std::sync::mpsc::channel();
+        let (_, rx) = std::sync::mpsc::channel();
+        world.insert_resource(Net { tx, rx: std::sync::Mutex::new(rx) });
+        world.insert_resource(Form { in_game: true, ..Default::default() });
+        world.insert_resource(Audio::silent());
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<crate::hud_ui::SkillCatalog>();
+        world.init_resource::<crate::hud_ui::PlayerStats>();
+        world.init_resource::<crate::hud_ui::HudActions>();
+        world.init_resource::<InGameUiState>();
+        world.init_resource::<ChatState>();
+        world.init_resource::<DialogState>();
+        world.init_resource::<EscMenuState>();
+        world.init_resource::<InventoryState>();
+        world.init_resource::<ShopState>();
+        world.init_resource::<WorldMapState>();
+        world.init_resource::<MinimapState>();
+        world.init_resource::<P0State>();
+        world.init_resource::<QuestJournalState>();
+        world.init_resource::<crate::team_ui::TeamState>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
+        (world, schedule, sent)
+    }
+
+    fn press_esc(world: &mut World, schedule: &mut Schedule) {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Escape);
+        world.insert_resource(keys);
+        schedule.run(world);
+    }
+
+    fn menu_open(world: &World) -> bool {
+        world.resource::<EscMenuState>().open
+    }
+
+    #[test]
+    fn esc_closes_the_open_windows_one_by_one_and_then_opens_the_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut ui = world.resource_mut::<InGameUiState>();
+            ui.inventory_open = true;
+            ui.status_open = true;
+        }
+
+        press_esc(&mut world, &mut schedule);
+        let ui = world.resource::<InGameUiState>();
+        assert!(!ui.inventory_open && ui.status_open, "the first Esc closes only the bag");
+        assert!(!menu_open(&world));
+
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<InGameUiState>().status_open);
+        assert!(!menu_open(&world), "the Esc that closes the last window does not open the menu");
+
+        press_esc(&mut world, &mut schedule);
+        assert!(menu_open(&world), "no window is open: Esc opens the menu");
+
+        press_esc(&mut world, &mut schedule);
+        assert!(!menu_open(&world), "Esc closes the menu");
+    }
+
+    #[test]
+    fn esc_closes_the_skills_window_and_the_skill_picker_before_the_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut ui = world.resource_mut::<InGameUiState>();
+            ui.skills_open = true;
+            ui.skill_picker = Some(crate::hud_ui::SkillSlotSide::Left);
+        }
+        press_esc(&mut world, &mut schedule);
+        let ui = world.resource::<InGameUiState>();
+        assert!(ui.skill_picker.is_none() && ui.skills_open && !menu_open(&world));
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<InGameUiState>().skills_open && !menu_open(&world));
+    }
+
+    #[test]
+    fn esc_cancels_the_split_popup_and_the_chest_input_before_the_windows_behind() {
+        let (mut world, mut schedule, sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        {
+            let mut p0 = world.resource_mut::<P0State>();
+            p0.box_open = true;
+            p0.cash_focused = true;
+            p0.split = Some(crate::p0_ui::SplitPrompt {
+                origin: HeldOrigin::Bag,
+                uid: 1,
+                name: "x".into(),
+                max_qty: 5,
+                input: "1".into(),
+            });
+        }
+
+        press_esc(&mut world, &mut schedule);
+        let p0 = world.resource::<P0State>();
+        assert!(p0.split.is_none() && p0.cash_focused && p0.box_open, "1st Esc: the split popup");
+
+        press_esc(&mut world, &mut schedule);
+        let p0 = world.resource::<P0State>();
+        assert!(!p0.cash_focused && p0.box_open, "2nd Esc: the money input");
+        assert!(sent.try_recv().is_err(), "the chest is still open on the server");
+
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<P0State>().box_open, "3rd Esc: the chest");
+        assert_eq!(sent.try_recv().as_deref(), Ok("box_close"));
+        assert!(world.resource::<InGameUiState>().inventory_open && !menu_open(&world));
+    }
+
+    #[test]
+    fn esc_refuses_an_open_party_invite_before_the_menu() {
+        let (mut world, mut schedule, sent) = esc_world();
+        world.resource_mut::<crate::team_ui::TeamState>().invite = Some((11, "A".into()));
+        press_esc(&mut world, &mut schedule);
+        assert!(world.resource::<crate::team_ui::TeamState>().invite.is_none());
+        assert_eq!(sent.try_recv().as_deref(), Ok("team_reply 11 0"));
+        assert!(!menu_open(&world));
     }
 }
