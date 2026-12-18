@@ -198,7 +198,7 @@ fn random_gear_items(
             .templates
             .iter()
             .filter(|t| {
-                crate::item::equip_slots_for_detail(t.detail).contains(&slot)
+                crate::item::equip_slots_for_detail(t.detail as u16).contains(&slot)
                     && t.req_level <= level
                     && t.req_level >= 1
                     && t.req_sex.is_none_or(|s| s == sex_u8)
@@ -219,8 +219,8 @@ fn random_gear_items(
             name: tpl.name.clone(),
             genre: crate::item::ITEM_GENRE_EQUIP,
             count: 1,
-            detail: tpl.detail,
-            particular: tpl.particular,
+            detail: tpl.detail as u16,
+            particular: tpl.particular as u16,
             series: (rng() % 5) as u8,
             level: tpl.level,
             req_level: tpl.req_level,
@@ -683,7 +683,7 @@ pub fn tick(world: &World, now: u64) {
                         .stats
                         .bag
                         .iter()
-                        .filter(|i| i.genre == crate::item::ITEM_GENRE_MEDICINE && i.detail == detail && i.count > 0)
+                        .filter(|i| i.genre == crate::item::ITEM_GENRE_MEDICINE && i.detail == detail as u16 && i.count > 0)
                         .map(|i| i.level)
                         .min()
                         .unwrap_or(1);
