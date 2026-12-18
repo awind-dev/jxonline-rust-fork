@@ -498,11 +498,9 @@ pub(crate) struct World {
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
     pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    /// Server-side player-like bots.
-    pub(crate) bots: Mutex<crate::bot::BotManager>,
-    /// Server-authoritative player/bot trade sessions.
+    /// Server-authoritative player trade sessions.
     pub(crate) trades: Mutex<crate::trade::TradeManager>,
-    /// In-memory parties. Lock order: accounts -> bots -> trades -> teams -> ground_items.
+    /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
@@ -925,11 +923,9 @@ pub fn serve(
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        bots: Mutex::new(crate::bot::BotManager::default()),
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
     });
-    crate::bot::init(&world);
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = TcpListener::bind((listen_host.as_str(), port))?;
@@ -1033,7 +1029,6 @@ pub fn serve(
             }
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
-            crate::bot::tick(&world, now);
             for data in autosave_batch {
                 queue_save_data(&world, data);
             }
@@ -1242,12 +1237,11 @@ fn apply_npc_death_rewards(
     role.stat_dirty = true;
 }
 
-/// Party EXP share of a kill. Caller holds `accounts`; this takes `bots`, then `teams` (lock order).
+/// Party EXP share of a kill. Caller holds `accounts`; this takes `teams` (lock order).
 fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &NpcDeathEvent) -> Option<(i32, i32)> {
-    let mut bots = world.bots.lock().expect("bots");
     let teams = world.teams.lock().expect("teams");
     crate::team::share_kill_exp(
-        &mut crate::team::People::new(accounts, &mut bots),
+        &mut crate::team::People::new(accounts),
         &teams,
         &world.player_tables,
         &ev.acct,
@@ -1691,7 +1685,7 @@ fn run_role_script_arg(
             .map(|t| crate::lua_vm::ScriptTeamView {
                 id: t.id,
                 is_leader: t.leader == acct_name,
-                members: t.people().iter().map(|p| crate::bot::fnv1a(p)).collect(),
+                members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
             })
             .unwrap_or_default();
         ScriptPlayerView {
@@ -2327,7 +2321,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let mut accounts = world.accounts.lock().expect("accounts");
     let Some(target_key) = accounts
         .iter()
-        .find(|(k, a)| a.role.is_some() && crate::bot::fnv1a(k) == target_hash)
+        .find(|(k, a)| a.role.is_some() && crate::team::fnv1a(k) == target_hash)
         .map(|(k, _)| k.clone())
     else {
         return "fail no_npc\n".to_string();
@@ -2411,7 +2405,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let dmg = (raw - target.stats.defense() / 4).max(1);
     target.stats.life = (target.stats.life - dmg).max(0);
     target.last_combat_tick = now;
-    let attacker_hash = crate::bot::fnv1a(attacker_name);
+    let attacker_hash = crate::team::fnv1a(attacker_name);
     target.pending_events.push(format!("phit {attacker_hash} {dmg}"));
     let tname = target.name.clone();
     let thp = target.stats.life;
@@ -3241,7 +3235,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 .expect("npcs")
                 .iter()
                 .any(|n| n.id == npc_id);
-            if !is_npc && !crate::bot::contains_hash(world, npc_id) {
+            if !is_npc {
                 return attack_player_target(world, &name, npc_id, skill_id, now);
             }
 
@@ -3344,37 +3338,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     Some(idx) => idx,
                     None => {
                         drop(npcs);
-                        if crate::bot::contains_hash(world, npc_id) {
-                            if role.stats.mana < mana_cost {
-                                return "fail no_mana\n".to_string();
-                            }
-                            role.stats.mana -= mana_cost;
-                            if role.stats.move_state == MoveState::Sit {
-                                role.stats.move_state = MoveState::Stand;
-                            }
-                            role.last_combat_tick = now;
-                            return match crate::bot::damage_bot(
-                                world,
-                                npc_id,
-                                &name,
-                                role.world,
-                                role.x,
-                                role.y,
-                                max_range,
-                                base_dmg,
-                                now,
-                            ) {
-                                Ok((id, _hp, died)) => {
-                                    let mut msg = format!("hit {id} {base_dmg}\n");
-                                    if died {
-                                        msg.push_str("msg Đã hạ gục người chơi!\n");
-                                    }
-                                    msg.push_str(&format!("ok attack {id}\n"));
-                                    msg
-                                }
-                                Err(code) => format!("fail {code}\n"),
-                            };
-                        }
                         return "fail no_npc\n".to_string();
                     }
                 };
@@ -3801,18 +3764,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     if has_gold { 1 } else { 0 },
                     camp
                 ));
-            }
-            {
-                let bots_guard = world.bots.lock().expect("bots");
-                for b in bots_guard.bots.iter() {
-                    if b.role.world != role_world
-                        || (b.role.x - cx).abs() > rx
-                        || (b.role.y - cy).abs() > ry
-                    {
-                        continue;
-                    }
-                    out.push_str(&crate::bot::player_line(b.id, &b.role));
-                }
             }
             out.push_str("players_end\n");
             out.push_str(&format!("ok npcs {n}\n"));

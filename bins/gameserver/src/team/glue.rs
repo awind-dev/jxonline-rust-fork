@@ -4,25 +4,22 @@ use std::collections::HashMap;
 use std::str::SplitWhitespace;
 use std::time::Instant;
 
-use crate::bot::BotManager;
 use crate::listen::{Account, Role, World};
 use crate::player::PlayerTables;
 
 use super::*;
 
-/// Everyone who can be in a party: online players and server bots (R10), keyed by account.
-/// A bot's account is its `account_key`; its protocol id is `fnv1a(account_key)`, as for players.
+/// Online players who can be in a party, keyed by account.
+/// Protocol id is `fnv1a(account)`.
 pub struct People<'a> {
     pub accounts: &'a mut HashMap<String, Account>,
-    pub bots: &'a mut BotManager,
 }
 
 impl<'a> People<'a> {
-    pub fn new(accounts: &'a mut HashMap<String, Account>, bots: &'a mut BotManager) -> Self {
-        Self { accounts, bots }
+    pub fn new(accounts: &'a mut HashMap<String, Account>) -> Self {
+        Self { accounts }
     }
 
-    /// Online player role. Bots are not here.
     fn player(&self, acct: &str) -> Option<&Role> {
         self.accounts.get(acct)?.role.as_ref()
     }
@@ -31,50 +28,33 @@ impl<'a> People<'a> {
         self.accounts.get_mut(acct)?.role.as_mut()
     }
 
-    fn bot(&self, acct: &str) -> Option<&Role> {
-        self.bots.bots.iter().find(|b| b.account_key == acct).map(|b| &b.role)
-    }
-
-    /// Player or bot role.
     pub fn role(&self, acct: &str) -> Option<&Role> {
-        self.player(acct).or_else(|| self.bot(acct))
+        self.player(acct)
     }
 
     pub fn role_mut(&mut self, acct: &str) -> Option<&mut Role> {
-        if self.player(acct).is_some() {
-            return self.player_mut(acct);
-        }
-        self.bots.bots.iter_mut().find(|b| b.account_key == acct).map(|b| &mut b.role)
+        self.player_mut(acct)
     }
 
-    pub fn is_bot(&self, acct: &str) -> bool {
-        self.player(acct).is_none() && self.bot(acct).is_some()
-    }
-
-    /// Queue a protocol line. Bots have no client, so they get nothing.
     fn send(&mut self, acct: &str, line: String) {
         if let Some(r) = self.player_mut(acct) {
             r.pending_events.push(line);
         }
     }
 
-    /// Account of the player or bot with protocol id `hash`.
     fn find(&self, hash: u32) -> Option<String> {
         self.accounts
             .iter()
             .find(|(k, a)| a.role.is_some() && fnv1a(k) == hash)
             .map(|(k, _)| k.clone())
-            .or_else(|| self.bots.bots.iter().find(|b| b.id == hash).map(|b| b.account_key.clone()))
     }
 
-    /// Rules facts of a player or bot.
     pub fn facts(&self, tables: &PlayerTables, acct: &str) -> Option<Facts> {
         let role = self.role(acct)?;
         Some(Facts {
             name: role.name.clone(),
             camp: role.stats.camp,
             lead_cap: tables.lead_member_count(role.stats.lead_level),
-            bot: self.is_bot(acct),
         })
     }
 }
@@ -174,14 +154,14 @@ fn fail(code: &str, text: &str) -> String {
 /// Most lines in a `team_nearby` reply: the 8 rows of the panel `NearbyList`.
 pub const NEARBY_MAX: usize = 8;
 
-/// `team_nearby`: players and bots that `name` can invite by place (R2), not `name` and not
+/// `team_nearby`: players that `name` can invite by place (R2), not `name` and not
 /// `name`'s party, nearest first, at most [`NEARBY_MAX`].
 fn nearby_lines(people: &People, teams: &TeamManager, name: &str, me: (i32, i32, i32)) -> Vec<String> {
     let mine = teams.team_of(name).map(|t| t.people()).unwrap_or_default();
-    let players = people.accounts.iter().filter_map(|(k, a)| Some((k.as_str(), a.role.as_ref()?)));
-    let bots = people.bots.bots.iter().map(|b| (b.account_key.as_str(), &b.role));
-    let mut near: Vec<(i64, &str, &Role)> = players
-        .chain(bots)
+    let mut near: Vec<(i64, &str, &Role)> = people
+        .accounts
+        .iter()
+        .filter_map(|(k, a)| Some((k.as_str(), a.role.as_ref()?)))
         .filter(|(k, r)| *k != name && !mine.iter().any(|m| m == k) && around(me, (r.world, r.x, r.y)))
         .map(|(k, r)| {
             let (dx, dy) = ((r.x - me.1) as i64, (r.y - me.2) as i64);
@@ -197,7 +177,7 @@ fn nearby_lines(people: &People, teams: &TeamManager, name: &str, me: (i32, i32,
     lines
 }
 
-/// `team_invite`. A bot target answers at once with yes (R10).
+/// `team_invite`.
 fn invite(
     people: &mut People,
     teams: &mut TeamManager,
@@ -205,15 +185,7 @@ fn invite(
     name: &str,
     target: &str,
 ) -> Result<Vec<Effect>, TeamError> {
-    let fx = teams.invite(name, target, &|a| people.facts(tables, a))?;
-    if !people.is_bot(target) {
-        return Ok(fx);
-    }
-    apply(people, teams, tables, fx);
-    teams.reply(target, name, true, &|a| people.facts(tables, a)).inspect_err(|_| {
-        // The bot cannot join now: forget the invite, so it does not wait in the ring.
-        teams.drop_invite(name, target);
-    })
+    teams.invite(name, target, &|a| people.facts(tables, a))
 }
 
 /// One `team_*` command from `name`. Lock-free core of [`command`].
@@ -301,12 +273,11 @@ pub fn handle(
     }
 }
 
-/// Lock order: `accounts` -> `bots` -> `teams`.
+/// Lock order: `accounts` -> `teams`.
 pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespace) -> String {
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut bots = world.bots.lock().expect("bots");
     let mut teams = world.teams.lock().expect("teams");
-    let mut people = People::new(&mut accounts, &mut bots);
+    let mut people = People::new(&mut accounts);
     handle(&mut people, &mut teams, &world.player_tables, name, verb, parts, Instant::now())
 }
 
@@ -320,9 +291,8 @@ pub fn leave_all(people: &mut People, teams: &mut TeamManager, tables: &PlayerTa
 /// Disconnect, role switch or Lua `LeaveTeam()`: leave the party (spec R5).
 pub fn leave_party(world: &World, acct: &str) {
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut bots = world.bots.lock().expect("bots");
     let mut teams = world.teams.lock().expect("teams");
-    leave_all(&mut People::new(&mut accounts, &mut bots), &mut teams, &world.player_tables, acct);
+    leave_all(&mut People::new(&mut accounts), &mut teams, &world.player_tables, acct);
 }
 
 /// Queue the snapshot of `acct`'s party for `acct` only (same role entered again on a new socket).
@@ -337,15 +307,14 @@ pub fn resend_snapshot(people: &mut People, teams: &TeamManager, tables: &Player
     }
 }
 
-/// [`resend_snapshot`] with the locks (`accounts` -> `bots` -> `teams`).
+/// [`resend_snapshot`] with the locks (`accounts` -> `teams`).
 pub fn on_enter_same_role(world: &World, acct: &str) {
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut bots = world.bots.lock().expect("bots");
     let teams = world.teams.lock().expect("teams");
-    resend_snapshot(&mut People::new(&mut accounts, &mut bots), &teams, &world.player_tables, acct);
+    resend_snapshot(&mut People::new(&mut accounts), &teams, &world.player_tables, acct);
 }
 
-/// Once per second: drop people who are gone (offline players, removed bots), resend snapshots
+/// Once per second: drop people who are gone (offline players), resend snapshots
 /// on level/map change, send member HP.
 pub fn tick_once(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables) {
     let gone: Vec<String> = teams
@@ -393,12 +362,11 @@ pub fn tick(world: &World, now: u64) {
         return;
     }
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut bots = world.bots.lock().expect("bots");
     let mut teams = world.teams.lock().expect("teams");
-    tick_once(&mut People::new(&mut accounts, &mut bots), &mut teams, &world.player_tables);
+    tick_once(&mut People::new(&mut accounts), &mut teams, &world.player_tables);
 }
 
-/// Party EXP for a kill by `killer`, a player or a bot (spec R6, R10). `None` when the killer has
+/// Party EXP for a kill by `killer` (spec R6). `None` when the killer has
 /// no party (solo path). Otherwise gives every sharer the EXP, queues the players' messages and the
 /// leader's `lead` line, and returns the killer's own `(gained, levels)` (`(0, 0)` when the killer
 /// got nothing).
@@ -461,7 +429,6 @@ pub fn share_kill_exp(
 #[cfg(test)]
 mod glue_tests {
     use super::*;
-    use crate::bot::{Bot, BotManager};
     use std::time::{Duration, Instant};
     use crate::listen::Role;
     use crate::player::CharacterStats;
@@ -526,137 +493,8 @@ mod glue_tests {
         verb: &str,
         args: &str,
     ) -> String {
-        run_b(acc, &mut BotManager::default(), teams, tables, name, verb, args)
+        handle(&mut People::new(acc), teams, tables, name, verb, &mut args.split_whitespace(), clock())
     }
-
-    fn run_b(
-        acc: &mut HashMap<String, Account>,
-        bots: &mut BotManager,
-        teams: &mut TeamManager,
-        tables: &PlayerTables,
-        name: &str,
-        verb: &str,
-        args: &str,
-    ) -> String {
-        handle(&mut People::new(acc, bots), teams, tables, name, verb, &mut args.split_whitespace(), clock())
-    }
-
-    /// A bot like the director makes: protocol id `fnv1a(account_key)`.
-    fn bot(tables: &PlayerTables, key: &str, world: i32, x: i32, y: i32, camp: i32) -> Bot {
-        Bot {
-            id: fnv1a(key),
-            account_key: key.to_string(),
-            role: role(&format!("Bot {key}"), tables, world, x, y, camp),
-            price_multiplier: 1,
-            home: (x, y),
-            target: (x, y),
-            next_chat_tick: 0,
-            next_combat_tick: 0,
-            next_loot_tick: 0,
-            next_sell_tick: 0,
-            next_heal_tick: 0,
-            dead_until: 0,
-            aggro_account: None,
-            pending_sale_announce: None,
-            engaged_until: 0,
-        }
-    }
-
-    fn bots(list: Vec<Bot>) -> BotManager {
-        let mut m = BotManager::default();
-        m.bots = list;
-        m
-    }
-
-    fn bot_role<'a>(m: &'a BotManager, key: &str) -> &'a Role {
-        &m.bots.iter().find(|b| b.account_key == key).unwrap().role
-    }
-
-    #[test]
-    fn bot_accepts_an_invite_at_once_and_is_a_member() {
-        let Some(t) = tables() else { return };
-        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 2)]);
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1100, 2100, 3)]);
-        let mut teams = TeamManager::default();
-        let id_bot = fnv1a("bot_53_1");
-        let reply = run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &id_bot.to_string());
-        assert_eq!(last(&reply), "ok team_invite", "{reply}");
-        assert!(reply.contains(&format!("team_member {id_bot} 1 0 53 Bot_bot_53_1")), "{reply}");
-        assert!(reply.contains("msg [Bot bot_53_1] đã gia nhập đội ngũ."), "{reply}");
-        assert_eq!(teams.team_of("bot_53_1").unwrap().leader, "a");
-        let b = bot_role(&bm, "bot_53_1");
-        assert_ne!(b.team_id, 0, "the bot knows its party (director and follow use it)");
-        assert_eq!(b.stats.cur_camp, 2, "a member takes the leader's camp");
-        assert!(b.pending_events.is_empty(), "bots get no protocol lines");
-    }
-
-    #[test]
-    fn bot_join_failure_goes_to_the_inviter() {
-        let Some(t) = tables() else { return };
-        // A newbie-camp leader cannot take a non-newbie member (R7).
-        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 0)]);
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1000, 2000, 1)]);
-        let mut teams = TeamManager::default();
-        let reply = run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &fnv1a("bot_53_1").to_string());
-        assert!(reply.ends_with("msg Không thể gia nhập đội ngũ của người mới nhập giang hồ.\nfail team_camp\n"), "{reply}");
-        assert!(teams.team_of("bot_53_1").is_none());
-        assert!(!teams.team_of("a").unwrap().has_invite("bot_53_1"), "no invite stays in the ring");
-        assert_eq!(bot_role(&bm, "bot_53_1").team_id, 0);
-    }
-
-    #[test]
-    fn bot_cannot_be_given_the_leader_role() {
-        let Some(t) = tables() else { return };
-        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1)]);
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1000, 2000, 1)]);
-        let mut teams = TeamManager::default();
-        let id_bot = fnv1a("bot_53_1").to_string();
-        run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &id_bot);
-        let reply = run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_captain", &id_bot);
-        assert!(reply.ends_with("msg Không thể giao quyền đội trưởng cho [Bot bot_53_1].\nfail team_bot_leader\n"), "{reply}");
-        assert_eq!(teams.team_of("a").unwrap().leader, "a");
-    }
-
-    #[test]
-    fn tick_sends_bot_hp_and_drops_a_removed_bot() {
-        let Some(t) = tables() else { return };
-        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1)]);
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1000, 2000, 1)]);
-        let mut teams = TeamManager::default();
-        run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &fnv1a("bot_53_1").to_string());
-        drain(&mut acc, "a");
-        tick_once(&mut People::new(&mut acc, &mut bm), &mut teams, &t);
-        let b = bot_role(&bm, "bot_53_1");
-        let hp = format!("team_hp {} {} {} 53", fnv1a("bot_53_1"), b.stats.life, b.stats.life_max);
-        assert_eq!(drain(&mut acc, "a"), vec![hp], "the bot stays (it is online) and its HP goes to a");
-        assert!(bot_role(&bm, "bot_53_1").pending_events.is_empty());
-        bm.bots.clear();
-        tick_once(&mut People::new(&mut acc, &mut bm), &mut teams, &t);
-        assert_eq!(teams.team_of("a").unwrap().people(), vec!["a".to_string()]);
-    }
-
-    #[test]
-    fn kill_exp_is_shared_with_a_bot_and_a_bot_kill_shares_too() {
-        let Some(t) = tables() else { return };
-        let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1)]);
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1000, 2000, 1)]);
-        let mut teams = TeamManager::default();
-        run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &fnv1a("bot_53_1").to_string());
-        drain(&mut acc, "a");
-        // Equal levels, n = 2: each gets 65% (R6), the bot as a normal sharer.
-        let before = bot_role(&bm, "bot_53_1").stats.exp;
-        let res = share_kill_exp(&mut People::new(&mut acc, &mut bm), &teams, &t, "a", 100, 1, (53, 1000, 2000));
-        let (gained, _) = res.expect("a is in a party");
-        assert!(gained > 0);
-        assert!(bot_role(&bm, "bot_53_1").stats.exp > before, "the bot gets its share");
-        assert!(bot_role(&bm, "bot_53_1").pending_events.is_empty());
-        // A kill by the bot shares with a: a gets the message.
-        drain(&mut acc, "a");
-        let res = share_kill_exp(&mut People::new(&mut acc, &mut bm), &teams, &t, "bot_53_1", 100, 1, (53, 1000, 2000));
-        assert!(res.is_some());
-        assert!(drain(&mut acc, "a").iter().any(|l| l.starts_with("msg Nhận được ")), "a shares the bot's kill");
-    }
-
 
     /// Test clock that moves 2 s on each call, so the invite interval blocks only where a test asks.
     fn clock() -> Instant {
@@ -726,17 +564,15 @@ mod glue_tests {
                 ("other", 54, 1000, 2000, 1),
             ],
         );
-        let mut bm = bots(vec![bot(&t, "bot_53_1", 53, 1200, 2000, 1)]);
         let mut teams = TeamManager::default();
-        run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_invite", &fnv1a("m").to_string());
-        run_b(&mut acc, &mut bm, &mut teams, &t, "m", "team_reply", &format!("{} 1", fnv1a("a")));
-        let reply = run_b(&mut acc, &mut bm, &mut teams, &t, "a", "team_nearby", "");
+        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("m").to_string());
+        run(&mut acc, &mut teams, &t, "m", "team_reply", &format!("{} 1", fnv1a("a")));
+        let reply = run(&mut acc, &mut teams, &t, "a", "team_nearby", "");
         let lv = r(&acc, "a").stats.level;
         let near = |acct: &str, name: &str| format!("team_near {} {lv} {name}", fnv1a(acct));
         let want = [
             "team_near_begin".to_string(),
             near("close", "Role_close"),
-            near("bot_53_1", "Bot_bot_53_1"),
             near("near", "Role_near"),
             "team_near_end".to_string(),
             "ok team_nearby".to_string(),
@@ -808,11 +644,11 @@ mod glue_tests {
             run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a(who).to_string());
             run(&mut acc, &mut teams, &t, who, "team_reply", &format!("{} 1", fnv1a("a")));
         }
-        leave_all(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t, "c");
+        leave_all(&mut People::new(&mut acc), &mut teams, &t, "c");
         assert_eq!(teams.team_of("a").unwrap().people().len(), 2);
         assert_eq!(r(&acc, "c").team_id, 0);
         drain(&mut acc, "b");
-        leave_all(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t, "a");
+        leave_all(&mut People::new(&mut acc), &mut teams, &t, "a");
         assert!(teams.team_of("b").is_none());
         assert!(drain(&mut acc, "b").contains(&"team_none".to_string()));
         assert_eq!(r(&acc, "b").team_id, 0);
@@ -828,20 +664,20 @@ mod glue_tests {
         drain(&mut acc, "a");
         drain(&mut acc, "b");
 
-        tick_once(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t);
+        tick_once(&mut People::new(&mut acc), &mut teams, &t);
         let b = r(&acc, "b");
         let hp_line = format!("team_hp {} {} {} 53", fnv1a("b"), b.stats.life, b.stats.life_max);
         let a_lines = drain(&mut acc, "a");
         assert_eq!(a_lines, vec![hp_line], "only HP, no snapshot when nothing changed");
 
         acc.get_mut("b").unwrap().role.as_mut().unwrap().stats.level = 2;
-        tick_once(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t);
+        tick_once(&mut People::new(&mut acc), &mut teams, &t);
         let a_lines = drain(&mut acc, "a");
         assert!(a_lines.iter().any(|l| l == &format!("team_member {} 2 0 53 Role_b", fnv1a("b"))), "{a_lines:?}");
 
         // An account without a role (offline) is removed.
         acc.get_mut("b").unwrap().role = None;
-        tick_once(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t);
+        tick_once(&mut People::new(&mut acc), &mut teams, &t);
         assert_eq!(teams.team_of("a").unwrap().people().len(), 1);
     }
 
@@ -852,7 +688,7 @@ mod glue_tests {
         let mut teams = TeamManager::default();
         let t0 = clock();
         let invite = |acc: &mut HashMap<String, Account>, teams: &mut TeamManager, who: &str, at: Instant| {
-            handle(&mut People::new(acc, &mut BotManager::default()), teams, &t, "a", "team_invite", &mut fnv1a(who).to_string().split_whitespace(), at)
+            handle(&mut People::new(acc), teams, &t, "a", "team_invite", &mut fnv1a(who).to_string().split_whitespace(), at)
         };
         assert_eq!(last(&invite(&mut acc, &mut teams, "b", t0)), "ok team_invite");
         let reply = invite(&mut acc, &mut teams, "c", t0 + Duration::from_millis(500));
@@ -860,7 +696,7 @@ mod glue_tests {
         assert!(drain(&mut acc, "c").is_empty(), "no prompt for c");
         assert_eq!(last(&invite(&mut acc, &mut teams, "c", t0 + INVITE_INTERVAL)), "ok team_invite");
         // Leaving forgets the inviter's time.
-        leave_all(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t, "a");
+        leave_all(&mut People::new(&mut acc), &mut teams, &t, "a");
         assert!(teams.last_invite.is_empty());
     }
 
@@ -874,7 +710,7 @@ mod glue_tests {
         drain(&mut acc, "a");
         drain(&mut acc, "b");
         // Same role entered again on a new socket: only that client needs the party.
-        resend_snapshot(&mut People::new(&mut acc, &mut BotManager::default()), &teams, &t, "b");
+        resend_snapshot(&mut People::new(&mut acc), &teams, &t, "b");
         let id = r(&acc, "b").team_id;
         let b_lines = drain(&mut acc, "b");
         assert_eq!(b_lines.first(), Some(&format!("team_begin {id} {}", t.lead_member_count(1))));
@@ -882,7 +718,7 @@ mod glue_tests {
         assert!(drain(&mut acc, "a").is_empty());
         // No party: nothing to send.
         let mut solo = accounts(&t, &[("z", 53, 0, 0, 1)]);
-        resend_snapshot(&mut People::new(&mut solo, &mut BotManager::default()), &teams, &t, "z");
+        resend_snapshot(&mut People::new(&mut solo), &teams, &t, "z");
         assert!(drain(&mut solo, "z").is_empty());
     }
 
@@ -896,7 +732,7 @@ mod glue_tests {
         drain(&mut acc, "b");
         // Lead level 6 raises the member cap from 3 to 4 (level_lead_exp.txt).
         acc.get_mut("a").unwrap().role.as_mut().unwrap().stats.lead_level = 6;
-        tick_once(&mut People::new(&mut acc, &mut BotManager::default()), &mut teams, &t);
+        tick_once(&mut People::new(&mut acc), &mut teams, &t);
         let id = r(&acc, "b").team_id;
         let b_lines = drain(&mut acc, "b");
         assert!(b_lines.contains(&format!("team_begin {id} 4")), "{b_lines:?}");
@@ -919,8 +755,8 @@ mod glue_tests {
         let a_exp = r(&acc, "a").stats.exp;
         let b_exp = r(&acc, "b").stats.exp;
 
-        assert_eq!(share_kill_exp(&mut People::new(&mut acc, &mut BotManager::default()), &teams, &t, "solo", 1000, 50, (53, 1000, 2000)), None);
-        let res = share_kill_exp(&mut People::new(&mut acc, &mut BotManager::default()), &teams, &t, "b", 1000, 50, (53, 1000, 2000));
+        assert_eq!(share_kill_exp(&mut People::new(&mut acc), &teams, &t, "solo", 1000, 50, (53, 1000, 2000)), None);
+        let res = share_kill_exp(&mut People::new(&mut acc), &teams, &t, "b", 1000, 50, (53, 1000, 2000));
         assert_eq!(res, Some((650, 0)));
         assert_eq!(r(&acc, "a").stats.exp, a_exp + 650);
         assert_eq!(r(&acc, "b").stats.exp, b_exp + 650);
@@ -936,6 +772,6 @@ mod glue_tests {
         // Killer far from the NPC and from the party: nobody near the NPC gets EXP.
         acc.get_mut("a").unwrap().role.as_mut().unwrap().x = 9000;
         acc.get_mut("b").unwrap().role.as_mut().unwrap().x = 9000;
-        assert_eq!(share_kill_exp(&mut People::new(&mut acc, &mut BotManager::default()), &teams, &t, "b", 1000, 50, (53, 1000, 2000)), Some((0, 0)));
+        assert_eq!(share_kill_exp(&mut People::new(&mut acc), &teams, &t, "b", 1000, 50, (53, 1000, 2000)), Some((0, 0)));
     }
 }
