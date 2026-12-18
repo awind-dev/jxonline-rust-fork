@@ -2335,12 +2335,17 @@ fn spawn_skills_panel(
 }
 
 /// Sync button enabled/active/highlight flags from latest stats & player state.
-/// Click of an enabled bag button: "Trang bị" opens the status window, "Đóng" closes the bag.
-pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState) {
+/// Click of an enabled bag button: "Trang bị" opens the status window, "Đóng" closes the bag,
+/// "Gửi tiền" moves the focus to the money input of the open chest (`P0Btn::BoxCashInput`).
+pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State) {
     use crate::bag_layout::BagBtn;
     match b {
         BagBtn::OpenStatus => ui_state.status_open = true,
         BagBtn::Close => ui_state.inventory_open = false,
+        BagBtn::GetMoney if p0.box_open => {
+            p0.cash_focused = true;
+            p0.ui_dirty = true;
+        }
         BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
     }
 }
@@ -2349,6 +2354,7 @@ pub fn sync_button_states(
     f: Res<Form>,
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
+    p0: Res<crate::p0_ui::P0State>,
     player: Query<&Player>,
     mut btns: Query<&mut HudBtn>,
 ) {
@@ -2408,8 +2414,7 @@ pub fn sync_button_states(
                 b.highlight = stats.skill_pts > 0 || ui_state.skills_open;
             }
             HudBtnAction::Bag(bag_btn) => {
-                // "Gửi tiền" stays disabled until it gets its chest action (spec R4).
-                b.disabled = !bag_btn.enabled(false);
+                b.disabled = !bag_btn.enabled(p0.box_open);
                 b.active = false;
                 b.highlight = false;
             }
@@ -2461,7 +2466,7 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
-    p0: Res<crate::p0_ui::P0State>,
+    mut p0: ResMut<crate::p0_ui::P0State>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
@@ -2636,7 +2641,7 @@ pub fn update_ui_input(
                 }
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
-                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state),
+                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0),
                 HudBtnAction::OpenInventory => {
                     ui_state.inventory_open = true;
                     ui_state.skills_open = false;
@@ -3250,16 +3255,31 @@ mod tests {
     #[test]
     fn bag_buttons_open_the_status_window_and_close_the_bag() {
         use crate::bag_layout::BagBtn;
+        let mut p0 = crate::p0_ui::P0State::default();
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
-        apply_bag_btn(BagBtn::OpenStatus, &mut ui);
+        apply_bag_btn(BagBtn::OpenStatus, &mut ui, &mut p0);
         assert!(ui.status_open && ui.inventory_open);
-        apply_bag_btn(BagBtn::Close, &mut ui);
+        apply_bag_btn(BagBtn::Close, &mut ui, &mut p0);
         assert!(!ui.inventory_open && ui.status_open);
         for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
             let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
-            apply_bag_btn(b, &mut ui);
+            apply_bag_btn(b, &mut ui, &mut p0);
             assert!(ui.inventory_open && !ui.status_open);
         }
+    }
+
+    /// Spec R4: "Gửi tiền" moves the focus to the money input of the open chest.
+    #[test]
+    fn get_money_focuses_the_chest_money_input_only_while_the_chest_is_open() {
+        use crate::bag_layout::BagBtn;
+        let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+        let mut p0 = crate::p0_ui::P0State::default();
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
+        assert!(!p0.cash_focused);
+        p0.box_open = true;
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
+        assert!(p0.cash_focused && p0.ui_dirty);
+        assert!(p0.cash_input.is_empty(), "the click sends no money by itself");
     }
 
     use super::*;
