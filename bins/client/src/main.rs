@@ -1843,6 +1843,8 @@ fn network(
                 "fail req_sex" => "Giới tính nhân vật không phù hợp để mặc trang bị này!",
                 "fail wrong_slot" => "Loại trang bị không khớp với ô đã chọn!",
                 "fail is_medicine" => "Dược phẩm không thể mặc lên ô trang bị!",
+                "fail not_equip" => "Vật phẩm này không thể trang bị!",
+                "fail not_consumable" => "Vật phẩm này không thể sử dụng trực tiếp!",
                 "fail box_full" => "Rương chứa đồ không đủ chỗ trống!",
                 "fail no_skill_point" => "Không đủ điểm kỹ năng!",
                 "fail max_level" => "Kỹ năng này đã đạt cấp tối đa!",

@@ -823,6 +823,8 @@ pub struct LuaAddItem {
     pub level: i32,
     pub series: u8,
     pub luck: i32,
+    /// Optional explicit magic-attribute levels (`nItemLevel[0..6]`) from `AddItem` params 7..=12.
+    pub magic_levels: Option<[i32; 6]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1504,6 +1506,21 @@ lua_cb!(cb_add_item, |ctx, lib, l| {
     } else {
         0
     };
+    let magic_levels = if top >= 12 {
+        Some([
+            (lib.tointegerx)(l, 7, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 8, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 9, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 10, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 11, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 12, ptr::null_mut()) as i32,
+        ])
+    } else if top >= 7 {
+        let m0 = (lib.tointegerx)(l, 7, ptr::null_mut()) as i32;
+        Some([m0; 6])
+    } else {
+        None
+    };
     ctx.outcome.added_items.push(LuaAddItem {
         genre,
         detail,
@@ -1511,6 +1528,7 @@ lua_cb!(cb_add_item, |ctx, lib, l| {
         level,
         series,
         luck,
+        magic_levels,
     });
     (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
     1
@@ -1984,6 +2002,21 @@ lua_cb!(cb_add_ver_item, |ctx, lib, l| {
     } else {
         0
     };
+    let magic_levels = if top >= 14 {
+        Some([
+            (lib.tointegerx)(l, 9, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 10, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 11, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 12, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 13, ptr::null_mut()) as i32,
+            (lib.tointegerx)(l, 14, ptr::null_mut()) as i32,
+        ])
+    } else if top >= 9 {
+        let m0 = (lib.tointegerx)(l, 9, ptr::null_mut()) as i32;
+        Some([m0; 6])
+    } else {
+        None
+    };
     ctx.outcome.added_items.push(LuaAddItem {
         genre,
         detail,
@@ -1991,6 +2024,7 @@ lua_cb!(cb_add_ver_item, |ctx, lib, l| {
         level,
         series,
         luck,
+        magic_levels,
     });
     (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
     1
@@ -3219,5 +3253,144 @@ mod tests {
             .expect("jx_complete_entry_quest should succeed");
         assert_eq!(pv3.stats.faction, "wudu");
         assert_eq!(pv3.stats.tasks.get(&1000).copied(), Some(260));
+    }
+
+    #[test]
+    fn uworld1000_city_chain_300_to_440_end_to_end() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let slots = crate::world::load_worlds(&root);
+        let mut loaded_worlds: HashMap<i32, (i32, i32)> = HashMap::new();
+        for s in &slots {
+            loaded_worlds.insert(s.id, (50432, 100864));
+        }
+
+        // Verify the 5 newly added city NPCs are spawned in Biện Kinh (37) and Lâm An (176)
+        for (wid, expected_scripts) in [
+            (
+                37,
+                &[
+                    r"\script\global\路人_武林盟传人.lua",
+                    r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua",
+                ][..],
+            ),
+            (
+                176,
+                &[
+                    r"\script\global\路人_武林盟传人.lua",
+                    r"\script\江南区\临安\临安\npc\职能_钱庄老板.lua",
+                    r"\script\江南区\临安\临安\npc\职能_铁匠.lua",
+                ][..],
+            ),
+        ] {
+            let slot = slots.iter().find(|s| s.id == wid).expect("city slot");
+            let mut map = crate::region::load_map(&root, slot).expect("city map");
+            crate::map_spawns::populate_missing_spawns(std::slice::from_mut(&mut map));
+            for script in expected_scripts {
+                assert!(
+                    map.npcs.iter().any(|n| n.kind == 3 && n.script.eq_ignore_ascii_case(script)),
+                    "world {wid} missing autoexec NPC for {script}"
+                );
+            }
+        }
+
+        // Walk a Wudu Lv.20 character through Uworld1000: 300 -> 320 -> 340 -> 360 -> 380 -> 400 -> 420 -> 440
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 37,
+            x: 1679 * 32,
+            y: 3045 * 32,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.faction = "wudu".into();
+        pv.stats.level = 20;
+        pv.stats.tasks.insert(1000, 300);
+
+        let tuoba = r"\script\中原北区\汴京\汴京\npc\passerby_tuoba.lua";
+        let wlm = r"\script\global\路人_武林盟传人.lua";
+        let qianzhuang = r"\script\江南区\临安\临安\npc\职能_钱庄老板.lua";
+        let bj_smith = r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua";
+
+        // 300 -> 310 -> 320 (Thác Bạt Hoài Xuyên)
+        let o1 = run_script(&root, &tables, &loaded_worlds, tuoba, "main", &mut pv).expect("tuoba 300");
+        assert!(matches!(o1.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_xfz1"));
+        run_script(&root, &tables, &loaded_worlds, tuoba, "Uworld1000_xfz1", &mut pv).expect("xfz1");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(320));
+
+        // 320 -> 330 -> 340 (Thác Bạt Hoài Xuyên)
+        let o2 = run_script(&root, &tables, &loaded_worlds, tuoba, "main", &mut pv).expect("tuoba 320");
+        assert!(matches!(o2.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_xfz2"));
+        run_script(&root, &tables, &loaded_worlds, tuoba, "Uworld1000_xfz2", &mut pv).expect("xfz2");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(340));
+
+        // 340 -> 350 -> 360 (Truyền Nhân Võ Lâm Minh)
+        let o3 = run_script(&root, &tables, &loaded_worlds, wlm, "main", &mut pv).expect("wlm 340");
+        assert!(matches!(o3.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_goon3"));
+        run_script(&root, &tables, &loaded_worlds, wlm, "Uworld1000_goon3", &mut pv).expect("goon3");
+        run_script(&root, &tables, &loaded_worlds, wlm, "Uworld1000_queding", &mut pv).expect("queding");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(360));
+
+        // 360 -> 370 -> 380 (Chủ Tiền Trang Lâm An)
+        pv.world = 176;
+        let o4 = run_script(&root, &tables, &loaded_worlds, qianzhuang, "main", &mut pv).expect("qianzhuang 360");
+        assert!(matches!(o4.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_yinpiao"));
+        run_script(&root, &tables, &loaded_worlds, qianzhuang, "Uworld1000_yinpiao", &mut pv).expect("yinpiao");
+        run_script(&root, &tables, &loaded_worlds, qianzhuang, "Uworld1000_get", &mut pv).expect("get");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(380));
+
+        // 380 -> 390 -> 400 -> 410 -> 420 (Thợ Rèn Biện Kinh)
+        pv.world = 37;
+        let o5 = run_script(&root, &tables, &loaded_worlds, bj_smith, "main", &mut pv).expect("smith 380");
+        let has_edu = matches!(
+            o5.dialog,
+            Some(LuaDialog::Select { ref options, .. }) if options.iter().any(|(lbl, _)| lbl.contains("Sơ nhập"))
+        );
+        assert!(has_edu, "expected Sơ nhập option on city blacksmith, got {:?}", o5.dialog);
+        run_script(&root, &tables, &loaded_worlds, bj_smith, "education_tiejiang", &mut pv).expect("edu_tj 380");
+        let o_rep = run_script(&root, &tables, &loaded_worlds, bj_smith, "Uworld1000_repair", &mut pv).expect("repair");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(400));
+        let armor_spec = o_rep
+            .added_items
+            .iter()
+            .find(|it| it.genre == 0 && it.detail == 2)
+            .expect("Uworld1000_repair should grant armor");
+        assert_eq!(armor_spec.luck, 255);
+        assert_eq!(armor_spec.magic_levels, Some([7; 6]));
+
+        run_script(&root, &tables, &loaded_worlds, bj_smith, "education_tiejiang", &mut pv).expect("edu_tj 400");
+        run_script(&root, &tables, &loaded_worlds, bj_smith, "Uworld1000_luck1", &mut pv).expect("luck1");
+        run_script(&root, &tables, &loaded_worlds, bj_smith, "Uworld1000_luck2", &mut pv).expect("luck2");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(420));
+
+        // 420 -> 430 -> 440 (Thác Bạt Hoài Xuyên grants Túi thư của Long Ngũ)
+        let o6 = run_script(&root, &tables, &loaded_worlds, tuoba, "main", &mut pv).expect("tuoba 420");
+        assert!(matches!(o6.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_xfz3"));
+        run_script(&root, &tables, &loaded_worlds, tuoba, "Uworld1000_xfz3", &mut pv).expect("xfz3");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(440));
+        assert_eq!(pv.stats.tasks.get(&189).copied(), Some(10));
+
+        // Use Túi thư của Long Ngũ (6,1,131 -> pack.lua): consumes pack (return 0), grants Thư Tà phái (6,1,134), Uworld1000 -> 1000
+        let pack = r"\script\item\pack.lua";
+        let o_pack = run_script(&root, &tables, &loaded_worlds, pack, "main", &mut pv).expect("pack.lua");
+        assert_eq!(o_pack.return_int, Some(0), "pack.lua should return 0 to consume item");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(1000));
+        assert_eq!(pv.stats.tasks.get(&189).copied(), Some(20));
+        assert!(
+            o_pack.added_items.iter().any(|it| it.genre == 6 && it.detail == 1 && it.particular == 134),
+            "expected Thư Tà phái (6,1,134) from pack.lua, got {:?}",
+            o_pack.added_items
+        );
+
+        // Calling pack.lua again when Uworld189 != 10 returns 1 (keep item, do not consume)
+        let o_pack_noop = run_script(&root, &tables, &loaded_worlds, pack, "main", &mut pv).expect("pack.lua noop");
+        assert_eq!(o_pack_noop.return_int, Some(1));
+
+        // Use Thư Tà phái (6,1,134 -> letter2.lua): opens Describe dialog and starts Uworld1003 = 10
+        let letter2 = r"\script\item\letter2.lua";
+        let o_l2 = run_script(&root, &tables, &loaded_worlds, letter2, "main", &mut pv).expect("letter2.lua");
+        assert_eq!(o_l2.return_int, Some(0));
+        assert_eq!(pv.stats.tasks.get(&189).copied(), Some(30));
+        assert_eq!(pv.stats.tasks.get(&1003).copied(), Some(10));
+        assert!(matches!(o_l2.dialog, Some(LuaDialog::Select { .. })));
     }
 }

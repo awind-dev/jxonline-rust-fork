@@ -1490,11 +1490,95 @@ impl ItemCatalog {
         luck: i32,
         seed: u64,
     ) -> Vec<MagicLine> {
+        self.roll_equip_magic_with_levels(tpl, series, magic_rate, luck, None, seed)
+    }
+
+    fn roll_equip_magic_with_levels(
+        &self,
+        tpl: &ItemTemplate,
+        series: u8,
+        magic_rate: u64,
+        luck: i32,
+        magic_levels: Option<[i32; 6]>,
+        seed: u64,
+    ) -> Vec<MagicLine> {
         let mut magic: Vec<MagicLine> = Vec::new();
         // `magicattrib.txt` only defines drop rates for details 0..=9 (not horses detail=10).
         if self.magic_rows.is_empty() || (tpl.detail as usize) >= 10 {
             return magic;
         }
+        let detail_idx = tpl.detail as usize;
+
+        if let Some(levels) = magic_levels {
+            // Authentic JX1 `KItemGenerator::Gen_MagicAttrib(nType, pnaryMALevel, nSeriesReq, nLucky)`:
+            // iterates slots 0..6 and stops on the first `pnaryMALevel[i] <= 0`.
+            for (slot_idx, &raw_lv) in levels.iter().enumerate() {
+                if raw_lv <= 0 {
+                    break;
+                }
+                let slot = slot_idx as u64;
+                let ma_lv = raw_lv.clamp(1, 10);
+                let want_prefix = (slot & 1) == 0;
+                let mut picked: Option<&MagicAttrRow> = None;
+
+                // High luck (e.g. `luck=255` in `Uworld1000_repair` `AddItem(0,2,0,1,s,255,7)`)
+                // selects from the requested tier (`req_level == ma_lv`) first before falling back
+                // to lower tiers (`<= ma_lv`) if the exact tier has no remaining unused affixes.
+                let ranges: &[(i32, i32)] = if luck >= 200 {
+                    &[(ma_lv, ma_lv), ((ma_lv - 1).max(1), ma_lv), (1, ma_lv)]
+                } else if luck >= 50 {
+                    &[((ma_lv - 2).max(1), ma_lv), (1, ma_lv)]
+                } else {
+                    &[(1, ma_lv)]
+                };
+
+                for &(min_lv, max_lv) in ranges {
+                    let rows: Vec<&MagicAttrRow> = self
+                        .magic_rows
+                        .iter()
+                        .filter(|m| {
+                            m.is_prefix == want_prefix
+                                && m.drop_rates[detail_idx] > 0
+                                && m.req_level >= min_lv
+                                && m.req_level <= max_lv
+                                && (m.series_req.is_none() || m.series_req == Some(series))
+                                && !magic.iter().any(|existing| existing.attr_id == m.attr_id)
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let total_w: i64 = rows.iter().map(|m| m.drop_rates[detail_idx] as i64).sum();
+                    if total_w <= 0 {
+                        continue;
+                    }
+                    let mut roll = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7))
+                        as i64)
+                        .rem_euclid(total_w);
+                    for m in rows {
+                        let w = m.drop_rates[detail_idx] as i64;
+                        if roll < w {
+                            picked = Some(m);
+                            break;
+                        }
+                        roll -= w;
+                    }
+                    if picked.is_some() {
+                        break;
+                    }
+                }
+                let Some(row) = picked else { break };
+                let span = (row.max_val - row.min_val + 1).max(1) as u64;
+                let val = row.min_val
+                    + (splitmix(seed ^ 0x5641_4C55 ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32;
+                magic.push(MagicLine {
+                    attr_id: row.attr_id,
+                    val,
+                });
+            }
+            return magic;
+        }
+
         let min_lines: u64 = if luck >= 200 {
             4
         } else if luck >= 50 {
@@ -1515,7 +1599,6 @@ impl ItemCatalog {
             return magic;
         }
 
-        let detail_idx = tpl.detail as usize;
         let base_ma_lv = tpl.level.clamp(1, 10);
         for slot in 0..6u64 {
             if slot >= min_lines
@@ -1652,6 +1735,22 @@ impl ItemCatalog {
         luck: i32,
         uid: u32,
     ) -> Option<ItemInstance> {
+        self.make_lua_item_with_levels(genre, detail, particular, level, series, luck, None, uid)
+    }
+
+    /// Builds an `ItemInstance` from Lua `AddItem(genre, detail, particular, level, series, luck, ma0..ma5)`,
+    /// honoring explicit magic-attribute levels (`nItemLevel[0..6]`) per JX1 `KItemGenerator::Gen_MagicAttrib`.
+    pub fn make_lua_item_with_levels(
+        &self,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+        series: u8,
+        luck: i32,
+        magic_levels: Option<[i32; 6]>,
+        uid: u32,
+    ) -> Option<ItemInstance> {
         match genre {
             ITEM_GENRE_EQUIP => {
                 let tpl = self.find_equip_template(detail, particular, level.max(1))?;
@@ -1659,8 +1758,9 @@ impl ItemCatalog {
                     ^ ((detail as u64) << 16)
                     ^ ((particular as u64) << 8)
                     ^ (luck as u64);
-                let magic = if luck > 0 {
-                    self.roll_equip_magic(tpl, series.min(4), 0, luck, seed)
+                let has_explicit_ma = magic_levels.is_some_and(|lv| lv[0] > 0);
+                let magic = if has_explicit_ma || (magic_levels.is_none() && luck > 0) {
+                    self.roll_equip_magic_with_levels(tpl, series.min(4), 0, luck, magic_levels, seed)
                 } else {
                     Vec::new()
                 };
@@ -2751,6 +2851,35 @@ mod tests {
             .expect("armor luck=255");
         assert_eq!(armor_255.quality, 1);
         assert!(armor_255.magic.len() >= 4);
+
+        // Authentic JX1 AddItem(0, 2, 0, 1, 3, 255, 7) from Uworld1000_repair:
+        // ma_level=7 on armor rolls tier-7 prefix lines (Sinh lực / Nội lực / Thể lực 120..140)
+        let repair_armor = cat
+            .make_lua_item_with_levels(ITEM_GENRE_EQUIP, 2, 0, 1, 3, 255, Some([7; 6]), 382)
+            .expect("Uworld1000_repair armor");
+        assert_eq!(repair_armor.quality, 1);
+        assert_eq!(repair_armor.magic.len(), 6);
+        for &slot in &[0usize, 2, 4] {
+            let m = &repair_armor.magic[slot];
+            assert!(
+                matches!(m.attr_id, 85 | 89 | 93) && (120..=140).contains(&m.val),
+                "expected tier-7 HP/MP/SP (120..140) at prefix slot {slot}, got {m:?}"
+            );
+        }
+
+        // Explicit 12-param stopping rule: [7, 7, 0, 0, 0, 0] stops after 2 lines
+        let two_line = cat
+            .make_lua_item_with_levels(ITEM_GENRE_EQUIP, 2, 0, 1, 3, 255, Some([7, 7, 0, 0, 0, 0]), 9005)
+            .expect("2-line explicit levels");
+        assert_eq!(two_line.magic.len(), 2);
+        assert!((120..=140).contains(&two_line.magic[0].val));
+
+        // Explicit [0; 6] produces a white item with 0 magic lines
+        let zero_line = cat
+            .make_lua_item_with_levels(ITEM_GENRE_EQUIP, 2, 0, 1, 3, 255, Some([0; 6]), 9006)
+            .expect("0-line explicit levels");
+        assert_eq!(zero_line.quality, 0);
+        assert!(zero_line.magic.is_empty());
     }
 
     /// A 6x10 armour piece that fills one whole bag page.

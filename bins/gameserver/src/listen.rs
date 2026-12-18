@@ -21,7 +21,7 @@ use crate::combat::{
 };
 use crate::item::{
     GroundItem, GroundKind, ItemCatalog, ItemInstance, MagicLine, PotionTemplate,
-    EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
+    EQUIP_SLOT_COUNT, ITEM_GENRE_MAGIC, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{
@@ -1493,13 +1493,14 @@ fn emit_script_outcome(
     }
     for spec in &outcome.added_items {
         let uid = next_uid.fetch_add(1, Ordering::Relaxed);
-        if let Some(item) = item_catalog.make_lua_item_with_luck(
+        if let Some(item) = item_catalog.make_lua_item_with_levels(
             spec.genre,
             spec.detail,
             spec.particular,
             spec.level,
             spec.series,
             spec.luck,
+            spec.magic_levels,
             uid,
         ) {
             let iname = item.name.clone();
@@ -4906,7 +4907,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail useitem <uid>\n".to_string();
             };
-            let reply = {
+            enum UseItemAction {
+                Reply(String),
+                MagicScript(String),
+            }
+            let action = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -4952,11 +4957,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         }
                     }
                     let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
-                    format!(
+                    UseItemAction::Reply(format!(
                         "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}ok useitem {uid}\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
-                    )
+                    ))
                 } else if item_genre == ITEM_GENRE_MEDICINE {
                     let detail = role.stats.bag[idx].detail as u8;
                     let level = role.stats.bag[idx].level;
@@ -4973,13 +4978,72 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     }
                     role.stat_dirty = false;
                     let msg = format_potion_use_msg(tpl);
-                    format!(
+                    UseItemAction::Reply(format!(
                         "msg {msg}\n{}{}ok useitem {uid}\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
-                    )
+                    ))
+                } else if item_genre == ITEM_GENRE_MAGIC {
+                    let detail = role.stats.bag[idx].detail;
+                    let particular = role.stats.bag[idx].particular;
+                    let Some(script) = world
+                        .item_catalog
+                        .item_script(item_genre, detail, particular)
+                        .map(|s| s.to_string())
+                    else {
+                        return "fail not_consumable\n".to_string();
+                    };
+                    UseItemAction::MagicScript(script)
                 } else {
                     return "fail not_consumable\n".to_string();
+                }
+            };
+            let reply = match action {
+                UseItemAction::Reply(r) => r,
+                UseItemAction::MagicScript(script) => {
+                    let (outcome, snap) = match run_role_script(world, &name, &script, "main") {
+                        Ok(r) => r,
+                        Err(e) => return format!("fail lua {}\n", clean_line(&e)),
+                    };
+                    let mut accounts = world.accounts.lock().expect("accounts");
+                    let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                        return "fail enter first\n".to_string();
+                    };
+                    let prev_world = role.world;
+                    let prev_fight = role.stats.fight_state;
+                    role.world = snap.world;
+                    role.x = snap.x;
+                    role.y = snap.y;
+                    role.stats = snap.stats;
+                    let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+                    // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
+                    let mut consumed = false;
+                    if outcome.return_int != Some(1) {
+                        if let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) {
+                            if role.stats.bag[pos].count <= 1 {
+                                role.stats.bag.remove(pos);
+                            } else {
+                                role.stats.bag[pos].count -= 1;
+                            }
+                            consumed = true;
+                        }
+                    }
+                    let mut out = String::new();
+                    emit_script_outcome(
+                        script,
+                        outcome,
+                        role,
+                        &world.player_tables,
+                        &world.quest_guide,
+                        &world.item_catalog,
+                        &world.next_uid,
+                        &mut out,
+                    );
+                    if consumed && !out.contains("inv_end\n") {
+                        out.push_str(&role.stats.inv_lines());
+                    }
+                    out.push_str(&format!("ok useitem {uid}\n"));
+                    out
                 }
             };
             save_account_snapshot(world, &name);

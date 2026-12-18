@@ -1137,9 +1137,9 @@ pub fn update_inventory_ui(
                                 inv.pending_sell = Some(uid);
                                 audio.play_ui(UiSound::PickPutItem);
                             }
-                        } else if genre == 1 || genre == 5 {
+                        } else if genre == 1 || genre == 5 || genre == 6 {
                             inv.pending_use_item = Some(uid);
-                        } else {
+                        } else if genre == 0 {
                             inv.pending_equip = Some((uid, None));
                             audio.play_ui(UiSound::PickPutItem);
                         }

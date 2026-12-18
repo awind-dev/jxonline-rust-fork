@@ -8,7 +8,8 @@ use crate::lua_vm::eval_skill_script_attribs;
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
-    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MEDICINE,
+    ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
     STORE_BOX_GRID_H, STORE_BOX_GRID_W, STORE_BOX_TABS,
 };
 
@@ -1721,6 +1722,9 @@ impl CharacterStats {
         if item.genre == ITEM_GENRE_MEDICINE {
             return Err("is_medicine");
         }
+        if item.genre != ITEM_GENRE_EQUIP {
+            return Err("not_equip");
+        }
         if self.level < item.req_level {
             return Err("req_level");
         }
@@ -1812,6 +1816,9 @@ impl CharacterStats {
         let item = &self.store_box[idx];
         if item.genre == ITEM_GENRE_MEDICINE {
             return Err("is_medicine");
+        }
+        if item.genre != ITEM_GENRE_EQUIP {
+            return Err("not_equip");
         }
         if self.level < item.req_level {
             return Err("req_level");
@@ -3177,5 +3184,71 @@ mod tests {
         assert!(chu_cap.missle_is_range_dmg);
         assert_eq!(chu_cap.child_skill_num, 2);
         assert!(chu_cap.aoe_radius() > 0.0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
+    }
+
+    #[test]
+    fn non_equip_items_cannot_be_equipped_into_weapon_or_any_slot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 50;
+
+        let mk_item = |uid: u32, genre: u8, detail: u16, particular: u16| ItemInstance {
+            uid,
+            name: format!("Item {genre}:{detail}:{particular}"),
+            genre,
+            count: 1,
+            detail,
+            particular,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            durability: -1,
+            max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            price: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        };
+
+        // MagicScript (6,1,131) Túi thư của Long Ngũ has detail=1 which matches range weapon if genre is unchecked
+        let bag_cases = [
+            (101, crate::item::ITEM_GENRE_MAGIC, 1, 131, "not_equip"),
+            (102, crate::item::ITEM_GENRE_QUEST, 1, 1, "not_equip"),
+            (103, ITEM_GENRE_TOWNPORTAL, 0, 0, "not_equip"),
+            (104, ITEM_GENRE_MEDICINE, 0, 1, "is_medicine"),
+        ];
+        for (uid, genre, detail, particular, expected_err) in bag_cases {
+            stats.add_to_bag(mk_item(uid, genre, detail, particular)).unwrap();
+            assert_eq!(
+                stats.equip_from_bag_slot(uid, None, &tables),
+                Err(expected_err),
+                "bag equip should reject genre={genre} detail={detail}"
+            );
+            assert_eq!(
+                stats.equip_from_bag_slot(uid, Some(2), &tables),
+                Err(expected_err),
+                "bag equip into weapon slot 2 should reject genre={genre}"
+            );
+            assert!(stats.equipped[2].is_none(), "weapon slot must remain empty");
+        }
+
+        // Same enforcement for store_box -> equip
+        stats.store_box.push(mk_item(201, crate::item::ITEM_GENRE_MAGIC, 1, 131));
+        assert_eq!(stats.equip_from_store_box(201, None, &tables), Err("not_equip"));
+        assert_eq!(stats.equip_from_store_box(201, Some(2), &tables), Err("not_equip"));
+        assert!(stats.equipped[2].is_none());
     }
 }

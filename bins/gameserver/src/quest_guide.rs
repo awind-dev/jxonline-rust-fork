@@ -910,6 +910,95 @@ impl QuestGuideIndex {
             .map(|l| self.format_npc_location(cur_world, l, "Chủ Tiệm Tạp Hóa", None))
             .unwrap_or_else(|| "Chủ Tiệm Tạp Hóa — Tân Thủ Thôn".into());
 
+        let (camp_npc_name, camp_city_world, camp_npc_script, camp_fallback_xy, camp_wlm_xy, camp_smith_xy): (
+            Option<&str>,
+            Option<i32>,
+            Option<&str>,
+            (i32, i32),
+            (i32, i32),
+            (i32, i32),
+        ) = match stats.faction.as_str() {
+            // Chính phái (NT_Camp_Zheng = 0): Thiếu Lâm, Nga Mi, Cái Bang, Võ Đang -> Ngạo Vân Tông (Phượng Tường)
+            "少林派" | "shaolin" | "峨嵋派" | "emei" | "丐帮" | "gaibang" | "武当派" | "wudang" => (
+                Some("Ngạo Vân Tông"),
+                Some(1),
+                Some(r"\script\西北南区\凤翔\路人npc\passerby_aoyunzong.lua"),
+                (198, 206),
+                (203, 200),
+                (202, 199),
+            ),
+            // Trung lập (NT_Camp_Zhong = 1): Thiên Vương, Đường Môn, Thúy Yên, Côn Lôn -> Liễu Nam Vân (Lâm An)
+            "天王帮" | "tianwang" | "唐门" | "tangmen" | "翠烟门" | "cuiyan" | "昆仑派" | "kunlun" => (
+                Some("Liễu Nam Vân"),
+                Some(176),
+                Some(r"\script\江南区\临安\临安\npc\passerby_liunanyun.lua"),
+                (171, 190),
+                (191, 188),
+                (210, 201),
+            ),
+            // Tà phái (NT_Camp_Xie = 2): Ngũ Độc, Thiên Nhẫn -> Thác Bạt Hoài Xuyên (Biện Kinh)
+            "五毒教" | "wudu" | "天忍教" | "tianren" => (
+                Some("Thác Bạt Hoài Xuyên"),
+                Some(37),
+                Some(r"\script\中原北区\汴京\汴京\npc\passerby_tuoba.lua"),
+                (209, 190),
+                (219, 190),
+                (214, 193),
+            ),
+            _ => (None, None, None, (0, 0), (0, 0), (0, 0)),
+        };
+
+        let camp_npc_loc = match (camp_npc_name, camp_city_world, camp_npc_script) {
+            (Some(npc_name), Some(wid), Some(script)) => self
+                .by_script
+                .get(&norm_script(script))
+                .map(|l| self.format_npc_location(cur_world, l, npc_name, Some(wid)))
+                .unwrap_or_else(|| {
+                    format!(
+                        "{npc_name} — {} ({}, {})",
+                        self.world_label(wid),
+                        camp_fallback_xy.0,
+                        camp_fallback_xy.1
+                    )
+                }),
+            _ => long_wu_loc.clone(),
+        };
+
+        let wlm_loc = {
+            let wlm_key = norm_script(r"\script\global\路人_武林盟传人.lua");
+            let live = self.all_by_script.get(&wlm_key).and_then(|list| {
+                list.iter()
+                    .find(|l| l.world == cur_world)
+                    .or_else(|| camp_city_world.and_then(|w| list.iter().find(|l| l.world == w)))
+                    .or_else(|| list.first())
+            });
+            if let Some(l) = live {
+                self.format_npc_location(cur_world, l, "Võ Lâm Minh Truyền Nhân", camp_city_world)
+            } else if let Some(wid) = camp_city_world {
+                format!(
+                    "Võ Lâm Minh Truyền Nhân — {} ({}, {})",
+                    self.world_label(wid),
+                    camp_wlm_xy.0,
+                    camp_wlm_xy.1
+                )
+            } else {
+                "Võ Lâm Minh Truyền Nhân — 7 đại thành thị".into()
+            }
+        };
+
+        let city_smith_loc = if let Some(wid) = camp_city_world {
+            format!(
+                "Thợ Rèn thành thị — {} ({}, {})",
+                self.world_label(wid),
+                camp_smith_xy.0,
+                camp_smith_xy.1
+            )
+        } else {
+            "Thợ Rèn — 7 đại thành thị".into()
+        };
+
+        let qianzhuang_loc = format!("Chủ Tiền Trang — {} (180, 191)", self.world_label(176));
+
         if u1000 < 1000 {
             let (status, step_title, location, desc): (&str, &str, String, String) = match u1000 {
                 0 => (
@@ -1063,11 +1152,15 @@ impl QuestGuideIndex {
                 ),
                 280 | 290 => {
                     if stats.level >= 20 {
+                        let target_hint = match camp_npc_name {
+                            Some(npc) => format!("Đã đạt cấp 20. Gặp Long Ngũ nhận 5000 EXP và nhận thư giới thiệu đến gặp {npc}."),
+                            None => "Đã đạt cấp 20. Gặp Long Ngũ nhận 5000 EXP và giới thiệu đến thành thị (Phượng Tường/Lâm An/Biện Kinh).".into(),
+                        };
                         (
                             "ready",
                             "Sơ nhập Long Ngũ (Cấp 20): Gặp Long Ngũ chuyển tiếp",
                             long_wu_loc.clone(),
-                            "Đã đạt cấp 20. Gặp Long Ngũ nhận 5000 EXP và giới thiệu đến thành thị (Phụng Tượng/Lâm An/Biện Kinh).".into(),
+                            target_hint,
                         )
                     } else {
                         (
@@ -1078,12 +1171,66 @@ impl QuestGuideIndex {
                         )
                     }
                 }
-                _ => (
-                    "active",
-                    "Sơ nhập Long Ngũ: Tiếp tục chuỗi nhiệm vụ thành thị",
-                    long_wu_loc.clone(),
-                    "Đến Phụng Tượng (Ngạo Vân Tông) / Lâm An (Liễu Nam Vân) / Biện Kinh (Thác Bạt Hoài Xuyên) để tiếp tục.".into(),
+                300 | 310 => {
+                    let npc = camp_npc_name.unwrap_or("NPC thành thị theo phe");
+                    (
+                        "ready",
+                        "Sơ nhập Long Ngũ: Gặp người của Long Ngũ tại thành thị",
+                        camp_npc_loc.clone(),
+                        format!("Mang thư tiến dẫn của Long Ngũ đến gặp {npc} để nhận 1000 EXP và hướng dẫn dạo thành."),
+                    )
+                }
+                320 | 330 => {
+                    let npc = camp_npc_name.unwrap_or("NPC thành thị theo phe");
+                    (
+                        "ready",
+                        "Sơ nhập Long Ngũ: Báo cáo lại sau khi xem bản đồ thành",
+                        camp_npc_loc.clone(),
+                        format!("Nhấn Tab xem bản đồ nhỏ trong thành, sau đó đối thoại lại {npc} để nhận 1000 EXP."),
+                    )
+                }
+                340 | 350 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Võ Lâm Minh Truyền Nhân",
+                    wlm_loc.clone(),
+                    "Tìm Võ Lâm Minh Truyền Nhân nghe giảng về Phúc duyên để nhận 5000 EXP.".into(),
                 ),
+                360 | 370 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Chủ Tiền Trang Lâm An",
+                    qianzhuang_loc.clone(),
+                    "Đến Lâm An (180, 191) đối thoại Chủ Tiền Trang nghe giảng về Ngân phiếu để nhận 5000 EXP.".into(),
+                ),
+                380 | 390 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Thợ Rèn thành thị nhận áo giáp",
+                    city_smith_loc.clone(),
+                    "Đối thoại Thợ Rèn trong thành để nhận áo giáp rỉ sét và học cách sửa trang bị.".into(),
+                ),
+                400 | 410 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Báo cáo lại Thợ Rèn thành thị",
+                    city_smith_loc.clone(),
+                    "Đối thoại lại Thợ Rèn trong thành nghe giảng kích hoạt Ngũ Hành, nhận 2000 EXP và 1 giờ May Mắn.".into(),
+                ),
+                420 | 430 => {
+                    let npc = camp_npc_name.unwrap_or("NPC thành thị theo phe");
+                    (
+                        "ready",
+                        "Sơ nhập Long Ngũ: Quay về nhận Túi thư của Long Ngũ",
+                        camp_npc_loc.clone(),
+                        format!("Quay về gặp {npc} nhận 20000 EXP và Túi thư của Long Ngũ để mở chuỗi nhiệm vụ Hoàng Kim."),
+                    )
+                }
+                _ => {
+                    let npc = camp_npc_name.unwrap_or("NPC thành thị theo phe");
+                    (
+                        "active",
+                        "Sơ nhập Long Ngũ: Mở Túi thư của Long Ngũ",
+                        camp_npc_loc.clone(),
+                        format!("Mở Túi thư của Long Ngũ trong hành trang (F4) để nhận nhiệm vụ Chính tuyến (nếu mất túi thư, quay lại gặp {npc})."),
+                    )
+                }
             };
             entries.push(QuestEntry {
                 status,
@@ -1649,5 +1796,92 @@ mod tests {
             q_return.location,
             q_return.desc
         );
+    }
+
+    #[test]
+    fn uworld1000_city_steps_route_by_faction_camp() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let slots = load_worlds(&root);
+        let mut maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| matches!(s.id, 1 | 37 | 53 | 176))
+            .filter_map(|s| load_map(&root, s))
+            .collect();
+        crate::map_spawns::populate_missing_spawns(&mut maps);
+        let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
+        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
+
+        for (faction, expected_npc, expected_coords, expected_wlm, expected_smith) in [
+            ("shaolin", "Ngạo Vân Tông", "(198, 206)", "Võ Lâm Minh Truyền Nhân", "(202, 199)"),
+            ("tianwang", "Liễu Nam Vân", "(171, 190)", "Võ Lâm Minh Truyền Nhân", "(210, 201)"),
+            ("wudu", "Thác Bạt Hoài Xuyên", "(209, 190)", "Võ Lâm Minh Truyền Nhân", "(214, 193)"),
+        ] {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.level = 20;
+            stats.faction = faction.into();
+
+            // 300, 320, 420, 440 -> camp-specific NPC + coordinates
+            for step in [300, 320, 420, 440] {
+                stats.tasks.insert(1000, step);
+                let q = idx
+                    .build_entries(53, &stats)
+                    .into_iter()
+                    .find(|e| e.title.starts_with("Sơ nhập Long Ngũ"))
+                    .expect("Uworld1000 entry");
+                assert!(
+                    q.location.contains(expected_npc) && q.location.contains(expected_coords),
+                    "faction={faction} step={step}: expected {expected_npc} {expected_coords}, got {}",
+                    q.location
+                );
+                assert!(
+                    q.desc.contains(expected_npc),
+                    "faction={faction} step={step}: desc missing {expected_npc}: {}",
+                    q.desc
+                );
+            }
+
+            // 340 -> Võ Lâm Minh Truyền Nhân
+            stats.tasks.insert(1000, 340);
+            let q340 = idx
+                .build_entries(53, &stats)
+                .into_iter()
+                .find(|e| e.title.starts_with("Sơ nhập Long Ngũ"))
+                .expect("Uworld1000=340 entry");
+            assert!(
+                q340.location.contains(expected_wlm),
+                "faction={faction} step=340: got {}",
+                q340.location
+            );
+
+            // 360 -> Chủ Tiền Trang Lâm An (180, 191)
+            stats.tasks.insert(1000, 360);
+            let q360 = idx
+                .build_entries(53, &stats)
+                .into_iter()
+                .find(|e| e.title.starts_with("Sơ nhập Long Ngũ"))
+                .expect("Uworld1000=360 entry");
+            assert!(
+                q360.location.contains("Chủ Tiền Trang") && q360.location.contains("(180, 191)"),
+                "faction={faction} step=360: got {}",
+                q360.location
+            );
+
+            // 380 / 400 -> Thợ Rèn thành thị theo phe
+            for step in [380, 400] {
+                stats.tasks.insert(1000, step);
+                let q = idx
+                    .build_entries(53, &stats)
+                    .into_iter()
+                    .find(|e| e.title.starts_with("Sơ nhập Long Ngũ"))
+                    .expect("Uworld1000 smith entry");
+                assert!(
+                    q.location.contains("Thợ Rèn") && q.location.contains(expected_smith),
+                    "faction={faction} step={step}: expected smith {expected_smith}, got {}",
+                    q.location
+                );
+            }
+        }
     }
 }
