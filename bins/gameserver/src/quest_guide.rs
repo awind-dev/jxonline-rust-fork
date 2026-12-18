@@ -667,7 +667,7 @@ impl QuestGuideIndex {
         match (faction, tier_lv) {
             ("wudu", 10) => {
                 let spiders = stats.event_items.get("86").copied().unwrap_or(0);
-                let arsenic = stats.event_items.get("142").copied().unwrap_or(0);
+                let arsenic = stats.event_items.get("220").copied().unwrap_or(0);
                 if spiders >= 10 && arsenic >= 1 {
                     return (
                         return_loc.to_string(),
@@ -1599,5 +1599,55 @@ mod tests {
         let qp = e_prize.iter().find(|e| e.title.contains("Thưởng Hoàng Kim")).unwrap();
         assert_eq!(qp.status, "ready");
         assert!(qp.desc.contains("184"));
+    }
+
+    #[test]
+    fn wudu_lv10_guide_advances_after_spiders_86_and_arsenic_220() {
+        let Some(root) = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).ok() else {
+            return;
+        };
+        let tables = crate::player::PlayerTables::load(&root);
+        let slots = crate::world::load_worlds(&root);
+        let mut maps = Vec::new();
+        for wid in [183i32, 186, 174, 195] {
+            if let Some(slot) = slots.iter().find(|s| s.id == wid) {
+                if let Some(m) = crate::region::load_map(&root, slot) {
+                    maps.push(m);
+                }
+            }
+        }
+        let idx = QuestGuideIndex::build(&root, &maps, &[], &HashMap::new());
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 10;
+        stats.faction = "wudu".into();
+        stats.tasks.insert(10, 10 * 256 + 10);
+
+        // 10 spiders collected, no arsenic (EventItem 220) yet -> guides to Long Tuyền Thôn pharmacy
+        stats.event_items.insert("86".into(), 10);
+        let q_buy = idx
+            .build_entries(174, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 10"))
+            .expect("wudu Lv.10 entry");
+        assert!(
+            q_buy.desc.contains("Tín thạch") && q_buy.location.contains("Long Tuyền"),
+            "expected pharmacy target before buying EventItem 220, got: {} | {}",
+            q_buy.location,
+            q_buy.desc
+        );
+
+        // After buying 10 bao Tín thạch (EventItem 220) -> switches target back to Tang Châu (Mặc Thù Trại)
+        stats.event_items.insert("220".into(), 1);
+        let q_return = idx
+            .build_entries(174, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 10"))
+            .expect("wudu Lv.10 return entry");
+        assert!(
+            q_return.desc.contains("Quay về gặp") && q_return.location.contains("Mặc Thù Trại"),
+            "expected return to Tang Châu after EventItem 220, got: {} | {}",
+            q_return.location,
+            q_return.desc
+        );
     }
 }

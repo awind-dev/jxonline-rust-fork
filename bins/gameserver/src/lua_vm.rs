@@ -3136,4 +3136,88 @@ mod tests {
         assert_eq!(amulet.quality, 1, "Dây chuyền must be blue");
         assert!(amulet.magic.len() >= 2, "luck=60 amulet must have >= 2 magic lines");
     }
+
+    #[test]
+    fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let wudu_guide = r"\script\两湖区\巴陵县\npc\巴陵_职能_五毒散人.lua";
+        let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
+        let faction_entry = r"\script\Global\faction_entry.lua";
+        if !root.exists(wudu_guide) || !root.exists(long_wu) || !root.exists(faction_entry) {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400)), (183, (55872, 85536))]);
+
+        // 1. Fresh Lv.10 player at Uworld1000 == 240 joins Wudu via village sect guide -> 260
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.level = 10;
+        pv.stats.tasks.insert(1000, 240);
+
+        run_script(&root, &tables, &loaded_worlds, wudu_guide, "go", &mut pv)
+            .expect("wudu guide go should succeed");
+        assert_eq!(pv.stats.faction, "wudu");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(260));
+
+        // Talking to Long Ngũ (iwantdotask) now enters the 260/270 inner/outer lesson branch
+        let o_lw = run_script(&root, &tables, &loaded_worlds, long_wu, "iwantdotask", &mut pv)
+            .expect("Long Ngũ iwantdotask should succeed");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(270));
+        assert!(
+            matches!(o_lw.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_good"),
+            "expected Uworld1000_good dialog from Long Ngũ, got {:?}",
+            o_lw.dialog
+        );
+        run_script(&root, &tables, &loaded_worlds, long_wu, "Uworld1000_high12", &mut pv)
+            .expect("Uworld1000_high12 should succeed");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(280));
+
+        // 2. Already-joined Wudu player stuck at Uworld1000 == 240 talks to Wudu guide -> 250 -> 260
+        let mut pv2 = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv2.stats.level = 10;
+        pv2.stats.faction = "wudu".to_string();
+        pv2.stats.tasks.insert(1000, 240);
+
+        let o_talk = run_script(&root, &tables, &loaded_worlds, wudu_guide, "main", &mut pv2)
+            .expect("wudu guide main should succeed");
+        assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(250));
+        assert!(
+            matches!(o_talk.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "jx_sect_uworld1000_done"),
+            "expected jx_sect_uworld1000_done callback, got {:?}",
+            o_talk.dialog
+        );
+        run_script(&root, &tables, &loaded_worlds, wudu_guide, "jx_sect_uworld1000_done", &mut pv2)
+            .expect("jx_sect_uworld1000_done should succeed");
+        assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(260));
+
+        // 3. faction_entry.lua helper also advances Uworld1000 240 -> 260
+        let mut pv3 = ScriptPlayerView {
+            team: Default::default(),
+            world: 183,
+            x: 55872,
+            y: 85536,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv3.stats.level = 10;
+        pv3.stats.tasks.insert(1000, 240);
+        // Verify via a direct call to jx_complete_entry_quest("wudu") in Lua
+        run_script_with_arg(&root, &tables, &loaded_worlds, faction_entry, "#jx_complete_entry_quest('wudu')", 0, &mut pv3)
+            .expect("jx_complete_entry_quest should succeed");
+        assert_eq!(pv3.stats.faction, "wudu");
+        assert_eq!(pv3.stats.tasks.get(&1000).copied(), Some(260));
+    }
 }
