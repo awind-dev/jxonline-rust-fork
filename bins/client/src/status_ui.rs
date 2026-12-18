@@ -2,8 +2,13 @@
 //! at the left, the 11 equipment slots of the server at the right.
 //! Spec: `docs/spec/vlo-bag-status-window-spec.md` (R5, R6).
 
-use crate::bag_layout::BtnSpec;
-use crate::hud_ui::StatusField;
+use bevy::prelude::*;
+
+use crate::bag_layout::{btn_frame, BtnSpec, Frame, SCALE};
+use crate::files::Files;
+use crate::hud_ui::{txt_nowrap, HudBtn, HudBtnAction, PanelKind, StatusField, StatusPanel, StatusPortrait, StatusTextTag};
+use crate::inv_ui::{InvEquipIcon, InvEquipSlotBtn};
+use crate::ui_manager::{UiLayer, UiSurface, UiSurfaceKind, LEFT_DOCK_LEFT, LEFT_DOCK_TOP};
 
 /// `[Male]` / `[Female]`: the window art (stats, slot boxes, "Vật phẩm" and "Đóng" drawn in).
 pub const MALE_IMG: &str = r"\Spr\thuoctinh\f3nam.spr";
@@ -155,6 +160,169 @@ impl StatusBtn {
     }
 }
 
+/// Original pixels to screen pixels.
+pub fn scaled((l, t, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    (l * SCALE, t * SCALE, w * SCALE, h * SCALE)
+}
+
+/// Image tint of a frame: a dimmed (disabled) frame draws at half brightness.
+pub fn frame_tint(f: Frame) -> Color {
+    if f.dim { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE }
+}
+
+/// The window art for each sex; `sync_status_window` swaps it.
+#[derive(Component)]
+pub struct StatusBg {
+    male: Handle<Image>,
+    female: Handle<Image>,
+}
+
+/// An ini button drawn with its sprite frames (`btn_frame`).
+#[derive(Component)]
+pub struct IniBtnArt {
+    pub spec: BtnSpec,
+    pub frames: Vec<Handle<Image>>,
+}
+
+fn abs_node(r: (f32, f32, f32, f32)) -> Node {
+    let (l, t, w, h) = scaled(r);
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(l),
+        top: Val::Px(t),
+        width: Val::Px(w),
+        height: Val::Px(h),
+        ..default()
+    }
+}
+
+/// Spawns the window in the Left Dock (hidden unless `open`).
+pub fn spawn_status_window(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    font: &Handle<Font>,
+    role_name: &str,
+    open: bool,
+) {
+    let load = |images: &mut Assets<Image>, path| crate::ui::load_spr_frame(files, images, path, 0);
+    let male = load(images, status_bg(false));
+    let female = load(images, status_bg(true));
+    let face_male = load(images, r"\Spr\Ui3\vltk_vi\face_male.spr");
+    let face_female = load(images, r"\Spr\Ui3\vltk_vi\face_female.spr");
+
+    let mut root = commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(LEFT_DOCK_LEFT),
+            top: Val::Px(LEFT_DOCK_TOP),
+            width: Val::Px(STATUS_W * SCALE),
+            height: Val::Px(STATUS_H * SCALE),
+            display: if open { Display::Flex } else { Display::None },
+            ..default()
+        },
+        GlobalZIndex(UiLayer::DOCK_LEFT),
+        UiSurface::new(UiSurfaceKind::StatusPanel, UiLayer::DOCK_LEFT),
+        StatusPanel,
+    ));
+    if let Some(m) = male {
+        root.insert((ImageNode::new(m.clone()), StatusBg { female: female.unwrap_or_else(|| m.clone()), male: m }));
+    } else {
+        root.insert(BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.96)));
+    }
+    root.with_children(|w| {
+        if let Some(fm) = face_male {
+            let ff = face_female.unwrap_or_else(|| fm.clone());
+            w.spawn((ImageNode::new(fm.clone()), abs_node(FACE_RECT), StatusPortrait { male: fm, female: ff }));
+        }
+        for f in FIELDS {
+            let spec = field_spec(f);
+            let (r, g, b) = spec.rgb;
+            let text = if f == StatusField::Name { role_name } else { "" };
+            w.spawn(Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, overflow: Overflow::clip(), ..abs_node(spec.rect) })
+                .with_children(|c| {
+                    c.spawn((
+                        Text::new(text),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(spec.font * SCALE), ..default() },
+                        TextColor(Color::srgb_u8(r, g, b)),
+                        StatusTextTag(f),
+                    ));
+                });
+        }
+        for slot in 0..SLOT_COUNT {
+            let r = slot_rect(slot);
+            w.spawn((
+                Node { border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..abs_node(r) },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+                InvEquipSlotBtn(slot),
+            ))
+            .with_children(|cell| {
+                cell.spawn((
+                    ImageNode::default(),
+                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                    Visibility::Hidden,
+                    InvEquipIcon(slot),
+                ));
+            });
+        }
+        for b in StatusBtn::ALL {
+            let spec = b.spec();
+            let frames = crate::ui::load_spr_frames(files, images, spec.path);
+            let action = match b {
+                StatusBtn::Item => HudBtnAction::OpenInventory,
+                StatusBtn::Close => HudBtnAction::CloseStatus,
+                StatusBtn::AddStrength => HudBtnAction::AddStat("str"),
+                StatusBtn::AddDexterity => HudBtnAction::AddStat("dex"),
+                StatusBtn::AddVitality => HudBtnAction::AddStat("vit"),
+                StatusBtn::AddEnergy => HudBtnAction::AddStat("eng"),
+            };
+            let mut e = w.spawn((
+                abs_node((spec.left, spec.top, spec.w, spec.h)),
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+                HudBtn::new(PanelKind::Status, action),
+            ));
+            if let Some(up) = frames.get(spec.up) {
+                e.insert(ImageNode::new(up.clone()));
+            }
+            e.insert(IniBtnArt { spec, frames });
+        }
+    });
+}
+
+/// Swaps the art for the character sex and draws each ini button frame.
+pub fn sync_status_window(
+    stats: Res<crate::hud_ui::PlayerStats>,
+    ui_state: Res<crate::hud_ui::InGameUiState>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut bgs: Query<(&StatusBg, &mut ImageNode), Without<IniBtnArt>>,
+    mut btns: Query<(&HudBtn, &IniBtnArt, &mut ImageNode), Without<StatusBg>>,
+) {
+    if !ui_state.status_open {
+        return;
+    }
+    for (bg, mut img) in &mut bgs {
+        let want = if stats.sex == 1 { &bg.female } else { &bg.male };
+        if img.image != *want {
+            img.image = want.clone();
+        }
+    }
+    for (btn, art, mut img) in &mut btns {
+        let f = btn_frame(&art.spec, !btn.disabled, btn.was_hot, mouse.pressed(MouseButton::Left));
+        if let Some(h) = art.frames.get(f.index) {
+            if img.image != *h {
+                img.image = h.clone();
+            }
+        }
+        let tint = frame_tint(f);
+        if img.color != tint {
+            img.color = tint;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +333,18 @@ mod tests {
 
     fn overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
         a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    }
+
+    #[test]
+    fn ini_pixels_scale_like_the_party_panel() {
+        assert_eq!(scaled((281.0, 77.0, 50.0, 50.0)), (281.0 * 1.24, 77.0 * 1.24, 62.0, 62.0));
+    }
+
+    #[test]
+    fn dimmed_frames_draw_at_half_brightness() {
+        use crate::bag_layout::Frame;
+        assert_eq!(frame_tint(Frame { index: 0, dim: true }), Color::srgb(0.5, 0.5, 0.5));
+        assert_eq!(frame_tint(Frame { index: 0, dim: false }), Color::WHITE);
     }
 
     #[test]

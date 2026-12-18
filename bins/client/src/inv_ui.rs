@@ -424,6 +424,12 @@ impl ClientItem {
     }
 }
 
+/// The equipment slots are in the status window (spec R6), and the bag code drives them,
+/// so that code runs while the bag or the status window is open.
+pub fn equip_slots_live(inventory_open: bool, status_open: bool) -> bool {
+    inventory_open || status_open
+}
+
 pub fn grid_used_cells(items: &[ClientItem]) -> usize {
     items
         .iter()
@@ -1242,7 +1248,7 @@ pub fn update_inventory_ui(
         }
     }
 
-    if !f.in_game || !ui_state.inventory_open || dialog.open || dialog.dead {
+    if !f.in_game || !equip_slots_live(ui_state.inventory_open, ui_state.status_open) || dialog.open || dialog.dead {
         inv.hovered = None;
         inv.hovered_bag_cell = None;
         if !p0.box_open {
@@ -1251,7 +1257,8 @@ pub fn update_inventory_ui(
         return;
     }
 
-    let allow_ptr = ui_pointer.allows(UiSurfaceKind::InventoryPanel);
+    // The pointer may be on the bag or on the status window (equipment slots).
+    let allow_ptr = ui_pointer.allows(UiSurfaceKind::InventoryPanel) || ui_pointer.allows(UiSurfaceKind::StatusPanel);
     let phys_cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
     let hovered_tab = if allow_ptr {
         tab_q
@@ -1296,8 +1303,10 @@ pub fn update_inventory_ui(
     }
     inv.hovered_bag_cell = hovered_cell;
 
-    let left_click = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::InventoryPanel);
-    let right_click = mouse.just_released(MouseButton::Right) && ui_pointer.allows_right(UiSurfaceKind::InventoryPanel);
+    let left_click = mouse.just_released(MouseButton::Left)
+        && (ui_pointer.allows_left(UiSurfaceKind::InventoryPanel) || ui_pointer.allows_left(UiSurfaceKind::StatusPanel));
+    let right_click = mouse.just_released(MouseButton::Right)
+        && (ui_pointer.allows_right(UiSurfaceKind::InventoryPanel) || ui_pointer.allows_right(UiSurfaceKind::StatusPanel));
 
     if left_click {
         if close_q
@@ -1537,7 +1546,7 @@ pub fn sync_inventory_ui(
             node.display = want_disp;
         }
     }
-    if !ui_state.inventory_open {
+    if !equip_slots_live(ui_state.inventory_open, ui_state.status_open) {
         return;
     }
 
@@ -1881,8 +1890,12 @@ pub fn sync_inventory_tooltip(
     mut lines_q: Query<(&InvTipLine, &mut Node, &mut Text, &mut TextColor), Without<InvTooltipPanel>>,
 ) {
     let show_tip_env = std::env::var_os("JX_SHOW_TIP").is_some();
-    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game && (ui_state.inventory_open || p0.box_open) {
-        let by_inv = if ui_state.inventory_open && ui_pointer.allows(UiSurfaceKind::InventoryPanel) {
+    let hovered_item: Option<(&ClientItem, Option<usize>)> = if f.in_game
+        && (equip_slots_live(ui_state.inventory_open, ui_state.status_open) || p0.box_open)
+    {
+        let by_inv = if (ui_state.inventory_open && ui_pointer.allows(UiSurfaceKind::InventoryPanel))
+            || (ui_state.status_open && ui_pointer.allows(UiSurfaceKind::StatusPanel))
+        {
             match inv.hovered {
                 Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref).map(|it| (it, Some(s))),
                 Some(InvSlotRef::Bag(i)) => inv.bag.get(i).map(|it| (it, None)),
@@ -2177,5 +2190,15 @@ mod tests {
     #[test]
     fn bag_has_five_pages_of_sixty_cells() {
         assert_eq!(BAG_CAPACITY * BAG_TABS as usize, 300);
+    }
+
+    /// Spec R6: the equipment slots live in the status window, so they work while the bag
+    /// or the status window is open.
+    #[test]
+    fn equipment_slots_work_while_the_bag_or_the_status_window_is_open() {
+        assert!(equip_slots_live(true, false));
+        assert!(equip_slots_live(false, true));
+        assert!(equip_slots_live(true, true));
+        assert!(!equip_slots_live(false, false));
     }
 }

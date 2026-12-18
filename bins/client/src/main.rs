@@ -20,8 +20,6 @@ mod p0_ui;
 mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
-// Used by the status window from step "Bag 5"; remove this allow then.
-#[allow(dead_code)]
 mod status_ui;
 mod ui;
 mod ui_manager;
@@ -633,6 +631,7 @@ fn main() {
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_skill_picker,
                         hud_ui::sync_status_panel,
+                        status_ui::sync_status_window,
                         hud_ui::sync_skills_panel,
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
