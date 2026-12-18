@@ -905,8 +905,7 @@ fn lua_paths_in_bytes(bytes: &[u8]) -> Vec<String> {
 }
 
 fn decode(bytes: &[u8]) -> String {
-    let (text, _, _) = GBK.decode(bytes);
-    text.into_owned()
+    jx_data::decode_text_utf8_first(bytes)
 }
 
 fn ini_pairs(text: &str, section: &str) -> Vec<(String, String)> {
