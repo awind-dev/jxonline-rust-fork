@@ -570,8 +570,8 @@ pub fn format_level_stats(meta: &SkillMeta, ev: &EvaluatedSkillLevel) -> Vec<Str
     let outer = is_outer_skill(meta, Some(ev));
     if ev.cost > 0 {
         let cost_lbl = match ev.cost_type {
-            1 => "Tiêu hao sinh lực",
-            2 => "Tiêu hao thể lực",
+            1 => "Tiêu hao thể lực",
+            2 => "Tiêu hao sinh lực",
             _ => "Tiêu hao nội lực",
         };
         lines.push(format!("{cost_lbl}: {} điểm", ev.cost));
@@ -1068,7 +1068,7 @@ mod tests {
         assert!(joined67.contains("Kháng lôi: -12%"), "{joined67}");
         assert!(joined67.contains("Thời gian duy trì:"), "{joined67}");
 
-        // 210: Khinh Công Lv.1/1 -> maxed message + cost 1 point
+        // 210: Khinh Công Lv.1/1 -> maxed message + stamina cost 50 points (SHXT 2006)
         let m210 = cat.0.get(&210).expect("skill 210");
         let joined210 = build_skill_tooltip_lines(&mut cache, &files, m210, 1, 1, 1, None)
             .into_iter()
@@ -1076,7 +1076,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(joined210.contains("Khinh Công"), "{joined210}");
-        assert!(joined210.contains(": 1 điểm"), "{joined210}");
+        assert!(joined210.contains("Tiêu hao thể lực: 50 điểm"), "{joined210}");
         assert!(joined210.contains("Đã đạt cấp tối đa (1/1)."), "{joined210}");
     }
 }

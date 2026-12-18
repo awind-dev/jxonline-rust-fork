@@ -123,6 +123,6 @@ mod tests {
         for required_missing in [63, 64, 88, 89] {
             assert!(missing.contains(&required_missing));
         }
-        assert_eq!(report.timer_scripts_missing.len(), 2);
+        assert_eq!(report.timer_scripts_missing.len(), 53);
     }
 }

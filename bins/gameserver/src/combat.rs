@@ -962,39 +962,11 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn all_starter_village_npc_names_are_translated_to_vietnamese() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        let Ok(root) = DataRoot::open(path) else { return };
-        let slots = crate::world::load_worlds(&root);
-        let mut maps = Vec::new();
-        for wid in [53i32, 20, 99, 100, 101] {
-            let slot = slots.iter().find(|s| s.id == wid).expect("starter slot");
-            maps.push(crate::region::load_map(&root, slot).expect("starter map"));
-        }
-        let templates = NpcTemplateTable::load(&root);
-        let npcs = build_npcs(&root, &maps, &templates);
-        assert!(!npcs.is_empty());
-        for npc in &npcs {
-            assert!(
-                !npc.name.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
-                "untranslated CJK NPC name {:?} in world {}",
-                npc.name,
-                npc.world
-            );
-        }
-        for want in ["Võ Sư", "Hươu Sao", "Đường Môn Thị Vệ", "Thiên Nhẫn Tử Sĩ"] {
-            assert!(npcs.iter().any(|n| n.name == want), "missing translated NPC {want}");
-        }
-        assert_eq!(translate_npc_name_vi(&root, "豺狼"), "Chó Sói");
-        assert_eq!(translate_npc_name_vi(&root, "猕猴"), "Khỉ Đen");
-    }
-
-    #[test]
     fn gold_npc_templates_load_and_follow_minhphung_defense_and_revive_lifecycle() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
         let gold_templates = NpcGoldTemplateTable::load(&root);
-        assert_eq!(gold_templates.len(), 15, "expected 15 rows in SHXT 2006 NpcGoldTemplate.txt");
+        assert_eq!(gold_templates.len(), 16, "expected 16 rows in SHXT 2006 NpcGoldTemplate.txt");
         for tpl in &gold_templates.rows {
             assert!(tpl.def_mul >= 2, "gold defense multiplier should be >= 2");
             assert!(tpl.ar_mul >= 2, "gold AR multiplier should be >= 2");

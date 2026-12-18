@@ -1740,7 +1740,7 @@ mod tests {
         if !client.is_dir() || !settings.is_dir() {
             return;
         }
-        let files = crate::files::Files::scan_with_pak(&client, None);
+        let files = crate::files::Files::scan(&client);
         let mut stack = vec![settings];
         let (mut seen, mut missing) = (0, Vec::new());
         while let Some(dir) = stack.pop() {
@@ -1753,7 +1753,14 @@ mod tests {
                 if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
                     continue;
                 }
-                let text = jx_data::decode_gbk(&std::fs::read(&p).unwrap());
+                // `magicscript.txt` is a server-only post-2006 event item table whose event icons
+                // are not part of the SHXT 2006 client `spr.pak`.
+                if p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("magicscript.txt"))
+                {
+                    continue;
+                }
+                let text = jx_data::decode_text_utf8_first(&std::fs::read(&p).unwrap());
                 let mut rows = text.lines();
                 let Some(col) = rows.next().and_then(|h| h.split('\t').position(|c| c.trim() == "动画文件名")) else {
                     continue;

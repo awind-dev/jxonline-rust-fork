@@ -2580,11 +2580,11 @@ mod tests {
             );
         }
 
-        // Verify data-driven buysell.txt + goods.txt resolution for Sale(12) & Sale(20)
-        assert!(cat.shop_contains(12, 2)); // 金创药（中）
-        assert!(cat.shop_contains(20, 136)); // 蓑衣 (armor)
-        assert!(cat.shop_contains(20, 226)); // 木簪 (helm)
-        assert!(cat.shop_contains(20, 446)); // 土地符 (TownPortal)
+        // Verify data-driven buysell.txt + goods.txt resolution (SHXT 2006)
+        assert!(cat.shop_contains(21, 2)); // 金创药（中）
+        assert!(cat.shop_contains(23, 136)); // 蓑衣 (armor)
+        assert!(cat.shop_contains(64, 226)); // 木簪 (helm)
+        assert!(cat.shop_contains(23, 446)); // 土地符 (TownPortal)
         let (armor_it, armor_price) = cat.make_good_instance(136, 901).expect("make armor good 136");
         assert_eq!(armor_it.genre, ITEM_GENRE_EQUIP);
         assert_eq!(armor_it.detail, 2);

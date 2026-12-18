@@ -3431,7 +3431,7 @@ mod tests {
             }
         }
         let y5 = &potions.0[&(2, 5)];
-        assert_eq!(y5.name, "Ngũ Hoa Ngọc Lộ Hoàn");
+        assert_eq!(y5.name, "Trung Ngũ Hoa Ngọc Lộ hoàn");
         assert_eq!(y5.price, 3000);
         assert_eq!(y5.effects, vec![(153, 500, 100), (154, 500, 100)]);
     }

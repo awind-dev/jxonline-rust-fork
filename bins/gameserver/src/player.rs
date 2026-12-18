@@ -15,7 +15,8 @@ use crate::item::{
 #[derive(Clone, Debug)]
 pub struct SeriesGrowth {
     pub life_per_level: i32,
-    pub stamina_per_level: i32,
+    pub stamina_male_per_level: i32,
+    pub stamina_female_per_level: i32,
     pub mana_per_level: i32,
     pub life_per_vitality: i32,
     pub stamina_per_vitality: i32,
@@ -29,13 +30,14 @@ pub struct SeriesGrowth {
 
 impl Default for SeriesGrowth {
     fn default() -> Self {
-        // Wood (木系) defaults from level_add.txt
+        // Wood (木系) defaults from SHXT 2006 level_add.txt
         Self {
             life_per_level: 3,
-            stamina_per_level: 1,
+            stamina_male_per_level: 9,
+            stamina_female_per_level: 8,
             mana_per_level: 2,
             life_per_vitality: 5,
-            stamina_per_vitality: 1,
+            stamina_per_vitality: 0,
             mana_per_energy: 3,
             fire_res: 0,
             cold_res: 0,
@@ -502,12 +504,22 @@ impl PlayerTables {
             let tab = TabFile::parse(&txt);
             for (idx, row) in (2..=tab.height()).take(5).enumerate() {
                 lead_exp_share[idx] = tab.get_int(row, "LeadExpShare", 25);
+                let fallback_stamina_per_level = tab.get_int(row, "StaminaPerLevel", 9);
                 series[idx] = SeriesGrowth {
                     life_per_level: tab.get_int(row, "LifePerLevel", 3),
-                    stamina_per_level: tab.get_int(row, "StaminaPerLevel", 1),
+                    stamina_male_per_level: tab.get_int(
+                        row,
+                        "StaminaMalePerLevel",
+                        fallback_stamina_per_level,
+                    ),
+                    stamina_female_per_level: tab.get_int(
+                        row,
+                        "StaminaFemalePerLevel",
+                        tab.get_int(row, "StaminaPerLevel", 8),
+                    ),
                     mana_per_level: tab.get_int(row, "ManaPerLevel", 2),
                     life_per_vitality: tab.get_int(row, "LifePerVitality", 5),
-                    stamina_per_vitality: tab.get_int(row, "StaminaPerVitality", 1),
+                    stamina_per_vitality: tab.get_int(row, "StaminaPerVitality", 0),
                     mana_per_energy: tab.get_int(row, "ManaPerEnergy", 3),
                     fire_res: tab.get_int(row, "fireres", 0),
                     cold_res: tab.get_int(row, "coldres", 0),
@@ -2196,7 +2208,11 @@ impl CharacterStats {
             self.attr_points += 5;
             self.skill_points += 1;
             self.life_max += growth.life_per_level;
-            self.stamina_max += growth.stamina_per_level;
+            self.stamina_max += if self.sex == 1 {
+                growth.stamina_female_per_level
+            } else {
+                growth.stamina_male_per_level
+            };
             self.mana_max += growth.mana_per_level;
             self.life = self.life_max;
             self.mana = self.mana_max;
@@ -2433,15 +2449,15 @@ mod tests {
         assert_eq!(stats.skill_points, 1);
         assert_eq!(stats.life_max, 44);
         assert_eq!(stats.mana_max, 40);
-        assert_eq!(stats.stamina_max, 101);
+        assert_eq!(stats.stamina_max, 109);
         assert_eq!(stats.life, 44);
         assert_eq!(stats.mana, 40);
-        assert_eq!(stats.stamina, 101);
+        assert_eq!(stats.stamina, 109);
 
         stats.add_stat(StatKind::Vitality, 2, &tables).unwrap();
         assert_eq!(stats.vitality, 22);
         assert_eq!(stats.life_max, 54);
-        assert_eq!(stats.stamina_max, 103);
+        assert_eq!(stats.stamina_max, 109);
         stats.add_stat(StatKind::Energy, 2, &tables).unwrap();
         assert_eq!(stats.energy, 27);
         assert_eq!(stats.mana_max, 46);

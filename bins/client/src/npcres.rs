@@ -56,7 +56,8 @@ fn rows(text: &str) -> Vec<Vec<String>> {
 }
 
 fn parse_info_cell(cell: &str) -> (usize, usize, u32) {
-    let mut parts = cell.split(',').filter_map(|s| s.trim().parse::<u32>().ok());
+    let clean = cell.trim().trim_matches('"');
+    let mut parts = clean.split(',').filter_map(|s| s.trim().parse::<u32>().ok());
     let total = parts.next().unwrap_or(0) as usize;
     let dirs = parts.next().unwrap_or(1) as usize;
     let interval_ms = parts.next().unwrap_or(0);

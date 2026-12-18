@@ -2671,7 +2671,8 @@ pub struct AnimInfo {
 
 impl AnimInfo {
     pub fn parse(cell: &str) -> Self {
-        let mut parts = cell.split(',').filter_map(|s| s.trim().parse::<u32>().ok());
+        let clean = cell.trim().trim_matches('"');
+        let mut parts = clean.split(',').filter_map(|s| s.trim().parse::<u32>().ok());
         let total_frames = parts.next().unwrap_or(0) as usize;
         let dirs = parts.next().unwrap_or(1).max(1) as usize;
         let interval = parts.next().unwrap_or(1).max(1);
@@ -4170,9 +4171,7 @@ mod tests {
 
         // Authentic weapon requirements (EqtLimit)
         assert_eq!(skills.0[&302].eqt_limit, 102, "Bạo Vũ Lê Hoa requires Nỏ (102)");
-        assert_eq!(skills.0[&1070].eqt_limit, 102, "Thiết Liên Tứ Sát requires Nỏ (102)");
         assert_eq!(skills.0[&342].eqt_limit, 100, "Cửu Cung Phi Tinh requires Phi Tiêu (100)");
-        assert_eq!(skills.0[&1071].eqt_limit, 100, "Càn Khôn Nhất Trịch requires Phi Tiêu (100)");
         assert_eq!(skills.0[&339].eqt_limit, 101, "Nhiếp Hồn Nguyệt Ảnh requires Phi Đao (101)");
         assert_eq!(skills.0[&249].eqt_limit, 101, "Tiểu Lý Phi Đao requires Phi Đao (101)");
         assert_eq!(skills.0[&318].eqt_limit, -1, "Đạt Ma Độ Giang requires Tay không (-1)");
@@ -4180,19 +4179,15 @@ mod tests {
         assert!(skills.0[&302].check_weapon(102).is_ok());
         assert!(skills.0[&302].check_weapon(101).is_err());
 
-        // Multi-stage skill chains & multi-missile formations
+        // Multi-stage skill chains & multi-missile formations (SHXT 2006 90x skills)
         assert_eq!(skills.0[&302].fly_skill_id, 301);
         assert_eq!(skills.0[&301].missles_form, 3);
         assert_eq!(skills.0[&301].child_skill_num, 8);
-        assert_eq!(skills.0[&1070].fly_skill_id, 1098);
-        assert_eq!(skills.0[&1098].missles_form, 3);
-        assert_eq!(skills.0[&1098].child_skill_num, 8);
         assert_eq!(skills.0[&342].missles_form, 2);
         assert_eq!(skills.0[&342].child_skill_num, 5);
         assert_eq!(skills.0[&357].missles_form, 0);
-        assert_eq!(skills.0[&357].child_skill_num, 4);
+        assert_eq!(skills.0[&357].child_skill_num, 3);
         assert_eq!(skills.0[&362].vanished_skill_id, 363);
-        assert_eq!(skills.0[&1110].vanished_skill_id, 1113);
 
         // Parabolic arc & sky-drop vertical physics + sub-missile SPR presence
         let m45 = missles.for_skill(&skills, 45).expect("M35");
@@ -4201,7 +4196,7 @@ mod tests {
         let m362 = missles.for_skill(&skills, 362).expect("M171");
         assert!(m362.height >= 300 && m362.z_speed < 0);
 
-        for sid in [301u16, 302, 329, 342, 357, 362, 363, 371, 1070, 1098, 1110, 1113] {
+        for sid in [301u16, 302, 329, 342, 357, 362, 363, 371] {
             let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
             assert!(
                 files.spr(&m.fly_spr).is_some(),
@@ -4210,17 +4205,13 @@ mod tests {
             );
         }
 
-        // Melee SkillStyle == 1 sub-skill indirection for Thiếu Lâm & Thiên Vương 90x/150x
+        // Melee SkillStyle == 1 sub-skill indirection for Thiếu Lâm & Thiên Vương 90x
         for (sid, expect_mid) in [
             (318u16, 134u16),
-            (1055, 345),
             (322, 138),
             (323, 139),
             (324, 140),
             (325, 141),
-            (1058, 320),
-            (1059, 349),
-            (1060, 350),
         ] {
             let m = missles
                 .for_skill(&skills, sid)
@@ -4298,7 +4289,6 @@ mod tests {
             (92, 41),        // Phật Tâm Từ Hữu (Nga Mi)
             (282, 55),       // Thanh Âm Phạn Xướng (Nga Mi)
             (332, 56),       // Phổ Độ Chúng Sinh (Nga Mi)
-            (712, 41),       // Bế Nguyệt Phất Trần (Nga Mi)
             (100, 31),       // Hộ Thể Hàn Băng (Thúy Yên)
             (109, 33),       // Tuyết Ảnh (Thúy Yên)
             (277, 57),       // Hoạt Bất Lưu Thủ (Cái Bang)
@@ -4306,7 +4296,6 @@ mod tests {
             (150, 30),       // Thiên Ma Giải Thể (Thiên Nhẫn)
             (157, 19),       // Tọa Vọng Vô Ngã (Võ Đang)
             (159, 20),       // Thất Tinh Trận (Võ Đang)
-            (716, 122),      // Xuất Ứ Bất Nhiễm (Võ Đang)
             (178, 16),       // Nhất Khí Tam Thanh (Côn Lôn)
         ] {
             let meta = skills.0.get(&sid).unwrap_or_else(|| panic!("missing support skill {sid}"));
@@ -4321,19 +4310,19 @@ mod tests {
                 st.spr_path
             );
         }
-        // PreCastSpr instant support skills (Sư Tử Hống 20, Mê Ảnh Tung 710, Ngự Tuyết Ẩn 713)
-        for sid in [20u16, 710, 713] {
+        // PreCastSpr instant support skills (Sư Tử Hống 20)
+        for sid in [20u16] {
             let pc = &skills.0[&sid].pre_cast_spr;
             assert!(!pc.is_empty() && files.spr(pc).is_some(), "missing PreCastSpr for {sid}: {pc}");
         }
 
         // Authentic VLTK 1 HorseLimit rules
-        for no_horse_sid in [210u16, 339, 342, 357, 380, 328, 336, 362, 365, 375, 713] {
+        for no_horse_sid in [210u16, 339, 342, 357, 380, 328, 336, 362, 365, 375] {
             assert_eq!(skills.0[&no_horse_sid].horse_limit, 1, "skill {no_horse_sid} requires dismounted");
             assert!(skills.0[&no_horse_sid].check_horse(true).is_err());
             assert!(skills.0[&no_horse_sid].check_horse(false).is_ok());
         }
-        for horse_ok_sid in [302u16, 58, 710, 321, 322, 40, 355, 361] {
+        for horse_ok_sid in [302u16, 58, 321, 322, 40, 355, 361] {
             assert_eq!(skills.0[&horse_ok_sid].horse_limit, 0, "skill {horse_ok_sid} works on horseback");
             assert!(skills.0[&horse_ok_sid].check_horse(true).is_ok());
         }
@@ -4354,13 +4343,13 @@ mod tests {
             assert!(files.spr(spr).is_some(), "missing SPR for VLOFFLINE sub-skill {sub}: {spr}");
         }
 
-        // VLOFFLINE Melee_ManyAttack multi-hit combos & TimePerCast cooldowns & level scaling
+        // SHXT 2006 Melee_ManyAttack multi-hit combos & TimePerCast cooldowns & level scaling
         assert!(skills.0[&323].is_melee_many_attack() && skills.0[&323].child_skill_num == 5);
-        assert!(skills.0[&325].is_melee_many_attack() && skills.0[&325].child_skill_num == 3);
+        assert_eq!(skills.0[&325].child_skill_num, 1);
         assert!(skills.0[&318].is_melee_many_attack() && skills.0[&318].child_skill_num == 2);
         assert!(skills.0[&35].is_melee_many_attack() && skills.0[&35].child_skill_num == 3);
         assert!(skills.0[&41].is_melee_many_attack() && skills.0[&41].child_skill_num == 4);
-        assert!((skills.0[&20].cooldown_secs(false) - 3.0).abs() < 0.05, "Sư Tử Hống 3s CD");
+        assert_eq!(skills.0[&20].cooldown_secs(false), 0.0, "Sư Tử Hống TimePerCast=0 in SHXT 2006");
         assert!((skills.0[&40].cooldown_secs(false) - 1.5).abs() < 0.05, "Đoạn Hồn Thích 1.5s CD");
         assert_eq!(skills.0[&357].effective_missile_count(1), 1);
         assert_eq!(skills.0[&357].effective_missile_count(12), 2);
@@ -4372,8 +4361,8 @@ mod tests {
         for curse_sid in [20u16, 64, 67, 70, 72, 73, 90, 136, 137, 140, 143, 174, 175, 181] {
             assert!(!skills.0[&curse_sid].is_self_cast(), "curse {curse_sid} must target enemies");
         }
-        // VLOFFLINE self/ally buffs & heals must self-cast
-        for buff_sid in [15u16, 93, 171, 173, 178, 269, 277, 712, 713, 715, 716] {
+        // SHXT 2006 self/ally buffs & heals must self-cast
+        for buff_sid in [15u16, 93, 171, 173, 178, 269, 277] {
             assert!(skills.0[&buff_sid].is_self_cast(), "buff {buff_sid} must self-cast");
         }
         // ClientWeaponSkill.txt basic attacks: 53 short melee, 1 long melee (Côn/Thương), 2 ranged (Ám khí)

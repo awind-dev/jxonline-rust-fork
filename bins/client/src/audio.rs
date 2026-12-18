@@ -154,19 +154,26 @@ impl AudioTables {
                 .lines()
                 .map(|l| l.trim_end_matches('\r').split('\t').map(str::trim).collect())
                 .collect();
-            if let Some(man_col) = rows.first().and_then(|h| h.iter().position(|c| *c == "男主角")) {
-                for (act_name, action) in [
-                    ("空手走路", PlayerAction::Walk),
-                    ("空手跑步", PlayerAction::Run),
-                    ("空手攻击", PlayerAction::Attack),
-                    ("暗器投掷", PlayerAction::Magic),
-                    ("空手受伤", PlayerAction::Hurt),
-                    ("空手死亡", PlayerAction::Dead),
+            if let Some(man_col) = rows.first().and_then(|h| {
+                h.iter()
+                    .position(|c| *c == "男主角" || c.eq_ignore_ascii_case("MainMan"))
+            }) {
+                for (act_names, action) in [
+                    (&["空手走路", "FreeWalk", "NormalWalk"][..], PlayerAction::Walk),
+                    (&["空手跑步", "FreeRun", "NormalRun"][..], PlayerAction::Run),
+                    (&["空手攻击", "FreeAttack"][..], PlayerAction::Attack),
+                    (&["暗器投掷", "DartThrow", "FreeMagic"][..], PlayerAction::Magic),
+                    (&["空手受伤", "FreeWound"][..], PlayerAction::Hurt),
+                    (&["空手死亡", "FreeDie"][..], PlayerAction::Dead),
                 ] {
                     if let Some(cell) = rows
                         .iter()
                         .skip(1)
-                        .find(|r| r.first().copied() == Some(act_name))
+                        .find(|r| {
+                            r.first()
+                                .copied()
+                                .is_some_and(|first| act_names.iter().any(|n| first.eq_ignore_ascii_case(n)))
+                        })
                         .and_then(|r| r.get(man_col))
                     {
                         if let Some(vpath) = normalize_sound_path(cell) {
