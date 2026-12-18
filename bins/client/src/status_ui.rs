@@ -3,6 +3,7 @@
 //! Spec: `docs/spec/vlo-bag-status-window-spec.md` (R5, R6).
 
 use bevy::prelude::*;
+use bevy::ui::BorderGradient;
 
 use crate::bag_layout::{btn_frame, BtnSpec, SCALE};
 use crate::files::Files;
@@ -251,6 +252,7 @@ pub fn spawn_status_window(
                 Node { border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..abs_node(r) },
                 BackgroundColor(Color::NONE),
                 BorderColor::all(Color::NONE),
+                BorderGradient::default(),
                 InvEquipSlotBtn(slot),
             ))
             .with_children(|cell| {

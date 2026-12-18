@@ -1,8 +1,10 @@
 //! Client equipment (10 worn slots) and personal bag (30 slots) window (`F4`).
 
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 
 use bevy::prelude::*;
+use bevy::ui::{AngularColorStop, BorderGradient, ConicGradient, Gradient, UiPosition};
 
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
@@ -32,6 +34,11 @@ pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 const BORDER_WHITE: Color = Color::srgb_u8(216, 216, 222);
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
 const BORDER_HOANG_KIM: Color = Color::srgb_u8(255, 212, 48);
+// [Settings] BGBorderColor and BGSpriteColor in the VLOFFLINE item panels.
+const HOANG_KIM_GLOW_BASE: Color = Color::srgb_u8(100, 80, 30);
+const HOANG_KIM_GLOW_LIGHT: Color = Color::srgb_u8(243, 194, 70);
+const ITEM_GLOW_PERIOD: f32 = 6.0;
+const ITEM_GLOW_GAP: f32 = 1.0 / 3.0;
 const BORDER_BROKEN: Color = Color::srgb_u8(235, 72, 72);
 const BG_WHITE: Color = Color::srgba(0.18, 0.18, 0.20, 0.94);
 const BG_WHITE_EQ: Color = Color::srgba(0.20, 0.20, 0.22, 0.56);
@@ -208,6 +215,10 @@ impl ClientItem {
 
     pub fn is_broken(&self) -> bool {
         self.genre == 0 && self.max_durability > 0 && self.durability == 0
+    }
+
+    pub(crate) fn has_border_glow(&self) -> bool {
+        self.genre == 0 && self.quality >= 2 && !self.is_broken()
     }
 
     pub fn is_indestructible(&self) -> bool {
@@ -775,6 +786,7 @@ pub fn spawn_inventory_panel(
                     },
                     BackgroundColor(Color::NONE),
                     BorderColor::all(BORDER_DIM),
+                    BorderGradient::default(),
                     InvBagSlotBtn(idx),
                 ))
                 .with_children(|cell| {
@@ -1186,9 +1198,9 @@ pub fn sync_inventory_ui(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
     mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InventoryPanel>)>,
-    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
+    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
     mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipIcon>, Without<InvBagIcon>)>,
@@ -1222,9 +1234,10 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(rgb(line));
     }
 
-    for (btn, mut bg, mut border) in &mut eq_btns {
+    for (btn, mut bg, mut border, glow) in &mut eq_btns {
         let hot = inv.hovered == Some(InvSlotRef::Equip(btn.0));
         let item = inv.equipped.get(btn.0).and_then(Option::as_ref);
+        sync_item_border_glow(glow, !hot && item.is_some_and(ClientItem::has_border_glow));
         bg.0 = if let Some(it) = item {
             if hot {
                 Color::srgba(0.42, 0.34, 0.12, 0.68)
@@ -1302,13 +1315,15 @@ pub fn sync_inventory_ui(
     }
 
     let page = page_items(&inv.bag, inv.active_tab);
-    for (btn, mut node, mut bg, mut border) in &mut bag_btns {
+    for (btn, mut node, mut bg, mut border, glow) in &mut bag_btns {
         let Some((idx, it)) = page.get(btn.0).map(|&i| (i, &inv.bag[i])) else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
+            sync_item_border_glow(glow, false);
             continue;
         };
+        sync_item_border_glow(glow, it.has_border_glow());
         let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
         let (w, h) = it.dims();
         let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
@@ -1392,6 +1407,48 @@ pub fn sync_inventory_ui(
         }
     }
 
+}
+
+pub(crate) fn hoang_kim_border_glow() -> BorderGradient {
+    ConicGradient::new(
+        UiPosition::CENTER,
+        vec![
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, 0.0),
+            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * 0.065),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * 0.105),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.015)),
+            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * (ITEM_GLOW_GAP + 0.04)),
+            AngularColorStop::new(Color::srgb_u8(255, 244, 183), TAU * (ITEM_GLOW_GAP + 0.065)),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.105)),
+            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU),
+        ],
+    )
+    .into()
+}
+
+fn sync_item_border_glow(mut glow: Mut<BorderGradient>, enabled: bool) {
+    if enabled && glow.0.is_empty() {
+        *glow = hoang_kim_border_glow();
+    } else if !enabled && !glow.0.is_empty() {
+        glow.0.clear();
+    }
+}
+
+pub(crate) fn animate_item_border_glows(
+    time: Res<Time>,
+    mut glows: Query<
+        (&InheritedVisibility, &mut BorderGradient),
+        Or<(With<InvBagSlotBtn>, With<InvEquipSlotBtn>, With<crate::p0_ui::P0Btn>)>,
+    >,
+) {
+    let angle = (time.elapsed_secs() / ITEM_GLOW_PERIOD).fract() * TAU;
+    for (visible, mut glow) in &mut glows {
+        if visible.get() && !glow.0.is_empty() {
+            if let Gradient::Conic(sweep) = &mut glow.0[0] {
+                sweep.start = angle;
+            }
+        }
+    }
 }
 
 pub fn sync_inventory_tooltip(
@@ -1623,6 +1680,52 @@ pub fn sync_inventory_tooltip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hoang_kim_border_sweeps_only_on_eligible_equipment() {
+        let line = "77 0 1 0 1 1 -1 2 0 5 10 0 80 none sword.spr g0:1:18:25:1:3:2:4 Sword";
+        let mut item = ClientItem::parse_fields(&line.split_whitespace().collect::<Vec<_>>()).unwrap();
+        assert!(item.has_border_glow());
+        item.quality = 1;
+        assert!(!item.has_border_glow());
+        item.quality = 2;
+        item.durability = 0;
+        assert!(!item.has_border_glow());
+
+        let mut app = App::new();
+        let mut time: Time = Time::default();
+        time.advance_by(std::time::Duration::from_secs_f32(ITEM_GLOW_PERIOD / 4.0));
+        app.insert_resource(time).add_systems(Last, animate_item_border_glows);
+        let visible = app
+            .world_mut()
+            .spawn((InvBagSlotBtn(0), InheritedVisibility::VISIBLE, hoang_kim_border_glow()))
+            .id();
+        let hidden = app
+            .world_mut()
+            .spawn((InvEquipSlotBtn(0), InheritedVisibility::HIDDEN, hoang_kim_border_glow()))
+            .id();
+        app.update();
+
+        for (slot, expected) in [(visible, TAU / 4.0), (hidden, 0.0)] {
+            let glow = app.world().get::<BorderGradient>(slot).unwrap();
+            let [Gradient::Conic(sweep)] = glow.0.as_slice() else {
+                panic!("expected a single conic border gradient");
+            };
+            assert!((sweep.start - expected).abs() < 1e-5);
+            let bright_stops = sweep.stops.iter().filter(|stop| stop.color != HOANG_KIM_GLOW_BASE);
+            let [trailing, leading_tail, leading] = bright_stops.collect::<Vec<_>>()[..] else {
+                panic!("expected two highlights with a brighter leading tip");
+            };
+            let trailing_angle = trailing.angle.unwrap();
+            let leading_tail_angle = leading_tail.angle.unwrap();
+            assert!(sweep.stops.iter().any(|stop| {
+                let angle = stop.angle.unwrap();
+                stop.color == HOANG_KIM_GLOW_BASE
+                    && (trailing_angle..leading_tail_angle).contains(&angle)
+            }));
+            assert!((leading.angle.unwrap() - trailing_angle - TAU / 3.0).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn parses_protocol_item_and_formats_evasion_and_hidden_lines() {
