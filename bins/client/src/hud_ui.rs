@@ -3282,6 +3282,40 @@ mod tests {
         assert!(p0.cash_input.is_empty(), "the click sends no money by itself");
     }
 
+    /// Spec R4: the button system enables "Gửi tiền" only while the chest is open; the
+    /// stall buttons stay disabled. Runs the real `sync_button_states` system.
+    #[test]
+    fn the_button_system_enables_get_money_only_while_the_chest_is_open() {
+        use crate::bag_layout::BagBtn;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut form = crate::Form::default();
+        form.in_game = true;
+        world.insert_resource(form);
+        world.insert_resource(PlayerStats::default());
+        world.insert_resource(InGameUiState { inventory_open: true, ..Default::default() });
+        world.insert_resource(crate::p0_ui::P0State::default());
+        let btns: Vec<(BagBtn, Entity)> = BagBtn::ALL
+            .iter()
+            .map(|&b| (b, world.spawn(HudBtn::new(PanelKind::Inventory, HudBtnAction::Bag(b))).id()))
+            .collect();
+        let disabled = |world: &World, want: BagBtn| {
+            let e = btns.iter().find(|(b, _)| *b == want).expect("button").1;
+            world.get::<HudBtn>(e).expect("HudBtn").disabled
+        };
+
+        world.run_system_once(sync_button_states).expect("run without chest");
+        assert!(disabled(&world, BagBtn::GetMoney), "no chest: Gửi tiền is disabled");
+        assert!(!disabled(&world, BagBtn::OpenStatus) && !disabled(&world, BagBtn::Close));
+
+        world.resource_mut::<crate::p0_ui::P0State>().box_open = true;
+        world.run_system_once(sync_button_states).expect("run with chest");
+        assert!(!disabled(&world, BagBtn::GetMoney), "chest open: Gửi tiền is enabled");
+        for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
+            assert!(disabled(&world, b), "the client has no stall: {b:?} stays disabled");
+        }
+    }
+
     use super::*;
     use std::path::Path;
 

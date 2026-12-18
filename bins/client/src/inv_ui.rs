@@ -474,6 +474,12 @@ pub fn grid_can_place_items(
     true
 }
 
+/// The bag window and the status window (its equipment slots) both belong to the bag
+/// code: it takes the pointer when either of them is the top surface under it.
+pub fn bag_or_status_has_pointer(p: &UiPointerState) -> bool {
+    p.allows(UiSurfaceKind::InventoryPanel) || p.allows(UiSurfaceKind::StatusPanel)
+}
+
 /// Bag indices of the items on page `tab`, in bag order. Grid tile `k` shows item
 /// `page_items(..)[k]`; a page has at most `BAG_CAPACITY` items (one per cell).
 pub fn page_items(bag: &[ClientItem], tab: u8) -> Vec<usize> {
@@ -952,8 +958,7 @@ pub fn update_inventory_ui(
         return;
     }
 
-    // The pointer may be on the bag or on the status window (equipment slots).
-    let allow_ptr = ui_pointer.allows(UiSurfaceKind::InventoryPanel) || ui_pointer.allows(UiSurfaceKind::StatusPanel);
+    let allow_ptr = bag_or_status_has_pointer(&ui_pointer);
     let phys_cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
     let hovered_tab = if allow_ptr {
         tab_q
@@ -996,10 +1001,8 @@ pub fn update_inventory_ui(
     }
     inv.hovered_bag_cell = hovered_cell;
 
-    let left_click = mouse.just_released(MouseButton::Left)
-        && (ui_pointer.allows_left(UiSurfaceKind::InventoryPanel) || ui_pointer.allows_left(UiSurfaceKind::StatusPanel));
-    let right_click = mouse.just_released(MouseButton::Right)
-        && (ui_pointer.allows_right(UiSurfaceKind::InventoryPanel) || ui_pointer.allows_right(UiSurfaceKind::StatusPanel));
+    let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr;
+    let right_click = mouse.just_released(MouseButton::Right) && !ui_pointer.right_consumed && allow_ptr;
 
     if left_click {
         if let Some(t_idx) = hovered_tab {
@@ -1790,5 +1793,17 @@ mod tests {
         // Items of one page keep the bag order.
         bag[3].grid_tab = 2;
         assert_eq!(page_items(&bag, 2), vec![3, 60]);
+    }
+
+    /// Spec R5: the equipment slots are in the status window, so the bag code takes the
+    /// pointer over the status window too, also while the bag window is closed.
+    #[test]
+    fn the_bag_code_takes_the_pointer_over_the_bag_and_the_status_window() {
+        use crate::ui_manager::{UiPointerState, UiSurfaceKind};
+        let on = |k| UiPointerState { top_surface: Some(k), ..Default::default() };
+        assert!(bag_or_status_has_pointer(&on(UiSurfaceKind::InventoryPanel)));
+        assert!(bag_or_status_has_pointer(&on(UiSurfaceKind::StatusPanel)));
+        assert!(!bag_or_status_has_pointer(&on(UiSurfaceKind::SkillsPanel)));
+        assert!(!bag_or_status_has_pointer(&UiPointerState::default()), "pointer on the world");
     }
 }
