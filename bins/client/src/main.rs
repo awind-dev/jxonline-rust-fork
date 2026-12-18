@@ -5,6 +5,7 @@
 mod audio;
 mod bag_layout;
 mod char_ui;
+mod cursor;
 mod dialog_ui;
 mod esc_menu;
 mod team_ui;
@@ -158,9 +159,6 @@ pub(crate) struct Player {
 }
 
 #[derive(Component)]
-struct GroundTargetMarker;
-
-#[derive(Component)]
 struct PlayerShadow;
 
 /// Authentic VLTK 1 foot-level golden halo sprite (La Hán Trận — Vòng sáng Hoàng Kim).
@@ -244,6 +242,7 @@ struct MapObjs {
     fresh: Option<Vec<NetMapObj>>,
     active: HashMap<u32, Entity>,
     positions: HashMap<u32, Vec2>,
+    cursors: HashMap<u32, cursor::CursorMode>,
     hovered_obj: Option<u32>,
 }
 
@@ -251,18 +250,21 @@ struct MapObjs {
 struct ObjCatalog {
     images: HashMap<i32, String>,
     heights: HashMap<i32, f32>,
+    cursors: HashMap<i32, cursor::CursorMode>,
 }
 
 impl ObjCatalog {
     fn load(files: &Files) -> Self {
         let mut images = HashMap::new();
         let mut heights = HashMap::new();
+        let mut cursors = HashMap::new();
         if let Some(txt) = files.text("settings/obj/ObjData.txt") {
             let mut lines = txt.lines();
             if let Some(hdr_line) = lines.next() {
                 let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
                 let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
                 let c_height = col("Height");
+                let c_kind = col("Kind");
                 if let (Some(c_id), Some(c_img)) = (col("DataID"), col("ImageName")) {
                     for line in lines {
                         let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
@@ -272,6 +274,12 @@ impl ObjCatalog {
                         let img = cols.get(c_img).map(|s| s.trim()).unwrap_or("");
                         if !img.is_empty() {
                             images.insert(id, img.to_string());
+                        }
+                        if let Some(mode) = c_kind
+                            .and_then(|ci| cols.get(ci))
+                            .and_then(|kind| cursor::CursorMode::for_object(kind.trim()))
+                        {
+                            cursors.insert(id, mode);
                         }
                         if let Some(h) = c_height
                             .and_then(|ci| cols.get(ci))
@@ -285,7 +293,7 @@ impl ObjCatalog {
             }
         }
         info!("loaded {} ground object definitions", images.len());
-        Self { images, heights }
+        Self { images, heights, cursors }
     }
 }
 
@@ -569,6 +577,8 @@ fn main() {
         .insert_resource(world::MapView::default())
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
+        .add_systems(Startup, cursor::load)
+        .add_systems(Last, cursor::apply.before(bevy::window::CursorSystems::Update))
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         .add_systems(PostUpdate, return_to_login)
         .add_systems(
@@ -614,7 +624,6 @@ fn main() {
                         ui_manager::enforce_window_exclusivity,
                         p0_ui::tick_auto_play,
                         walk,
-                        sync_ground_target_marker,
                         send_actions,
                         audio_hotkeys,
                     )
@@ -2083,12 +2092,6 @@ fn enter_game(
                 PlayerNameTag,
             ));
         });
-    commands.spawn((
-        Sprite::from_color(Color::srgba(0.35, 0.96, 0.68, 0.82), Vec2::new(10.0, 10.0)),
-        Transform::from_xyz(0.0, 0.0, -8.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
-        Visibility::Hidden,
-        GroundTargetMarker,
-    ));
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -2169,6 +2172,7 @@ fn handle_warp(
         }
         map_objs.active.clear();
         map_objs.positions.clear();
+        map_objs.cursors.clear();
         map_objs.hovered_obj = None;
         map_objs.fresh = None;
         map_objs.incoming.clear();
@@ -2326,6 +2330,7 @@ struct NavParams<'w> {
     inv: Res<'w, inv_ui::InventoryState>,
     remote: Res<'w, RemotePlayers>,
     team: ResMut<'w, team_ui::TeamState>,
+    cursor: ResMut<'w, cursor::GameCursor>,
 }
 
 fn resolve_hud_coord_target(
@@ -2424,20 +2429,21 @@ fn walk(
     ui_pointer: Res<crate::ui_manager::UiPointerState>,
     mut player: Query<
         (&mut Player, &mut Transform),
-        (Without<Camera2d>, Without<NpcMark>, Without<GroundTargetMarker>),
+        (Without<Camera2d>, Without<NpcMark>),
     >,
     mut cam: Query<
         &mut Transform,
-        (With<Camera2d>, Without<Player>, Without<NpcMark>, Without<GroundTargetMarker>),
+        (With<Camera2d>, Without<Player>, Without<NpcMark>),
     >,
     view: Res<world::MapView>,
     mut stats: ResMut<hud_ui::PlayerStats>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut nav: NavParams,
-    npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>, Without<GroundTargetMarker>)>,
+    npcs_q: Query<&NpcMark, (Without<Player>, Without<Camera2d>)>,
     net: Res<Net>,
 ) {
+    nav.cursor.mode = cursor::CursorMode::Normal;
     if !f.in_game || nav.chat.typing {
         return;
     }
@@ -2670,6 +2676,18 @@ fn walk(
             best.map(|(id, _)| id)
         })
     };
+
+    if let Some(nid) = p.hovered_npc {
+        nav.cursor.mode = match npcs_q.iter().find(|npc| npc.id == nid).map(|npc| npc.kind) {
+            Some(0) => cursor::CursorMode::Attack,
+            Some(3) => cursor::CursorMode::Talk,
+            _ => cursor::CursorMode::Normal,
+        };
+    } else if let Some(id) = nav.map_objs.hovered_obj {
+        nav.cursor.mode = nav.map_objs.cursors.get(&id).copied().unwrap_or_default();
+    } else if nav.loot.hovered_drop.is_some() {
+        nav.cursor.mode = cursor::CursorMode::PickUp;
+    }
 
     if !nav.dialog.open && p.jump.is_none() {
         let right_click = !ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
@@ -3553,37 +3571,6 @@ fn walk(
         .unwrap_or_default();
 }
 
-fn sync_ground_target_marker(
-    time: Res<Time>,
-    f: Res<Form>,
-    player_q: Query<&Player>,
-    mut marker_q: Query<(&mut Transform, &mut Visibility), (With<GroundTargetMarker>, Without<Player>)>,
-) {
-    let Ok((mut tf, mut vis)) = marker_q.single_mut() else { return };
-    if !f.in_game {
-        *vis = Visibility::Hidden;
-        return;
-    }
-    let Ok(p) = player_q.single() else {
-        *vis = Visibility::Hidden;
-        return;
-    };
-    if let Some(goal) = p.path_goal {
-        if p.talk_target.is_none()
-            && p.attack_target.is_none()
-            && p.pickup_target.is_none()
-            && (goal - p.pos).length() > 14.0
-        {
-            let pulse = 1.0 + 0.15 * (time.elapsed_secs() * 7.0).sin();
-            tf.translation = Vec3::new(goal.x, -goal.y / 2.0, -8.0);
-            tf.scale = Vec3::splat(pulse);
-            *vis = Visibility::Visible;
-            return;
-        }
-    }
-    *vis = Visibility::Hidden;
-}
-
 fn apply_spr_frame(
     spr: &jx_spr::Spr,
     path: &str,
@@ -4314,8 +4301,12 @@ fn sync_map_objs(
             }
         });
         map_objs.positions.clear();
+        map_objs.cursors.clear();
         for o in &list {
             map_objs.positions.insert(o.id, Vec2::new(o.x as f32, o.y as f32));
+            if let Some(&mode) = obj_cat.cursors.get(&o.data_id) {
+                map_objs.cursors.insert(o.id, mode);
+            }
         }
 
         for o in &list {
