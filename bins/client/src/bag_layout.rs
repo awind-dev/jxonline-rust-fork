@@ -138,6 +138,16 @@ pub fn cell_rect(x: usize, y: usize) -> (f32, f32, f32, f32) {
     (GRID_LEFT + x as f32 * CELL, GRID_TOP + y as f32 * CELL, CELL, CELL)
 }
 
+/// Rect `(left, top, w, h)` of an item of `w`x`h` cells at cell (`gx`, `gy`), relative to the grid.
+pub fn item_rect(gx: usize, gy: usize, w: usize, h: usize) -> (f32, f32, f32, f32) {
+    (gx as f32 * CELL, gy as f32 * CELL, w as f32 * CELL, h as f32 * CELL)
+}
+
+/// `(fill, border)` of a page tab (spec R3): `BGBorderColor`, or `BGSpriteColor` when selected.
+pub fn tab_colors(selected: bool) -> ((u8, u8, u8), (u8, u8, u8)) {
+    if selected { ((58, 46, 20), TAB_SELECTED_BORDER_RGB) } else { ((20, 16, 8), TAB_BORDER_RGB) }
+}
+
 /// Rect `(left, top, w, h)` of page tab `i` (0 to 4).
 pub fn tab_rect(i: u8) -> (f32, f32, f32, f32) {
     (GRID_LEFT + i as f32 * TAB_PITCH, TAB_TOP, TAB_W, TAB_H)
@@ -160,6 +170,25 @@ pub fn xu_text(n: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_item_covers_its_cells_of_the_grid() {
+        // A 2x3 item at column 1, row 2 of the grid.
+        assert_eq!(item_rect(1, 2, 2, 3), (28.0, 56.0, 56.0, 84.0));
+        // A 1x1 item in the last cell ends on the grid edge.
+        let (l, t, w, h) = item_rect(5, 9, 1, 1);
+        assert_eq!((l + w, t + h), (GRID_W, GRID_ROWS as f32 * CELL));
+    }
+
+    #[test]
+    fn the_selected_tab_has_the_bright_border_and_a_lighter_fill() {
+        let (fill, border) = tab_colors(false);
+        let (sel_fill, sel_border) = tab_colors(true);
+        assert_eq!(border, TAB_BORDER_RGB);
+        assert_eq!(sel_border, TAB_SELECTED_BORDER_RGB);
+        let lum = |(r, g, b): (u8, u8, u8)| r as u32 + g as u32 + b as u32;
+        assert!(lum(sel_fill) > lum(fill), "{sel_fill:?} vs {fill:?}");
+    }
+
     use super::*;
 
     fn spec(path: &'static str, up: usize, down: usize, over: Option<usize>) -> BtnSpec {

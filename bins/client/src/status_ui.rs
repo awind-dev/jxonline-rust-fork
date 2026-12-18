@@ -292,7 +292,8 @@ pub fn spawn_status_window(
     });
 }
 
-/// Swaps the art for the character sex and draws each ini button frame.
+/// Swaps the status art for the character sex, and draws the frame of each ini button
+/// of the status and bag windows.
 pub fn sync_status_window(
     stats: Res<crate::hud_ui::PlayerStats>,
     ui_state: Res<crate::hud_ui::InGameUiState>,
@@ -300,10 +301,10 @@ pub fn sync_status_window(
     mut bgs: Query<(&StatusBg, &mut ImageNode), Without<IniBtnArt>>,
     mut btns: Query<(&HudBtn, &IniBtnArt, &mut ImageNode), Without<StatusBg>>,
 ) {
-    if !ui_state.status_open {
-        return;
-    }
     for (bg, mut img) in &mut bgs {
+        if !ui_state.status_open {
+            break;
+        }
         let want = if stats.sex == 1 { &bg.female } else { &bg.male };
         if img.image != *want {
             img.image = want.clone();

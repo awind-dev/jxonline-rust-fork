@@ -1129,6 +1129,7 @@ pub enum PanelKind {
     Always,
     KtcButton,
     Status,
+    Inventory,
     Skills,
     SkillPicker,
 }
@@ -1146,6 +1147,8 @@ pub enum HudBtnAction {
     CloseStatus,
     /// "Vật phẩm" of the status window: opens the bag.
     OpenInventory,
+    /// A button of the bag window (`UiItem.ini`).
+    Bag(crate::bag_layout::BagBtn),
     CloseSkills,
     AddExp,
     VolDown,
@@ -2332,6 +2335,16 @@ fn spawn_skills_panel(
 }
 
 /// Sync button enabled/active/highlight flags from latest stats & player state.
+/// Click of an enabled bag button: "Trang bị" opens the status window, "Đóng" closes the bag.
+pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState) {
+    use crate::bag_layout::BagBtn;
+    match b {
+        BagBtn::OpenStatus => ui_state.status_open = true,
+        BagBtn::Close => ui_state.inventory_open = false,
+        BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
+    }
+}
+
 pub fn sync_button_states(
     f: Res<Form>,
     stats: Res<PlayerStats>,
@@ -2393,6 +2406,12 @@ pub fn sync_button_states(
                 b.disabled = false;
                 b.active = ui_state.skills_open;
                 b.highlight = stats.skill_pts > 0 || ui_state.skills_open;
+            }
+            HudBtnAction::Bag(bag_btn) => {
+                // "Gửi tiền" stays disabled until it gets its chest action (spec R4).
+                b.disabled = !bag_btn.enabled(false);
+                b.active = false;
+                b.highlight = false;
             }
             HudBtnAction::AddStat(_) => {
                 b.disabled = stats.attr_pts <= 0;
@@ -2529,6 +2548,7 @@ pub fn update_ui_input(
             PanelKind::Always => true,
             PanelKind::KtcButton => !ui_state.inventory_open && !ui_state.skills_open,
             PanelKind::Status => ui_state.status_open,
+            PanelKind::Inventory => ui_state.inventory_open,
             PanelKind::Skills => ui_state.skills_open,
             PanelKind::SkillPicker => ui_state.skill_picker.is_some(),
         };
@@ -2616,6 +2636,7 @@ pub fn update_ui_input(
                 }
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
+                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state),
                 HudBtnAction::OpenInventory => {
                     ui_state.inventory_open = true;
                     ui_state.skills_open = false;
@@ -3226,6 +3247,21 @@ pub fn sync_skills_panel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bag_buttons_open_the_status_window_and_close_the_bag() {
+        use crate::bag_layout::BagBtn;
+        let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+        apply_bag_btn(BagBtn::OpenStatus, &mut ui);
+        assert!(ui.status_open && ui.inventory_open);
+        apply_bag_btn(BagBtn::Close, &mut ui);
+        assert!(!ui.inventory_open && ui.status_open);
+        for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
+            let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+            apply_bag_btn(b, &mut ui);
+            assert!(ui.inventory_open && !ui.status_open);
+        }
+    }
+
     use super::*;
     use std::path::Path;
 

@@ -8,9 +8,13 @@ use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BG_BTN, BG_BTN_HOVER, BG_CARD,
-    BG_CLOSE, BG_HEADER, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
+    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BG_CLOSE, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
     TEXT_MUTED,
+};
+use crate::bag_layout::{
+    cell_rect, item_rect, money_text, tab_colors, tab_rect, xu_text, BagBtn, BAG_IMG, CELL, GOLD_ICON, GOLD_RECT, GOLD_RGB,
+    GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
+    TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
 use crate::p0_ui::P0State;
 use crate::ui_manager::{
@@ -24,11 +28,6 @@ pub const BAG_GRID_H: usize = 10;
 pub const BAG_TABS: u8 = 5;
 pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 
-const BAG_CELL_PX: f32 = 25.0;
-const BAG_GAP_PX: f32 = 2.0;
-const BAG_PAD_PX: f32 = 3.0;
-const BAG_GRID_INNER_W: f32 = BAG_GRID_W as f32 * BAG_CELL_PX + (BAG_GRID_W - 1) as f32 * BAG_GAP_PX;
-const BAG_GRID_INNER_H: f32 = BAG_GRID_H as f32 * BAG_CELL_PX + (BAG_GRID_H - 1) as f32 * BAG_GAP_PX;
 
 const BORDER_WHITE: Color = Color::srgb_u8(216, 216, 222);
 const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
@@ -552,17 +551,7 @@ impl InventoryState {
 pub struct InventoryPanel;
 
 #[derive(Component)]
-pub struct InvCloseBtn;
-
-#[derive(Component)]
 pub struct InvDropBtn;
-
-#[derive(Component)]
-pub struct InvEquipSilhouette {
-    pub male: Option<Handle<Image>>,
-    pub female: Option<Handle<Image>>,
-    pub last_sex: i32,
-}
 
 #[derive(Component)]
 pub struct InvEquipSlotBtn(pub usize);
@@ -582,15 +571,11 @@ pub struct InvEquipIcon(pub usize);
 #[derive(Component)]
 pub struct InvBagIcon(pub usize);
 
-#[derive(Component)]
-pub struct InvEquipLabel(pub usize);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InvTextKind {
-    BagHeader,
+    Money,
+    Xu,
     BagCount(usize),
-    TipTitle,
-    TipStats,
 }
 
 #[derive(Component)]
@@ -613,6 +598,61 @@ pub enum InvTipLineKind {
 #[derive(Component)]
 pub struct InvTipLine(pub InvTipLineKind);
 
+fn rgb((r, g, b): (u8, u8, u8)) -> Color {
+    Color::srgb_u8(r, g, b)
+}
+
+/// A sprite at its own size, placed at ini pixels (`left`, `top`) of the window.
+fn spawn_spr_at(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, path: &str, left: f32, top: f32) {
+    let Some(spr) = files.spr(path) else { return };
+    let Some(h) = crate::ui::load_spr_frame(files, images, path, 0) else { return };
+    w.spawn((
+        ImageNode::new(h),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(left * SCALE),
+            top: Val::Px(top * SCALE),
+            width: Val::Px(spr.width as f32 * SCALE),
+            height: Val::Px(spr.height as f32 * SCALE),
+            ..default()
+        },
+    ));
+}
+
+/// A text line centred in an ini rect.
+fn spawn_ini_text(
+    w: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    r: (f32, f32, f32, f32),
+    size: f32,
+    color: (u8, u8, u8),
+    text: &str,
+    tag: impl Bundle,
+) {
+    let (l, t, rw, rh) = r;
+    w.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(l * SCALE),
+        top: Val::Px(t * SCALE),
+        width: Val::Px(rw * SCALE),
+        height: Val::Px(rh * SCALE),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        overflow: Overflow::clip(),
+        ..default()
+    })
+    .with_children(|c| {
+        c.spawn((
+            Text::new(text),
+            txt_nowrap(),
+            TextFont { font: font.clone().into(), font_size: FontSize::Px(size * SCALE), ..default() },
+            TextColor(rgb(color)),
+            tag,
+        ));
+    });
+}
+
+/// The VLOFFLINE bag window (`UiItem.ini`, spec R2 to R4) in the Right Dock.
 pub fn spawn_inventory_panel(
     commands: &mut Commands,
     files: &Files,
@@ -620,529 +660,189 @@ pub fn spawn_inventory_panel(
     font: Handle<Font>,
     open: bool,
 ) {
-    let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    let equip_bg_male = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_male.spr", 0);
-    let equip_bg_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\equip_female.spr", 0);
-
-    commands.spawn((
+    let bg = crate::ui::load_spr_frame(files, images, BAG_IMG, 0);
+    let mut root = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(6.0),
             top: Val::Px(54.0),
-            width: Val::Px(478.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(5.0),
-            padding: UiRect::all(Val::Px(6.0)),
-            border: UiRect::all(Val::Px(2.0)),
+            width: Val::Px(crate::ui_manager::INV_PANEL_W),
+            height: Val::Px(crate::ui_manager::INV_PANEL_H),
             display: if open { Display::Flex } else { Display::None },
             ..default()
         },
-        BackgroundColor(Color::srgba(0.11, 0.11, 0.10, 0.96)),
-        BorderColor::all(Color::srgb(0.42, 0.36, 0.24)),
         GlobalZIndex(UiLayer::DOCK_RIGHT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::InventoryPanel, UiLayer::DOCK_RIGHT),
         InventoryPanel,
-    ))
-    .with_children(|panel| {
-            if let Some(h) = top_scroll {
-                panel.spawn((
-                    ImageNode::new(h),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(18.0),
-                        ..default()
-                    },
-                ));
-            }
-            // Header
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_HEADER),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|hdr| {
-                    hdr.spawn((
-                        Text::new("Trang bị & Hành trang [I]"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(14.5), ..default() },
-                        TextColor(TEXT_GOLD),
-                    ));
-                    hdr.spawn((
-                        Node {
-                            width: Val::Px(26.0),
-                            height: Val::Px(22.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_CLOSE),
-                        BorderColor::all(BORDER_GOLD),
-                        InvCloseBtn,
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            Text::new("×"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
-                            TextColor(Color::WHITE),
-                        ));
-                    });
-                });
+    ));
+    match bg {
+        Some(h) => root.insert(ImageNode::new(h)),
+        None => root.insert(BackgroundColor(Color::srgba(0.11, 0.11, 0.10, 0.96))),
+    };
+    root.with_children(|w| {
+        spawn_spr_at(w, files, images, TITLE_IMG, TITLE_LEFT, TITLE_TOP);
 
-            // Main dual-column body: Left = Authentic VLTK 1 Silhouette (294x394), Right = Bag + Potions
-            panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(8.0),
-                    align_items: AlignItems::FlexStart,
+        // Page tabs "1" to "5" on the old title band (R3).
+        for t_idx in 0..BAG_TABS {
+            let (l, t, tw, th) = tab_rect(t_idx);
+            let (fill, border) = tab_colors(t_idx == 0);
+            w.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(l * SCALE),
+                    top: Val::Px(t * SCALE),
+                    width: Val::Px(tw * SCALE),
+                    height: Val::Px(th * SCALE),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
-                })
-                .with_children(|body| {
-                    // LEFT: Authentic VLTK 1 Character Equipment Silhouette (scaled 0.85x -> 250x335 so F3+F4 never overlap)
-                    let s = 250.0_f32 / 294.0_f32;
-                    let mut eq_panel = body.spawn((
+                },
+                BackgroundColor(rgb(fill)),
+                BorderColor::all(rgb(border)),
+                InvBagTabBtn(t_idx),
+            ))
+            .with_children(|tb| {
+                tb.spawn((
+                    Text::new((t_idx + 1).to_string()),
+                    txt_nowrap(),
+                    TextFont { font: font.clone().into(), font_size: FontSize::Px(TAB_FONT * SCALE), ..default() },
+                    TextColor(rgb(TAB_TEXT_RGB)),
+                ));
+            });
+        }
+
+        // The 6x10 grid: the art draws the cells; the nodes take the hover, the held-item
+        // preview and the item tiles.
+        w.spawn(Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(GRID_LEFT * SCALE),
+            top: Val::Px(GRID_TOP * SCALE),
+            width: Val::Px(GRID_W * SCALE),
+            height: Val::Px(GRID_ROWS as f32 * CELL * SCALE),
+            ..default()
+        })
+        .with_children(|grid| {
+            for gy in 0..BAG_GRID_H {
+                for gx in 0..BAG_GRID_W {
+                    let (l, t, cw, ch) = cell_rect(gx, gy);
+                    grid.spawn((
                         Node {
-                            width: Val::Px(250.0),
-                            height: Val::Px(335.0),
+                            position_type: PositionType::Absolute,
+                            left: Val::Px((l - GRID_LEFT) * SCALE),
+                            top: Val::Px((t - GRID_TOP) * SCALE),
+                            width: Val::Px(cw * SCALE),
+                            height: Val::Px(ch * SCALE),
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(if equip_bg_male.is_some() { Color::NONE } else { BG_CARD }),
-                        BorderColor::all(BORDER_DIM),
-                        InvEquipSilhouette {
-                            male: equip_bg_male.clone(),
-                            female: equip_bg_female,
-                            last_sex: 0,
-                        },
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(Color::NONE),
+                        InvBagCell(gx as u8, gy as u8),
                     ));
-                    if let Some(h) = equip_bg_male {
-                        eq_panel.insert(ImageNode::new(h));
-                    }
-                    eq_panel.with_children(|eq| {
-                        // Exact pixel rects matching `equip_male.spr` (294x394) scaled by `s`:
-                        let slot_rects: [(usize, f32, f32, f32, f32, f32, f32); 11] = [
-                            (0, 108.0, 55.0, 58.0, 56.0, 44.0, 44.0),   // Mũ
-                            (1, 45.0, 55.0, 30.0, 30.0, 24.0, 24.0),    // Dây chuyền
-                            (2, 193.0, 124.0, 58.0, 108.0, 50.0, 88.0), // Vũ khí
-                            (3, 108.0, 118.0, 58.0, 84.0, 48.0, 70.0),  // Áo
-                            (4, 108.0, 208.0, 58.0, 30.0, 48.0, 24.0),  // Đai lưng
-                            (5, 45.0, 92.0, 30.0, 58.0, 24.0, 48.0),    // Bao tay
-                            (6, 45.0, 156.0, 30.0, 30.0, 24.0, 24.0),   // Nhẫn 1
-                            (7, 45.0, 194.0, 30.0, 30.0, 24.0, 24.0),   // Nhẫn 2
-                            (8, 45.0, 232.0, 30.0, 56.0, 24.0, 46.0),   // Ngọc bội
-                            (9, 108.0, 245.0, 58.0, 84.0, 46.0, 66.0),  // Giày
-                            (10, 193.0, 239.0, 58.0, 58.0, 50.0, 50.0), // Ngựa
-                        ];
-                        for (slot, x, y, w, h, iw, ih) in slot_rects {
-                            eq.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(x * s),
-                                    top: Val::Px(y * s),
-                                    width: Val::Px(w * s),
-                                    height: Val::Px(h * s),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    overflow: Overflow::clip(),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.14)),
-                                BorderColor::all(Color::srgba(0.45, 0.42, 0.35, 0.45)),
-                                InvEquipSlotBtn(slot),
-                            ))
-                            .with_children(|cell| {
-                                cell.spawn((
-                                    ImageNode::default(),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        width: Val::Px(iw * s),
-                                        height: Val::Px(ih * s),
-                                        ..default()
-                                    },
-                                    Visibility::Hidden,
-                                    InvEquipIcon(slot),
-                                ));
-                                cell.spawn((
-                                    Text::new(EQUIP_SLOT_LABELS[slot]),
-                                    txt_nowrap(),
-                                    TextFont {
-                                        font: font.clone().into(),
-                                        font_size: FontSize::Px(8.0),
-                                        ..default()
-                                    },
-                                    TextColor(Color::srgba(0.72, 0.70, 0.62, 0.65)),
-                                    InvEquipLabel(slot),
-                                ));
-                            });
-                        }
-                    });
-
-                    // RIGHT: Authentic VLTK 1 Bag Grid (6x10 = 60 multi-cell) + 3 Quick Potions + Silver
-                    body.spawn(Node {
-                        width: Val::Px(204.0),
-                        flex_direction: FlexDirection::Column,
-                        justify_content: JustifyContent::FlexStart,
-                        row_gap: Val::Px(5.0),
-                        ..default()
-                    })
-                    .with_children(|right| {
-                        let xu_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\xu_icon.spr", 0);
-                        right
-                            .spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                align_items: AlignItems::Center,
-                                column_gap: Val::Px(4.0),
-                                ..default()
-                            })
-                            .with_children(|hdr| {
-                                if let Some(xh) = xu_img {
-                                    hdr.spawn((
-                                        ImageNode::new(xh),
-                                        Node {
-                                            width: Val::Px(15.0),
-                                            height: Val::Px(13.0),
-                                            ..default()
-                                        },
-                                    ));
-                                }
-                                hdr.spawn((
-                                    Text::new(format!("Hành trang (0/{} ô) · 0 lượng", BAG_CAPACITY * BAG_TABS as usize)),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                                    TextColor(TEXT_GOLD),
-                                    InvTextTag(InvTextKind::BagHeader),
-                                ));
-                            });
-
-                        // Bag tabs: Trang 1 to Trang BAG_TABS
-                        right
-                            .spawn(Node {
-                                width: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(4.0),
-                                ..default()
-                            })
-                            .with_children(|trow| {
-                                for t_idx in 0..BAG_TABS {
-                                    let t_lbl = format!("Trang {}", t_idx + 1);
-                                    trow.spawn((
-                                        Node {
-                                            flex_grow: 1.0,
-                                            height: Val::Px(20.0),
-                                            justify_content: JustifyContent::Center,
-                                            align_items: AlignItems::Center,
-                                            border: UiRect::all(Val::Px(1.0)),
-                                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(if t_idx == 0 { BG_BTN_HOVER } else { BG_BTN }),
-                                        BorderColor::all(if t_idx == 0 { BORDER_GOLD_HI } else { BORDER_DIM }),
-                                        InvBagTabBtn(t_idx),
-                                    ))
-                                    .with_children(|tb| {
-                                        tb.spawn((
-                                            Text::new(t_lbl),
-                                            txt_nowrap(),
-                                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                                            TextColor(if t_idx == 0 { TEXT_GOLD } else { TEXT_MAIN }),
-                                        ));
-                                    });
-                                }
-                            });
-
-                        // 60 bag cells: 10 rows x 6 cols with multi-cell item overlay layer
-                        right
-                            .spawn((
-                                Node {
-                                    width: Val::Px(BAG_GRID_INNER_W + BAG_PAD_PX * 2.0 + 2.0),
-                                    height: Val::Px(BAG_GRID_INNER_H + BAG_PAD_PX * 2.0 + 2.0),
-                                    position_type: PositionType::Relative,
-                                    align_self: AlignSelf::Center,
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.92)),
-                                BorderColor::all(BORDER_DIM),
-                            ))
-                            .with_children(|bag_grid| {
-                                // Background 6x10 grid cells
-                                for gy in 0..BAG_GRID_H {
-                                    for gx in 0..BAG_GRID_W {
-                                        let left = BAG_PAD_PX + gx as f32 * (BAG_CELL_PX + BAG_GAP_PX);
-                                        let top = BAG_PAD_PX + gy as f32 * (BAG_CELL_PX + BAG_GAP_PX);
-                                        bag_grid.spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: Val::Px(left),
-                                                top: Val::Px(top),
-                                                width: Val::Px(BAG_CELL_PX),
-                                                height: Val::Px(BAG_CELL_PX),
-                                                border: UiRect::all(Val::Px(1.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(Color::srgba(0.14, 0.14, 0.13, 0.90)),
-                                            BorderColor::all(BORDER_DIM),
-                                            InvBagCell(gx as u8, gy as u8),
-                                        ));
-                                    }
-                                }
-                                // Dynamic pool of up to 60 multi-cell item tiles positioned by (grid_x, grid_y, w, h)
-                                for idx in 0..BAG_CAPACITY {
-                                    bag_grid
-                                        .spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: Val::Px(BAG_PAD_PX),
-                                                top: Val::Px(BAG_PAD_PX),
-                                                width: Val::Px(BAG_CELL_PX),
-                                                height: Val::Px(BAG_CELL_PX),
-                                                justify_content: JustifyContent::Center,
-                                                align_items: AlignItems::Center,
-                                                border: UiRect::all(Val::Px(1.5)),
-                                                overflow: Overflow::clip(),
-                                                display: Display::None,
-                                                ..default()
-                                            },
-                                            BackgroundColor(BG_CARD),
-                                            BorderColor::all(BORDER_DIM),
-                                            InvBagSlotBtn(idx),
-                                        ))
-                                        .with_children(|cell| {
-                                            cell.spawn((
-                                                ImageNode::default(),
-                                                Node {
-                                                    width: Val::Px(BAG_CELL_PX - 4.0),
-                                                    height: Val::Px(BAG_CELL_PX - 4.0),
-                                                    ..default()
-                                                },
-                                                Visibility::Hidden,
-                                                InvBagIcon(idx),
-                                            ));
-                                            cell.spawn((
-                                                Text::new(""),
-                                                txt_nowrap(),
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(9.0),
-                                                    ..default()
-                                                },
-                                                TextColor(Color::WHITE),
-                                                Node {
-                                                    position_type: PositionType::Absolute,
-                                                    right: Val::Px(1.0),
-                                                    bottom: Val::Px(0.0),
-                                                    ..default()
-                                                },
-                                                InvTextTag(InvTextKind::BagCount(idx)),
-                                            ));
-                                        });
-                                }
-                            });
-
-                        // 3 Dược phẩm row (1 / 2 / 3) synced from PlayerStats + PotionCatalog
-                        right
-                            .spawn(Node {
-                                width: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(3.0),
-                                ..default()
-                            })
-                            .with_children(|pwrap| {
-                                pwrap.spawn((
-                                    Text::new("Dược phẩm phím tắt (1 / 2 / 3)"),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                                    TextColor(TEXT_GOLD),
-                                ));
-                                pwrap
-                                    .spawn(Node {
-                                        width: Val::Percent(100.0),
-                                        justify_content: JustifyContent::SpaceBetween,
-                                        ..default()
-                                    })
-                                    .with_children(|prow| {
-                                        for (slot_num, spr_path, short_name) in [
-                                            (1u8, r"\spr\item\medecine\obj-potion01.spr", "K.Sáng T"),
-                                            (2u8, r"\spr\item\medecine\obj-potion06.spr", "N.Thần T"),
-                                            (3u8, r"\spr\item\medecine\obj-potion11.spr", "T.Tiên T"),
-                                        ] {
-                                            let pot_icon = crate::ui::load_spr_frame(files, images, spr_path, 0);
-                                            prow.spawn((
-                                                Node {
-                                                    width: Val::Px(65.0),
-                                                    height: Val::Px(36.0),
-                                                    padding: UiRect::axes(Val::Px(2.0), Val::Px(2.0)),
-                                                    flex_direction: FlexDirection::Row,
-                                                    column_gap: Val::Px(2.0),
-                                                    align_items: AlignItems::Center,
-                                                    border: UiRect::all(Val::Px(1.0)),
-                                                    ..default()
-                                                },
-                                                BackgroundColor(BG_CARD),
-                                                BorderColor::all(BORDER_DIM),
-                                            ))
-                                            .with_children(|pcell| {
-                                                let mut icon_ent = pcell.spawn((
-                                                    ImageNode::default(),
-                                                    Node {
-                                                        width: Val::Px(18.0),
-                                                        height: Val::Px(18.0),
-                                                        ..default()
-                                                    },
-                                                    crate::hud_ui::QuickPotionIcon(slot_num),
-                                                ));
-                                                if let Some(h) = pot_icon {
-                                                    icon_ent.insert(ImageNode::new(h));
-                                                } else {
-                                                    icon_ent.insert(Visibility::Hidden);
-                                                }
-                                                pcell
-                                                    .spawn(Node {
-                                                        flex_direction: FlexDirection::Column,
-                                                        overflow: Overflow::clip(),
-                                                        ..default()
-                                                    })
-                                                    .with_children(|col| {
-                                                        col.spawn((
-                                                            Text::new(short_name),
-                                                            txt_nowrap(),
-                                                            TextFont {
-                                                                font: font.clone().into(),
-                                                                font_size: FontSize::Px(8.0),
-                                                                ..default()
-                                                            },
-                                                            TextColor(TEXT_MAIN),
-                                                            crate::hud_ui::HudTextTag(
-                                                                crate::hud_ui::HudTextKind::PotionName(slot_num),
-                                                            ),
-                                                        ));
-                                                        col.spawn((
-                                                            Text::new("0"),
-                                                            txt_nowrap(),
-                                                            TextFont {
-                                                                font: font.clone().into(),
-                                                                font_size: FontSize::Px(9.5),
-                                                                ..default()
-                                                            },
-                                                            TextColor(TEXT_JADE),
-                                                            crate::hud_ui::HudTextTag(
-                                                                crate::hud_ui::HudTextKind::PotionCount(slot_num),
-                                                            ),
-                                                        ));
-                                                    });
-                                            });
-                                        }
-                                    });
-                            });
-
-                        // Compact hint block
-                        right
-                            .spawn((
-                                Node {
-                                    width: Val::Percent(100.0),
-                                    padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.88)),
-                                BorderColor::all(BORDER_DIM),
-                            ))
-                            .with_children(|h| {
-                                h.spawn((
-                                    Text::new("Trái: Nhấc/Đặt ô · Phải: Mặc/Uống · Esc: Hủy"),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
-                                    TextColor(TEXT_MUTED),
-                                ));
-                            });
-                    });
-                });
-
-            // Footer item inspection & drop button
-            panel
-                .spawn((
+                }
+            }
+            // Pool of item tiles, placed by `sync_inventory_ui` from (grid_x, grid_y, w, h).
+            for idx in 0..BAG_CAPACITY {
+                grid.spawn((
                     Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(46.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                        justify_content: JustifyContent::SpaceBetween,
+                        position_type: PositionType::Absolute,
+                        width: Val::Px(CELL * SCALE),
+                        height: Val::Px(CELL * SCALE),
+                        justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(7.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        overflow: Overflow::clip(),
+                        display: Display::None,
                         ..default()
                     },
-                    BackgroundColor(BG_CARD),
+                    BackgroundColor(Color::NONE),
                     BorderColor::all(BORDER_DIM),
+                    InvBagSlotBtn(idx),
                 ))
-                .with_children(|foot| {
-                    foot.spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|txt_col| {
-                        txt_col.spawn((
-                            Text::new("Di chuột vào trang bị để xem chỉ số"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(TEXT_MAIN),
-                            InvTextTag(InvTextKind::TipTitle),
-                        ));
-                        txt_col.spawn((
-                            Text::new("Click trái: Mặc/Tháo · Click phải: Vứt"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                            TextColor(TEXT_MUTED),
-                            InvTextTag(InvTextKind::TipStats),
-                        ));
-                    });
-
-                    foot.spawn((
-                        Node {
-                            width: Val::Px(58.0),
-                            height: Val::Px(30.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_CLOSE),
-                        BorderColor::all(BORDER_GOLD),
+                .with_children(|cell| {
+                    cell.spawn((
+                        ImageNode::default(),
+                        Node { width: Val::Px(CELL * SCALE), height: Val::Px(CELL * SCALE), ..default() },
                         Visibility::Hidden,
-                        InvDropBtn,
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            Text::new("Vứt bỏ"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(Color::WHITE),
-                        ));
-                    });
+                        InvBagIcon(idx),
+                    ));
+                    cell.spawn((
+                        Text::new(""),
+                        txt_nowrap(),
+                        TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0 * SCALE), ..default() },
+                        TextColor(Color::WHITE),
+                        Node { position_type: PositionType::Absolute, right: Val::Px(1.0), bottom: Val::Px(0.0), ..default() },
+                        InvTextTag(InvTextKind::BagCount(idx)),
+                    ));
                 });
+            }
         });
+
+        // Tiền and Xu lines (R2, R2a).
+        spawn_spr_at(w, files, images, MONEY_ICON.0, MONEY_ICON.1, MONEY_ICON.2);
+        spawn_ini_text(w, &font, MONEY_RECT, MONEY_FONT, MONEY_RGB, &money_text(0), InvTextTag(InvTextKind::Money));
+        spawn_spr_at(w, files, images, GOLD_ICON.0, GOLD_ICON.1, GOLD_ICON.2);
+        spawn_ini_text(w, &font, GOLD_RECT, MONEY_FONT, GOLD_RGB, &xu_text(0), InvTextTag(InvTextKind::Xu));
+
+        // Buttons with their sprite frames (R4); `status_ui::sync_status_window` draws them.
+        for b in BagBtn::ALL {
+            let spec = b.spec();
+            let frames = crate::ui::load_spr_frames(files, images, spec.path);
+            let mut e = w.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(spec.left * SCALE),
+                    top: Val::Px(spec.top * SCALE),
+                    width: Val::Px(spec.w * SCALE),
+                    height: Val::Px(spec.h * SCALE),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+                crate::hud_ui::HudBtn::new(crate::hud_ui::PanelKind::Inventory, crate::hud_ui::HudBtnAction::Bag(b)),
+            ));
+            if let Some(up) = frames.get(spec.up) {
+                e.insert(ImageNode::new(up.clone()));
+            }
+            e.insert(crate::status_ui::IniBtnArt { spec, frames });
+        }
+
+        // "Vứt bỏ" stays until the drop by a click on the ground (step "Bag 7") replaces it.
+        w.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(150.0 * SCALE),
+                top: Val::Px(12.0 * SCALE),
+                width: Val::Px(56.0 * SCALE),
+                height: Val::Px(20.0 * SCALE),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.5)),
+                ..default()
+            },
+            BackgroundColor(BG_CLOSE),
+            BorderColor::all(BORDER_GOLD),
+            Visibility::Hidden,
+            InvDropBtn,
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new("Vứt bỏ"),
+                txt_nowrap(),
+                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+                TextColor(Color::WHITE),
+            ));
+        });
+    });
 
     // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel / StoreBox)
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(490.0),
+                right: Val::Px(crate::ui_manager::INV_PANEL_W + 12.0),
                 top: Val::Px(120.0),
                 width: Val::Px(268.0),
                 flex_direction: FlexDirection::Column,
@@ -1226,15 +926,14 @@ pub fn update_inventory_ui(
     dialog: Res<DialogState>,
     shop: Res<crate::jx_features::ShopState>,
     mut p0: ResMut<P0State>,
-    mut ui_state: ResMut<InGameUiState>,
+    ui_state: Res<InGameUiState>,
     mut inv: ResMut<InventoryState>,
     mut ui_pointer: ResMut<UiPointerState>,
-    close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
-    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
-    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
-    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
-    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
-    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvCloseBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
+    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
+    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
 ) {
     inv.click_consumed = false;
 
@@ -1309,19 +1008,6 @@ pub fn update_inventory_ui(
         && (ui_pointer.allows_right(UiSurfaceKind::InventoryPanel) || ui_pointer.allows_right(UiSurfaceKind::StatusPanel));
 
     if left_click {
-        if close_q
-            .iter()
-            .any(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)))
-        {
-            ui_state.inventory_open = false;
-            if inv.held.is_some_and(|h| h.origin == HeldOrigin::Bag) {
-                inv.held = None;
-            }
-            inv.click_consumed = true;
-            ui_pointer.consume_left();
-            audio.play_ui(UiSound::WndOpenClose);
-            return;
-        }
         if let Some(t_idx) = hovered_tab {
             inv.active_tab = t_idx.min(BAG_TABS - 1);
             inv.click_consumed = true;
@@ -1507,7 +1193,6 @@ pub struct InvSyncRes<'w> {
     stats: Res<'w, PlayerStats>,
     inv: Res<'w, InventoryState>,
     p0: Res<'w, P0State>,
-    shop: Res<'w, crate::jx_features::ShopState>,
     files: Res<'w, Files>,
 }
 
@@ -1523,8 +1208,7 @@ pub fn sync_inventory_ui(
     mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
-    mut eq_labels: Query<(&InvEquipLabel, &mut Text, &mut TextColor), (Without<InvTextTag>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
-    mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipLabel>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
+    mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipIcon>, Without<InvBagIcon>)>,
     mut drop_btn_vis: Query<&mut Visibility, (With<InvDropBtn>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
 ) {
     let f = &res.f;
@@ -1551,9 +1235,9 @@ pub fn sync_inventory_ui(
     }
 
     for (tbtn, mut bg, mut border) in &mut tab_btns {
-        let active = tbtn.0 == inv.active_tab;
-        bg.0 = if active { BG_BTN_HOVER } else { BG_BTN };
-        *border = BorderColor::all(if active { BORDER_GOLD_HI } else { BORDER_DIM });
+        let (fill, line) = tab_colors(tbtn.0 == inv.active_tab);
+        bg.0 = rgb(fill);
+        *border = BorderColor::all(rgb(line));
     }
 
     for (btn, mut bg, mut border) in &mut eq_btns {
@@ -1630,8 +1314,9 @@ pub fn sync_inventory_ui(
                 continue;
             }
         }
-        bg.0 = Color::srgba(0.14, 0.14, 0.13, 0.90);
-        *border = BorderColor::all(BORDER_DIM);
+        // The art draws the empty cells.
+        bg.0 = Color::NONE;
+        *border = BorderColor::all(Color::NONE);
     }
 
     for (btn, mut node, mut bg, mut border) in &mut bag_btns {
@@ -1649,13 +1334,12 @@ pub fn sync_inventory_ui(
         }
         let (gx, gy) = item_grid_pos(it, btn.0, BAG_GRID_W, BAG_GRID_H);
         let (w, h) = it.dims();
-        let px_w = w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX;
-        let px_h = h as f32 * BAG_CELL_PX + (h.saturating_sub(1)) as f32 * BAG_GAP_PX;
+        let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
         node.display = Display::Flex;
-        node.left = Val::Px(BAG_PAD_PX + gx as f32 * (BAG_CELL_PX + BAG_GAP_PX));
-        node.top = Val::Px(BAG_PAD_PX + gy as f32 * (BAG_CELL_PX + BAG_GAP_PX));
-        node.width = Val::Px(px_w);
-        node.height = Val::Px(px_h);
+        node.left = Val::Px(l * SCALE);
+        node.top = Val::Px(t * SCALE);
+        node.width = Val::Px(px_w * SCALE);
+        node.height = Val::Px(px_h * SCALE);
 
         let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
         let selected = Some(it.uid) == inv.selected_bag_uid;
@@ -1696,10 +1380,10 @@ pub fn sync_inventory_ui(
         let item = inv.bag.get(icon.0).filter(|it| it.grid_tab == inv.active_tab);
         if let Some(it) = item {
             let (w, h) = it.dims();
-            let px_w = (w as f32 * BAG_CELL_PX + (w.saturating_sub(1)) as f32 * BAG_GAP_PX - 4.0).max(16.0);
-            let px_h = (h as f32 * BAG_CELL_PX + (h.saturating_sub(1)) as f32 * BAG_GAP_PX - 4.0).max(16.0);
-            node.width = Val::Px(px_w);
-            node.height = Val::Px(px_h);
+            // Inside the 2 px grid lines (`UnitBorder=2`).
+            let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
+            node.width = Val::Px((px_w - 2.0) * SCALE);
+            node.height = Val::Px((px_h - 2.0) * SCALE);
             if let Some(handle) = load_icon(&files, &mut images, &mut icon_cache, &it.icon) {
                 if img.image != handle {
                     img.image = handle;
@@ -1711,55 +1395,11 @@ pub fn sync_inventory_ui(
         *vis = Visibility::Hidden;
     }
 
-    for (lbl, mut text, mut color) in &mut eq_labels {
-        let item = inv.equipped.get(lbl.0).and_then(Option::as_ref);
-        if let Some(it) = item {
-            if !it.icon.is_empty() && icon_cache.contains_key(&it.icon) {
-                text.0.clear();
-            } else {
-                text.0 = it.name.clone();
-                color.0 = if it.is_broken() {
-                    TEXT_RED
-                } else if it.quality >= 2 {
-                    TEXT_HOANG_KIM
-                } else if it.quality > 0 {
-                    TEXT_BLUE
-                } else {
-                    Color::WHITE
-                };
-            }
-        } else {
-            text.0 = EQUIP_SLOT_LABELS[lbl.0].to_string();
-            color.0 = TEXT_MUTED;
-        }
-    }
-
-    let inspected = match inv.hovered {
-        Some(InvSlotRef::Equip(s)) => inv.equipped.get(s).and_then(Option::as_ref),
-        Some(InvSlotRef::Bag(i)) => inv.bag.get(i),
-        None => p0
-            .hovered_box_uid
-            .filter(|_| p0.box_open)
-            .and_then(|uid| p0.box_items.iter().find(|i| i.uid == uid))
-            .or_else(|| inv.find_held_item(&p0.box_items))
-            .or_else(|| {
-                inv.selected_bag_uid
-                    .and_then(|uid| inv.bag.iter().find(|i| i.uid == uid))
-            }),
-    };
-    let used_cells = grid_used_cells(&inv.bag);
-    let total_cells = BAG_CAPACITY * BAG_TABS as usize;
-
     for (tag, mut t, mut color) in &mut texts {
         match tag.0 {
-            InvTextKind::BagHeader => {
-                t.0 = format!(
-                    "Hành trang T{} ({used_cells}/{total_cells} ô) · {} lượng",
-                    inv.active_tab + 1,
-                    stats.cash
-                );
-                color.0 = TEXT_GOLD;
-            }
+            InvTextKind::Money => t.0 = money_text(stats.cash as i64),
+            // The game has no Xu currency yet (spec R2).
+            InvTextKind::Xu => t.0 = xu_text(0),
             InvTextKind::BagCount(idx) => {
                 if let Some(it) = inv.bag.get(idx).filter(|i| i.grid_tab == inv.active_tab) {
                     if it.genre == 1 || it.genre == 5 || it.count > 1 {
@@ -1770,81 +1410,6 @@ pub fn sync_inventory_ui(
                     }
                 } else {
                     t.0.clear();
-                }
-            }
-            InvTextKind::TipTitle => {
-                if let Some(it) = inspected {
-                    if it.genre == 1 {
-                        t.0 = format!("{} (Cấp {}) x{}", it.name, it.level, it.count);
-                        color.0 = TEXT_JADE;
-                    } else {
-                        let prefix = if inv.held.is_some_and(|h| h.uid == it.uid) {
-                            "[Đang cầm] "
-                        } else if inv.equipped.iter().flatten().any(|e| e.uid == it.uid) {
-                            "[Đang mặc] "
-                        } else {
-                            ""
-                        };
-                        let q_tag = if it.quality >= 2 { "[Hoàng Kim] " } else { "" };
-                        let broken_tag = if it.is_broken() { " [Đã hỏng]" } else { "" };
-                        t.0 = format!("{prefix}{q_tag}{} (Cấp {}){broken_tag}", it.name, it.level);
-                        color.0 = if it.is_broken() {
-                            TEXT_RED
-                        } else if it.quality >= 2 {
-                            TEXT_HOANG_KIM
-                        } else if it.quality > 0 {
-                            TEXT_BLUE
-                        } else {
-                            Color::WHITE
-                        };
-                    }
-                } else {
-                    t.0 = "Di chuột vào vật phẩm để xem chỉ số".to_string();
-                    color.0 = TEXT_MAIN;
-                }
-            }
-            InvTextKind::TipStats => {
-                if inv.held.is_some() {
-                    t.0 = if p0.box_open {
-                        "Click trái vào ô trống (Hành trang hoặc Rương) để đặt · Chuột phải/Esc hủy".to_string()
-                    } else {
-                        "Click trái vào ô trống để đặt · Click khung mặc để trang bị · Chuột phải/Esc hủy".to_string()
-                    };
-                    color.0 = TEXT_JADE;
-                } else if let Some(it) = inspected {
-                    let is_bag_item = inv.bag.iter().any(|b| b.uid == it.uid);
-                    if res.shop.open && is_bag_item {
-                        if !it.is_sellable() {
-                            t.0 = format!("{} · Không thể bán", it.stats_summary());
-                            color.0 = TEXT_MUTED;
-                        } else if it.quality >= 2 {
-                            t.0 = format!(
-                                "Giá bán: +{}l (Bán tại tab Bán đồ) · {}",
-                                it.sell_price(),
-                                it.stats_summary()
-                            );
-                            color.0 = TEXT_HOANG_KIM;
-                        } else {
-                            t.0 = format!(
-                                "Giá bán: +{}l (Chuột phải bán ngay) · {}",
-                                it.sell_price(),
-                                it.stats_summary()
-                            );
-                            color.0 = TEXT_JADE;
-                        }
-                    } else {
-                        t.0 = it.stats_summary();
-                        color.0 = TEXT_GOLD;
-                    }
-                } else if res.shop.open {
-                    t.0 = "Cửa hàng đang mở · Chuột phải vào vật phẩm trong túi để bán nhanh!".to_string();
-                    color.0 = TEXT_JADE;
-                } else if p0.box_open {
-                    t.0 = "Trái: Nhấc/Đặt ô (Hành trang ↔ Rương) · Phải: Cất/Lấy nhanh".to_string();
-                    color.0 = TEXT_MUTED;
-                } else {
-                    t.0 = "Trái: Nhấc/Đặt ô · Phải: Mặc/Đổi đồ · Uống thuốc".to_string();
-                    color.0 = TEXT_MUTED;
                 }
             }
         }
@@ -1859,22 +1424,6 @@ pub fn sync_inventory_ui(
         } else {
             Visibility::Hidden
         };
-    }
-}
-
-pub fn sync_equip_silhouette(
-    stats: Res<PlayerStats>,
-    mut q: Query<(&mut InvEquipSilhouette, &mut ImageNode)>,
-) {
-    for (mut sil, mut img) in &mut q {
-        if sil.last_sex == stats.sex {
-            continue;
-        }
-        sil.last_sex = stats.sex;
-        let target = if stats.sex != 0 { &sil.female } else { &sil.male };
-        if let Some(h) = target {
-            img.image = h.clone();
-        }
     }
 }
 
@@ -1948,7 +1497,7 @@ pub fn sync_inventory_tooltip(
             node.right = Val::Auto;
         } else {
             node.left = Val::Auto;
-            node.right = Val::Px(layout.right_dock_right + 486.0);
+            node.right = Val::Px(layout.right_dock_right + crate::ui_manager::INV_PANEL_W + 8.0);
         }
     }
 
