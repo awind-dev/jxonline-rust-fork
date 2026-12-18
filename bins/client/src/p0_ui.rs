@@ -17,8 +17,8 @@ use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{load_icon, HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{
-    grid_can_place_items, grid_used_cells, item_grid_pos, ClientItem, HeldItem, HeldOrigin,
-    InventoryState, BAG_GRID_H, BAG_GRID_W,
+    grid_can_place_items, grid_used_cells, hoang_kim_border_glow, item_grid_pos, ClientItem,
+    HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W,
 };
 use crate::jx_features::ChatState;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
@@ -605,7 +605,7 @@ fn spawn_storebox_grid(
                     PANEL_BORDER
                 };
                 let icon_h = load_icon(files, images, icon_cache, &it.icon);
-                grid.spawn((
+                let mut tile = grid.spawn((
                     P0Btn::BoxItem(it.uid),
                     Node {
                         position_type: PositionType::Absolute,
@@ -621,8 +621,11 @@ fn spawn_storebox_grid(
                     },
                     BackgroundColor(bg),
                     BorderColor::all(border),
-                ))
-                .with_children(|tile| {
+                ));
+                if !is_held && it.has_border_glow() {
+                    tile.insert(hoang_kim_border_glow());
+                }
+                tile.with_children(|tile| {
                     if let Some(handle) = icon_h {
                         tile.spawn((
                             ImageNode::new(handle),

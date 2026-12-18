@@ -579,6 +579,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(Startup, cursor::load)
         .add_systems(Last, cursor::apply.before(bevy::window::CursorSystems::Update))
+        .add_systems(Last, inv_ui::animate_item_border_glows)
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         .add_systems(PostUpdate, return_to_login)
         .add_systems(
