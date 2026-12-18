@@ -1,7 +1,6 @@
 mod admin;
 mod aura;
 mod bishop_link;
-mod bot;
 mod boot;
 mod combat;
 mod item;

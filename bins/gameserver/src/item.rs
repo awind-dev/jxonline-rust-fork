@@ -17,12 +17,17 @@ pub const ITEM_GENRE_EQUIP: u8 = 0;
 pub const ITEM_GENRE_MEDICINE: u8 = 1;
 pub const ITEM_GENRE_QUEST: u8 = 4;
 pub const ITEM_GENRE_TOWNPORTAL: u8 = 5;
+pub const ITEM_GENRE_MAGIC: u8 = 6;
+/// Conversion rate from Kỳ Trân Các coin (`铜钱`) to silver (`lượng`). Set to 1 for early testing.
+pub const KTC_COIN_TO_SILVER: i32 = 1;
+/// Source `buysell.txt` shop IDs merged into Kỳ Trân Các (`shop_id = 0`).
+pub const KTC_SOURCE_SHOPS: &[i32] = &[93, 142, 94];
 pub const POTION_MAX_STACK: u16 = 99;
 /// Mirrors `#define BUY_SELL_SCALE 4` (`KBuySell.h:4`): NPCs buy items back at 25% of base price (min 1).
 pub const BUY_SELL_SCALE: i32 = 4;
 
 /// Authentic fallback `(width, height)` in grid cells from VLTK 1 `settings/item/*.txt` (`宽度`, `高度`).
-pub fn default_item_dims(genre: u8, detail: u8, particular: u8) -> (u8, u8) {
+pub fn default_item_dims(genre: u8, detail: u16, particular: u16) -> (u8, u8) {
     if genre != ITEM_GENRE_EQUIP {
         return (1, 1);
     }
@@ -124,7 +129,7 @@ pub struct MagicLine {
     pub val: i32,
 }
 
-pub fn equip_slots_for_detail(detail: u8) -> &'static [usize] {
+pub fn equip_slots_for_detail(detail: u16) -> &'static [usize] {
     match detail {
         0 | 1 => &[2],    // melee / range weapon -> Vũ khí
         2 => &[3],        // armor -> Áo
@@ -168,8 +173,8 @@ pub struct ItemInstance {
     pub name: String,
     pub genre: u8,
     pub count: u16,
-    pub detail: u8,
-    pub particular: u8,
+    pub detail: u16,
+    pub particular: u16,
     pub series: u8, // 0 Kim, 1 Mộc, 2 Thủy, 3 Hỏa, 4 Thổ
     pub level: i32,
     pub req_level: i32,
@@ -202,7 +207,10 @@ pub struct ItemInstance {
 
 impl ItemInstance {
     pub fn is_stackable(&self) -> bool {
-        matches!(self.genre, ITEM_GENRE_MEDICINE | ITEM_GENRE_TOWNPORTAL)
+        matches!(
+            self.genre,
+            ITEM_GENRE_MEDICINE | ITEM_GENRE_TOWNPORTAL | ITEM_GENRE_MAGIC
+        )
     }
 
     /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:217`): quest items (`genre == 4`) cannot be sold.
@@ -557,31 +565,35 @@ pub struct MagicAttrRow {
 pub struct SimpleItemTemplate {
     pub name: String,
     pub genre: u8,
-    pub detail: u8,
-    pub particular: u8,
+    pub detail: u16,
+    pub particular: u16,
     pub price: i32,
     pub icon: String,
     pub obj_idx: i32,
     pub width: u8,
     pub height: u8,
     pub desc: String,
+    pub stackable: bool,
+    pub script: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShopGoodSpec {
     pub goods_id: usize,
     pub genre: u8,
-    pub detail: u8,
-    pub particular: u8,
+    pub detail: u16,
+    pub particular: u16,
     pub series: u8,
     pub level: i32,
+    pub silver_price: i32,
+    pub coin_price: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct DropItemParam {
     pub genre: u8,
-    pub detail: u8,
-    pub particular: u8,
+    pub detail: u16,
+    pub particular: u16,
     pub rate: i32,
 }
 
@@ -622,8 +634,8 @@ impl DropRateTable {
                 continue;
             }
             let genre = ini.get_int(&sec, "Genre", 0).clamp(0, 255) as u8;
-            let detail = ini.get_int(&sec, "Detail", 0).clamp(0, 255) as u8;
-            let particular = ini.get_int(&sec, "Particular", 0).clamp(0, 255) as u8;
+            let detail = ini.get_int(&sec, "Detail", 0).clamp(0, u16::MAX as i32) as u16;
+            let particular = ini.get_int(&sec, "Particular", 0).clamp(0, u16::MAX as i32) as u16;
             items.push(DropItemParam {
                 genre,
                 detail,
@@ -648,18 +660,45 @@ impl DropRateTable {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct GoldEquipTemplate {
+    pub gold_id: usize,
+    pub name: String,
+    pub detail: u16,
+    pub particular: u16,
+    pub series: u8,
+    pub level: i32,
+    pub req_level: i32,
+    pub req_sex: Option<u8>,
+    pub price: i32,
+    pub icon: String,
+    pub obj_idx: i32,
+    pub min_dmg: i32,
+    pub max_dmg: i32,
+    pub defense: i32,
+    pub max_durability: i32,
+    pub width: u8,
+    pub height: u8,
+    /// `(attr_id, min_val, max_val)` resolved from `magicattrib_ge.txt`.
+    pub magic_defs: Vec<(u16, i32, i32)>,
+}
+
 #[derive(Clone, Default)]
 pub struct ItemCatalog {
     pub templates: Vec<ItemTemplate>,
     pub magic_rows: Vec<MagicAttrRow>,
     pub potions: Vec<PotionTemplate>,
     pub simple_items: Vec<SimpleItemTemplate>,
+    /// 1-based `gold_id` from `settings/item/goldequip.txt` -> `GoldEquipTemplate`.
+    pub gold_equips: std::collections::HashMap<usize, GoldEquipTemplate>,
     /// 1-based index into `settings/goods.txt` (index 0 is a dummy placeholder).
     pub goods: Vec<ShopGoodSpec>,
     /// 1-based `shop_id` from `settings/buysell.txt` -> list of `goods_id` entries.
     pub shops: std::collections::HashMap<i32, Vec<usize>>,
     /// Normalized virtual path (e.g. `settings/item/npcdroprate.ini`) -> parsed `DropRateTable`.
     pub drop_rates: std::collections::HashMap<String, DropRateTable>,
+    /// `world_id` -> normalized `NormalDropRate` virtual path from `settings/MapList.ini`.
+    pub map_normal_drop_rates: std::collections::HashMap<i32, String>,
 }
 
 fn splitmix(mut z: u64) -> u64 {
@@ -740,7 +779,7 @@ impl ItemCatalog {
                     }
                 }
                 let req_level = req_level.unwrap_or_else(|| if level <= 1 { 1 } else { (level - 1) * 7 });
-                let (def_w, def_h) = default_item_dims(ITEM_GENRE_EQUIP, detail, particular);
+                let (def_w, def_h) = default_item_dims(ITEM_GENRE_EQUIP, detail as u16, particular as u16);
                 let width = tab.get_int(row, "宽度", def_w as i32).clamp(1, BAG_GRID_W as i32) as u8;
                 let height = tab.get_int(row, "高度", def_h as i32).clamp(1, BAG_GRID_H as i32) as u8;
 
@@ -916,6 +955,8 @@ impl ItemCatalog {
                     width,
                     height,
                     desc,
+                    stackable: true,
+                    script: String::new(),
                 });
             }
         }
@@ -927,8 +968,8 @@ impl ItemCatalog {
                     continue;
                 }
                 let genre = tab.get_int(row, "道具种类", ITEM_GENRE_QUEST as i32).clamp(0, 255) as u8;
-                let detail = tab.get_int(row, "具体类别", 0).clamp(0, 255) as u8;
-                let particular = tab.get_int(row, "详细类别", 0).clamp(0, 255) as u8;
+                let detail = tab.get_int(row, "具体类别", 0).clamp(0, u16::MAX as i32) as u16;
+                let particular = tab.get_int(row, "详细类别", 0).clamp(0, u16::MAX as i32) as u16;
                 let price = tab.get_int(row, "价格", 100).max(1);
                 let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
                 let obj_idx = tab.get_int(row, "对应物件索引", 41).max(1);
@@ -946,6 +987,50 @@ impl ItemCatalog {
                     width,
                     height,
                     desc,
+                    stackable: false,
+                    script: String::new(),
+                });
+            }
+        }
+        if let Ok(txt) = root.read_text(r"\settings\item\magicscript.txt") {
+            let tab = TabFile::parse(&txt);
+            for row in 2..=tab.height() {
+                let name = tab.get(row, "名称").unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let genre = tab
+                    .get_int(row, "ItemGenre", ITEM_GENRE_MAGIC as i32)
+                    .clamp(0, 255) as u8;
+                let detail = tab.get_int(row, "DetailType", 0).clamp(0, u16::MAX as i32) as u16;
+                let particular = tab
+                    .get_int(row, "ParticularType", 0)
+                    .clamp(0, u16::MAX as i32) as u16;
+                let price = tab.get_int(row, "价格", 100).max(1);
+                let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
+                let obj_idx = tab.get_int(row, "对应物件索引", 41).max(1);
+                let width = tab.get_int(row, "宽度", 1).clamp(1, BAG_GRID_W as i32) as u8;
+                let height = tab.get_int(row, "高度", 1).clamp(1, BAG_GRID_H as i32) as u8;
+                let desc = tab.get(row, "说明文字").unwrap_or("").trim().to_string();
+                let stackable = tab.get_int(row, "是否叠放", 0) > 0;
+                let script = tab
+                    .get(row, "脚本名(参数1)")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                simple_items.push(SimpleItemTemplate {
+                    name,
+                    genre,
+                    detail,
+                    particular,
+                    price,
+                    icon,
+                    obj_idx,
+                    width,
+                    height,
+                    desc,
+                    stackable,
+                    script,
                 });
             }
         }
@@ -960,10 +1045,12 @@ impl ItemCatalog {
                 let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
                 let goods_id = goods.len();
                 let genre = cols.first().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                let detail = cols.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                let particular = cols.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                let detail = cols.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+                let particular = cols.get(2).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
                 let series = cols.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
                 let level = cols.get(4).and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
+                let silver_price = cols.get(5).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
+                let coin_price = cols.get(7).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
                 goods.push(ShopGoodSpec {
                     goods_id,
                     genre,
@@ -971,6 +1058,8 @@ impl ItemCatalog {
                     particular,
                     series,
                     level,
+                    silver_price,
+                    coin_price,
                 });
             }
         }
@@ -994,12 +1083,50 @@ impl ItemCatalog {
                 }
             }
         }
+        // Kỳ Trân Các (`shop_id = 0`): merge classic KTC shops (93, 142, 94) deduplicated, payable in silver.
+        let mut ktc_ids = Vec::new();
+        let mut ktc_seen = std::collections::HashSet::new();
+        for &src_shop in KTC_SOURCE_SHOPS {
+            if let Some(ids) = shops.get(&src_shop) {
+                for &id in ids {
+                    if ktc_seen.insert(id) {
+                        ktc_ids.push(id);
+                    }
+                }
+            }
+        }
+        if !ktc_ids.is_empty() {
+            shops.insert(0, ktc_ids);
+        }
 
         let mut drop_rates = std::collections::HashMap::new();
+        let mut map_normal_drop_rates = std::collections::HashMap::new();
         let mut drop_paths = vec![
             r"\settings\item\npcdroprate.ini".to_string(),
             r"\settings\item\armydroprate.ini".to_string(),
         ];
+        if let Ok(maplist_txt) = root.read_text(r"\settings\MapList.ini") {
+            for raw in maplist_txt.lines() {
+                let line = raw.trim();
+                if let Some((k, v)) = line.split_once('=') {
+                    let k_trim = k.trim();
+                    let v_trim = v.trim();
+                    if v_trim.is_empty() {
+                        continue;
+                    }
+                    if let Some(prefix) = k_trim
+                        .strip_suffix("_NormalDropRate")
+                        .or_else(|| k_trim.strip_suffix("_normaldroprate"))
+                    {
+                        if let Ok(world_id) = prefix.trim().parse::<i32>() {
+                            let norm = jx_data::normalize(v_trim);
+                            map_normal_drop_rates.insert(world_id, norm);
+                            drop_paths.push(v_trim.to_string());
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(npc_txt) = root.read_text(r"\settings\NpcS.txt") {
             let tab = TabFile::parse(&npc_txt);
             for row in 2..=tab.height() {
@@ -1021,15 +1148,176 @@ impl ItemCatalog {
             }
         }
 
+        let mut gold_magic_map: std::collections::HashMap<i32, (u16, i32, i32)> =
+            std::collections::HashMap::new();
+        if let Ok(txt) = root.read_text(r"\settings\item\magicattrib_ge.txt") {
+            let tab = TabFile::parse(&txt);
+            for row in 2..=tab.height() {
+                let attr_id = tab.get_int(row, "属性调整类别", 0);
+                if attr_id <= 0 {
+                    continue;
+                }
+                let min_v = tab.get_int(row, "参数1最小值", 0);
+                let max_v = tab.get_int(row, "参数1最大值", min_v).max(min_v);
+                gold_magic_map.insert((row - 1) as i32, (attr_id as u16, min_v, max_v));
+            }
+        }
+
+        let mut gold_equips = std::collections::HashMap::new();
+        if let Ok(txt) = root.read_text(r"\settings\item\goldequip.txt") {
+            let tab = TabFile::parse(&txt);
+            for row in 2..=tab.height() {
+                let gold_id = row - 1;
+                let name = tab.get(row, "名称").unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let detail = tab.get_int(row, "DetailType", 0).clamp(0, u16::MAX as i32) as u16;
+                let particular = tab
+                    .get_int(row, "ParticularType", 0)
+                    .clamp(0, u16::MAX as i32) as u16;
+                let series = tab.get_int(row, "五行属性", 0).clamp(0, 4) as u8;
+                let level = tab.get_int(row, "等级", 1).max(1);
+                let price = tab.get_int(row, "价格", 99999).max(1);
+                let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
+                let obj_idx = tab.get_int(row, "对应物件索引", 1).max(1);
+                let (def_w, def_h) = default_item_dims(ITEM_GENRE_EQUIP, detail, particular);
+                let width = tab
+                    .get_int(row, "宽度", def_w as i32)
+                    .clamp(1, BAG_GRID_W as i32) as u8;
+                let height = tab
+                    .get_int(row, "高度", def_h as i32)
+                    .clamp(1, BAG_GRID_H as i32) as u8;
+
+                let mut min_dmg = 0i32;
+                let mut max_dmg = 0i32;
+                let mut defense = 0i32;
+                let mut max_durability = 0i32;
+                for i in 1..=7 {
+                    let t = tab.get_int(row, &format!("基础属性{i}类型"), 0);
+                    let vmin = tab.get_int(row, &format!("基础属性{i}最小值"), 0);
+                    let vmax = tab.get_int(row, &format!("基础属性{i}最大值"), vmin).max(vmin);
+                    match t {
+                        28 => min_dmg = vmax.max(1),
+                        29 => max_dmg = vmax.max(min_dmg),
+                        30 => defense = vmax.max(1),
+                        31 => max_durability = vmax.max(1),
+                        _ => {}
+                    }
+                }
+
+                let mut req_level = 1i32;
+                let mut req_sex: Option<u8> = None;
+                for i in 1..=6 {
+                    let rt = tab.get_int(row, &format!("需求属性{i}类型"), 0);
+                    let rv = tab.get_int(row, &format!("需求属性{i}数值"), 0);
+                    match rt {
+                        36 => req_level = rv.max(1),
+                        38 => {
+                            if rv == 0 || rv == 1 {
+                                req_sex = Some(rv as u8);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut magic_defs = Vec::new();
+                for i in 1..=6 {
+                    let mid = tab.get_int(row, &format!("魔法属性索引{i}"), 0);
+                    if mid > 0 {
+                        if let Some(&def) = gold_magic_map.get(&mid) {
+                            magic_defs.push(def);
+                        }
+                    }
+                }
+
+                gold_equips.insert(
+                    gold_id,
+                    GoldEquipTemplate {
+                        gold_id,
+                        name,
+                        detail,
+                        particular,
+                        series,
+                        level,
+                        req_level,
+                        req_sex,
+                        price,
+                        icon,
+                        obj_idx,
+                        min_dmg,
+                        max_dmg,
+                        defense,
+                        max_durability,
+                        width,
+                        height,
+                        magic_defs,
+                    },
+                );
+            }
+        }
+
         Self {
             templates,
             magic_rows,
             potions,
             simple_items,
+            gold_equips,
             goods,
             shops,
             drop_rates,
+            map_normal_drop_rates,
         }
+    }
+
+    /// Build a Hoàng Kim (`quality = 2`) equipment instance from 1-based `gold_id` in `goldequip.txt`.
+    pub fn make_gold_equip_by_id(&self, gold_id: usize, uid: u32) -> Option<ItemInstance> {
+        let tpl = self.gold_equips.get(&gold_id)?;
+        let durability = if tpl.max_durability > 0 {
+            tpl.max_durability
+        } else {
+            -1
+        };
+        let magic = tpl
+            .magic_defs
+            .iter()
+            .enumerate()
+            .map(|(idx, &(attr_id, min_v, max_v))| {
+                let span = (max_v - min_v + 1).max(1) as u64;
+                let r = splitmix((uid as u64) ^ ((gold_id as u64) << 16) ^ (idx as u64 * 0x9E37));
+                let val = min_v + (r % span) as i32;
+                MagicLine { attr_id, val }
+            })
+            .collect();
+        Some(ItemInstance {
+            uid,
+            name: tpl.name.clone(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: tpl.detail,
+            particular: tpl.particular,
+            series: tpl.series,
+            level: tpl.level,
+            req_level: tpl.req_level,
+            req_sex: tpl.req_sex,
+            quality: 2,
+            price: tpl.price,
+            icon: tpl.icon.clone(),
+            obj_idx: tpl.obj_idx,
+            min_dmg: tpl.min_dmg,
+            max_dmg: tpl.max_dmg,
+            defense: tpl.defense,
+            durability,
+            max_durability: tpl.max_durability,
+            width: tpl.width,
+            height: tpl.height,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            magic,
+            magic_times: Vec::new(),
+        })
     }
 
     pub fn shop_contains(&self, shop_id: i32, goods_id: usize) -> bool {
@@ -1045,7 +1333,13 @@ impl ItemCatalog {
         self.goods.get(goods_id)
     }
 
-    pub fn find_equip_template(&self, detail: u8, particular: u8, level: i32) -> Option<&ItemTemplate> {
+    pub fn find_equip_template(&self, detail: u16, particular: u16, level: i32) -> Option<&ItemTemplate> {
+        let Ok(detail) = u8::try_from(detail) else {
+            return None;
+        };
+        let Ok(particular) = u8::try_from(particular) else {
+            return None;
+        };
         self.templates
             .iter()
             .find(|t| t.detail == detail && t.particular == particular && t.level == level)
@@ -1056,20 +1350,50 @@ impl ItemCatalog {
             })
     }
 
-    pub fn find_simple_item(&self, genre: u8, detail: u8) -> Option<&SimpleItemTemplate> {
+    pub fn find_simple_item(&self, genre: u8, detail: u16, particular: u16) -> Option<&SimpleItemTemplate> {
+        if genre == ITEM_GENRE_MAGIC {
+            return self
+                .simple_items
+                .iter()
+                .find(|s| s.genre == genre && s.detail == detail && s.particular == particular);
+        }
+        if genre == ITEM_GENRE_QUEST {
+            return self
+                .simple_items
+                .iter()
+                .find(|s| s.genre == genre && s.detail == detail);
+        }
         self.simple_items
             .iter()
             .find(|s| s.genre == genre && s.detail == detail)
             .or_else(|| self.simple_items.iter().find(|s| s.genre == genre))
     }
 
-    /// Build a non-medicine item instance (equipment, TownPortal, questkey) directly from `goods_id`.
+    /// Returns the Lua script path (e.g. `\script\item\collectmeat.lua`) for a magicscript/simple item.
+    pub fn item_script(&self, genre: u8, detail: u16, particular: u16) -> Option<&str> {
+        self.find_simple_item(genre, detail, particular)
+            .map(|s| s.script.as_str())
+            .filter(|s| !s.is_empty() && (s.starts_with('\\') || s.starts_with('/')))
+    }
+
+    pub fn resolve_good_price(spec: &ShopGoodSpec, base_price: i32) -> i32 {
+        if spec.coin_price > 0 {
+            spec.coin_price.saturating_mul(KTC_COIN_TO_SILVER).max(1)
+        } else if spec.silver_price > 0 {
+            spec.silver_price
+        } else {
+            base_price.max(1)
+        }
+    }
+
+    /// Build a non-medicine item instance (equipment, TownPortal, questkey, magicscript) directly from `goods_id`.
     /// Returns `(ItemInstance, unit_price)`.
     pub fn make_good_instance(&self, goods_id: usize, uid: u32) -> Option<(ItemInstance, i32)> {
         let spec = *self.good_spec(goods_id)?;
         match spec.genre {
             ITEM_GENRE_EQUIP => {
                 let tpl = self.find_equip_template(spec.detail, spec.particular, spec.level)?;
+                let unit_price = Self::resolve_good_price(&spec, tpl.price);
                 let durability = if tpl.max_durability > 0 {
                     tpl.max_durability
                 } else {
@@ -1081,14 +1405,14 @@ impl ItemCatalog {
                         name: tpl.name.clone(),
                         genre: ITEM_GENRE_EQUIP,
                         count: 1,
-                        detail: tpl.detail,
-                        particular: tpl.particular,
+                        detail: tpl.detail as u16,
+                        particular: tpl.particular as u16,
                         series: spec.series.min(4),
                         level: tpl.level,
                         req_level: tpl.req_level,
                         req_sex: tpl.req_sex,
                         quality: 0,
-                        price: tpl.price,
+                        price: unit_price,
                         icon: tpl.icon.clone(),
                         obj_idx: tpl.obj_idx,
                         min_dmg: tpl.min_dmg,
@@ -1104,11 +1428,12 @@ impl ItemCatalog {
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
-                    tpl.price,
+                    unit_price,
                 ))
             }
-            ITEM_GENRE_QUEST | ITEM_GENRE_TOWNPORTAL => {
-                let tpl = self.find_simple_item(spec.genre, spec.detail)?;
+            ITEM_GENRE_QUEST | ITEM_GENRE_TOWNPORTAL | ITEM_GENRE_MAGIC => {
+                let tpl = self.find_simple_item(spec.genre, spec.detail, spec.particular)?;
+                let unit_price = Self::resolve_good_price(&spec, tpl.price);
                 Some((
                     ItemInstance {
                         uid,
@@ -1122,7 +1447,7 @@ impl ItemCatalog {
                         req_level: 1,
                         req_sex: None,
                         quality: 0,
-                        price: tpl.price,
+                        price: unit_price,
                         icon: tpl.icon.clone(),
                         obj_idx: tpl.obj_idx,
                         min_dmg: 0,
@@ -1138,7 +1463,7 @@ impl ItemCatalog {
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
-                    tpl.price,
+                    unit_price,
                 ))
             }
             _ => None,
@@ -1151,6 +1476,234 @@ impl ItemCatalog {
             .find(|p| p.detail == detail && p.level == level)
     }
 
+    /// Rolls 0..=6 magic attributes for an equipment template from `magicattrib.txt`.
+    ///
+    /// SHXT 2006 drop-rate tables specify `MagicRate=1` as a 1x base multiplier rather than
+    /// the legacy `g_Random(1)` divisor, so `magic_rate == 1` maps to the classic 3-way (2/3)
+    /// continuation chance per slot. When `luck > 0` (e.g. Lua `AddItem(..., luck)`), at least
+    /// `min_lines` attributes are rolled so quest rewards receive genuine blue affixes.
+    fn roll_equip_magic(
+        &self,
+        tpl: &ItemTemplate,
+        series: u8,
+        magic_rate: u64,
+        luck: i32,
+        seed: u64,
+    ) -> Vec<MagicLine> {
+        let mut magic: Vec<MagicLine> = Vec::new();
+        // `magicattrib.txt` only defines drop rates for details 0..=9 (not horses detail=10).
+        if self.magic_rows.is_empty() || (tpl.detail as usize) >= 10 {
+            return magic;
+        }
+        let min_lines: u64 = if luck >= 200 {
+            4
+        } else if luck >= 50 {
+            2
+        } else if luck > 0 {
+            1
+        } else {
+            0
+        };
+        let eff_rate: u64 = if luck > 0 {
+            (2 + (luck / 25).clamp(1, 6)) as u64
+        } else if magic_rate == 1 {
+            3
+        } else {
+            magic_rate
+        };
+        if eff_rate <= 1 && min_lines == 0 {
+            return magic;
+        }
+
+        let detail_idx = tpl.detail as usize;
+        let base_ma_lv = tpl.level.clamp(1, 10);
+        for slot in 0..6u64 {
+            if slot >= min_lines
+                && (eff_rate <= 1
+                    || splitmix(
+                        seed ^ 0x4D41_4749 ^ (slot.wrapping_add(1).wrapping_mul(0x9E37_79B9)),
+                    ) % eff_rate
+                        == 0)
+            {
+                break;
+            }
+            let want_prefix = (slot & 1) == 0;
+            let mut picked: Option<&MagicAttrRow> = None;
+            for cap in [base_ma_lv, (base_ma_lv + 1).max(2), (base_ma_lv + 2).max(3)] {
+                let rows: Vec<&MagicAttrRow> = self
+                    .magic_rows
+                    .iter()
+                    .filter(|m| {
+                        m.is_prefix == want_prefix
+                            && m.drop_rates[detail_idx] > 0
+                            && m.req_level <= cap
+                            && (m.series_req.is_none() || m.series_req == Some(series))
+                            && !magic.iter().any(|existing| existing.attr_id == m.attr_id)
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let total_w: i64 = rows.iter().map(|m| m.drop_rates[detail_idx] as i64).sum();
+                if total_w <= 0 {
+                    continue;
+                }
+                let mut roll = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7))
+                    as i64)
+                    .rem_euclid(total_w);
+                for m in rows {
+                    let w = m.drop_rates[detail_idx] as i64;
+                    if roll < w {
+                        picked = Some(m);
+                        break;
+                    }
+                    roll -= w;
+                }
+                if picked.is_some() {
+                    break;
+                }
+            }
+            let Some(row) = picked else { break };
+            let span = (row.max_val - row.min_val + 1).max(1) as u64;
+            let val = row.min_val
+                + (splitmix(seed ^ 0x5641_4C55 ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32;
+            magic.push(MagicLine {
+                attr_id: row.attr_id,
+                val,
+            });
+        }
+        magic
+    }
+
+    fn build_equip_instance(
+        tpl: &ItemTemplate,
+        series: u8,
+        magic: Vec<MagicLine>,
+        uid: u32,
+    ) -> ItemInstance {
+        let mut req_level = tpl.req_level;
+        for (idx, line) in magic.iter().enumerate() {
+            if idx % 2 == 0 && line.attr_id == 42 {
+                req_level = (req_level * (100 - line.val).max(10) / 100).max(1);
+            }
+        }
+        let quality = if magic.is_empty() { 0 } else { 1 };
+        let price = tpl.price.saturating_mul(1 + (magic.len() as i32 + 1) / 2);
+        let max_durability = tpl.max_durability;
+        let indestructible = magic.iter().any(|m| m.attr_id == 43);
+        let durability = if max_durability > 0 && !indestructible {
+            max_durability
+        } else {
+            -1
+        };
+
+        ItemInstance {
+            uid,
+            name: tpl.name.clone(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: tpl.detail as u16,
+            particular: tpl.particular as u16,
+            series: series.min(4),
+            level: tpl.level,
+            req_level,
+            req_sex: tpl.req_sex,
+            quality,
+            price,
+            icon: tpl.icon.clone(),
+            obj_idx: tpl.obj_idx,
+            min_dmg: tpl.min_dmg,
+            max_dmg: tpl.max_dmg,
+            defense: tpl.defense,
+            durability,
+            max_durability,
+            width: tpl.width,
+            height: tpl.height,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            magic,
+            magic_times: Vec::new(),
+        }
+    }
+
+    /// Builds an `ItemInstance` from Lua `AddItem(genre, detail, particular, level, series, luck)` parameters.
+    pub fn make_lua_item(
+        &self,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+        series: u8,
+        uid: u32,
+    ) -> Option<ItemInstance> {
+        self.make_lua_item_with_luck(genre, detail, particular, level, series, 0, uid)
+    }
+
+    /// Builds an `ItemInstance` from Lua `AddItem(genre, detail, particular, level, series, luck)`,
+    /// rolling blue magic attributes when `genre == ITEM_GENRE_EQUIP` and `luck > 0`.
+    pub fn make_lua_item_with_luck(
+        &self,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+        series: u8,
+        luck: i32,
+        uid: u32,
+    ) -> Option<ItemInstance> {
+        match genre {
+            ITEM_GENRE_EQUIP => {
+                let tpl = self.find_equip_template(detail, particular, level.max(1))?;
+                let seed = (uid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ ((detail as u64) << 16)
+                    ^ ((particular as u64) << 8)
+                    ^ (luck as u64);
+                let magic = if luck > 0 {
+                    self.roll_equip_magic(tpl, series.min(4), 0, luck, seed)
+                } else {
+                    Vec::new()
+                };
+                Some(Self::build_equip_instance(tpl, series.min(4), magic, uid))
+            }
+            ITEM_GENRE_MEDICINE => {
+                self.make_potion(uid, detail.min(255) as u8, level.max(1), 1)
+            }
+            ITEM_GENRE_QUEST | ITEM_GENRE_TOWNPORTAL | ITEM_GENRE_MAGIC => {
+                let tpl = self.find_simple_item(genre, detail, particular)?;
+                Some(ItemInstance {
+                    uid,
+                    name: tpl.name.clone(),
+                    genre: tpl.genre,
+                    count: 1,
+                    detail: tpl.detail,
+                    particular: tpl.particular,
+                    series: 0,
+                    level: level.max(1),
+                    req_level: 1,
+                    req_sex: None,
+                    quality: 0,
+                    price: tpl.price,
+                    icon: tpl.icon.clone(),
+                    obj_idx: tpl.obj_idx,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    durability: -1,
+                    max_durability: 0,
+                    width: tpl.width,
+                    height: tpl.height,
+                    grid_x: u8::MAX,
+                    grid_y: u8::MAX,
+                    grid_tab: 0,
+                    magic: Vec::new(),
+                    magic_times: Vec::new(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn make_potion(&self, uid: u32, detail: u8, level: i32, count: u16) -> Option<ItemInstance> {
         let tpl = self.potion(detail, level)?;
         Some(ItemInstance {
@@ -1158,7 +1711,7 @@ impl ItemCatalog {
             name: tpl.name.clone(),
             genre: ITEM_GENRE_MEDICINE,
             count: count.clamp(1, POTION_MAX_STACK),
-            detail: tpl.detail,
+            detail: tpl.detail as u16,
             particular: 0,
             series: 0,
             level: tpl.level,
@@ -1199,23 +1752,29 @@ impl ItemCatalog {
         }
         if it.genre == ITEM_GENRE_EQUIP {
             let tpl = if it.detail < 10 {
+                let d8 = it.detail as u8;
+                let p8 = it.particular.min(255) as u8;
                 self.templates
                     .iter()
-                    .find(|t| t.detail == it.detail && t.name == it.name)
+                    .find(|t| t.detail == d8 && t.name == it.name)
                     .or_else(|| {
                         self.templates.iter().find(|t| {
-                            t.detail == it.detail && t.particular == it.particular && t.level == it.level
+                            t.detail == d8 && t.particular == p8 && t.level == it.level
                         })
                     })
                     .or_else(|| {
                         self.templates
                             .iter()
-                            .find(|t| t.detail == it.detail && t.level == it.level)
+                            .find(|t| t.detail == d8 && t.level == it.level)
                     })
             } else {
                 None
             };
             if let Some(tpl) = tpl {
+                // Keep Gold item (quality == 2) names intact; sync legacy/stale names from catalog.
+                if it.quality != 2 && !tpl.name.is_empty() && it.name != tpl.name {
+                    it.name = tpl.name.clone();
+                }
                 if it.max_durability == 0 && tpl.max_durability > 0 {
                     it.max_durability = tpl.max_durability;
                     if it.durability < 0 {
@@ -1247,7 +1806,7 @@ impl ItemCatalog {
         if it.genre != ITEM_GENRE_MEDICINE {
             return;
         }
-        if let Some(tpl) = self.potion(it.detail, it.level) {
+        if let Some(tpl) = self.potion(it.detail as u8, it.level) {
             it.magic = tpl
                 .effects
                 .iter()
@@ -1520,14 +2079,14 @@ impl ItemCatalog {
     /// Build sect-specific Hoàng Kim weapons matching authentic VLTK 1 `EqtLimit` requirements.
     pub fn make_sect_gold_weapons(faction: &str, alloc_uid: &mut impl FnMut() -> u32) -> Vec<ItemInstance> {
         let mk = |uid: u32, name: &str, detail: u8, particular: u8, series: u8, icon: &str| {
-            let (width, height) = default_item_dims(0, detail, particular);
+            let (width, height) = default_item_dims(0, detail as u16, particular as u16);
             ItemInstance {
                 uid,
                 genre: 0,
                 count: 1,
                 name: name.to_string(),
-                detail,
-                particular,
+                detail: detail as u16,
+                particular: particular as u16,
                 series,
                 level: 10,
                 req_level: 1,
@@ -1686,18 +2245,64 @@ impl ItemCatalog {
 
     /// Rolls ground money according to `[Main] MoneyRate` and `MoneyScale` from the NPC's
     /// drop-rate INI (`npcdroprate.ini` / `armydroprate.ini`), returning `0` when no money drops.
+    /// Resolves the active `DropRateTable`: boss/special `DropRateFile` (outside `settings/item/`)
+    /// takes priority; otherwise `MapList.ini`'s `<world_id>_NormalDropRate` applies, falling back
+    /// to `drop_file` and finally `settings/item/npcdroprate.ini`.
+    pub fn resolve_drop_table(
+        &self,
+        world_id: Option<i32>,
+        drop_file: Option<&str>,
+    ) -> Option<&DropRateTable> {
+        let default_key = jx_data::normalize(r"\settings\item\npcdroprate.ini");
+        let norm_df = drop_file
+            .filter(|s| !s.trim().is_empty())
+            .map(jx_data::normalize);
+        if let Some(ref k) = norm_df {
+            if !k.starts_with("settings/item/") {
+                if let Some(t) = self.drop_rates.get(k) {
+                    return Some(t);
+                }
+            }
+        }
+        if let Some(wid) = world_id {
+            if let Some(map_key) = self.map_normal_drop_rates.get(&wid) {
+                if let Some(t) = self.drop_rates.get(map_key) {
+                    return Some(t);
+                }
+            }
+        }
+        norm_df
+            .and_then(|k| self.drop_rates.get(&k))
+            .or_else(|| self.drop_rates.get(&default_key))
+    }
+
     pub fn roll_money_drop_from_file(
         &self,
         drop_file: Option<&str>,
         npc_level: i16,
         seed: u64,
     ) -> i32 {
-        let default_key = jx_data::normalize(r"\settings\item\npcdroprate.ini");
-        let table = drop_file
-            .filter(|s| !s.trim().is_empty())
-            .map(jx_data::normalize)
-            .and_then(|k| self.drop_rates.get(&k))
-            .or_else(|| self.drop_rates.get(&default_key));
+        self.roll_money_drop_inner(None, drop_file, npc_level, seed)
+    }
+
+    pub fn roll_money_drop_for_world(
+        &self,
+        world_id: i32,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        seed: u64,
+    ) -> i32 {
+        self.roll_money_drop_inner(Some(world_id), drop_file, npc_level, seed)
+    }
+
+    fn roll_money_drop_inner(
+        &self,
+        world_id: Option<i32>,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        seed: u64,
+    ) -> i32 {
+        let table = self.resolve_drop_table(world_id, drop_file);
         let (money_rate, money_scale) = table
             .map(|t| (t.money_rate.clamp(0, 100), t.money_scale.max(1)))
             .unwrap_or((20, 50));
@@ -1728,12 +2333,29 @@ impl ItemCatalog {
         uid: u32,
         seed: u64,
     ) -> Option<ItemInstance> {
-        let default_key = jx_data::normalize(r"\settings\item\npcdroprate.ini");
-        let table = drop_file
-            .filter(|s| !s.trim().is_empty())
-            .map(jx_data::normalize)
-            .and_then(|k| self.drop_rates.get(&k))
-            .or_else(|| self.drop_rates.get(&default_key));
+        self.roll_equip_drop_inner(None, drop_file, npc_level, uid, seed)
+    }
+
+    pub fn roll_equip_drop_for_world(
+        &self,
+        world_id: i32,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        uid: u32,
+        seed: u64,
+    ) -> Option<ItemInstance> {
+        self.roll_equip_drop_inner(Some(world_id), drop_file, npc_level, uid, seed)
+    }
+
+    fn roll_equip_drop_inner(
+        &self,
+        world_id: Option<i32>,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        uid: u32,
+        seed: u64,
+    ) -> Option<ItemInstance> {
+        let table = self.resolve_drop_table(world_id, drop_file);
 
         let (tpl, magic_rate) = if let Some(table) = table {
             let n_rand = (splitmix(seed ^ 0x4954_454D) % (table.rand_range as u64)) as i32;
@@ -1759,8 +2381,11 @@ impl ItemCatalog {
             let span = (max_lv - min_lv + 1).max(1) as u64;
             let item_level = min_lv + (splitmix(seed ^ 0x4C45_564C) % span) as i32;
 
-            if entry.genre == ITEM_GENRE_QUEST || entry.genre == ITEM_GENRE_TOWNPORTAL {
-                let simple = self.find_simple_item(entry.genre, entry.detail)?;
+            if entry.genre == ITEM_GENRE_QUEST
+                || entry.genre == ITEM_GENRE_TOWNPORTAL
+                || entry.genre == ITEM_GENRE_MAGIC
+            {
+                let simple = self.find_simple_item(entry.genre, entry.detail, entry.particular)?;
                 return Some(ItemInstance {
                     uid,
                     name: simple.name.clone(),
@@ -1822,108 +2447,8 @@ impl ItemCatalog {
         };
 
         let series = (splitmix(seed ^ 0x5345_5249) % 5) as u8;
-        let mut magic: Vec<MagicLine> = Vec::new();
-        // `magicattrib.txt` only defines drop rates for details 0..=9 (not horses detail=10).
-        if !self.magic_rows.is_empty() && (tpl.detail as usize) < 10 && magic_rate > 1 {
-            let detail_idx = tpl.detail as usize;
-            let base_ma_lv = tpl.level.clamp(1, 10);
-            for slot in 0..6u64 {
-                if splitmix(seed ^ 0x4D41_4749 ^ (slot.wrapping_add(1).wrapping_mul(0x9E37_79B9)))
-                    % magic_rate
-                    == 0
-                {
-                    break;
-                }
-                let want_prefix = (slot & 1) == 0;
-                let mut picked: Option<&MagicAttrRow> = None;
-                for cap in [base_ma_lv, (base_ma_lv + 1).max(2), (base_ma_lv + 2).max(3)] {
-                    let rows: Vec<&MagicAttrRow> = self
-                        .magic_rows
-                        .iter()
-                        .filter(|m| {
-                            m.is_prefix == want_prefix
-                                && m.drop_rates[detail_idx] > 0
-                                && m.req_level <= cap
-                                && (m.series_req.is_none() || m.series_req == Some(series))
-                                && !magic.iter().any(|existing| existing.attr_id == m.attr_id)
-                        })
-                        .collect();
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    let total_w: i64 = rows.iter().map(|m| m.drop_rates[detail_idx] as i64).sum();
-                    if total_w <= 0 {
-                        continue;
-                    }
-                    let mut roll = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7)) as i64)
-                        .rem_euclid(total_w);
-                    for m in rows {
-                        let w = m.drop_rates[detail_idx] as i64;
-                        if roll < w {
-                            picked = Some(m);
-                            break;
-                        }
-                        roll -= w;
-                    }
-                    if picked.is_some() {
-                        break;
-                    }
-                }
-                let Some(row) = picked else { break };
-                let span = (row.max_val - row.min_val + 1).max(1) as u64;
-                let val = row.min_val
-                    + (splitmix(seed ^ 0x5641_4C55 ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32;
-                magic.push(MagicLine {
-                    attr_id: row.attr_id,
-                    val,
-                });
-            }
-        }
-
-        let mut req_level = tpl.req_level;
-        for (idx, line) in magic.iter().enumerate() {
-            if idx % 2 == 0 && line.attr_id == 42 {
-                req_level = (req_level * (100 - line.val).max(10) / 100).max(1);
-            }
-        }
-        let quality = if magic.is_empty() { 0 } else { 1 };
-        let price = tpl.price.saturating_mul(1 + (magic.len() as i32 + 1) / 2);
-        let max_durability = tpl.max_durability;
-        let indestructible = magic.iter().any(|m| m.attr_id == 43);
-        let durability = if max_durability > 0 && !indestructible {
-            max_durability
-        } else {
-            -1
-        };
-
-        Some(ItemInstance {
-            uid,
-            name: tpl.name.clone(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: tpl.detail,
-            particular: tpl.particular,
-            series,
-            level: tpl.level,
-            req_level,
-            req_sex: tpl.req_sex,
-            quality,
-            price,
-            icon: tpl.icon.clone(),
-            obj_idx: tpl.obj_idx,
-            min_dmg: tpl.min_dmg,
-            max_dmg: tpl.max_dmg,
-            defense: tpl.defense,
-            durability,
-            max_durability,
-            width: tpl.width,
-            height: tpl.height,
-            grid_x: u8::MAX,
-            grid_y: u8::MAX,
-            grid_tab: 0,
-            magic,
-            magic_times: Vec::new(),
-        })
+        let magic = self.roll_equip_magic(tpl, series, magic_rate, 0, seed);
+        Some(Self::build_equip_instance(tpl, series, magic, uid))
     }
 }
 
@@ -1948,7 +2473,7 @@ mod tests {
                 cat.templates.iter().any(|t| t.detail == d),
                 "missing detail type {d}"
             );
-            assert!(!equip_slots_for_detail(d).is_empty());
+            assert!(!equip_slots_for_detail(d as u16).is_empty());
         }
         assert!(cat.templates.iter().any(|t| t.req_sex == Some(0)), "expected male-only items");
         assert!(cat.templates.iter().any(|t| t.req_sex == Some(1)), "expected female-only items");
@@ -2072,6 +2597,160 @@ mod tests {
         let mut tp_stack = tp_it.clone();
         tp_stack.count = 4;
         assert_eq!(tp_stack.sell_price(), 500);
+    }
+
+    #[test]
+    fn ktc_shop_zero_loads_magicscript_questkey_and_resolves_coin_as_silver() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        let ktc = cat.shops.get(&0).expect("shop 0 (Kỳ Trân Các) should exist");
+        assert!(ktc.len() >= 50, "expected >=50 KTC items, got {}", ktc.len());
+        // Every item in KTC must instantiate cleanly with positive silver price
+        for (i, &gid) in ktc.iter().enumerate() {
+            let (it, price) = cat
+                .make_good_instance(gid, 1000 + i as u32)
+                .unwrap_or_else(|| panic!("KTC good {gid} failed to instantiate"));
+            assert!(!it.name.is_empty(), "empty name for KTC good {gid}");
+            assert!(price > 0, "non-positive price for KTC good {gid}");
+        }
+        // Spot-check coin->silver (1 xu = 1 lượng) on Hồi thành phù (lớn) (gid=1457, 60 xu, particular=1083)
+        // and Tinh Hồng Bảo Thạch (gid=557, 15 xu, detail=353)
+        let (htp, htp_price) = cat.make_good_instance(1457, 2001).expect("gid 1457");
+        assert_eq!(htp.genre, ITEM_GENRE_MAGIC);
+        assert_eq!(htp.particular, 1083);
+        assert_eq!(htp_price, 60 * KTC_COIN_TO_SILVER);
+
+        let (thbt, thbt_price) = cat.make_good_instance(557, 2002).expect("gid 557");
+        assert_eq!(thbt.genre, ITEM_GENRE_QUEST);
+        assert_eq!(thbt.detail, 353);
+        assert_eq!(thbt_price, 15 * KTC_COIN_TO_SILVER);
+    }
+
+    #[test]
+    fn goldequip_table_loads_newtask_hoang_kim_rewards() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        assert!(cat.gold_equips.len() >= 185, "expected >=185 goldequip rows");
+        for gid in [168usize, 169, 177, 184, 185] {
+            let it = cat
+                .make_gold_equip_by_id(gid, 3000 + gid as u32)
+                .unwrap_or_else(|| panic!("gold_id {gid} missing"));
+            assert_eq!(it.quality, 2);
+            assert!(!it.name.is_empty());
+            assert!(!it.magic.is_empty(), "expected magic lines on gold_id {gid}");
+        }
+        let boots = cat.make_gold_equip_by_id(184, 3184).expect("gold 184");
+        assert_eq!(boots.name, "Kim Phong Thiên Lý Thảo Thượng Phi");
+        assert_eq!(boots.detail, 5);
+        assert!(boots.magic.iter().any(|m| m.attr_id == 111 && m.val >= 20));
+    }
+
+    #[test]
+    fn map_normal_drop_rate_drops_fresh_meat_on_baling_world_53() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let cat = ItemCatalog::load(&root);
+        assert!(
+            cat.map_normal_drop_rates.contains_key(&53),
+            "MapList.ini should register 53_NormalDropRate"
+        );
+        assert_eq!(
+            cat.item_script(ITEM_GENRE_MAGIC, 1, 392),
+            Some(r"\script\item\collectmeat.lua")
+        );
+        assert!(
+            cat.find_simple_item(ITEM_GENRE_QUEST, 951, 1).is_none(),
+            "missing questkey Detail=951 must not fall back to Thúy Vũ Trâm"
+        );
+        let mut meat_drops = 0usize;
+        for seed in 1u64..=400 {
+            if let Some(it) = cat.roll_equip_drop_for_world(
+                53,
+                Some(r"\settings\item\npcdroprate.ini"),
+                1,
+                seed as u32,
+                seed.wrapping_mul(0x9E37_79B9),
+            ) {
+                assert_ne!(
+                    it.name, "Thúy Vũ Trâm",
+                    "Tet event drops (951..955) must not drop or fall back to Thúy Vũ Trâm"
+                );
+                if it.genre == ITEM_GENRE_MAGIC && it.detail == 1 && it.particular == 392 {
+                    meat_drops += 1;
+                    assert_eq!(it.name, "Thịt tươi");
+                }
+            }
+        }
+        assert!(
+            meat_drops > 20,
+            "expected Thịt tươi (6,1,392) to drop regularly on world 53 via npcdroprate10.ini, got {meat_drops}/400"
+        );
+    }
+
+    #[test]
+    fn magic_rate_one_rolls_blue_gear_on_world_53_and_lua_luck_works() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let cat = ItemCatalog::load(&root);
+        let mut white_eq = 0usize;
+        let mut blue_eq = 0usize;
+        let mut max_lines = 0usize;
+        for seed in 1u64..=1200 {
+            if let Some(it) = cat.roll_equip_drop_for_world(
+                53,
+                Some(r"\settings\item\npcdroprate.ini"),
+                5,
+                seed as u32,
+                seed.wrapping_mul(0x517C_C1B7_2722_0A95),
+            ) {
+                if it.genre == ITEM_GENRE_EQUIP {
+                    if it.magic.is_empty() {
+                        assert_eq!(it.quality, 0);
+                        white_eq += 1;
+                    } else {
+                        assert_eq!(it.quality, 1);
+                        assert!(it.magic.len() <= 6);
+                        blue_eq += 1;
+                        max_lines = max_lines.max(it.magic.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            blue_eq > 0 && white_eq > 0,
+            "expected both blue and white gear on world 53 with MagicRate=1, got blue={blue_eq}, white={white_eq}"
+        );
+        assert!(
+            max_lines >= 2,
+            "expected multi-line blue gear on world 53, got max_lines={max_lines}"
+        );
+
+        // Lua AddItem(..., luck)
+        let white_boot = cat
+            .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 5, 1, 1, 1, 0, 9001)
+            .expect("white boot");
+        assert_eq!(white_boot.quality, 0);
+        assert!(white_boot.magic.is_empty());
+
+        let zboss_boot = cat
+            .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 5, 1, 1, 1, 20, 9002)
+            .expect("zboss boot luck=20");
+        assert_eq!(zboss_boot.quality, 1);
+        assert!(!zboss_boot.magic.is_empty());
+
+        let amulet_60 = cat
+            .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 4, 1, 1, 1, 60, 9003)
+            .expect("amulet luck=60");
+        assert_eq!(amulet_60.quality, 1);
+        assert!(amulet_60.magic.len() >= 2);
+
+        let armor_255 = cat
+            .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 2, 0, 1, 2, 255, 9004)
+            .expect("armor luck=255");
+        assert_eq!(armor_255.quality, 1);
+        assert!(armor_255.magic.len() >= 4);
     }
 
     /// A 6x10 armour piece that fills one whole bag page.

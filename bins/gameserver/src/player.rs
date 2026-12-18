@@ -1947,7 +1947,7 @@ impl CharacterStats {
     pub fn potion_count(&self, detail: u8, level: i32) -> i32 {
         self.bag
             .iter()
-            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail && i.level == level)
+            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail as u16 && i.level == level)
             .map(|i| i.count as i32)
             .sum()
     }
@@ -2005,7 +2005,7 @@ impl CharacterStats {
         let existing_space: usize = self
             .bag
             .iter()
-            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail && i.level == level)
+            .filter(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == detail as u16 && i.level == level)
             .map(|i| POTION_MAX_STACK.saturating_sub(i.count) as usize)
             .sum();
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
@@ -2020,7 +2020,7 @@ impl CharacterStats {
                 break;
             }
             if it.genre == ITEM_GENRE_MEDICINE
-                && it.detail == detail
+                && it.detail == detail as u16
                 && it.level == level
                 && it.count < POTION_MAX_STACK
             {
@@ -2054,7 +2054,7 @@ impl CharacterStats {
             .enumerate()
             .filter(|(_, i)| {
                 i.genre == ITEM_GENRE_MEDICINE
-                    && i.detail == detail
+                    && i.detail == detail as u16
                     && i.level == level
                     && i.count > 0
             })

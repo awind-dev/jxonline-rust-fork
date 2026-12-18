@@ -105,7 +105,7 @@ pub fn accrued_by(dst: u8) -> u8 {
     }
 }
 
-pub fn equip_slot_for_detail(detail: u8) -> usize {
+pub fn equip_slot_for_detail(detail: u16) -> usize {
     match detail {
         0 | 1 => 2,
         2 => 3,
@@ -177,8 +177,8 @@ pub struct ClientItem {
     pub genre: u8,
     pub count: u16,
     pub price: i32,
-    pub detail: u8,
-    pub particular: u8,
+    pub detail: u16,
+    pub particular: u16,
     pub series: u8,
     pub level: i32,
     pub req_level: i32,
@@ -258,8 +258,8 @@ impl ClientItem {
         }
         let n = |i: usize| p[i].parse::<i32>().ok();
         let uid = p[0].parse::<u32>().ok()?;
-        let detail = n(1)?.clamp(0, 10) as u8;
-        let particular = n(2)?.clamp(0, 255) as u8;
+        let detail = n(1)?.clamp(0, u16::MAX as i32) as u16;
+        let particular = n(2)?.clamp(0, u16::MAX as i32) as u16;
         let series = n(3)?.clamp(0, 4) as u8;
         let req_sex = match n(6)? {
             0 => Some(0),
@@ -1152,7 +1152,7 @@ pub fn update_inventory_ui(
                 .bag
                 .get(idx)
                 .filter(|i| i.genre == 1 || i.genre == 5)
-                .map(|i| (i.genre, i.detail, i.level))
+                .map(|i| (i.genre, i.detail as u8, i.level))
             {
                 for (key, slot_num) in [
                     (KeyCode::Digit1, 1u8),

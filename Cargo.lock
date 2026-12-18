@@ -3648,6 +3648,7 @@ name = "pak-export"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "jx-data",
  "jx-pak",
 ]
 
@@ -3656,6 +3657,7 @@ name = "pak-unpack"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "jx-data",
  "jx-pak",
 ]
 

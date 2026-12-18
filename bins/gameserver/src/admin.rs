@@ -1,4 +1,4 @@
-//! Local-only bot/trade administration socket.
+//! Local-only trade administration socket.
 //! Path: `JX_ADMIN_SOCKET` or default `.run/gameserver-admin.sock`, mode 0600.
 
 use std::fs;
@@ -68,15 +68,8 @@ fn handle(mut stream: UnixStream, world: Arc<World>) -> std::io::Result<()> {
                     .unwrap_or((0, 0, 0));
                 let frame = world.frames.load(std::sync::atomic::Ordering::Relaxed);
                 format!(
-                    "ok status frame={frame} players={players} trade_active={active} trade_ok={completed} trade_fail={failed}\n{}",
-                    crate::bot::status_text(&world)
+                    "ok status frame={frame} players={players} trade_active={active} trade_ok={completed} trade_fail={failed}\n"
                 )
-            }
-            "bots" => format!("ok bots\n{}", crate::bot::status_text(&world)),
-            "reload" => {
-                crate::bot::init(&world);
-                let n = world.bots.lock().map(|b| b.bots.len()).unwrap_or(0);
-                format!("ok reload bots={n}\n")
             }
             "trades" => {
                 let t = world.trades.lock().expect("trades");
@@ -92,7 +85,7 @@ fn handle(mut stream: UnixStream, world: Arc<World>) -> std::io::Result<()> {
                 }
                 out
             }
-            "help" => "ok commands: status bots trades reload help quit\n".to_string(),
+            "help" => "ok commands: status trades help quit\n".to_string(),
             "quit" => "ok bye\n".to_string(),
             other => format!("fail unknown_command {other}\n"),
         };

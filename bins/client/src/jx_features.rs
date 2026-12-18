@@ -802,7 +802,7 @@ impl ShopCatalog {
         }
 
         // Load simple items (`TownPortal.txt` genre=5, `questkey.txt` genre=4) keyed by `(genre, detail)`.
-        let mut simples: HashMap<(u8, u8), (String, i32, String, String)> = HashMap::new();
+        let mut simples: HashMap<(u8, u16), (String, i32, String, String)> = HashMap::new();
         for &(path, def_genre, def_price) in &[
             ("settings/item/TownPortal.txt", 5u8, 500i32),
             ("settings/item/questkey.txt", 4u8, 100i32),
@@ -837,7 +837,7 @@ impl ShopCatalog {
                     .unwrap_or(def_genre);
                 let detail = c_det
                     .and_then(|i| cells.get(i))
-                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .and_then(|s| s.trim().parse::<u16>().ok())
                     .unwrap_or(0);
                 let price = c_price
                     .and_then(|i| cells.get(i))
@@ -858,8 +858,79 @@ impl ShopCatalog {
             }
         }
 
-        // `goods.txt`: 1-based item index -> (genre, detail, particular, series, level)
-        let mut goods_rows: Vec<(u8, u8, u8, u8, i32)> = vec![(0, 0, 0, 0, 0)];
+        // Load `magicscript.txt` (genre=6) keyed by `(detail, particular)`.
+        let mut magics: HashMap<(u16, u16), (String, i32, String, String, bool)> = HashMap::new();
+        if let Some(txt) = files.text("settings/item/magicscript.txt") {
+            let mut it = txt.lines();
+            if let Some(hdr_line) = it.next() {
+                let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+                let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+                let c_name = col("名称");
+                let c_det = col("DetailType");
+                let c_part = col("ParticularType");
+                let c_icon = col("动画文件名");
+                let c_price = col("价格");
+                let c_desc = col("说明文字");
+                let c_stack = col("是否叠放");
+                for raw in it {
+                    let line = raw.trim_end_matches('\r');
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let cells: Vec<&str> = line.split('\t').collect();
+                    let name = c_name
+                        .and_then(|i| cells.get(i))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let detail = c_det
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                        .unwrap_or(0);
+                    let particular = c_part
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                        .unwrap_or(0);
+                    let price = c_price
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(100)
+                        .max(1);
+                    let icon = c_icon
+                        .and_then(|i| cells.get(i))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    let desc = c_desc
+                        .and_then(|i| cells.get(i))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    let stackable = c_stack
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0)
+                        > 0;
+                    magics
+                        .entry((detail, particular))
+                        .or_insert((name, price, icon, desc, stackable));
+                }
+            }
+        }
+
+        // `goods.txt`: 1-based item index -> (genre, detail, particular, series, level, silver_price, coin_price)
+        const KTC_COIN_TO_SILVER: i32 = 1;
+        const KTC_SOURCE_SHOPS: &[i32] = &[93, 142, 94];
+        let resolve_price = |silver: i32, coin: i32, base: i32| -> i32 {
+            if coin > 0 {
+                coin.saturating_mul(KTC_COIN_TO_SILVER).max(1)
+            } else if silver > 0 {
+                silver
+            } else {
+                base.max(1)
+            }
+        };
+        let mut goods_rows: Vec<(u8, u16, u16, u8, i32, i32, i32)> = vec![(0, 0, 0, 0, 0, 0, 0)];
         for raw in g_txt.lines().skip(1) {
             let line = raw.trim_end_matches('\r');
             if line.trim().is_empty() {
@@ -867,11 +938,13 @@ impl ShopCatalog {
             }
             let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
             let g = cols.first().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-            let d = cols.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-            let p = cols.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let d = cols.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+            let p = cols.get(2).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
             let s = cols.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
             let lv = cols.get(4).and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
-            goods_rows.push((g, d, p, s, lv));
+            let silver = cols.get(5).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
+            let coin = cols.get(7).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
+            goods_rows.push((g, d, p, s, lv, silver, coin));
         }
 
         // `buysell.txt`: row 0 is header; each subsequent row defines a shop (`shop_id` = 1-based data row index)
@@ -887,49 +960,53 @@ impl ShopCatalog {
                 let Ok(g_id) = cell.trim().parse::<usize>() else {
                     continue;
                 };
-                let Some(&(genre, detail, part, series, level)) = goods_rows.get(g_id) else {
+                let Some(&(genre, detail, part, series, level, silver, coin)) = goods_rows.get(g_id) else {
                     continue;
                 };
                 let buy_key = format!("good_{g_id}");
                 match genre {
                     1 => {
-                        if let Some(pot) = potions.0.get(&(detail, level)) {
+                        if let Some(pot) = potions.0.get(&(detail as u8, level)) {
                             entries.push(ShopEntryView {
                                 buy_key,
                                 name: crate::vi::item_name(&pot.name),
                                 subtitle: pot.effect_summary(),
-                                price: pot.price,
+                                price: resolve_price(silver, coin, pot.price),
                                 icon_spr: Some(pot.icon.clone()),
                                 stackable: true,
                             });
                         }
                     }
                     0 => {
-                        if let Some((raw_name, price, icon, req_lv)) =
-                            equips.get(&(detail, part, level))
-                        {
-                            let s_lbl = series_label_vi(series);
-                            let subtitle = if s_lbl.is_empty() {
-                                format!("Cấp {level} · Yêu cầu cấp {req_lv}")
-                            } else {
-                                format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {req_lv}")
-                            };
-                            entries.push(ShopEntryView {
-                                buy_key,
-                                name: crate::vi::item_name(raw_name),
-                                subtitle,
-                                price: *price,
-                                icon_spr: (!icon.is_empty()).then(|| icon.clone()),
-                                stackable: false,
-                            });
+                        if let (Ok(d8), Ok(p8)) = (u8::try_from(detail), u8::try_from(part)) {
+                            if let Some((raw_name, price, icon, req_lv)) =
+                                equips.get(&(d8, p8, level))
+                            {
+                                let s_lbl = series_label_vi(series);
+                                let subtitle = if s_lbl.is_empty() {
+                                    format!("Cấp {level} · Yêu cầu cấp {req_lv}")
+                                } else {
+                                    format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {req_lv}")
+                                };
+                                entries.push(ShopEntryView {
+                                    buy_key,
+                                    name: crate::vi::item_name(raw_name),
+                                    subtitle,
+                                    price: resolve_price(silver, coin, *price),
+                                    icon_spr: (!icon.is_empty()).then(|| icon.clone()),
+                                    stackable: false,
+                                });
+                            }
                         }
                     }
                     4 | 5 => {
-                        if let Some((raw_name, price, icon, _desc)) =
+                        if let Some((raw_name, price, icon, desc)) =
                             simples.get(&(genre, detail)).or_else(|| simples.get(&(genre, 0)))
                         {
                             let subtitle = if genre == 5 {
                                 "Dùng để hồi thành tức thì".to_string()
+                            } else if !desc.is_empty() {
+                                desc.chars().take(54).collect()
                             } else {
                                 "Vật phẩm tạp hóa".to_string()
                             };
@@ -937,9 +1014,28 @@ impl ShopCatalog {
                                 buy_key,
                                 name: crate::vi::item_name(raw_name),
                                 subtitle,
-                                price: *price,
+                                price: resolve_price(silver, coin, *price),
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
-                                stackable: true,
+                                stackable: genre == 5,
+                            });
+                        }
+                    }
+                    6 => {
+                        if let Some((raw_name, price, icon, desc, stackable)) =
+                            magics.get(&(detail, part))
+                        {
+                            let subtitle = if !desc.is_empty() {
+                                desc.chars().take(54).collect()
+                            } else {
+                                "Kỳ Trân dị bảo".to_string()
+                            };
+                            entries.push(ShopEntryView {
+                                buy_key,
+                                name: crate::vi::item_name(raw_name),
+                                subtitle,
+                                price: resolve_price(silver, coin, *price),
+                                icon_spr: (!icon.is_empty()).then(|| icon.clone()),
+                                stackable: *stackable,
                             });
                         }
                     }
@@ -949,6 +1045,22 @@ impl ShopCatalog {
             if !entries.is_empty() {
                 shops.insert(shop_idx, entries);
             }
+        }
+
+        // Kỳ Trân Các (`shop_id = 0`): merge classic KTC shops (93, 142, 94) deduplicated, payable in silver.
+        let mut ktc_entries = Vec::new();
+        let mut ktc_seen = std::collections::HashSet::new();
+        for &src_shop in KTC_SOURCE_SHOPS {
+            if let Some(list) = shops.get(&src_shop) {
+                for entry in list {
+                    if ktc_seen.insert(entry.buy_key.clone()) {
+                        ktc_entries.push(entry.clone());
+                    }
+                }
+            }
+        }
+        if !ktc_entries.is_empty() {
+            shops.insert(0, ktc_entries);
         }
 
         Self { shops }
@@ -1034,6 +1146,7 @@ fn bag_signature(bag: &[crate::inv_ui::ClientItem]) -> u64 {
 
 fn shop_heading_for_id(shop_id: i32) -> String {
     match shop_id {
+        0 => "Kỳ Trân Các".to_string(),
         12 => "Hiệu Thuốc Phượng Tường".to_string(),
         20 => "Tiệm Tạp Hóa Phượng Tường".to_string(),
         id if id > 0 => format!("Cửa Hàng (Sale {id})"),

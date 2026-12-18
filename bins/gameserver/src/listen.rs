@@ -330,7 +330,7 @@ impl Role {
                 let lv = stats
                     .bag
                     .iter()
-                    .find(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == d && i.count > 0)
+                    .find(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == d as u16 && i.count > 0)
                     .map(|i| i.level)
                     .unwrap_or(1);
                 stats.quick_potions[d as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail: d, level: lv });
@@ -498,11 +498,9 @@ pub(crate) struct World {
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
     pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    /// Server-side player-like bots.
-    pub(crate) bots: Mutex<crate::bot::BotManager>,
-    /// Server-authoritative player/bot trade sessions.
+    /// Server-authoritative player trade sessions.
     pub(crate) trades: Mutex<crate::trade::TradeManager>,
-    /// In-memory parties. Lock order: accounts -> bots -> trades -> teams -> ground_items.
+    /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
@@ -925,11 +923,9 @@ pub fn serve(
         item_catalog,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        bots: Mutex::new(crate::bot::BotManager::default()),
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
     });
-    crate::bot::init(&world);
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = TcpListener::bind((listen_host.as_str(), port))?;
@@ -1033,7 +1029,6 @@ pub fn serve(
             }
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
-            crate::bot::tick(&world, now);
             for data in autosave_batch {
                 queue_save_data(&world, data);
             }
@@ -1176,7 +1171,7 @@ fn apply_npc_death_rewards(
         let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
         let money_amt = world
             .item_catalog
-            .roll_money_drop_from_file(df, ev.npc_level, seed);
+            .roll_money_drop_for_world(ev.npc_world, df, ev.npc_level, seed);
         let mut drops_to_spawn = Vec::new();
         let mut drop_notice = String::new();
         if money_amt > 0 {
@@ -1194,7 +1189,7 @@ fn apply_npc_death_rewards(
         let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
         let rolled_item = world
             .item_catalog
-            .roll_equip_drop_from_file(df, ev.npc_level, item_uid, seed ^ 0x9933);
+            .roll_equip_drop_for_world(ev.npc_world, df, ev.npc_level, item_uid, seed ^ 0x9933);
         if let Some(item) = rolled_item {
             let ((rx, ry), cell, dx, dy) =
                 jx_data::locate_with_offset(ev.npc_x + 28, ev.npc_y + 20);
@@ -1242,12 +1237,11 @@ fn apply_npc_death_rewards(
     role.stat_dirty = true;
 }
 
-/// Party EXP share of a kill. Caller holds `accounts`; this takes `bots`, then `teams` (lock order).
+/// Party EXP share of a kill. Caller holds `accounts`; this takes `teams` (lock order).
 fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &NpcDeathEvent) -> Option<(i32, i32)> {
-    let mut bots = world.bots.lock().expect("bots");
     let teams = world.teams.lock().expect("teams");
     crate::team::share_kill_exp(
-        &mut crate::team::People::new(accounts, &mut bots),
+        &mut crate::team::People::new(accounts),
         &teams,
         &world.player_tables,
         &ev.acct,
@@ -1473,10 +1467,107 @@ fn emit_script_outcome(
     role: &mut Role,
     tables: &PlayerTables,
     quest_guide: &QuestGuideIndex,
+    item_catalog: &ItemCatalog,
+    next_uid: &AtomicU32,
     out: &mut String,
 ) {
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
+    }
+    let mut inv_changed = false;
+    for &gold_id in &outcome.gold_items {
+        if gold_id <= 0 {
+            continue;
+        }
+        let uid = next_uid.fetch_add(1, Ordering::Relaxed);
+        if let Some(item) = item_catalog.make_gold_equip_by_id(gold_id as usize, uid) {
+            let iname = item.name.clone();
+            if role.stats.add_to_bag(item).is_ok() {
+                inv_changed = true;
+            } else {
+                out.push_str(&format!(
+                    "msg Hành trang đã đầy, không thể nhận [{iname}]!\n"
+                ));
+            }
+        }
+    }
+    for spec in &outcome.added_items {
+        let uid = next_uid.fetch_add(1, Ordering::Relaxed);
+        if let Some(item) = item_catalog.make_lua_item_with_luck(
+            spec.genre,
+            spec.detail,
+            spec.particular,
+            spec.level,
+            spec.series,
+            spec.luck,
+            uid,
+        ) {
+            let iname = item.name.clone();
+            if role.stats.add_to_bag(item).is_ok() {
+                inv_changed = true;
+            } else {
+                out.push_str(&format!(
+                    "msg Hành trang đã đầy, không thể nhận [{iname}]!\n"
+                ));
+            }
+        }
+    }
+    for &(genre, detail, particular, count) in &outcome.ver_items {
+        let mut added = false;
+        let g = genre.clamp(0, 255) as u8;
+        let d = detail.clamp(0, u16::MAX as i32) as u16;
+        let p = particular.clamp(0, u16::MAX as i32) as u16;
+        for _ in 0..count.max(1) {
+            let uid = next_uid.fetch_add(1, Ordering::Relaxed);
+            let item = item_catalog
+                .make_lua_item(g, d, p, 1, 0, uid)
+                .unwrap_or_else(|| crate::item::ItemInstance {
+                    uid,
+                    name: format!("Vật phẩm [{genre}:{detail}:{particular}]"),
+                    genre: g,
+                    count: 1,
+                    detail: d,
+                    particular: p,
+                    series: 0,
+                    level: 1,
+                    req_level: 1,
+                    req_sex: None,
+                    quality: 0,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    durability: -1,
+                    max_durability: 0,
+                    width: 1,
+                    height: 1,
+                    grid_x: u8::MAX,
+                    grid_y: u8::MAX,
+                    grid_tab: 0,
+                    price: 0,
+                    obj_idx: 0,
+                    icon: String::new(),
+                    magic: Vec::new(),
+                    magic_times: Vec::new(),
+                });
+            if role.stats.add_to_bag(item).is_ok() {
+                added = true;
+                inv_changed = true;
+            }
+        }
+        if !added {
+            out.push_str(&format!(
+                "msg Hành trang đã đầy, không thể nhận vật phẩm ({genre}/{detail}/{particular})!\n"
+            ));
+        }
+    }
+    for &(uid, dur) in &outcome.durability_updates {
+        if let Some(it) = role.stats.bag.iter_mut().find(|it| it.uid == uid as u32) {
+            it.durability = dur;
+            inv_changed = true;
+        }
+    }
+    if inv_changed {
+        out.push_str(&role.stats.inv_lines());
     }
     out.push_str(&role.stats.stat_line(tables));
     role.stat_dirty = false;
@@ -1487,7 +1578,7 @@ fn emit_script_outcome(
     if let Some((w, x, y)) = outcome.warped {
         role.open_box_at = None;
         role.open_shop_at = None;
-                role.open_shop_id = 0;
+        role.open_shop_id = 0;
         role.open_ktc = false;
         out.push_str(&format!("warp {w} {x} {y}\n"));
         datau_on_enter_world(role, out);
@@ -1505,6 +1596,17 @@ fn emit_script_outcome(
     }
     if outcome.open_datau {
         emit_datau_lines(role, true, out);
+    }
+    for (obj_id, w, x, y, label) in &outcome.minimap_objs {
+        out.push_str(&format!("minimap_obj {obj_id} {w} {x} {y} {}\n", clean_line(label)));
+    }
+    if let Some((title, prompt, cb)) = &outcome.give_item_ui {
+        out.push_str(&format!(
+            "give_item_ui {}|{}|{}\n",
+            clean_line(title),
+            clean_line(prompt),
+            clean_line(cb)
+        ));
     }
     out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
     match outcome.dialog {
@@ -1583,7 +1685,7 @@ fn run_role_script_arg(
             .map(|t| crate::lua_vm::ScriptTeamView {
                 id: t.id,
                 is_leader: t.leader == acct_name,
-                members: t.people().iter().map(|p| crate::bot::fnv1a(p)).collect(),
+                members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
             })
             .unwrap_or_default();
         ScriptPlayerView {
@@ -2219,7 +2321,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let mut accounts = world.accounts.lock().expect("accounts");
     let Some(target_key) = accounts
         .iter()
-        .find(|(k, a)| a.role.is_some() && crate::bot::fnv1a(k) == target_hash)
+        .find(|(k, a)| a.role.is_some() && crate::team::fnv1a(k) == target_hash)
         .map(|(k, _)| k.clone())
     else {
         return "fail no_npc\n".to_string();
@@ -2303,7 +2405,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let dmg = (raw - target.stats.defense() / 4).max(1);
     target.stats.life = (target.stats.life - dmg).max(0);
     target.last_combat_tick = now;
-    let attacker_hash = crate::bot::fnv1a(attacker_name);
+    let attacker_hash = crate::team::fnv1a(attacker_name);
     target.pending_events.push(format!("phit {attacker_hash} {dmg}"));
     let tname = target.name.clone();
     let thp = target.stats.life;
@@ -2874,7 +2976,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats = snap.stats;
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
-                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
+                emit_script_outcome(
+                    script,
+                    outcome,
+                    role,
+                    &world.player_tables,
+                    &world.quest_guide,
+                    &world.item_catalog,
+                    &world.next_uid,
+                    &mut out,
+                );
                 out.push_str("ok talk\n");
                 out
             };
@@ -2925,7 +3036,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats = snap.stats;
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
-                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
+                emit_script_outcome(
+                    script,
+                    outcome,
+                    role,
+                    &world.player_tables,
+                    &world.quest_guide,
+                    &world.item_catalog,
+                    &world.next_uid,
+                    &mut out,
+                );
                 out.push_str("ok useobj\n");
                 out
             };
@@ -3010,7 +3130,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats = snap.stats;
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
-                emit_script_outcome(script, outcome, role, &world.player_tables, &world.quest_guide, &mut out);
+                emit_script_outcome(
+                    script,
+                    outcome,
+                    role,
+                    &world.player_tables,
+                    &world.quest_guide,
+                    &world.item_catalog,
+                    &world.next_uid,
+                    &mut out,
+                );
                 out.push_str("ok choose\n");
                 out
             };
@@ -3106,7 +3235,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 .expect("npcs")
                 .iter()
                 .any(|n| n.id == npc_id);
-            if !is_npc && !crate::bot::contains_hash(world, npc_id) {
+            if !is_npc {
                 return attack_player_target(world, &name, npc_id, skill_id, now);
             }
 
@@ -3209,37 +3338,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     Some(idx) => idx,
                     None => {
                         drop(npcs);
-                        if crate::bot::contains_hash(world, npc_id) {
-                            if role.stats.mana < mana_cost {
-                                return "fail no_mana\n".to_string();
-                            }
-                            role.stats.mana -= mana_cost;
-                            if role.stats.move_state == MoveState::Sit {
-                                role.stats.move_state = MoveState::Stand;
-                            }
-                            role.last_combat_tick = now;
-                            return match crate::bot::damage_bot(
-                                world,
-                                npc_id,
-                                &name,
-                                role.world,
-                                role.x,
-                                role.y,
-                                max_range,
-                                base_dmg,
-                                now,
-                            ) {
-                                Ok((id, _hp, died)) => {
-                                    let mut msg = format!("hit {id} {base_dmg}\n");
-                                    if died {
-                                        msg.push_str("msg Đã hạ gục người chơi!\n");
-                                    }
-                                    msg.push_str(&format!("ok attack {id}\n"));
-                                    msg
-                                }
-                                Err(code) => format!("fail {code}\n"),
-                            };
-                        }
                         return "fail no_npc\n".to_string();
                     }
                 };
@@ -3667,18 +3765,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     camp
                 ));
             }
-            {
-                let bots_guard = world.bots.lock().expect("bots");
-                for b in bots_guard.bots.iter() {
-                    if b.role.world != role_world
-                        || (b.role.x - cx).abs() > rx
-                        || (b.role.y - cy).abs() > ry
-                    {
-                        continue;
-                    }
-                    out.push_str(&crate::bot::player_line(b.id, &b.role));
-                }
-            }
             out.push_str("players_end\n");
             out.push_str(&format!("ok npcs {n}\n"));
             out
@@ -3713,7 +3799,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(drop_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail pickup <drop_id>\n".to_string();
             };
-            let out = {
+            enum PickupStep {
+                Done(String),
+                RunScript {
+                    picked_meta: (u32, i32, i32, i32, u64),
+                    item: crate::item::ItemInstance,
+                    script: String,
+                },
+            }
+            let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -3736,33 +3830,107 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         out.push_str(&format!("msg Nhặt được {amt} lượng bạc!\n"));
                         out.push_str(&role.stats.stat_line(&world.player_tables));
                         role.stat_dirty = false;
+                        out.push_str(&format!("ok pickup {drop_id}\n"));
+                        PickupStep::Done(out)
                     }
                     GroundKind::Item(item) => {
-                        let iname = item.name.clone();
-                        match role.stats.add_to_bag(item) {
-                            Ok(_) => {
-                                out.push_str(&format!("msg Nhặt được trang bị [{iname}]!\n"));
-                                out.push_str(&role.stats.inv_lines());
+                        if let Some(script_vpath) = world
+                            .item_catalog
+                            .item_script(item.genre, item.detail, item.particular)
+                        {
+                            PickupStep::RunScript {
+                                picked_meta: (
+                                    picked.id,
+                                    picked.world,
+                                    picked.x,
+                                    picked.y,
+                                    picked.spawned_tick,
+                                ),
+                                item,
+                                script: script_vpath.to_string(),
                             }
-                            Err(item) => {
-                                ground.insert(
-                                    pos,
-                                    GroundItem {
-                                        id: picked.id,
-                                        world: picked.world,
-                                        x: picked.x,
-                                        y: picked.y,
-                                        spawned_tick: picked.spawned_tick,
-                                        kind: GroundKind::Item(item),
-                                    },
-                                );
-                                return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                        } else {
+                            let iname = item.name.clone();
+                            match role.stats.add_to_bag(item) {
+                                Ok(_) => {
+                                    out.push_str(&format!("msg Nhặt được trang bị [{iname}]!\n"));
+                                    out.push_str(&role.stats.inv_lines());
+                                    out.push_str(&format!("ok pickup {drop_id}\n"));
+                                    PickupStep::Done(out)
+                                }
+                                Err(item) => {
+                                    ground.insert(
+                                        pos,
+                                        GroundItem {
+                                            id: picked.id,
+                                            world: picked.world,
+                                            x: picked.x,
+                                            y: picked.y,
+                                            spawned_tick: picked.spawned_tick,
+                                            kind: GroundKind::Item(item),
+                                        },
+                                    );
+                                    return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                                }
                             }
                         }
                     }
                 }
-                out.push_str(&format!("ok pickup {drop_id}\n"));
-                out
+            };
+            let out = match step {
+                PickupStep::Done(out) => out,
+                PickupStep::RunScript {
+                    picked_meta: (gid, gworld, gx, gy, gtick),
+                    item,
+                    script,
+                } => {
+                    let script_res = run_role_script_arg(world, &name, &script, "PickUp", item.uid as i64);
+                    let mut out = String::new();
+                    let (consumed, updated_stats) = match script_res {
+                        Ok((outcome, snap)) => {
+                            for m in &outcome.messages {
+                                out.push_str(&format!("msg {}\n", clean_line(m)));
+                            }
+                            (outcome.return_int == Some(0), Some(snap.stats))
+                        }
+                        Err(_) => (false, None),
+                    };
+                    let mut accounts = world.accounts.lock().expect("accounts");
+                    let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                        return "fail enter first\n".to_string();
+                    };
+                    if let Some(new_stats) = updated_stats {
+                        role.stats = new_stats;
+                    }
+                    if consumed {
+                        out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
+                        out.push_str(&role.stats.stat_line(&world.player_tables));
+                        role.stat_dirty = false;
+                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                    } else {
+                        let iname = item.name.clone();
+                        match role.stats.add_to_bag(item) {
+                            Ok(_) => {
+                                out.push_str(&format!("msg Nhặt được [{iname}]!\n"));
+                                out.push_str(&role.stats.inv_lines());
+                            }
+                            Err(item) => {
+                                let mut ground = world.ground_items.lock().expect("ground_items");
+                                ground.push(GroundItem {
+                                    id: gid,
+                                    world: gworld,
+                                    x: gx,
+                                    y: gy,
+                                    spawned_tick: gtick,
+                                    kind: GroundKind::Item(item),
+                                });
+                                return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                            }
+                        }
+                    }
+                    out.push_str(&format!("ok pickup {drop_id}\n"));
+                    out
+                }
             };
             save_account_snapshot(world, &name);
             out
@@ -4790,7 +4958,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         role.stats.inv_lines()
                     )
                 } else if item_genre == ITEM_GENRE_MEDICINE {
-                    let detail = role.stats.bag[idx].detail;
+                    let detail = role.stats.bag[idx].detail as u8;
                     let level = role.stats.bag[idx].level;
                     let Some(tpl) = world.item_catalog.potion(detail, level) else {
                         return "fail no_potion\n".to_string();
@@ -4840,7 +5008,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let bind_name = if genre == ITEM_GENRE_TOWNPORTAL {
                 world
                     .item_catalog
-                    .find_simple_item(ITEM_GENRE_TOWNPORTAL, detail)
+                    .find_simple_item(ITEM_GENRE_TOWNPORTAL, detail as u16, 0)
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|| "Thổ Địa Phù".to_string())
             } else if genre == ITEM_GENRE_MEDICINE {
@@ -4996,7 +5164,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return "msg Hãy đến gặp NPC Tạp Hóa / Tiệm Thuốc / Thợ Rèn hoặc mở Kỳ Trân Các trong khu phi chiến đấu để mua hàng!\nfail need_npc\n".to_string();
                 }
                 if let Some(goods_id) = item_key.strip_prefix("good_").and_then(|s| s.parse::<usize>().ok()) {
-                    if !role.is_near_open_shop() || !world.item_catalog.shop_contains(role.open_shop_id, goods_id) {
+                    let active_shop_id = if role.open_ktc && role.stats.fight_state == 0 {
+                        0
+                    } else if role.is_near_open_shop() {
+                        role.open_shop_id
+                    } else {
+                        -1
+                    };
+                    if active_shop_id < 0 || !world.item_catalog.shop_contains(active_shop_id, goods_id) {
                         return "msg Cửa hàng này không bán vật phẩm này!
 ok buy fail
 ".to_string();
@@ -5007,7 +5182,7 @@ ok buy fail
 ".to_string();
                     };
                     if spec.genre == ITEM_GENRE_MEDICINE {
-                        let Some(tpl) = world.item_catalog.potion(spec.detail, spec.level) else {
+                        let Some(tpl) = world.item_catalog.potion(spec.detail as u8, spec.level) else {
                             return "msg Mặt hàng không tồn tại.
 ok buy fail
 ".to_string();
@@ -5023,7 +5198,7 @@ ok buy fail
                         }
                         match role.stats.add_potion(
                             &world.item_catalog,
-                            spec.detail,
+                            spec.detail as u8,
                             spec.level,
                             req_qty,
                             &mut || world.next_uid.fetch_add(1, Ordering::Relaxed),
@@ -5208,7 +5383,7 @@ fail bag_full
                                     uid,
                                     seed.wrapping_add(attempt * 97),
                                 ) {
-                                    if it.detail == want_detail || attempt == 47 {
+                                    if it.detail == want_detail as u16 || attempt == 47 {
                                         rolled = Some(it);
                                         break;
                                     }

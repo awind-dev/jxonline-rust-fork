@@ -54,7 +54,14 @@ pub fn pak_id(vpath: &str) -> u32 {
 }
 
 fn find_package_ini(dir: &Path) -> Option<PathBuf> {
-    for name in ["package.ini", "Package.ini", "PACKAGE.INI"] {
+    for name in [
+        "packagexp.ini",
+        "PackageXP.ini",
+        "PACKAGEXP.INI",
+        "package.ini",
+        "Package.ini",
+        "PACKAGE.INI",
+    ] {
         let p = dir.join(name);
         if p.is_file() {
             return Some(p);
@@ -233,7 +240,7 @@ impl FilesInner {
     }
 
     pub fn text(&self, vpath: &str) -> Option<String> {
-        self.read(vpath).map(|b| jx_data::decode_gbk(&b))
+        self.read(vpath).map(|b| jx_data::decode_text_utf8_first(&b))
     }
 
     /// Decode (and cache) a sprite without holding the cache lock during I/O or RLE decode.
@@ -317,5 +324,34 @@ mod tests {
         assert_eq!(pak_id(r"\settings\武器物理攻击对照表.txt"), 0x4330_f15f);
         assert_eq!(pak_id("settings/武器物理攻击对照表.txt"), 0x4330_f15f);
         assert_eq!(pak_id(r"\\SETTINGS//武器物理攻击对照表.TXT"), 0x4330_f15f);
+    }
+
+    #[test]
+    fn fresh_meat_obj_364_decodes_valid_spr() {
+        let client_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !client_root.is_dir() {
+            return;
+        }
+        let files = Files::scan_with_pak(&client_root, None);
+        let obj_txt = files
+            .text("settings/obj/ObjData.txt")
+            .expect("ObjData.txt must exist");
+        let meat_path = obj_txt
+            .lines()
+            .skip(1)
+            .find_map(|line| {
+                let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+                (cols.get(1).map(|s| s.trim()) == Some("364"))
+                    .then(|| cols.get(4).map(|s| s.trim().to_string()))
+                    .flatten()
+            })
+            .expect("DataID 364 must exist in ObjData.txt");
+        assert_eq!(meat_path, r"\spr\obj\item\zhurou.spr");
+        let spr = files
+            .spr(&meat_path)
+            .expect("zhurou.spr must decode cleanly via jx_spr");
+        assert!(!spr.frames.is_empty(), "zhurou.spr must have at least 1 frame");
+        let f0 = spr.frame(0).expect("frame 0");
+        assert!(f0.width > 0 && f0.height > 0, "frame 0 must have non-zero size");
     }
 }

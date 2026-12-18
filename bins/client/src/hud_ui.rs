@@ -2652,7 +2652,7 @@ pub fn update_ui_input(
                                 .bag
                                 .iter()
                                 .find(|i| i.uid == held.uid && (i.genre == 1 || i.genre == 5))
-                                .map(|i| (i.genre, i.detail, i.level))
+                                .map(|i| (i.genre, i.detail as u8, i.level))
                             {
                                 inv.pending_bind_potion = Some((slot, genre, detail, level));
                                 inv.held = None;

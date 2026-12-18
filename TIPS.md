@@ -13,7 +13,7 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
 ### Các bước thực hiện
 
 1. **Tra cứu thông tin map**
-   - Tìm `<map_id>` và đường dẫn thư mục `<rel_path>` trong `data/server/settings/MapList.ini` (file dùng encoding **GB18030/GBK**, ví dụ `179=江南区\罗霄山\罗霄山`).
+   - Tìm `<map_id>` và đường dẫn thư mục `<rel_path>` trong `data/server/settings/MapList.ini` (file dùng encoding **UTF-8 BOM**, ví dụ `179=江南区\罗霄山\罗霄山`).
    - Tra tọa độ trên bản đồ thế giới `<map_id>_MapPos=x,y` trong `/home/serenity/server1/settings/maplist.ini` (lưu ý: đôi khi cần tinh chỉnh vài pixel cho khớp với ảnh `剑侠大地图2.spr`).
    - Kiểm tra `<map_id>` đã được bật trong `data/server/maps/WorldSet.ini` (nếu chưa, thêm `World<N>=<map_id>` và tăng `Count`).
 
@@ -90,3 +90,55 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
    - Khởi động lại server/client (hoặc tương tác trực tiếp với NPC trong game) để xác nhận:
      - Tên NPC trên đầu và tiêu đề hộp thoại hiển thị tiếng Việt chuẩn, không bị lỗi font/dấu.
      - Toàn bộ nhánh thoại, nhận/trả nhiệm vụ, thông báo `Msg2Player` và ghi chú nhiệm vụ (`AddNote`) hoạt động đúng.
+
+---
+
+## 3. Quy trình convert file data sang UTF-8
+
+Cây `data/` hiện đọc text theo hướng **UTF-8 trước, fallback GBK**. File mới copy từ server gốc / `.pak` thường còn GBK, TCVN3, hoặc lẫn hai bảng mã. Convert **nội dung** sang UTF-8 BOM trước khi đưa vào game.
+
+### Phạm vi
+
+- Convert file text: `.txt`, `.ini`, `.lua`, `.wor`, `.tsv`, `.json`, `.csv`, `.cfg`, `.lst`, `.htm`, `.html`, `.xml`, `.md`.
+- Bỏ qua binary: `.dat`, `.spr`, `.jpg`, `.pak`, `.mp3`, `.wav`, `.flt`, font, ...
+- Map: `.wor` là text, cần convert. `*_Region_C.dat` / `*_Region_S.dat` và `*24.jpg` giữ binary. Tên NPC/object bên trong `.dat` vẫn là byte GBK.
+- **Không đổi tên file/thư mục.** Hash unpack vẫn tính từ đường dẫn ảo encode GBK (`jx_data::encode_gbk` rồi `file_name_to_id`). Đổi tên hoặc đổi chữ Hán trong path sẽ làm lệch hash.
+- Không convert `original-jxonline-minhphung/`.
+
+### Lệnh chạy
+
+Trong thư mục repo:
+
+```bash
+python3 scripts/convert_data_utf8.py --inventory
+python3 scripts/convert_data_utf8.py --dry-run
+python3 scripts/convert_data_utf8.py --convert
+```
+
+Chỉ convert thư mục/file mới copy vào:
+
+```bash
+python3 scripts/convert_data_utf8.py --root data/server/script --dry-run
+python3 scripts/convert_data_utf8.py --root data/server/script --convert
+```
+
+- `--inventory`: đếm encoding hiện tại (`ascii`, `utf8`, `utf8_bom`, `gbk`, `tcvn3`, `mixed`, ...).
+- `--dry-run`: xem file sẽ đổi, chưa ghi đĩa.
+- `--convert`: ghi UTF-8 BOM. File đã UTF-8/ASCII được bỏ qua, chạy lại không convert trùng.
+
+### Khi mở map hoặc thêm data mới
+
+1. Copy file vào đúng path hiện có, giữ nguyên tên GBK/ASCII/Unicode trên đĩa.
+2. Chạy `--inventory` rồi `--dry-run` trên thư mục vừa thêm.
+3. Chạy `--convert`.
+4. Kiểm tra nhanh:
+   - File text đọc UTF-8, không còn `U+FFFD`.
+   - `MapList.ini` path map vẫn mở được thư mục `data/client/maps/<khu>/<tên>`.
+   - `NpcS.txt` giữ nguyên `NpcResType`; client vẫn tìm thấy bảng `settings/npcres/*.txt`.
+   - Tên file chữ Hán không đổi, unpack `.pak` vẫn ra đúng id.
+
+### Lưu ý
+
+- Không bulk-decode cả file mixed bằng một bảng mã. Script đổi theo từng ô TAB / từng dòng `key=value`.
+- Không convert file đã có `U+FFFD`; phải lấy lại bản gốc rồi convert.
+- Loader vẫn fallback GBK cho file sót và field nhị phân trong `.dat`. Sau khi convert xong một lô file mới, chạy lại `--inventory` để chắc không còn `gbk` / `tcvn3` / `mixed`.

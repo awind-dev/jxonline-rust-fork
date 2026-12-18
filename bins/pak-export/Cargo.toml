@@ -8,5 +8,6 @@ name = "pak-export"
 path = "src/main.rs"
 
 [dependencies]
+jx-data = { path = "../../crates/jx-data" }
 encoding_rs = "0.8"
 jx-pak = { path = "../../crates/jx-pak" }

@@ -116,6 +116,6 @@ impl PakOverlay {
 
     pub fn read_text(&self, virtual_path: &str) -> Option<String> {
         let bytes = self.read(virtual_path)?;
-        Some(jx_data::decode_gbk(&bytes))
+        Some(jx_data::decode_text_utf8_first(&bytes))
     }
 }
