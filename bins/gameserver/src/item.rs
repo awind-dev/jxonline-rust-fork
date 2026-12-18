@@ -6,7 +6,7 @@ pub const EQUIP_SLOT_COUNT: usize = 11;
 /// Authentic VLTK 1 `EQUIPMENT_ROOM_WIDTH` × `EQUIPMENT_ROOM_HEIGHT` (6×10 = 60 cells per tab).
 pub const BAG_GRID_W: usize = 6;
 pub const BAG_GRID_H: usize = 10;
-pub const BAG_TABS: u8 = 2;
+pub const BAG_TABS: u8 = 5;
 #[allow(dead_code)]
 pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 /// Authentic VLTK 1 `REPOSITORY_ROOM_WIDTH` × `REPOSITORY_ROOM_HEIGHT` (6×10 = 60 cells per tab).
@@ -2072,5 +2072,69 @@ mod tests {
         let mut tp_stack = tp_it.clone();
         tp_stack.count = 4;
         assert_eq!(tp_stack.sell_price(), 500);
+    }
+
+    /// A 6x10 armour piece that fills one whole bag page.
+    fn page_item(uid: u32, tab: u8) -> ItemInstance {
+        ItemInstance {
+            uid,
+            name: "page".into(),
+            genre: 0,
+            count: 1,
+            detail: 2,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 0,
+            price: 1,
+            icon: String::new(),
+            obj_idx: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            durability: -1,
+            max_durability: 0,
+            width: BAG_GRID_W as u8,
+            height: BAG_GRID_H as u8,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: tab,
+            magic: vec![],
+            magic_times: Vec::new(),
+        }
+    }
+
+    /// Spec R7: the bag has 5 pages (VLOFFLINE `[BagTab]`).
+    #[test]
+    fn bag_has_five_pages() {
+        assert_eq!(BAG_TABS, 5);
+    }
+
+    #[test]
+    fn new_item_goes_to_page_three_when_pages_one_and_two_are_full() {
+        let bag = vec![page_item(1, 0), page_item(2, 1)];
+        assert_eq!(grid_find_first_fit(&bag, BAG_TABS, None, BAG_GRID_W, BAG_GRID_H, 1, 1, None), Some((2, 0, 0)));
+    }
+
+    #[test]
+    fn new_item_does_not_fit_when_all_five_pages_are_full() {
+        let bag: Vec<_> = (0..5).map(|t| page_item(t as u32 + 1, t)).collect();
+        assert_eq!(grid_find_first_fit(&bag, BAG_TABS, None, BAG_GRID_W, BAG_GRID_H, 1, 1, None), None);
+    }
+
+    /// An old save holds items on pages 0 and 1 only; they keep their places.
+    #[test]
+    fn old_save_items_keep_their_pages_and_cells() {
+        let mut a = page_item(1, 1);
+        a.width = 1;
+        a.height = 1;
+        a.grid_x = 4;
+        a.grid_y = 7;
+        let mut bag = vec![page_item(2, 0), a];
+        grid_ensure_all_placed(&mut bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
+        assert_eq!((bag[0].grid_tab, bag[0].grid_x, bag[0].grid_y), (0, 0, 0));
+        assert_eq!((bag[1].grid_tab, bag[1].grid_x, bag[1].grid_y), (1, 4, 7));
     }
 }

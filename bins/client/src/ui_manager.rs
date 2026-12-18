@@ -129,7 +129,8 @@ impl UiPointerState {
 /// Standard panel widths used by responsive layout math.
 pub const MINIMAP_STRIP_W: f32 = 190.0; // 4px margin + 182px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
-pub const INV_PANEL_W: f32 = 478.0;
+pub const INV_PANEL_W: f32 = crate::bag_layout::MAIN_W * crate::bag_layout::SCALE;
+pub const INV_PANEL_H: f32 = crate::bag_layout::MAIN_H * crate::bag_layout::SCALE;
 pub const SKILLS_PANEL_W: f32 = 244.0;
 pub const STOREBOX_PANEL_W: f32 = 224.0;
 pub const PANEL_GAP: f32 = 8.0;
@@ -826,6 +827,12 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bag_dock_has_the_size_of_the_scaled_bag_art() {
+        use crate::bag_layout::{MAIN_H, MAIN_W, SCALE};
+        assert_eq!((INV_PANEL_W, INV_PANEL_H), (MAIN_W * SCALE, MAIN_H * SCALE));
+    }
+
     use super::*;
 
     #[derive(Clone, Copy, Debug)]
@@ -910,7 +917,7 @@ mod tests {
                         x: w - m.right_dock_right - INV_PANEL_W,
                         y: m.right_dock_top,
                         w: INV_PANEL_W,
-                        h: 520.0,
+                        h: INV_PANEL_H,
                     };
                     assert!(
                         !inv_rect.intersects(minimap),

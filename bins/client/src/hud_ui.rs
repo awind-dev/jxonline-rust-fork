@@ -8,7 +8,7 @@ use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::{full_frame_image, Files};
 use crate::ui_manager::{
-    UiLayer, UiSurface, UiSurfaceKind, KTC_RIGHT, KTC_TOP, LEFT_DOCK_LEFT, LEFT_DOCK_TOP,
+    UiLayer, UiSurface, UiSurfaceKind, KTC_RIGHT, KTC_TOP,
 };
 use crate::Form;
 use crate::Player;
@@ -1107,9 +1107,6 @@ pub struct StatusPortrait {
 }
 
 #[derive(Component)]
-pub struct StatusRankBadge;
-
-#[derive(Component)]
 pub struct SkillsPanel;
 
 #[derive(Component)]
@@ -1132,6 +1129,7 @@ pub enum PanelKind {
     Always,
     KtcButton,
     Status,
+    Inventory,
     Skills,
     SkillPicker,
 }
@@ -1147,6 +1145,10 @@ pub enum HudBtnAction {
     ToggleSkills,
     ToggleQuests,
     CloseStatus,
+    /// "Vật phẩm" of the status window: opens the bag.
+    OpenInventory,
+    /// A button of the bag window (`UiItem.ini`).
+    Bag(crate::bag_layout::BagBtn),
     CloseSkills,
     AddExp,
     VolDown,
@@ -1187,7 +1189,7 @@ impl SprBtnFrames {
 }
 
 impl HudBtn {
-    fn new(panel: PanelKind, action: HudBtnAction) -> Self {
+    pub(crate) fn new(panel: PanelKind, action: HudBtnAction) -> Self {
         Self {
             panel,
             action,
@@ -2097,15 +2099,6 @@ fn spawn_status_panel(
     role_name: &str,
     open: bool,
 ) {
-    let frame_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\char_frame.spr", 0);
-    let status_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\status_panel.spr", 0);
-    let plus_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\congdiem.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\btn_plus.spr", 0));
-    let face_male = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_male.spr", 0)
-        .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\portrait_bar.spr", 0, 3, 3, 22, 22));
-    let face_female = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\face_female.spr", 0);
-    let rank_badge = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\rank_daituong.spr", 0);
-
     // Authentic VLTK 1 "Kỳ Trân Các" medallion button tucked cleanly beneath the Minimap
     let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
         .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
@@ -2141,204 +2134,7 @@ fn spawn_status_panel(
             });
     }
 
-    let mut root = commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(LEFT_DOCK_LEFT),
-            top: Val::Px(LEFT_DOCK_TOP),
-            width: Val::Px(302.0),
-            height: Val::Px(449.0),
-            display: if open { Display::Flex } else { Display::None },
-            ..default()
-        },
-        BackgroundColor(if frame_img.is_some() { Color::NONE } else { Color::srgba(0.08, 0.08, 0.07, 0.96) }),
-        GlobalZIndex(UiLayer::DOCK_LEFT),
-        UiSurface::new(UiSurfaceKind::StatusPanel, UiLayer::DOCK_LEFT),
-        StatusPanel,
-    ));
-    if let Some(h) = frame_img {
-        root.insert(ImageNode::new(h));
-    }
-    root.with_children(|panel| {
-        // Close button top-right inside "Tin tức nhân vật" title bar
-        panel
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(6.0),
-                    top: Val::Px(5.0),
-                    width: Val::Px(22.0),
-                    height: Val::Px(20.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(BG_CLOSE),
-                BorderColor::all(BORDER_GOLD),
-                HudBtn::new(PanelKind::Status, HudBtnAction::CloseStatus),
-            ))
-            .with_children(|b| {
-                b.spawn((
-                    Text::new("×"),
-                    txt_nowrap(),
-                    TextFont { font: font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
-                    TextColor(TEXT_MAIN),
-                ));
-            });
-
-        // Inner 294x394 authentic Vietnamese "Thuộc tính nhân vật" sprite sheet
-        let mut inner = panel.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(4.0),
-                top: Val::Px(47.0),
-                width: Val::Px(294.0),
-                height: Val::Px(394.0),
-                ..default()
-            },
-            BackgroundColor(if status_img.is_some() { Color::NONE } else { BG_CARD }),
-        ));
-        if let Some(h) = status_img {
-            inner.insert(ImageNode::new(h));
-        }
-        inner.with_children(|st| {
-            let spawn_val = |parent: &mut ChildSpawnerCommands,
-                             x: f32,
-                             y: f32,
-                             w: f32,
-                             text: &str,
-                             color: Color,
-                             field: StatusField| {
-                parent
-                    .spawn(Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(x),
-                        top: Val::Px(y),
-                        width: Val::Px(w),
-                        height: Val::Px(15.0),
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|c| {
-                        c.spawn((
-                            Text::new(text),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
-                            TextColor(color),
-                            StatusTextTag(field),
-                        ));
-                    });
-            };
-
-            // Authentic 70x70 Male/Female portrait inside top-left frame of status_panel.spr
-            if let Some(pf) = face_male {
-                let male_h = pf.clone();
-                let female_h = face_female.unwrap_or_else(|| male_h.clone());
-                st.spawn((
-                    ImageNode::new(pf),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(10.0),
-                        top: Val::Px(12.0),
-                        width: Val::Px(64.0),
-                        height: Val::Px(64.0),
-                        ..default()
-                    },
-                    StatusPortrait {
-                        male: male_h,
-                        female: female_h,
-                    },
-                ));
-            }
-            // Authentic VLTK 1 Đại Tướng rank crest (shown for Lv.100+ characters)
-            if let Some(rb) = rank_badge {
-                st.spawn((
-                    ImageNode::new(rb),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(10.0),
-                        top: Val::Px(78.0),
-                        width: Val::Px(64.0),
-                        height: Val::Px(23.0),
-                        ..default()
-                    },
-                    Visibility::Hidden,
-                    StatusRankBadge,
-                ));
-            }
-            // Top identity block
-            spawn_val(st, 148.0, 12.0, 138.0, role_name, TEXT_JADE, StatusField::Name);
-            spawn_val(st, 148.0, 28.0, 138.0, "Tân thủ", TEXT_GOLD, StatusField::Title);
-            spawn_val(st, 148.0, 45.0, 40.0, "0", TEXT_MAIN, StatusField::Lucky);
-            spawn_val(st, 250.0, 45.0, 38.0, "0", TEXT_MAIN, StatusField::Repute);
-            spawn_val(st, 148.0, 62.0, 40.0, "1", TEXT_GOLD, StatusField::Level);
-            spawn_val(st, 250.0, 62.0, 38.0, "999", TEXT_MAIN, StatusField::Rank);
-
-            // Middle left: Vitals + Series
-            spawn_val(st, 73.0, 161.0, 74.0, "100/100", Color::srgb(1.0, 0.45, 0.45), StatusField::Life);
-            spawn_val(st, 73.0, 177.0, 74.0, "100/100", Color::srgb(0.45, 0.78, 1.0), StatusField::Mana);
-            spawn_val(st, 73.0, 193.0, 74.0, "100/100", Color::srgb(0.45, 0.96, 0.55), StatusField::Stamina);
-            spawn_val(st, 73.0, 209.0, 74.0, "Mộc", TEXT_JADE, StatusField::Series);
-
-            // Middle right: 4 Base attributes + authentic "+" sprite buttons
-            for (y, val, stat_key, field) in [
-                (161.0, "20", "str", StatusField::Strength),
-                (177.0, "20", "vit", StatusField::Vitality),
-                (193.0, "35", "dex", StatusField::Dexterity),
-                (209.0, "25", "eng", StatusField::Energy),
-            ] {
-                spawn_val(st, 219.0, y, 52.0, val, TEXT_MAIN, field);
-                let mut pb = st.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(276.0),
-                        top: Val::Px(y),
-                        width: Val::Px(14.0),
-                        height: Val::Px(14.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(if plus_img.is_some() { Color::NONE } else { BG_BTN_DIS }),
-                    BorderColor::all(BORDER_DIM),
-                    HudBtn::new(PanelKind::Status, HudBtnAction::AddStat(stat_key)),
-                ));
-                if let Some(ref h) = plus_img {
-                    pb.insert(ImageNode::new(h.clone()));
-                } else {
-                    pb.with_children(|p| {
-                        p.spawn((
-                            Text::new("+"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                            TextColor(TEXT_GOLD),
-                        ));
-                    });
-                }
-            }
-
-            // Exp & Left/Right hand attack bars
-            spawn_val(st, 84.0, 233.0, 204.0, "0 / 100", TEXT_MAIN, StatusField::Exp);
-            spawn_val(st, 84.0, 249.0, 204.0, "5 - 5", TEXT_GOLD, StatusField::LeftDmg);
-            spawn_val(st, 84.0, 265.0, 204.0, "5 - 5", TEXT_GOLD, StatusField::RightDmg);
-
-            // Bottom left: Combat stats & Potential points
-            spawn_val(st, 73.0, 287.0, 78.0, "112", TEXT_MAIN, StatusField::Accuracy);
-            spawn_val(st, 73.0, 304.0, 78.0, "8", TEXT_MAIN, StatusField::Defense);
-            spawn_val(st, 73.0, 320.0, 78.0, "10", TEXT_MAIN, StatusField::RunSpeed);
-            spawn_val(st, 73.0, 336.0, 78.0, "100%", TEXT_MAIN, StatusField::AtkSpeed);
-            spawn_val(st, 73.0, 352.0, 78.0, "0", TEXT_GOLD, StatusField::AttrPts);
-
-            // Bottom right: 5 Elemental resistances
-            spawn_val(st, 222.0, 287.0, 66.0, "0%", TEXT_MAIN, StatusField::RPhy);
-            spawn_val(st, 222.0, 304.0, 66.0, "0%", Color::srgb(0.55, 0.85, 1.0), StatusField::RCold);
-            spawn_val(st, 222.0, 320.0, 66.0, "0%", Color::srgb(1.0, 0.92, 0.45), StatusField::RLight);
-            spawn_val(st, 222.0, 336.0, 66.0, "0%", Color::srgb(1.0, 0.55, 0.38), StatusField::RFire);
-            spawn_val(st, 222.0, 352.0, 66.0, "0%", Color::srgb(0.45, 0.96, 0.55), StatusField::RPois);
-        });
-    });
+    crate::status_ui::spawn_status_window(commands, files, images, font, role_name, open);
 }
 
 fn spawn_skills_panel(
@@ -2539,10 +2335,26 @@ fn spawn_skills_panel(
 }
 
 /// Sync button enabled/active/highlight flags from latest stats & player state.
+/// Click of an enabled bag button: "Trang bị" opens the status window, "Đóng" closes the bag,
+/// "Gửi tiền" moves the focus to the money input of the open chest (`P0Btn::BoxCashInput`).
+pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State) {
+    use crate::bag_layout::BagBtn;
+    match b {
+        BagBtn::OpenStatus => ui_state.status_open = true,
+        BagBtn::Close => ui_state.inventory_open = false,
+        BagBtn::GetMoney if p0.box_open => {
+            p0.cash_focused = true;
+            p0.ui_dirty = true;
+        }
+        BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
+    }
+}
+
 pub fn sync_button_states(
     f: Res<Form>,
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
+    p0: Res<crate::p0_ui::P0State>,
     player: Query<&Player>,
     mut btns: Query<&mut HudBtn>,
 ) {
@@ -2601,6 +2413,11 @@ pub fn sync_button_states(
                 b.active = ui_state.skills_open;
                 b.highlight = stats.skill_pts > 0 || ui_state.skills_open;
             }
+            HudBtnAction::Bag(bag_btn) => {
+                b.disabled = !bag_btn.enabled(p0.box_open);
+                b.active = false;
+                b.highlight = false;
+            }
             HudBtnAction::AddStat(_) => {
                 b.disabled = stats.attr_pts <= 0;
                 b.active = false;
@@ -2649,7 +2466,7 @@ pub fn update_ui_input(
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
-    p0: Res<crate::p0_ui::P0State>,
+    mut p0: ResMut<crate::p0_ui::P0State>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut chat: ResMut<crate::jx_features::ChatState>,
     mut stats: ResMut<PlayerStats>,
@@ -2666,6 +2483,7 @@ pub fn update_ui_input(
             &mut BackgroundColor,
             &mut BorderColor,
             Option<(&SprBtnFrames, &mut ImageNode)>,
+            Has<crate::status_ui::IniBtnArt>,
         ),
         Without<UiBlocker>,
     >,
@@ -2677,7 +2495,7 @@ pub fn update_ui_input(
 
     if dialog.open || dialog.dead {
         ui_state.pointer_over_ui = true;
-        for (mut b, _, _, _, _, _) in &mut btns {
+        for (mut b, _, _, _, _, _, _) in &mut btns {
             b.was_hot = false;
         }
         return;
@@ -2730,11 +2548,12 @@ pub fn update_ui_input(
     let usable = stats.usable_skills();
     let mut hovered_skill_id: Option<u16> = None;
 
-    for (mut btn, cn, tf, mut bg, mut border, spr_opt) in &mut btns {
+    for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => true,
             PanelKind::KtcButton => !ui_state.inventory_open && !ui_state.skills_open,
             PanelKind::Status => ui_state.status_open,
+            PanelKind::Inventory => ui_state.inventory_open,
             PanelKind::Skills => ui_state.skills_open,
             PanelKind::SkillPicker => ui_state.skill_picker.is_some(),
         };
@@ -2822,6 +2641,11 @@ pub fn update_ui_input(
                 }
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
+                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0),
+                HudBtnAction::OpenInventory => {
+                    ui_state.inventory_open = true;
+                    ui_state.skills_open = false;
+                }
                 HudBtnAction::CloseSkills => ui_state.skills_open = false,
                 HudBtnAction::AddExp => actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50)),
                 HudBtnAction::VolDown => actions.vol_delta -= 0.1,
@@ -2872,6 +2696,12 @@ pub fn update_ui_input(
             }
         }
 
+        // `status_ui::sync_status_window` draws the frames of the ini buttons.
+        if ini_art {
+            bg.0 = Color::NONE;
+            *border = BorderColor::all(Color::NONE);
+            continue;
+        }
         if let Some((frames, mut img)) = spr_opt {
             let want = if btn.active || (hot && pressed) {
                 &frames.down
@@ -3264,9 +3094,8 @@ pub fn sync_status_panel(
     f: Res<Form>,
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
-    mut texts: Query<(&StatusTextTag, &mut Text, &mut TextColor)>,
+    mut texts: Query<(&StatusTextTag, &mut Text)>,
     mut portraits: Query<(&StatusPortrait, &mut ImageNode)>,
-    mut rank_badges: Query<&mut Visibility, With<StatusRankBadge>>,
 ) {
     if !f.in_game || !ui_state.status_open {
         return;
@@ -3277,14 +3106,7 @@ pub fn sync_status_panel(
             img.image = want.clone();
         }
     }
-    for mut vis in &mut rank_badges {
-        *vis = if stats.level >= 100 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-    }
-    for (tag, mut t, mut color) in &mut texts {
+    for (tag, mut t) in &mut texts {
         match tag.0 {
             StatusField::Name => t.0 = f.role.clone(),
             StatusField::Title => t.0 = stats.title_name().to_string(),
@@ -3307,10 +3129,7 @@ pub fn sync_status_panel(
             StatusField::Defense => t.0 = stats.def.to_string(),
             StatusField::RunSpeed => t.0 = stats.run_speed.to_string(),
             StatusField::AtkSpeed => t.0 = "100%".into(),
-            StatusField::AttrPts => {
-                t.0 = stats.attr_pts.to_string();
-                color.0 = if stats.attr_pts > 0 { TEXT_GOLD } else { TEXT_MUTED };
-            }
+            StatusField::AttrPts => t.0 = stats.attr_pts.to_string(),
             StatusField::RPhy => t.0 = format!("{}%", stats.rphy),
             StatusField::RCold => t.0 = format!("{}%", stats.rcold),
             StatusField::RLight => t.0 = format!("{}%", stats.rlight),
@@ -3433,6 +3252,70 @@ pub fn sync_skills_panel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bag_buttons_open_the_status_window_and_close_the_bag() {
+        use crate::bag_layout::BagBtn;
+        let mut p0 = crate::p0_ui::P0State::default();
+        let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+        apply_bag_btn(BagBtn::OpenStatus, &mut ui, &mut p0);
+        assert!(ui.status_open && ui.inventory_open);
+        apply_bag_btn(BagBtn::Close, &mut ui, &mut p0);
+        assert!(!ui.inventory_open && ui.status_open);
+        for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
+            let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+            apply_bag_btn(b, &mut ui, &mut p0);
+            assert!(ui.inventory_open && !ui.status_open);
+        }
+    }
+
+    /// Spec R4: "Gửi tiền" moves the focus to the money input of the open chest.
+    #[test]
+    fn get_money_focuses_the_chest_money_input_only_while_the_chest_is_open() {
+        use crate::bag_layout::BagBtn;
+        let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
+        let mut p0 = crate::p0_ui::P0State::default();
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
+        assert!(!p0.cash_focused);
+        p0.box_open = true;
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
+        assert!(p0.cash_focused && p0.ui_dirty);
+        assert!(p0.cash_input.is_empty(), "the click sends no money by itself");
+    }
+
+    /// Spec R4: the button system enables "Gửi tiền" only while the chest is open; the
+    /// stall buttons stay disabled. Runs the real `sync_button_states` system.
+    #[test]
+    fn the_button_system_enables_get_money_only_while_the_chest_is_open() {
+        use crate::bag_layout::BagBtn;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut form = crate::Form::default();
+        form.in_game = true;
+        world.insert_resource(form);
+        world.insert_resource(PlayerStats::default());
+        world.insert_resource(InGameUiState { inventory_open: true, ..Default::default() });
+        world.insert_resource(crate::p0_ui::P0State::default());
+        let btns: Vec<(BagBtn, Entity)> = BagBtn::ALL
+            .iter()
+            .map(|&b| (b, world.spawn(HudBtn::new(PanelKind::Inventory, HudBtnAction::Bag(b))).id()))
+            .collect();
+        let disabled = |world: &World, want: BagBtn| {
+            let e = btns.iter().find(|(b, _)| *b == want).expect("button").1;
+            world.get::<HudBtn>(e).expect("HudBtn").disabled
+        };
+
+        world.run_system_once(sync_button_states).expect("run without chest");
+        assert!(disabled(&world, BagBtn::GetMoney), "no chest: Gửi tiền is disabled");
+        assert!(!disabled(&world, BagBtn::OpenStatus) && !disabled(&world, BagBtn::Close));
+
+        world.resource_mut::<crate::p0_ui::P0State>().box_open = true;
+        world.run_system_once(sync_button_states).expect("run with chest");
+        assert!(!disabled(&world, BagBtn::GetMoney), "chest open: Gửi tiền is enabled");
+        for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
+            assert!(disabled(&world, b), "the client has no stall: {b:?} stays disabled");
+        }
+    }
+
     use super::*;
     use std::path::Path;
 

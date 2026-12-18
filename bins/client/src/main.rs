@@ -3,6 +3,7 @@
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
 mod audio;
+mod bag_layout;
 mod char_ui;
 mod dialog_ui;
 mod esc_menu;
@@ -17,6 +18,7 @@ mod p0_ui;
 mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
+mod status_ui;
 mod ui;
 mod ui_manager;
 mod vi;
@@ -627,6 +629,7 @@ fn main() {
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_skill_picker,
                         hud_ui::sync_status_panel,
+                        status_ui::sync_status_window,
                         hud_ui::sync_skills_panel,
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
@@ -648,7 +651,6 @@ fn main() {
                         .chain(),
                 )
                     .chain(),
-                inv_ui::sync_equip_silhouette,
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
