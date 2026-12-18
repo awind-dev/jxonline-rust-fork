@@ -667,16 +667,13 @@ impl QuestGuideIndex {
         match (faction, tier_lv) {
             ("wudu", 10) => {
                 let spiders = stats.event_items.get("86").copied().unwrap_or(0);
-                let arsenic = stats.event_items.get("220").copied().unwrap_or(0);
+                let arsenic = stats.event_items.get("142").copied().unwrap_or(0);
                 if spiders >= 10 && arsenic >= 1 {
                     return (
                         return_loc.to_string(),
-                        format!(
-                            "Đã đủ 10/10 Nhện độc và Tín thạch! Quay về gặp {npc_vn} trả nhiệm vụ."
-                        ),
+                        format!("Quay về gặp {npc_vn} nộp 10 Nhện độc và 10 bao Tín thạch."),
                     );
                 }
-                let mut parts = Vec::new();
                 if spiders < 10 {
                     let spider_loc = self
                         .format_script_targets(
@@ -686,23 +683,20 @@ impl QuestGuideIndex {
                         .unwrap_or_else(|| {
                             "Nhạn Đãng Sơn (89, 182), (89, 190), (90, 198), (98, 195), (108, 190), (117, 193)".into()
                         });
-                    parts.push(format!("Nhện độc ({spiders}/10): {spider_loc}"));
+                    return (
+                        format!("Nhện độc ({spiders}/10): {spider_loc}"),
+                        format!("Bắt đủ 10 Nhện độc tại Nhạn Đãng Sơn ({spiders}/10)."),
+                    );
                 }
-                if arsenic < 1 {
-                    let pharm_loc = self
-                        .format_script_targets(
-                            r"\script\江南区\龙泉村\npc\职能_药店老板.lua",
-                            1,
-                        )
-                        .unwrap_or_else(|| "Long Tuyền Thôn (196, 203)".into());
-                    parts.push(format!("Mua 10 bao Tín thạch: Chủ Dược điếm — {pharm_loc}"));
-                }
-                let arsenic_txt = if arsenic >= 1 { "đã mua" } else { "chưa mua" };
+                let pharm_loc = self
+                    .format_script_targets(
+                        r"\script\江南区\龙泉村\npc\职能_药店老板.lua",
+                        1,
+                    )
+                    .unwrap_or_else(|| "Long Tuyền Thôn (196, 203)".into());
                 (
-                    parts.join(" · "),
-                    format!(
-                        "Bắt 10 Nhện độc ({spiders}/10) và mua 10 bao Tín thạch ({arsenic_txt}), sau đó về {return_loc} trả nhiệm vụ."
-                    ),
+                    format!("Chủ Dược điếm — {pharm_loc}"),
+                    "Mua 10 bao Tín thạch tại Dược điếm Long Tuyền Thôn.".to_string(),
                 )
             }
             ("wudu", 20) => {
@@ -710,9 +704,7 @@ impl QuestGuideIndex {
                 if heads >= 7 {
                     return (
                         return_loc.to_string(),
-                        format!(
-                            "Đã đủ 7/7 thủ cấp La Tiêu Thất Quỷ! Quay về gặp {npc_vn} trả nhiệm vụ."
-                        ),
+                        format!("Quay về gặp {npc_vn} nộp 7 thủ cấp La Tiêu Thất Quỷ."),
                     );
                 }
                 let boss_loc = self
@@ -725,9 +717,7 @@ impl QuestGuideIndex {
                     });
                 (
                     format!("La Tiêu Thất Quỷ ({heads}/7): {boss_loc}"),
-                    format!(
-                        "Đánh bại 7 tên La Tiêu Thất Quỷ tại La Tiêu Sơn lấy đủ 7 thủ cấp ({heads}/7), sau đó về {return_loc} trả nhiệm vụ."
-                    ),
+                    format!("Đánh La Tiêu Thất Quỷ tại La Tiêu Sơn lấy đủ 7 thủ cấp ({heads}/7)."),
                 )
             }
             ("wudu", 30) => {
@@ -738,9 +728,7 @@ impl QuestGuideIndex {
                     if real_urn >= 1 {
                         return (
                             return_loc.to_string(),
-                            format!(
-                                "Đã lấy được Mộc Hương Đỉnh thật! Quay về gặp {npc_vn} trả nhiệm vụ."
-                            ),
+                            format!("Quay về gặp {npc_vn} nộp Mộc Hương Đỉnh thật."),
                         );
                     }
                     let leader_loc = self
@@ -750,17 +738,13 @@ impl QuestGuideIndex {
                         )
                         .unwrap_or_else(|| "Vũ Di Sơn (145, 183)".into());
                     (
-                        format!("Phản đồ Đầu Mục (Mộc Hương Đỉnh thật): {leader_loc}"),
-                        format!(
-                            "Lên Vũ Di Sơn đánh bại Phản đồ Đầu Mục đoạt Mộc Hương Đỉnh thật ({real_urn}/1), sau đó về {return_loc} trả nhiệm vụ."
-                        ),
+                        format!("Phản đồ Đầu Mục: {leader_loc}"),
+                        format!("Đánh Phản đồ Đầu Mục trên Vũ Di Sơn lấy Mộc Hương Đỉnh thật ({real_urn}/1)."),
                     )
                 } else if fake_urn >= 1 {
                     (
                         return_loc.to_string(),
-                        format!(
-                            "Đã nhặt được Mộc Hương Đỉnh! Quay về gặp {npc_vn} kiểm tra."
-                        ),
+                        format!("Quay về gặp {npc_vn} giao Mộc Hương Đỉnh."),
                     )
                 } else {
                     let rebel_loc = self
@@ -771,12 +755,29 @@ impl QuestGuideIndex {
                         .map(|s| s.replace("(145, 182), (145, 183)", "(145, 183), (145, 182)"))
                         .unwrap_or_else(|| "Vũ Di Sơn (145, 183), (146, 182)".into());
                     (
-                        format!("Phản đồ (Mộc Hương Đỉnh): {rebel_loc}"),
-                        format!(
-                            "Lên Vũ Di Sơn đánh bại Phản đồ lấy lại Mộc Hương Đỉnh ({fake_urn}/1), sau đó mang về {return_loc}."
-                        ),
+                        format!("Phản đồ: {rebel_loc}"),
+                        format!("Đánh Phản đồ trên Vũ Di Sơn lấy Mộc Hương Đỉnh ({fake_urn}/1)."),
                     )
                 }
+            }
+            ("wudu", 40) => {
+                let snake_item = stats.event_items.get("143").copied().unwrap_or(0);
+                if snake_item >= 1 {
+                    return (
+                        return_loc.to_string(),
+                        format!("Quay về gặp {npc_vn} nộp Nhãn Kính Vương Mãng Xà."),
+                    );
+                }
+                let snake_loc = self
+                    .format_script_targets(
+                        r"\script\江南区\五毒教\五毒教\npc\战斗_wul40_眼镜王蟒蛇.lua",
+                        6,
+                    )
+                    .unwrap_or_else(|| "Kim Xà Huyết Trạch — khu Ngũ Độc Giáo (183) / Kim Xà Trại (185)".into());
+                (
+                    format!("Nhãn Kính Vương Mãng Xà: {snake_loc}"),
+                    "Vào Kim Xà Huyết Trạch (khu Ngũ Độc) đánh Nhãn Kính Vương Mãng Xà bắt rắn (0/1).".to_string(),
+                )
             }
             _ => (
                 return_loc.to_string(),
@@ -1157,7 +1158,7 @@ mod tests {
             .expect("wudu Lv.20 return entry");
         assert!(
             q20_done.location.contains("Ngân Thiềm Trại")
-                && q20_done.desc.contains("7/7"),
+                && q20_done.desc.contains("7"),
             "unexpected return guidance: {} | {}",
             q20_done.location,
             q20_done.desc
@@ -1224,6 +1225,46 @@ mod tests {
             q30_step2.location.contains("Vũ Di Sơn (145, 183)"),
             "missing Vũ Di Sơn Phản đồ Đầu Mục coord (145, 183) in: {}",
             q30_step2.location
+        );
+    }
+
+    #[test]
+    fn wudu_lv40_shows_next_step_for_snake_and_return_to_van_bat_ta() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[183, 185]) else {
+            return;
+        };
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 40;
+        stats.faction = "wudu".into();
+        stats.tasks.insert(10, 40 * 256 + 10);
+
+        let q40_hunt = idx
+            .build_entries(183, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 40"))
+            .expect("wudu Lv.40 hunt entry");
+        assert_eq!(q40_hunt.status, "active");
+        assert!(
+            q40_hunt.location.contains("Nhãn Kính Vương Mãng Xà")
+                && q40_hunt.desc.contains("Nhãn Kính Vương Mãng Xà"),
+            "unexpected Lv.40 hunt guidance: {} | {}",
+            q40_hunt.location,
+            q40_hunt.desc
+        );
+
+        stats.event_items.insert("143".into(), 1);
+        let q40_return = idx
+            .build_entries(183, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 40"))
+            .expect("wudu Lv.40 return entry");
+        assert!(
+            q40_return.location.contains("Kim Xà Trại")
+                && q40_return.desc.contains("Vân Bất Tà"),
+            "unexpected Lv.40 return guidance: {} | {}",
+            q40_return.location,
+            q40_return.desc
         );
     }
 }
