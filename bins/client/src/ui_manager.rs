@@ -536,7 +536,7 @@ pub struct EscapeParams<'w> {
     net: Res<'w, Net>,
     audio: Res<'w, Audio>,
     chat: ResMut<'w, ChatState>,
-    dialog: ResMut<'w, DialogState>,
+    dialog: Res<'w, DialogState>,
     esc: ResMut<'w, EscMenuState>,
     inv: ResMut<'w, InventoryState>,
     ui_state: ResMut<'w, InGameUiState>,
@@ -575,6 +575,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         p.p0.hovered_box_cell = None;
         p.p0.hovered_box_uid = None;
     }
+    // A held item is only marked on the client: it is still in the bag or the chest.
+    p.inv.held = None;
     p.ui_state.status_open = false;
     p.ui_state.inventory_open = false;
     p.ui_state.skills_open = false;
@@ -628,22 +630,9 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.team.menu = None;
         return;
     }
-    if p.dialog.open {
-        p.dialog.open = false;
-        p.dialog.hovered = None;
-        p.dialog.close_hovered = false;
-        let _ = p.net.tx.send("dialog_close".into());
-        p.audio.play_ui(UiSound::WndOpenClose);
-        return;
-    }
-    // The invite needs a click on "Đồng ý" or "Từ chối" (original `KUiInformation`).
-    if p.team.invite.is_some() {
-        return;
-    }
-    if p.inv.held.is_some() {
-        p.inv.held = None;
-        p.p0.ui_dirty = true;
-        p.audio.play_ui(UiSound::PickPutItem);
+    // Both need an answer, and the original gives them the keyboard and ignores Esc
+    // (`KUiMsgSel` for the NPC dialog, `KUiInformation` for the invite).
+    if p.dialog.open || p.team.invite.is_some() {
         return;
     }
     if !close_windows_in_game(&mut p) {
@@ -1130,5 +1119,29 @@ mod tests {
         let chat = world.resource::<ChatState>();
         assert!(!chat.typing && chat.draft == "xin chao");
         assert!(world.resource::<InGameUiState>().inventory_open && !menu_open(&world));
+    }
+
+    /// Original `KUiMsgSel`: the NPC dialog is exclusive and its `WM_KEYDOWN` ignores Esc.
+    #[test]
+    fn esc_does_nothing_while_an_npc_dialog_is_open() {
+        let (mut world, mut schedule, sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        world.resource_mut::<DialogState>().open = true;
+        press_esc(&mut world, &mut schedule);
+        assert!(world.resource::<DialogState>().open);
+        assert!(sent.try_recv().is_err(), "the dialog stays open on the server");
+        assert!(world.resource::<InGameUiState>().inventory_open && !menu_open(&world));
+    }
+
+    /// The original has no Esc step for a dragged item: the windows close at once.
+    #[test]
+    fn esc_with_a_held_item_closes_the_windows_in_the_same_press() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+        world.resource_mut::<InventoryState>().held =
+            Some(crate::inv_ui::HeldItem { origin: HeldOrigin::Bag, uid: 1 });
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<InGameUiState>().inventory_open && !menu_open(&world));
+        assert!(world.resource::<InventoryState>().held.is_none(), "the item goes back to the bag");
     }
 }
