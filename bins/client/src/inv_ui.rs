@@ -21,7 +21,7 @@ use crate::Form;
 pub const EQUIP_SLOT_COUNT: usize = 11;
 pub const BAG_GRID_W: usize = 6;
 pub const BAG_GRID_H: usize = 10;
-pub const BAG_TABS: u8 = 2;
+pub const BAG_TABS: u8 = 5;
 pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 
 const BAG_CELL_PX: f32 = 25.0;
@@ -812,7 +812,7 @@ pub fn spawn_inventory_panel(
                                     ));
                                 }
                                 hdr.spawn((
-                                    Text::new("Hành trang (0/120 ô) · 0 lượng"),
+                                    Text::new(format!("Hành trang (0/{} ô) · 0 lượng", BAG_CAPACITY * BAG_TABS as usize)),
                                     txt_nowrap(),
                                     TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
                                     TextColor(TEXT_GOLD),
@@ -820,7 +820,7 @@ pub fn spawn_inventory_panel(
                                 ));
                             });
 
-                        // 2 Bag tabs: Trang 1 / Trang 2
+                        // Bag tabs: Trang 1 to Trang BAG_TABS
                         right
                             .spawn(Node {
                                 width: Val::Percent(100.0),
@@ -829,7 +829,8 @@ pub fn spawn_inventory_panel(
                                 ..default()
                             })
                             .with_children(|trow| {
-                                for (t_idx, t_lbl) in [(0u8, "Trang 1"), (1u8, "Trang 2")] {
+                                for t_idx in 0..BAG_TABS {
+                                    let t_lbl = format!("Trang {}", t_idx + 1);
                                     trow.spawn((
                                         Node {
                                             flex_grow: 1.0,
@@ -2170,5 +2171,11 @@ mod tests {
             let spr = files.spr(path).unwrap_or_else(|| panic!("{path} is missing"));
             assert_eq!((spr.width, spr.height, spr.frames.len()), (w, h, frames), "{path}");
         }
+    }
+
+    /// Spec R7: 5 bag pages of 6x10 cells.
+    #[test]
+    fn bag_has_five_pages_of_sixty_cells() {
+        assert_eq!(BAG_CAPACITY * BAG_TABS as usize, 300);
     }
 }
