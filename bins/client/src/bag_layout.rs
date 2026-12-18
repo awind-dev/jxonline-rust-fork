@@ -59,6 +59,8 @@ pub struct BtnSpec {
     pub up: usize,
     pub down: usize,
     pub over: Option<usize>,
+    /// `DisableFrame`, if the ini has one.
+    pub disable: Option<usize>,
 }
 
 /// The sprite frame of a button, and whether to draw it at 50% brightness (disabled).
@@ -68,11 +70,17 @@ pub struct Frame {
     pub dim: bool,
 }
 
-/// Frame of an ini button (spec R4). The sprites have no `DisableFrame`, so a disabled
-/// button shows its `Up` frame dimmed and does not react to the mouse.
+/// Frame of an ini button (spec R4). A disabled button shows its `DisableFrame`; the bag
+/// sprites have none, so they show the `Up` frame dimmed. A disabled button does not react
+/// to the mouse.
 pub fn btn_frame(s: &BtnSpec, enabled: bool, hot: bool, pressed: bool) -> Frame {
     let index = match (enabled, hot, pressed) {
-        (false, _, _) => return Frame { index: s.up, dim: true },
+        (false, _, _) => {
+            return match s.disable {
+                Some(d) => Frame { index: d, dim: false },
+                None => Frame { index: s.up, dim: true },
+            }
+        }
         (true, true, true) => s.down,
         (true, true, false) => s.over.unwrap_or(s.up),
         _ => s.up,
@@ -103,7 +111,7 @@ impl BagBtn {
     /// The ini section. The 3 Vietnamese buttons live in `vltk_vi`, because Chinese art with
     /// the same names exists in `Spr/Ui3/道具/`.
     pub fn spec(self) -> BtnSpec {
-        let b = |path, left, top, w, h, over| BtnSpec { path, left, top, w, h, up: 0, down: 1, over };
+        let b = |path, left, top, w, h, over| BtnSpec { path, left, top, w, h, up: 0, down: 1, over, disable: None };
         match self {
             BagBtn::GetMoney => b(r"\Spr\Ui3\vltk_vi\bag_getmoney.spr", 7.0, 414.0, 64.0, 28.0, Some(2)),
             BagBtn::OpenStatus => b(r"\Spr\Ui3\vltk_vi\bag_equip.spr", 70.0, 414.0, 72.0, 28.0, Some(2)),
@@ -155,7 +163,7 @@ mod tests {
     use super::*;
 
     fn spec(path: &'static str, up: usize, down: usize, over: Option<usize>) -> BtnSpec {
-        BtnSpec { path, left: 0.0, top: 0.0, w: 10.0, h: 10.0, up, down, over }
+        BtnSpec { path, left: 0.0, top: 0.0, w: 10.0, h: 10.0, up, down, over, disable: None }
     }
 
     #[test]
@@ -178,6 +186,14 @@ mod tests {
         for (hot, pressed) in [(false, false), (true, false), (true, true)] {
             assert_eq!(btn_frame(&s, false, hot, pressed), Frame { index: 0, dim: true });
         }
+    }
+
+    /// `[AddStrength]` of `UiStatus.ini` has `DisableFrame=2`: a disabled button shows it, not dimmed.
+    #[test]
+    fn disabled_button_with_disable_frame_shows_that_frame() {
+        let s = BtnSpec { disable: Some(2), ..spec("x", 1, 0, None) };
+        assert_eq!(btn_frame(&s, false, true, false), Frame { index: 2, dim: false });
+        assert_eq!(btn_frame(&s, true, false, false), Frame { index: 1, dim: false });
     }
 
     #[test]

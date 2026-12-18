@@ -20,6 +20,9 @@ mod p0_ui;
 mod pathfind;
 mod quest_ui;
 mod skill_tooltip;
+// Used by the status window from step "Bag 5"; remove this allow then.
+#[allow(dead_code)]
+mod status_ui;
 mod ui;
 mod ui_manager;
 mod vi;
