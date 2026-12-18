@@ -63,29 +63,15 @@ pub struct BtnSpec {
     pub disable: Option<usize>,
 }
 
-/// The sprite frame of a button, and whether to draw it at 50% brightness (disabled).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Frame {
-    pub index: usize,
-    pub dim: bool,
-}
-
-/// Frame of an ini button (spec R4). A disabled button shows its `DisableFrame`; the bag
-/// sprites have none, so they show the `Up` frame dimmed. A disabled button does not react
-/// to the mouse.
-pub fn btn_frame(s: &BtnSpec, enabled: bool, hot: bool, pressed: bool) -> Frame {
-    let index = match (enabled, hot, pressed) {
-        (false, _, _) => {
-            return match s.disable {
-                Some(d) => Frame { index: d, dim: false },
-                None => Frame { index: s.up, dim: true },
-            }
-        }
+/// Sprite frame of an ini button (spec R4). A disabled button shows its `DisableFrame`, or
+/// its `Up` frame when the ini has none (the bag sprites), and does not react to the mouse.
+pub fn btn_frame(s: &BtnSpec, enabled: bool, hot: bool, pressed: bool) -> usize {
+    match (enabled, hot, pressed) {
+        (false, _, _) => s.disable.unwrap_or(s.up),
         (true, true, true) => s.down,
         (true, true, false) => s.over.unwrap_or(s.up),
         _ => s.up,
-    };
-    Frame { index, dim: false }
+    }
 }
 
 /// "Gửi tiền" works only while the chest is open (`KUiItem::OnClickButton`).
@@ -198,22 +184,22 @@ mod tests {
     #[test]
     fn enabled_button_shows_down_while_pressed_over_on_hover_else_up() {
         let s = spec("x", 0, 1, Some(2));
-        assert_eq!(btn_frame(&s, true, true, true), Frame { index: 1, dim: false });
-        assert_eq!(btn_frame(&s, true, true, false), Frame { index: 2, dim: false });
-        assert_eq!(btn_frame(&s, true, false, false), Frame { index: 0, dim: false });
+        assert_eq!(btn_frame(&s, true, true, true), 1);
+        assert_eq!(btn_frame(&s, true, true, false), 2);
+        assert_eq!(btn_frame(&s, true, false, false), 0);
     }
 
     #[test]
     fn button_without_over_frame_shows_up_on_hover() {
         let s = spec("x", 0, 1, None);
-        assert_eq!(btn_frame(&s, true, true, false), Frame { index: 0, dim: false });
+        assert_eq!(btn_frame(&s, true, true, false), 0);
     }
 
     #[test]
-    fn disabled_button_shows_dimmed_up_frame_on_hover_and_press() {
+    fn disabled_button_keeps_its_up_frame_on_hover_and_press() {
         let s = spec("x", 0, 1, Some(2));
         for (hot, pressed) in [(false, false), (true, false), (true, true)] {
-            assert_eq!(btn_frame(&s, false, hot, pressed), Frame { index: 0, dim: true });
+            assert_eq!(btn_frame(&s, false, hot, pressed), 0);
         }
     }
 
@@ -221,13 +207,13 @@ mod tests {
     #[test]
     fn disabled_button_with_disable_frame_shows_that_frame() {
         let s = BtnSpec { disable: Some(2), ..spec("x", 1, 0, None) };
-        assert_eq!(btn_frame(&s, false, true, false), Frame { index: 2, dim: false });
-        assert_eq!(btn_frame(&s, true, false, false), Frame { index: 1, dim: false });
+        assert_eq!(btn_frame(&s, false, true, false), 2);
+        assert_eq!(btn_frame(&s, true, false, false), 1);
     }
 
     #[test]
     fn stall_check_box_shows_its_unchecked_frame() {
-        assert_eq!(btn_frame(&BagBtn::MakeStall.spec(), false, true, true), Frame { index: 0, dim: true });
+        assert_eq!(btn_frame(&BagBtn::MakeStall.spec(), false, true, true), 0);
     }
 
     #[test]

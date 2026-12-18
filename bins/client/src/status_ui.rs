@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use crate::bag_layout::{btn_frame, BtnSpec, Frame, SCALE};
+use crate::bag_layout::{btn_frame, BtnSpec, SCALE};
 use crate::files::Files;
 use crate::hud_ui::{txt_nowrap, HudBtn, HudBtnAction, PanelKind, StatusField, StatusPanel, StatusPortrait, StatusTextTag};
 use crate::inv_ui::{InvEquipIcon, InvEquipSlotBtn};
@@ -165,11 +165,6 @@ pub fn scaled((l, t, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
     (l * SCALE, t * SCALE, w * SCALE, h * SCALE)
 }
 
-/// Image tint of a frame: a dimmed (disabled) frame draws at half brightness.
-pub fn frame_tint(f: Frame) -> Color {
-    if f.dim { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE }
-}
-
 /// The window art for each sex; `sync_status_window` swaps it.
 #[derive(Component)]
 pub struct StatusBg {
@@ -312,14 +307,10 @@ pub fn sync_status_window(
     }
     for (btn, art, mut img) in &mut btns {
         let f = btn_frame(&art.spec, !btn.disabled, btn.was_hot, mouse.pressed(MouseButton::Left));
-        if let Some(h) = art.frames.get(f.index) {
+        if let Some(h) = art.frames.get(f) {
             if img.image != *h {
                 img.image = h.clone();
             }
-        }
-        let tint = frame_tint(f);
-        if img.color != tint {
-            img.color = tint;
         }
     }
 }
@@ -339,13 +330,6 @@ mod tests {
     #[test]
     fn ini_pixels_scale_like_the_party_panel() {
         assert_eq!(scaled((281.0, 77.0, 50.0, 50.0)), (281.0 * 1.24, 77.0 * 1.24, 62.0, 62.0));
-    }
-
-    #[test]
-    fn dimmed_frames_draw_at_half_brightness() {
-        use crate::bag_layout::Frame;
-        assert_eq!(frame_tint(Frame { index: 0, dim: true }), Color::srgb(0.5, 0.5, 0.5));
-        assert_eq!(frame_tint(Frame { index: 0, dim: false }), Color::WHITE);
     }
 
     #[test]
@@ -382,10 +366,10 @@ mod tests {
 
     #[test]
     fn plus_buttons_use_their_disable_frame() {
-        use crate::bag_layout::{btn_frame, Frame};
+        use crate::bag_layout::btn_frame;
         let s = StatusBtn::AddStrength.spec();
-        assert_eq!(btn_frame(&s, true, false, false), Frame { index: 1, dim: false });
-        assert_eq!(btn_frame(&s, false, false, false), Frame { index: 2, dim: false });
+        assert_eq!(btn_frame(&s, true, false, false), 1);
+        assert_eq!(btn_frame(&s, false, false, false), 2);
     }
 
     fn art() -> Option<std::sync::Arc<jx_spr::Spr>> {
