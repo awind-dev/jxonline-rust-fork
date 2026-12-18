@@ -474,6 +474,12 @@ pub fn grid_can_place_items(
     true
 }
 
+/// Bag indices of the items on page `tab`, in bag order. Grid tile `k` shows item
+/// `page_items(..)[k]`; a page has at most `BAG_CAPACITY` items (one per cell).
+pub fn page_items(bag: &[ClientItem], tab: u8) -> Vec<usize> {
+    bag.iter().enumerate().filter(|(_, it)| it.grid_tab == tab).map(|(i, _)| i).take(BAG_CAPACITY).collect()
+}
+
 pub fn item_grid_pos(it: &ClientItem, fallback_idx: usize, grid_w: usize, grid_h: usize) -> (usize, usize) {
     let (w, h) = it.dims();
     if it.grid_x != u8::MAX && it.grid_y != u8::MAX {
@@ -566,6 +572,7 @@ pub struct InvBagTabBtn(pub u8);
 pub struct InvBagCell(pub u8, pub u8);
 
 #[derive(Component)]
+/// Grid tile `k` of the active page; it shows the bag item `page_items(..)[k]`.
 pub struct InvBagSlotBtn(pub usize);
 
 #[derive(Component)]
@@ -965,13 +972,11 @@ pub fn update_inventory_ui(
             }
         }
         if new_hover.is_none() {
-            for (slot, cn, tf) in &bag_q {
-                if let Some(it) = inv.bag.get(slot.0) {
-                    if it.grid_tab == inv.active_tab
-                        && cn.size.x > 0.0
-                        && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt))
-                    {
-                        new_hover = Some(InvSlotRef::Bag(slot.0));
+            let page = page_items(&inv.bag, inv.active_tab);
+            for (tile, cn, tf) in &bag_q {
+                if let Some(&idx) = page.get(tile.0) {
+                    if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+                        new_hover = Some(InvSlotRef::Bag(idx));
                         break;
                     }
                 }
@@ -1293,20 +1298,15 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(Color::NONE);
     }
 
+    let page = page_items(&inv.bag, inv.active_tab);
     for (btn, mut node, mut bg, mut border) in &mut bag_btns {
-        let Some(it) = inv.bag.get(btn.0) else {
+        let Some((idx, it)) = page.get(btn.0).map(|&i| (i, &inv.bag[i])) else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
             continue;
         };
-        if it.grid_tab != inv.active_tab {
-            if node.display != Display::None {
-                node.display = Display::None;
-            }
-            continue;
-        }
-        let (gx, gy) = item_grid_pos(it, btn.0, BAG_GRID_W, BAG_GRID_H);
+        let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
         let (w, h) = it.dims();
         let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
         node.display = Display::Flex;
@@ -1315,7 +1315,7 @@ pub fn sync_inventory_ui(
         node.width = Val::Px(px_w * SCALE);
         node.height = Val::Px(px_h * SCALE);
 
-        let hot = inv.hovered == Some(InvSlotRef::Bag(btn.0));
+        let hot = inv.hovered == Some(InvSlotRef::Bag(idx));
         let selected = Some(it.uid) == inv.selected_bag_uid;
         let held = inv.held
             == Some(HeldItem {
@@ -1351,7 +1351,7 @@ pub fn sync_inventory_ui(
     }
 
     for (icon, mut node, mut img, mut vis) in &mut bag_icons {
-        let item = inv.bag.get(icon.0).filter(|it| it.grid_tab == inv.active_tab);
+        let item = page.get(icon.0).map(|&i| &inv.bag[i]);
         if let Some(it) = item {
             let (w, h) = it.dims();
             // Inside the 2 px grid lines (`UnitBorder=2`).
@@ -1375,7 +1375,7 @@ pub fn sync_inventory_ui(
             // The game has no Xu currency yet (spec R2).
             InvTextKind::Xu => t.0 = xu_text(0),
             InvTextKind::BagCount(idx) => {
-                if let Some(it) = inv.bag.get(idx).filter(|i| i.grid_tab == inv.active_tab) {
+                if let Some(it) = page.get(idx).map(|&i| &inv.bag[i]) {
                     if it.genre == 1 || it.genre == 5 || it.count > 1 {
                         t.0 = format!("x{}", it.count);
                         color.0 = Color::WHITE;
@@ -1771,5 +1771,24 @@ mod tests {
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "{} icons missing, e.g. {:?}", missing.len(), &missing[..missing.len().min(5)]);
+    }
+
+    /// The 60 item tiles show the items of the active page. A bag of more than 60 items
+    /// (5 pages, spec R7) shows each item of each page.
+    #[test]
+    fn the_grid_tiles_show_the_items_of_the_active_page() {
+        let line = "42 2 3 0 1 1 0 1 1 0 0 36 100 85:20 \\spr\\item\\x.spr x";
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let base = ClientItem::parse_fields(&fields).expect("parse item");
+        // 60 items on page 1, then one item on page 3: bag index 60.
+        let mut bag: Vec<ClientItem> = (0..61)
+            .map(|i| ClientItem { uid: i as u32 + 1, grid_tab: if i < 60 { 0 } else { 2 }, ..base.clone() })
+            .collect();
+        assert_eq!(page_items(&bag, 2), vec![60]);
+        assert_eq!(page_items(&bag, 0), (0..60).collect::<Vec<_>>());
+        assert!(page_items(&bag, 1).is_empty());
+        // Items of one page keep the bag order.
+        bag[3].grid_tab = 2;
+        assert_eq!(page_items(&bag, 2), vec![3, 60]);
     }
 }
