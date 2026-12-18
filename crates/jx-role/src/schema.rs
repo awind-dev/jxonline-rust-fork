@@ -68,9 +68,9 @@ pub struct ItemData {
     pub genre: u8,
     #[serde(default = "default_item_count")]
     pub count: u16,
-    pub detail: u8,
+    pub detail: u16,
     #[serde(default)]
-    pub particular: u8,
+    pub particular: u16,
     pub series: u8,
     pub level: i32,
     pub req_level: i32,

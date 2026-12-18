@@ -815,6 +815,16 @@ impl ScriptTeamView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LuaAddItem {
+    pub genre: u8,
+    pub detail: u16,
+    pub particular: u16,
+    pub level: i32,
+    pub series: u8,
+    pub luck: i32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
@@ -827,6 +837,29 @@ pub struct ScriptOutcome {
     pub open_shop: Option<i32>,
     pub open_box: bool,
     pub open_datau: bool,
+    /// 1-based `goldequip.txt` IDs granted via `AddGoldItem(0, gold_id)`.
+    pub gold_items: Vec<i32>,
+    /// Items granted via `AddItem(genre, detail, particular, level, series, luck)`.
+    pub added_items: Vec<LuaAddItem>,
+    /// `(genre, detail, particular, count)` granted via `AddVerItem`.
+    pub ver_items: Vec<(i32, i32, i32, i32)>,
+    /// `(item_id, durability)` requested via `SetCurDurability`.
+    pub durability_updates: Vec<(i32, i32)>,
+    /// `(skill_id, level, frames)` skill states applied via `AddSkillState`.
+    pub skill_states: Vec<(i32, i32, i32)>,
+    /// `(event_type, callback)` registered via `AddPlayerEvent`.
+    pub player_events: Vec<(i32, String)>,
+    /// `(title, prompt, callback)` for `GiveItemUI`.
+    pub give_item_ui: Option<(String, String, String)>,
+    /// Mini-map object sync markers `(obj_id, world, x, y, label)`.
+    pub minimap_objs: Vec<(i32, i32, i32, i32, String)>,
+    /// Optional integer return value from calling a Lua function (e.g. `PickUp` returning `0`).
+    pub return_int: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TabFileData {
+    rows: Vec<Vec<String>>,
 }
 
 struct ScriptCtx<'a> {
@@ -835,6 +868,7 @@ struct ScriptCtx<'a> {
     tables: &'a PlayerTables,
     loaded_worlds: &'a HashMap<i32, (i32, i32)>,
     included: HashSet<String>,
+    tab_files: HashMap<String, TabFileData>,
     player: &'a mut ScriptPlayerView,
     outcome: ScriptOutcome,
 }
@@ -876,6 +910,81 @@ fn split_opt(raw: &str) -> (String, String) {
         None => (raw.trim().to_string(), String::new()),
     }
 }
+
+/// Strips VLTK `Describe(...)` rich-text tags (`<#>`, `<link=image...>...<link>`, `<color=...>`, `<enter>`).
+pub fn strip_describe_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if let Some(rel_end) = raw[i + 1..].find('>') {
+                let tag = &raw[i + 1..i + 1 + rel_end];
+                let low = tag.to_ascii_lowercase();
+                if low == "enter" {
+                    out.push('\n');
+                } else if low == "#"
+                    || low == "link"
+                    || low.starts_with("link=")
+                    || low == "color"
+                    || low.starts_with("color=")
+                    || low == "bclr"
+                    || low.starts_with("bclr=")
+                    || low.starts_with("pic=")
+                {
+                    // drop markup tag, keeping any inner label text outside the tag
+                } else {
+                    out.push_str(&raw[i..=i + 1 + rel_end]);
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+lua_cb!(cb_describe, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let Some(raw_text) = read_str(lib, l, 1) else {
+        return 0;
+    };
+    let text = strip_describe_tags(&raw_text);
+    let mut count: i64 = 0;
+    if top >= 2 {
+        count = (lib.tointegerx)(l, 2, ptr::null_mut());
+    }
+    let mut options = Vec::new();
+    if count > 0 && top >= 3 {
+        if (lib.lua_type)(l, 3) == LUA_TTABLE {
+            let tlen = (lib.rawlen)(l, 3) as i64;
+            let n = count.min(tlen);
+            for i in 1..=n {
+                (lib.geti)(l, 3, i);
+                if let Some(opt) = read_str(lib, l, -1) {
+                    options.push(split_opt(&opt));
+                }
+                (lib.settop)(l, top);
+            }
+        } else {
+            let available = (top - 2) as i64;
+            let n = count.min(available);
+            for i in 0..n {
+                if let Some(opt) = read_str(lib, l, 3 + i as c_int) {
+                    options.push(split_opt(&opt));
+                }
+            }
+        }
+    }
+    ctx.outcome.dialog = Some(LuaDialog::Select { text, options });
+    0
+});
 
 lua_cb!(cb_say, |ctx, lib, l| {
     let top = (lib.gettop)(l);
@@ -1219,6 +1328,54 @@ lua_cb!(cb_add_magic_point, |ctx, lib, l| {
     0
 });
 
+lua_cb!(cb_rollback_skill, |ctx, lib, l| {
+    let mut refunded: i32 = 0;
+    ctx.player.stats.skills.retain(|s| {
+        if matches!(s.id, 1 | 2 | 53) {
+            true
+        } else {
+            refunded = refunded.saturating_add(s.level.max(0));
+            false
+        }
+    });
+    ctx.outcome.skills_changed = true;
+    (lib.pushinteger)(l, refunded as i64);
+    1
+});
+
+lua_cb!(cb_clear_magic_point, |ctx, _lib, _l| {
+    let mut refunded: i32 = 0;
+    ctx.player.stats.skills.retain(|s| {
+        if matches!(s.id, 1 | 2 | 53 | 210 | 400) {
+            true
+        } else {
+            refunded = refunded.saturating_add(s.level.max(0));
+            false
+        }
+    });
+    ctx.player.stats.skill_points = ctx.player.stats.skill_points.saturating_add(refunded).max(0);
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_add_gold_item, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let gold_id = if top >= 2 {
+        (lib.tointegerx)(l, 2, ptr::null_mut()) as i32
+    } else if top == 1 {
+        (lib.tointegerx)(l, 1, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    if gold_id > 0 {
+        ctx.outcome.gold_items.push(gold_id);
+        (lib.pushinteger)(l, 1);
+    } else {
+        (lib.pushinteger)(l, 0);
+    }
+    1
+});
+
 lua_cb!(cb_new_world, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     if top < 3 {
@@ -1310,6 +1467,52 @@ lua_cb!(cb_add_event_item, |ctx, lib, l| {
         return 1;
     }
     (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_add_item, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    if top < 2 {
+        if let Some(name) = read_str(lib, l, 1) {
+            let entry = ctx.player.stats.event_items.entry(name).or_insert(0);
+            *entry += 1;
+            (lib.pushinteger)(l, 1);
+            return 1;
+        }
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let genre = (lib.tointegerx)(l, 1, ptr::null_mut()).clamp(0, 255) as u8;
+    let detail = (lib.tointegerx)(l, 2, ptr::null_mut()).clamp(0, u16::MAX as i64) as u16;
+    let particular = if top >= 3 {
+        (lib.tointegerx)(l, 3, ptr::null_mut()).clamp(0, u16::MAX as i64) as u16
+    } else {
+        0
+    };
+    let level = if top >= 4 {
+        (lib.tointegerx)(l, 4, ptr::null_mut()) as i32
+    } else {
+        1
+    };
+    let series = if top >= 5 {
+        (lib.tointegerx)(l, 5, ptr::null_mut()).clamp(0, 4) as u8
+    } else {
+        0
+    };
+    let luck = if top >= 6 {
+        (lib.tointegerx)(l, 6, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    ctx.outcome.added_items.push(LuaAddItem {
+        genre,
+        detail,
+        particular,
+        level,
+        series,
+        luck,
+    });
+    (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
     1
 });
 
@@ -1409,6 +1612,7 @@ fn register_jx_api(st: &LuaState) {
     let funcs: &[(&str, unsafe extern "C" fn(*mut c_void) -> c_int)] = &[
         ("Include", cb_include),
         ("Say", cb_say),
+        ("Describe", cb_describe),
         ("Talk", cb_talk),
         ("Msg2Player", cb_msg2player),
         ("GetFaction", cb_get_faction),
@@ -1424,6 +1628,7 @@ fn register_jx_api(st: &LuaState) {
         ("SetRank", cb_set_rank),
         ("GetTask", cb_get_task),
         ("SetTask", cb_set_task),
+        ("SyncTaskValue", cb_noop_zero),
         ("GetTaskTemp", cb_get_task_temp),
         ("SetTaskTemp", cb_set_task_temp),
         ("GetCash", cb_get_cash),
@@ -1434,6 +1639,8 @@ fn register_jx_api(st: &LuaState) {
         ("HaveMagic", cb_have_magic),
         ("GetMagicPoint", cb_get_magic_point),
         ("AddMagicPoint", cb_add_magic_point),
+        ("RollbackSkill", cb_rollback_skill),
+        ("ClearMagicPoint", cb_clear_magic_point),
         ("Msg2Faction", cb_msg2faction),
         ("Msg2SubWorld", cb_msg2player),
         ("AddGlobalNews", cb_msg2player),
@@ -1448,7 +1655,8 @@ fn register_jx_api(st: &LuaState) {
         ("AddStation", cb_add_station),
         ("AddTermini", cb_noop_zero),
         ("AddEventItem", cb_add_event_item),
-        ("AddItem", cb_add_event_item),
+        ("AddItem", cb_add_item),
+        ("AddGoldItem", cb_add_gold_item),
         ("DelItem", cb_del_item),
         ("HaveItem", cb_have_item),
         ("GetItemCount", cb_have_item),
@@ -1473,6 +1681,22 @@ fn register_jx_api(st: &LuaState) {
         ("GetTeamMember", cb_get_team_member),
         ("GetLeadLevel", cb_get_lead_level),
         ("GetName", cb_get_name),
+        ("SubWorldIdx2ID", cb_subworld_idx2id),
+        ("ST_SyncMiniMapObj", cb_st_sync_minimap_obj),
+        ("TabFile_Load", cb_tabfile_load),
+        ("TabFile_GetCell", cb_tabfile_get_cell),
+        ("TabFile_GetRowCount", cb_tabfile_get_row_count),
+        ("GetExp", cb_get_exp),
+        ("GetPK", cb_get_pk),
+        ("GetLucky", cb_get_lucky),
+        ("HaveCommonItem", cb_have_common_item),
+        ("AddVerItem", cb_add_ver_item),
+        ("SetCurDurability", cb_set_cur_durability),
+        ("AddSkillState", cb_add_skill_state),
+        ("AddPlayerEvent", cb_add_player_event),
+        ("BT_GetData", cb_bt_get_data),
+        ("GiveItemUI", cb_give_item_ui),
+        ("GetGameTime", cb_get_game_time),
     ];
     for &(name, f) in funcs {
         st.register_fn(name, f);
@@ -1506,12 +1730,19 @@ pub fn run_script_with_arg(
     let st = LuaState::new()?;
     register_jx_api(&st);
 
+    let player_world = player.world;
+    let subworld_id = if loaded_worlds.contains_key(&player_world) {
+        player_world
+    } else {
+        0
+    };
     let mut ctx = ScriptCtx {
         lib: st.lib,
         root,
         tables,
         loaded_worlds,
         included: HashSet::new(),
+        tab_files: HashMap::new(),
         player,
         outcome: ScriptOutcome::default(),
     };
@@ -1521,6 +1752,8 @@ pub fn run_script_with_arg(
     unsafe {
         (st.lib.pushlightuserdata)(st.ptr, (&mut ctx as *mut ScriptCtx<'_>).cast());
         (st.lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
+        (st.lib.pushnumber)(st.ptr, subworld_id as f64);
+        (st.lib.setglobal)(st.ptr, c"SubWorld".as_ptr());
     }
 
     let exec_res = st.exec_chunk(script_vpath, &code);
@@ -1537,9 +1770,17 @@ pub fn run_script_with_arg(
                 if ty == LUA_TFUNCTION {
                     (st.lib.pushinteger)(st.ptr, arg_idx);
                     reset_lua_budget();
-                    if (st.lib.pcallk)(st.ptr, 1, 0, 0, 0, ptr::null()) != 0 {
+                    if (st.lib.pcallk)(st.ptr, 1, 1, 0, 0, ptr::null()) != 0 {
                         Err(pop_err(st.lib, st.ptr))
                     } else {
+                        if (st.lib.lua_type)(st.ptr, -1) == LUA_TNUMBER {
+                            let mut ok: c_int = 0;
+                            let v = (st.lib.tointegerx)(st.ptr, -1, &mut ok);
+                            if ok != 0 {
+                                ctx.outcome.return_int = Some(v);
+                            }
+                        }
+                        (st.lib.settop)(st.ptr, -2);
                         Ok(())
                     }
                 } else {
@@ -1561,6 +1802,253 @@ pub fn run_script_with_arg(
     call_res?;
     Ok(ctx.outcome)
 }
+
+
+fn parse_tab_rows(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.split('\t').map(|c| c.trim().to_string()).collect())
+        .collect()
+}
+
+fn resolve_tab_path(root: &DataRoot, raw_path: &str) -> Option<String> {
+    let norm = raw_path.trim().replace('/', "\\");
+    let candidates = [
+        norm.clone(),
+        format!("\\settings\\{}", norm.trim_start_matches('\\')),
+        format!("\\settings\\task\\{}", norm.rsplit('\\').next().unwrap_or("")),
+    ];
+    for c in candidates {
+        if root.exists(&c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+lua_cb!(cb_subworld_idx2id, |ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let id = if idx == 0 {
+        if ctx.loaded_worlds.contains_key(&ctx.player.world) {
+            ctx.player.world
+        } else {
+            0
+        }
+    } else if ctx.loaded_worlds.contains_key(&idx) {
+        idx
+    } else {
+        -1
+    };
+    (lib.pushnumber)(l, id as f64);
+    1
+});
+
+lua_cb!(cb_st_sync_minimap_obj, |ctx, lib, l| {
+    let obj_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let world = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let x = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let y = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    let label = read_str(lib, l, 5).unwrap_or_default();
+    let w = if world == 0 { ctx.player.world } else { world };
+    ctx.outcome.minimap_objs.push((obj_id, w, x, y, label));
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_tabfile_load, |ctx, lib, l| {
+    let Some(path) = read_str(lib, l, 1) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    if ctx.tab_files.contains_key(&key) {
+        (lib.pushnumber)(l, 1.0);
+        return 1;
+    }
+    let Some(resolved) = resolve_tab_path(ctx.root, &path) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    match ctx.root.read_text(&resolved) {
+        Ok(text) => {
+            ctx.tab_files.insert(key, TabFileData { rows: parse_tab_rows(&text) });
+            (lib.pushnumber)(l, 1.0);
+        }
+        Err(_) => {
+            (lib.pushnumber)(l, 0.0);
+        }
+    }
+    1
+});
+
+lua_cb!(cb_tabfile_get_row_count, |ctx, lib, l| {
+    let Some(path) = read_str(lib, l, 1) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let count = ctx.tab_files.get(&key).map(|t| t.rows.len()).unwrap_or(0);
+    (lib.pushnumber)(l, count as f64);
+    1
+});
+
+lua_cb!(cb_tabfile_get_cell, |ctx, lib, l| {
+    let Some(path) = read_str(lib, l, 1) else {
+        push_str(lib, l, "");
+        return 1;
+    };
+    let row_idx = (lib.tointegerx)(l, 2, ptr::null_mut());
+    let col_idx = (lib.tointegerx)(l, 3, ptr::null_mut());
+    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let val = ctx
+        .tab_files
+        .get(&key)
+        .and_then(|t| {
+            if row_idx < 1 || col_idx < 1 {
+                return None;
+            }
+            t.rows
+                .get((row_idx - 1) as usize)
+                .and_then(|r| r.get((col_idx - 1) as usize))
+        })
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    push_str(lib, l, val);
+    1
+});
+
+lua_cb!(cb_get_exp, |ctx, lib, l| {
+    (lib.pushnumber)(l, ctx.player.stats.exp as f64);
+    1
+});
+
+lua_cb!(cb_get_pk, |ctx, lib, l| {
+    (lib.pushnumber)(l, ctx.player.stats.tasks.get(&9990).copied().unwrap_or(0) as f64);
+    1
+});
+
+lua_cb!(cb_get_lucky, |ctx, lib, l| {
+    (lib.pushnumber)(l, ctx.player.stats.tasks.get(&9991).copied().unwrap_or(0) as f64);
+    1
+});
+
+lua_cb!(cb_have_common_item, |ctx, lib, l| {
+    let genre = (lib.tointegerx)(l, 1, ptr::null_mut()) as u8;
+    let detail = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let particular = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let count = ctx
+        .player
+        .stats
+        .bag
+        .iter()
+        .filter(|it| {
+            it.genre == genre
+                && (detail < 0 || it.detail as i32 == detail)
+                && (particular < 0 || it.particular as i32 == particular)
+        })
+        .map(|it| (it.count as i32).max(1))
+        .sum::<i32>();
+    (lib.pushnumber)(l, count as f64);
+    1
+});
+
+lua_cb!(cb_add_ver_item, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    if top < 4 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    // AddVerItem(version, seed, genre, detail, particular, level, series, luck, ...)
+    let _version = (lib.tointegerx)(l, 1, ptr::null_mut());
+    let _seed = (lib.tointegerx)(l, 2, ptr::null_mut());
+    let genre = (lib.tointegerx)(l, 3, ptr::null_mut()).clamp(0, 255) as u8;
+    let detail = (lib.tointegerx)(l, 4, ptr::null_mut()).clamp(0, u16::MAX as i64) as u16;
+    let particular = if top >= 5 {
+        (lib.tointegerx)(l, 5, ptr::null_mut()).clamp(0, u16::MAX as i64) as u16
+    } else {
+        0
+    };
+    let level = if top >= 6 {
+        (lib.tointegerx)(l, 6, ptr::null_mut()) as i32
+    } else {
+        1
+    };
+    let series = if top >= 7 {
+        (lib.tointegerx)(l, 7, ptr::null_mut()).clamp(0, 4) as u8
+    } else {
+        0
+    };
+    let luck = if top >= 8 {
+        (lib.tointegerx)(l, 8, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    ctx.outcome.added_items.push(LuaAddItem {
+        genre,
+        detail,
+        particular,
+        level,
+        series,
+        luck,
+    });
+    (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
+    1
+});
+
+lua_cb!(cb_set_cur_durability, |ctx, lib, l| {
+    let item_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let dur = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    ctx.outcome.durability_updates.push((item_id, dur));
+    if let Some(it) = ctx.player.stats.bag.iter_mut().find(|it| it.uid == item_id as u32) {
+        it.durability = dur;
+    }
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_add_skill_state, |ctx, lib, l| {
+    let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let frames = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    ctx.outcome.skill_states.push((skill_id, level, frames));
+    ctx.outcome.skills_changed = true;
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_add_player_event, |ctx, lib, l| {
+    let ev_type = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let cb = read_str(lib, l, 2).unwrap_or_default();
+    ctx.outcome.player_events.push((ev_type, cb));
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_bt_get_data, |ctx, lib, l| {
+    let key = (lib.tointegerx)(l, 1, ptr::null_mut());
+    let val = ctx.player.stats.tasks.get(&(9000 + key as i32)).copied().unwrap_or(0);
+    (lib.pushnumber)(l, val as f64);
+    1
+});
+
+lua_cb!(cb_give_item_ui, |ctx, lib, l| {
+    let title = read_str(lib, l, 1).unwrap_or_else(|| "Giao vật phẩm".to_string());
+    let prompt = read_str(lib, l, 2).unwrap_or_default();
+    let cb = read_str(lib, l, 3).unwrap_or_default();
+    ctx.outcome.give_item_ui = Some((title, prompt, cb));
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_get_game_time, |_ctx, lib, l| {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (lib.pushnumber)(l, secs as f64);
+    1
+});
 
 #[cfg(test)]
 mod tests {
@@ -1848,8 +2336,17 @@ mod tests {
             stats: CharacterStats::new_wood(&tables),
         };
 
-        // Step 0: Say("Võ Sư: ...", 2, "Học/yes", "Không học/no"); cash == 0 -> rejected, Task(33) stays 0
-        let o0 = run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        // Step 0: Top-level Võ Sư menu offers Sơ nhập, bán thịt tươi, and học Khinh công
+        let o_menu = run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        assert!(matches!(
+            o_menu.dialog,
+            Some(LuaDialog::Select { ref text, ref options })
+                if text.contains("Võ Sư:")
+                    && options.iter().any(|(_, cb)| cb == "education_wushi")
+                    && options.iter().any(|(_, cb)| cb == "education_collectmeat")
+                    && options.iter().any(|(_, cb)| cb == "education_fly")
+        ));
+        let o0 = run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
         assert!(matches!(
             o0.dialog,
             Some(LuaDialog::Select { ref text, ref options })
@@ -1869,7 +2366,7 @@ mod tests {
             run_script(&root, &tables, &loaded_worlds, stake, "OnDeath", &mut pv).unwrap();
         }
         assert_eq!(pv.stats.task_temps.get(&28).copied().unwrap_or(0), 50);
-        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
         assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 4);
 
         // Step 2: Kill 50 沙袋 -> Task(33) advances to 6
@@ -1877,7 +2374,7 @@ mod tests {
             run_script(&root, &tables, &loaded_worlds, sandbag, "OnDeath", &mut pv).unwrap();
         }
         assert_eq!(pv.stats.task_temps.get(&29).copied().unwrap_or(0), 50);
-        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
         assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 6);
 
         // Step 3: Kill 50 木人 -> Martial Master teaches Khinh Công (210, lv 1) and Task(33) = 10
@@ -1885,7 +2382,7 @@ mod tests {
             run_script(&root, &tables, &loaded_worlds, dummy, "OnDeath", &mut pv).unwrap();
         }
         assert_eq!(pv.stats.task_temps.get(&30).copied().unwrap_or(0), 50);
-        let fin = run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
+        let fin = run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
         assert!(fin.skills_changed);
         assert!(fin.messages.iter().any(|m| m == "Chúc mừng ngươi đã học thành Khinh Công!"));
         assert_eq!(pv.stats.have_magic(210), 1);
@@ -1908,7 +2405,7 @@ mod tests {
             &mut pv_yl,
         )
         .unwrap();
-        assert_eq!(o_yl.dialog, o0.dialog);
+        assert_eq!(o_yl.dialog, o_menu.dialog);
     }
 
     #[test]
@@ -2269,5 +2766,374 @@ mod tests {
         let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &tvd_cb, 0, &mut pv).unwrap();
         assert_eq!(o3.warped.map(|(w, _, _)| w), Some(59));
         assert_eq!(pv.world, 59);
+    }
+
+    #[test]
+    fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
+        assert_eq!(
+            strip_describe_tags("<#><link=image[0,13]:\\spr\\foo.spr>Mạc Sầu<link>: Xin chào<enter><color=red>Hoàng Kim<color>"),
+            "Mạc Sầu: Xin chào\nHoàng Kim"
+        );
+
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        if !root.exists(r"\script\task\newtask\master\newtaskprize.lua") {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+
+        // 1. Long Ngũ (dragonfive.lua) opens Sơ nhập / Chính tuyến dialog cleanly
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let o = run_script(
+            &root,
+            &tables,
+            &loaded_worlds,
+            r"\script\task\newtask\education\路人_龙五.lua",
+            "main",
+            &mut pv,
+        )
+        .expect("Long Ngũ main should run without error");
+        match o.dialog {
+            Some(LuaDialog::Select { options, .. }) => {
+                assert!(!options.is_empty(), "Long Ngũ should show task options");
+            }
+            other => panic!("unexpected Long Ngũ dialog: {other:?}"),
+        }
+
+        // 2. newtaskprize.lua grants gold_id 184 (Kim Phong boots) when Uworld1001 == 50, Chính phái (shaolin -> camp 0)
+        pv.stats.faction = "shaolin".into();
+        pv.stats.camp = 1;
+        pv.stats.tasks.insert(1001, 50);
+        let o_prize = run_script(
+            &root,
+            &tables,
+            &loaded_worlds,
+            r"\script\task\newtask\master\newtaskprize.lua",
+            "prize",
+            &mut pv,
+        )
+        .expect("newtaskprize.prize should run");
+        assert_eq!(o_prize.gold_items, vec![184]);
+        assert_eq!(pv.stats.tasks.get(&1001).copied(), Some(60));
+
+        // 3. newtaskprize.lua ClearMagicPoint (via RollbackSkill) at Uworld1001 == 190
+        pv.stats.tasks.insert(1001, 190);
+        pv.stats.skill_points = 0;
+        pv.stats.learn_magic(210, 5); // Khinh Công -> preserved
+        pv.stats.learn_magic(63, 12); // Độc Sa Chưởng -> refunded
+        let o_clear = run_script(
+            &root,
+            &tables,
+            &loaded_worlds,
+            r"\script\task\newtask\master\newtaskprize.lua",
+            "prize",
+            &mut pv,
+        )
+        .expect("newtaskprize.prize clear should run");
+        assert!(o_clear.skills_changed);
+        assert_eq!(pv.stats.have_magic(210), 5);
+        assert_eq!(pv.stats.have_magic(63), -1);
+        assert_eq!(pv.stats.skill_points, 12);
+    }
+#[test]
+    fn collectmeat_pickup_increments_uworld1065_and_consumes_item() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        if !root.exists(r"\script\item\collectmeat.lua") {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.tasks.insert(1000, 10);
+
+        for expected in 1..=3 {
+            let o = run_script_with_arg(
+                &root,
+                &tables,
+                &loaded_worlds,
+                r"\script\item\collectmeat.lua",
+                "PickUp",
+                100 + expected,
+                &mut pv,
+            )
+            .expect("collectmeat PickUp should run");
+            assert_eq!(o.return_int, Some(0), "PickUp must return 0 to consume meat");
+            assert_eq!(pv.stats.tasks.get(&1065).copied(), Some(expected as i32));
+            if expected == 3 {
+                assert!(
+                    o.messages.iter().any(|m| m.contains("3 miếng thịt tươi")),
+                    "expected 3-meat notice, got {:?}",
+                    o.messages
+                );
+            }
+        }
+    }
+#[test]
+    fn long_wu_collectmeat_wushi_to_long_wu_flow() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
+        let master = r"\script\两湖区\巴陵县\npc\巴陵县武师.lua";
+        let meat = r"\script\item\collectmeat.lua";
+        if !root.exists(long_wu) || !root.exists(master) || !root.exists(meat) {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+
+        // 1. Accept Sơ nhập from Long Ngũ -> Uworld1000 = 10
+        run_script(&root, &tables, &loaded_worlds, long_wu, "Uworld1000_find", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(10));
+
+        // 2. Pick up 3 Thịt tươi -> Uworld1065 = 3
+        for idx in 1..=3 {
+            let o = run_script_with_arg(&root, &tables, &loaded_worlds, meat, "PickUp", idx, &mut pv).unwrap();
+            assert_eq!(o.return_int, Some(0));
+        }
+        assert_eq!(pv.stats.tasks.get(&1065).copied(), Some(3));
+
+        // 3. Turn in 3 Thịt tươi at Võ Sư (education_wushi -> Uworld1000_end1 -> Uworld1000_wuxing)
+        let o_ws = run_script(&root, &tables, &loaded_worlds, master, "education_wushi", &mut pv).unwrap();
+        assert!(matches!(
+            o_ws.dialog,
+            Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_end1"
+        ));
+        let o_end1 = run_script(&root, &tables, &loaded_worlds, master, "Uworld1000_end1", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1065).copied(), Some(0));
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(30));
+        assert!(matches!(
+            o_end1.dialog,
+            Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_wuxing"
+        ));
+        let o_wx = run_script(&root, &tables, &loaded_worlds, master, "Uworld1000_wuxing", &mut pv).unwrap();
+        assert!(o_wx.skills_changed);
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(40));
+        assert!(pv.stats.have_magic(446) >= 0, "Wood character should learn skill 446");
+
+        // 4. Return to Long Ngũ -> Uworld1000 advances 40 -> 50 -> 60
+        let o_lw = run_script(&root, &tables, &loaded_worlds, long_wu, "iwantdotask", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(50));
+        assert!(matches!(
+            o_lw.dialog,
+            Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_good2"
+        ));
+        run_script(&root, &tables, &loaded_worlds, long_wu, "Uworld1000_good2", &mut pv).unwrap();
+        run_script(&root, &tables, &loaded_worlds, long_wu, "Uworld1000_high3", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(60));
+
+        // 5. Side quest bán Thịt tươi at Võ Sư
+        let o_cm = run_script(&root, &tables, &loaded_worlds, master, "education_collectmeat", &mut pv).unwrap();
+        assert!(matches!(
+            o_cm.dialog,
+            Some(LuaDialog::Select { ref options, .. })
+                if options.iter().any(|(_, cb)| cb == "education_givemeat")
+                    && options.iter().any(|(_, cb)| cb == "education_havemeat")
+        ));
+        run_script(&root, &tables, &loaded_worlds, master, "education_givemeat", &mut pv).unwrap();
+        let req = pv.stats.tasks.get(&1066).copied().unwrap_or(0);
+        assert!((5..=20).contains(&req), "expected 5..=20 meat target, got {req}");
+        pv.stats.tasks.insert(1065, req);
+        run_script(&root, &tables, &loaded_worlds, master, "education_havemeat", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1065).copied(), Some(0));
+        assert_eq!(pv.stats.tasks.get(&1066).copied(), Some(0));
+    }
+
+    #[test]
+    fn yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let jiaoyu = r"\script\task\newtask\education\jiaoyutasknpc.lua";
+        if !root.exists(jiaoyu) {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let cat = crate::item::ItemCatalog::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.level = 3;
+        pv.stats.tasks.insert(1000, 80);
+
+        // 1. Chủ Dược Điếm (yboss -> Uworld1000_high5): 3 HP potions (1,0,0,2) + 200 EXP, 80 -> 90 -> 100
+        let o_y = run_script(&root, &tables, &loaded_worlds, jiaoyu, "yboss", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(90));
+        assert!(matches!(
+            o_y.dialog,
+            Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_high5"
+        ));
+        let o_y5 = run_script(&root, &tables, &loaded_worlds, jiaoyu, "Uworld1000_high5", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(100));
+        assert_eq!(o_y5.added_items.len(), 3);
+        let mut next_uid = 5000u32;
+        for spec in &o_y5.added_items {
+            assert_eq!((spec.genre, spec.detail, spec.particular, spec.level), (1, 0, 0, 2));
+            let item = cat
+                .make_lua_item(spec.genre, spec.detail, spec.particular, spec.level, spec.series, next_uid)
+                .expect("potion (1,0,0,2) must build from ItemCatalog");
+            next_uid += 1;
+            assert_eq!(item.genre, crate::item::ITEM_GENRE_MEDICINE);
+            pv.stats.add_to_bag(item).expect("potion fits in bag");
+        }
+
+        // 2. Thợ Rèn (tboss -> Uworld1000_high6): 200 EXP, 100 -> 110 -> 120
+        let o_t = run_script(&root, &tables, &loaded_worlds, jiaoyu, "tboss", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(110));
+        assert!(matches!(
+            o_t.dialog,
+            Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld1000_high6"
+        ));
+        let o_t6 = run_script(&root, &tables, &loaded_worlds, jiaoyu, "Uworld1000_high6", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(120));
+        assert!(o_t6.added_items.is_empty());
+
+        // 3. Chủ Tiệm Tạp Hóa (zboss -> Uworld1000_high7): 1 boot (0,5,1,1) + 2 TownPortals (5,0,0,0) + 200 EXP, 120 -> 130 -> 140
+        let o_z = run_script(&root, &tables, &loaded_worlds, jiaoyu, "zboss", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(130));
+        assert!(matches!(
+            o_z.dialog,
+            Some(LuaDialog::Select { ref options, .. })
+                if options.iter().any(|(_, cb)| cb == "Uworld1000_high7")
+        ));
+        let o_z7 = run_script(&root, &tables, &loaded_worlds, jiaoyu, "Uworld1000_high7", &mut pv).unwrap();
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(140));
+        assert_eq!(o_z7.added_items.len(), 3);
+        let mut got_boot = false;
+        let mut got_tp = 0usize;
+        for spec in &o_z7.added_items {
+            let item = cat
+                .make_lua_item_with_luck(
+                    spec.genre,
+                    spec.detail,
+                    spec.particular,
+                    spec.level,
+                    spec.series,
+                    spec.luck,
+                    next_uid,
+                )
+                .unwrap_or_else(|| panic!("failed to build AddItem {spec:?}"));
+            next_uid += 1;
+            if item.genre == crate::item::ITEM_GENRE_EQUIP && item.detail == 5 {
+                assert_eq!(item.quality, 1, "zboss boot with luck=20 should be blue");
+                assert!(!item.magic.is_empty(), "zboss boot should have magic lines");
+                got_boot = true;
+            } else if item.genre == crate::item::ITEM_GENRE_TOWNPORTAL {
+                got_tp += 1;
+            }
+            pv.stats.add_to_bag(item).expect("reward fits in bag");
+        }
+        assert!(got_boot, "expected boot from zboss Uworld1000_high7");
+        assert_eq!(got_tp, 2, "expected 2 TownPortals from zboss Uworld1000_high7");
+
+        // 4. Verify magicscript (6,1,131) and questkey (4,0,0) also resolve via make_lua_item
+        let ms = cat
+            .make_lua_item(6, 1, 131, 1, 0, next_uid)
+            .expect("magicscript (6,1,131) must resolve");
+        assert_eq!(ms.genre, crate::item::ITEM_GENRE_MAGIC);
+        let qk = cat
+            .make_lua_item(4, 0, 0, 1, 0, next_uid + 1)
+            .expect("questkey (4,0,0) must resolve");
+        assert_eq!(qk.genre, crate::item::ITEM_GENRE_QUEST);
+    }
+
+    #[test]
+    fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let jiaoyu = r"\script\task\newtask\education\jiaoyutasknpc.lua";
+        if !root.exists(jiaoyu) {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let cat = crate::item::ItemCatalog::load(&root);
+        let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 51200,
+            y: 102400,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.level = 5;
+        pv.stats.tasks.insert(1000, 190);
+
+        let o = run_script(&root, &tables, &loaded_worlds, jiaoyu, "Uworld1000_high9", &mut pv)
+            .expect("Uworld1000_high9 should run");
+        assert_eq!(pv.stats.tasks.get(&1000).copied(), Some(200));
+        assert!(o.ver_items.is_empty(), "AddVerItem must route to added_items, not ver_items");
+        assert_eq!(o.added_items.len(), 2, "expected 1 sword + 1 amulet");
+
+        let sword_spec = o.added_items[0];
+        assert_eq!(
+            (sword_spec.genre, sword_spec.detail, sword_spec.particular, sword_spec.level, sword_spec.series, sword_spec.luck),
+            (0, 0, 0, 1, 2, 50)
+        );
+        let sword = cat
+            .make_lua_item_with_luck(
+                sword_spec.genre,
+                sword_spec.detail,
+                sword_spec.particular,
+                sword_spec.level,
+                sword_spec.series,
+                sword_spec.luck,
+                7001,
+            )
+            .expect("sword must build from ItemCatalog");
+        assert_eq!(sword.genre, crate::item::ITEM_GENRE_EQUIP);
+        assert_eq!(sword.detail, 0);
+        assert_eq!(sword.quality, 1, "Bảo kiếm must be blue");
+        assert!(sword.magic.len() >= 2, "luck=50 sword must have >= 2 magic lines");
+        assert_ne!(sword.name, "Bích Thường Phụng Điệp");
+
+        let amulet_spec = o.added_items[1];
+        assert_eq!(
+            (amulet_spec.genre, amulet_spec.detail, amulet_spec.particular, amulet_spec.level, amulet_spec.series, amulet_spec.luck),
+            (0, 4, 1, 1, 0, 60)
+        );
+        let amulet = cat
+            .make_lua_item_with_luck(
+                amulet_spec.genre,
+                amulet_spec.detail,
+                amulet_spec.particular,
+                amulet_spec.level,
+                amulet_spec.series,
+                amulet_spec.luck,
+                7002,
+            )
+            .expect("amulet must build from ItemCatalog");
+        assert_eq!(amulet.genre, crate::item::ITEM_GENRE_EQUIP);
+        assert_eq!(amulet.detail, 4);
+        assert_eq!(amulet.quality, 1, "Dây chuyền must be blue");
+        assert!(amulet.magic.len() >= 2, "luck=60 amulet must have >= 2 magic lines");
     }
 }

@@ -879,7 +879,264 @@ impl QuestGuideIndex {
                 location,
                 desc,
             });
-        } else if let Some(line) = SECT_LINES.iter().find(|s| s.id == stats.faction) {
+        }
+
+        // Hoàng Kim / Sơ nhập — Long Ngũ (đầy đủ từng bước Uworld1000 + mốc Uworld1001..1003)
+        let u1000 = stats.tasks.get(&1000).copied().unwrap_or(0);
+        let u1065 = stats.tasks.get(&1065).copied().unwrap_or(0);
+        let u1001 = stats.tasks.get(&1001).copied().unwrap_or(0);
+        let u1002 = stats.tasks.get(&1002).copied().unwrap_or(0);
+        let u1003 = stats.tasks.get(&1003).copied().unwrap_or(0);
+        let long_wu_key = norm_script(r"\script\task\newtask\education\路人_龙五.lua");
+        let long_wu_loc = self
+            .by_script
+            .get(&long_wu_key)
+            .map(|l| self.format_npc_location(cur_world, l, "Long Ngũ", Some(53)))
+            .unwrap_or_else(|| format!("Long Ngũ — {} (202, 198)", self.world_label(53)));
+        let wushi_loc = self
+            .find_village_npc(cur_world, &["武师"])
+            .map(|l| self.format_npc_location(cur_world, l, "Võ Sư", None))
+            .unwrap_or_else(|| "Võ Sư — Ba Lăng Huyện (208, 186)".into());
+        let yaodian_loc = self
+            .find_village_npc(cur_world, &["药店老板"])
+            .map(|l| self.format_npc_location(cur_world, l, "Chủ Dược Điếm", None))
+            .unwrap_or_else(|| "Chủ Dược Điếm — Tân Thủ Thôn".into());
+        let tiejiang_loc = self
+            .find_village_npc(cur_world, &["铁匠"])
+            .map(|l| self.format_npc_location(cur_world, l, "Thợ Rèn", None))
+            .unwrap_or_else(|| "Thợ Rèn — Tân Thủ Thôn".into());
+        let zahuodian_loc = self
+            .find_village_npc(cur_world, &["杂货店老板"])
+            .map(|l| self.format_npc_location(cur_world, l, "Chủ Tiệm Tạp Hóa", None))
+            .unwrap_or_else(|| "Chủ Tiệm Tạp Hóa — Tân Thủ Thôn".into());
+
+        if u1000 < 1000 {
+            let (status, step_title, location, desc): (&str, &str, String, String) = match u1000 {
+                0 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Nhận nhiệm vụ Sơ nhập",
+                    long_wu_loc.clone(),
+                    "Đối thoại Long Ngũ -> 'Ta đến nhận nhiệm vụ Sơ nhập' để bắt đầu.".into(),
+                ),
+                10 => (
+                    if u1065 >= 3 { "ready" } else { "active" },
+                    "Sơ nhập Long Ngũ: Nhặt 3 Thịt tươi giao Võ Sư",
+                    wushi_loc.clone(),
+                    if u1065 >= 3 {
+                        format!(
+                            "Đã đủ Thịt tươi ({}/3). Gặp Võ Sư -> 'Ta đang làm nhiệm vụ Sơ nhập' để học Ngũ Hành quyền pháp.",
+                            u1065.min(3)
+                        )
+                    } else {
+                        format!(
+                            "Đánh quái ngoài thôn nhặt Thịt tươi ({}/3), sau đó mang đến gặp Võ Sư.",
+                            u1065.min(3)
+                        )
+                    },
+                ),
+                20 | 30 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Học Ngũ Hành quyền pháp tại Võ Sư",
+                    wushi_loc.clone(),
+                    "Tiếp tục đối thoại Võ Sư -> 'Ta đang làm nhiệm vụ Sơ nhập' để nhận Ngũ Hành quyền pháp.".into(),
+                ),
+                40 | 50 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Quay về báo cáo Long Ngũ",
+                    long_wu_loc.clone(),
+                    "Đã học võ tại Võ Sư. Quay về gặp Long Ngũ để nghe giảng thuộc tính và nhận 350 EXP.".into(),
+                ),
+                60 | 70 => {
+                    if stats.level >= 3 {
+                        (
+                            "ready",
+                            "Sơ nhập Long Ngũ (Cấp 3): Quay về gặp Long Ngũ",
+                            long_wu_loc.clone(),
+                            "Đã đạt cấp 3. Quay về đối thoại Long Ngũ để nhận 350 EXP và mở bước gặp các thương nhân.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Sơ nhập Long Ngũ (Cấp 3): Luyện đạt cấp 3",
+                            long_wu_loc.clone(),
+                            format!("Luyện đạt cấp 3 (hiện cấp {}) rồi quay lại đối thoại Long Ngũ.", stats.level),
+                        )
+                    }
+                }
+                80 | 90 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Chủ Dược Điếm",
+                    yaodian_loc,
+                    "Gặp Chủ Dược Điếm -> 'Ta đến nhận nhiệm vụ Sơ nhập' để nhận 3 Hồng Dược Thủy + 200 EXP.".into(),
+                ),
+                100 | 110 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Thợ Rèn",
+                    tiejiang_loc,
+                    "Gặp Thợ Rèn -> 'Ta đến nhận nhiệm vụ Sơ nhập' để nhận 200 EXP.".into(),
+                ),
+                120 | 130 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Gặp Chủ Tiệm Tạp Hóa",
+                    zahuodian_loc,
+                    "Gặp Chủ Tiệm Tạp Hóa -> 'Ta đến nhận nhiệm vụ Sơ nhập' để nhận 1 đôi giày, 2 Thổ Địa Phù + 200 EXP.".into(),
+                ),
+                140 | 150 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Quay về báo cáo Long Ngũ",
+                    long_wu_loc.clone(),
+                    "Đã gặp đủ 3 thương nhân. Quay về đối thoại Long Ngũ để nhận bước tiếp theo (mốc cấp 5).".into(),
+                ),
+                160 | 170 => {
+                    if stats.level >= 5 {
+                        (
+                            "ready",
+                            "Sơ nhập Long Ngũ (Cấp 5): Quay về gặp Long Ngũ",
+                            long_wu_loc.clone(),
+                            "Đã đạt cấp 5. Quay về đối thoại Long Ngũ để nhận 800 EXP và nhiệm vụ đem 5 Thịt tươi gặp Võ Sư.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Sơ nhập Long Ngũ (Cấp 5): Luyện đạt cấp 5",
+                            long_wu_loc.clone(),
+                            format!("Luyện đạt cấp 5 (hiện cấp {}) rồi quay lại gặp Long Ngũ.", stats.level),
+                        )
+                    }
+                }
+                180 => (
+                    if u1065 >= 5 { "ready" } else { "active" },
+                    "Sơ nhập Long Ngũ: Nhặt 5 Thịt tươi giao Võ Sư",
+                    wushi_loc.clone(),
+                    if u1065 >= 5 {
+                        format!(
+                            "Đã đủ Thịt tươi ({}/5). Gặp Võ Sư -> 'Ta đang làm nhiệm vụ Sơ nhập' để trả nhiệm vụ.",
+                            u1065.min(5)
+                        )
+                    } else {
+                        format!(
+                            "Đánh quái ngoài thôn nhặt Thịt tươi ({}/5), sau đó mang đến gặp Võ Sư.",
+                            u1065.min(5)
+                        )
+                    },
+                ),
+                190 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Hoàn tất đối thoại Võ Sư",
+                    wushi_loc,
+                    "Tiếp tục đối thoại Võ Sư -> 'Ta đang làm nhiệm vụ Sơ nhập' để nhận phần thưởng bước này.".into(),
+                ),
+                200 | 210 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Quay về báo cáo Long Ngũ",
+                    long_wu_loc.clone(),
+                    "Quay về gặp Long Ngũ để nhận 400 EXP và mở mốc cấp 10.".into(),
+                ),
+                220 | 230 => {
+                    if stats.level >= 10 {
+                        (
+                            "ready",
+                            "Sơ nhập Long Ngũ (Cấp 10): Tốt nghiệp Sơ nhập",
+                            long_wu_loc.clone(),
+                            "Đã đạt cấp 10. Quay về gặp Long Ngũ nhận 3000 EXP và hướng dẫn gia nhập Thập đại môn phái.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Sơ nhập Long Ngũ (Cấp 10): Luyện đạt cấp 10",
+                            long_wu_loc.clone(),
+                            format!("Luyện đạt cấp 10 (hiện cấp {}) rồi quay lại Long Ngũ.", stats.level),
+                        )
+                    }
+                }
+                240..=259 => (
+                    "active",
+                    "Sơ nhập Long Ngũ: Gia nhập Thập đại môn phái",
+                    long_wu_loc.clone(),
+                    "Tìm Đệ tử tiếp dẫn trong thôn để gia nhập môn phái, sau đó liên lạc lại Long Ngũ.".into(),
+                ),
+                260 | 270 => (
+                    "ready",
+                    "Sơ nhập Long Ngũ: Nghe giảng Nội/Ngoại công",
+                    long_wu_loc.clone(),
+                    "Đối thoại Long Ngũ nhận 3000 EXP và mở mốc cấp 20.".into(),
+                ),
+                280 | 290 => {
+                    if stats.level >= 20 {
+                        (
+                            "ready",
+                            "Sơ nhập Long Ngũ (Cấp 20): Gặp Long Ngũ chuyển tiếp",
+                            long_wu_loc.clone(),
+                            "Đã đạt cấp 20. Gặp Long Ngũ nhận 5000 EXP và giới thiệu đến thành thị (Phụng Tượng/Lâm An/Biện Kinh).".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Sơ nhập Long Ngũ (Cấp 20): Luyện đạt cấp 20",
+                            long_wu_loc.clone(),
+                            format!("Luyện đạt cấp 20 (hiện cấp {}) rồi quay lại Long Ngũ.", stats.level),
+                        )
+                    }
+                }
+                _ => (
+                    "active",
+                    "Sơ nhập Long Ngũ: Tiếp tục chuỗi nhiệm vụ thành thị",
+                    long_wu_loc.clone(),
+                    "Đến Phụng Tượng (Ngạo Vân Tông) / Lâm An (Liễu Nam Vân) / Biện Kinh (Thác Bạt Hoài Xuyên) để tiếp tục.".into(),
+                ),
+            };
+            entries.push(QuestEntry {
+                status,
+                title: step_title.into(),
+                location,
+                desc,
+            });
+        }
+
+        // Mốc thưởng & tẩy điểm Hoàng Kim (Uworld1001 / 1002 / 1003)
+        if u1001 == 50 || u1001 == 120 || u1001 == 190 || u1001 == 260 || u1001 == 320 || u1002 == 310 || u1003 == 430 {
+            let (status, title, desc) = match u1001 {
+                50 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Uworld1001=50): Giày Kim Phong",
+                    "Gọi newtaskprize.prize() để nhận giày tốc độ 20 (ID 184) và chuyển Uworld1001 -> 60.",
+                ),
+                120 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Uworld1001=120): Mũ Hoàng Kim",
+                    "Gọi newtaskprize.prize() để nhận mũ (ID 177) và chuyển Uworld1001 -> 130.",
+                ),
+                190 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Uworld1001=190): Tẩy điểm kỹ năng",
+                    "Gọi newtaskprize.prize() để ClearMagicPoint / RollbackSkill và chuyển Uworld1001 -> 200.",
+                ),
+                260 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Uworld1001=260): Chuyển mốc 270",
+                    "Gọi newtaskprize.prize() để cập nhật Uworld1001 -> 270.",
+                ),
+                320 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Uworld1001=320): Bộ Hoàng Kim 168-176",
+                    "Gọi newtaskprize.prize() nhận trang bị Hoàng Kim (168..176) và hoàn tất Uworld1001 = 1000.",
+                ),
+                _ if u1002 == 310 || u1003 == 430 => (
+                    "ready",
+                    "Thưởng Hoàng Kim (Nhánh phụ): Bộ Hoàng Kim 168-176",
+                    "Gọi newtaskprize.prize() để nhận bộ trang bị Hoàng Kim (168..176).",
+                ),
+                _ => unreachable!(),
+            };
+            entries.push(QuestEntry {
+                status,
+                title: title.into(),
+                location: long_wu_loc,
+                desc: desc.into(),
+            });
+        }
+
+        if let Some(line) = SECT_LINES.iter().find(|s| s.id == stats.faction) {
             let val = stats.tasks.get(&line.task_id).copied().unwrap_or(0);
             // Completed full sect quest line (Xuất sư): omit from F12 so only unfinished quests are shown.
             if val < 70 * 256 {
@@ -1266,5 +1523,81 @@ mod tests {
             q40_return.location,
             q40_return.desc
         );
+    }
+    #[test]
+    fn long_wu_hoang_kim_guide_tracks_full_uworld1000_steps_and_prizes() {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[53]) else {
+            return;
+        };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.faction = "shaolin".into();
+
+        // Step 0: Uworld1000 = 0
+        let e0 = idx.build_entries(53, &stats);
+        let q0 = e0.iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert_eq!(q0.status, "ready");
+        assert!(q0.title.contains("Nhận nhiệm vụ Sơ nhập"));
+
+        // Step 1: Uworld1000 = 10, Uworld1065 = 0 -> active (0/3); Uworld1065 = 3 -> ready (3/3) at Võ Sư
+        stats.tasks.insert(1000, 10);
+        let e1 = idx.build_entries(53, &stats);
+        let q1 = e1.iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert_eq!(q1.status, "active");
+        assert!(q1.location.contains("Võ Sư"));
+        assert!(q1.desc.contains("Thịt tươi (0/3)") && q1.desc.contains("Võ Sư"));
+        stats.tasks.insert(1065, 3);
+        let e1_done = idx.build_entries(53, &stats);
+        let q1_done = e1_done.iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert_eq!(q1_done.status, "ready");
+        assert!(q1_done.desc.contains("Thịt tươi (3/3)"));
+
+        // After Võ Sư deducts 3 meat and sets Uworld1000 = 40: must point back to Long Ngũ, NOT 3 Thịt tươi again
+        stats.tasks.insert(1065, 0);
+        stats.tasks.insert(1000, 40);
+        let e40 = idx.build_entries(53, &stats);
+        let q40 = e40.iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert_eq!(q40.status, "ready");
+        assert!(q40.location.contains("Long Ngũ"));
+        assert!(q40.desc.contains("Long Ngũ") && !q40.desc.contains("Thịt tươi"));
+
+        // Uworld1000 = 60: locked at level 2, ready at level 3
+        stats.tasks.insert(1000, 60);
+        stats.level = 2;
+        let e60_low = idx.build_entries(53, &stats);
+        assert_eq!(
+            e60_low.iter().find(|e| e.title.contains("Long Ngũ")).unwrap().status,
+            "locked"
+        );
+        stats.level = 3;
+        let e60_ok = idx.build_entries(53, &stats);
+        let q60_ok = e60_ok.iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert_eq!(q60_ok.status, "ready");
+        assert!(q60_ok.desc.contains("350 EXP"));
+
+        // Merchants: 80 -> Chủ Dược Điếm, 100 -> Thợ Rèn, 120 -> Chủ Tiệm Tạp Hóa, 140 -> Long Ngũ
+        stats.tasks.insert(1000, 80);
+        assert!(idx.build_entries(53, &stats).iter().any(|e| e.title.contains("Chủ Dược Điếm")));
+        stats.tasks.insert(1000, 100);
+        assert!(idx.build_entries(53, &stats).iter().any(|e| e.title.contains("Thợ Rèn")));
+        stats.tasks.insert(1000, 120);
+        assert!(idx.build_entries(53, &stats).iter().any(|e| e.title.contains("Tạp Hóa")));
+        stats.tasks.insert(1000, 140);
+        let q140 = idx.build_entries(53, &stats).into_iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert!(q140.desc.contains("Long Ngũ"));
+
+        // 180 -> 5 Thịt tươi at Võ Sư, 200 -> return to Long Ngũ
+        stats.tasks.insert(1000, 180);
+        assert!(idx.build_entries(53, &stats).iter().any(|e| e.desc.contains("Thịt tươi (0/5)")));
+        stats.tasks.insert(1000, 200);
+        let q200 = idx.build_entries(53, &stats).into_iter().find(|e| e.title.contains("Long Ngũ")).unwrap();
+        assert!(q200.location.contains("Long Ngũ") && !q200.desc.contains("Thịt tươi"));
+
+        // Reward milestone Uworld1001 = 50
+        stats.tasks.insert(1000, 1000);
+        stats.tasks.insert(1001, 50);
+        let e_prize = idx.build_entries(53, &stats);
+        let qp = e_prize.iter().find(|e| e.title.contains("Thưởng Hoàng Kim")).unwrap();
+        assert_eq!(qp.status, "ready");
+        assert!(qp.desc.contains("184"));
     }
 }
