@@ -2139,4 +2139,36 @@ mod tests {
         assert!(!grid_can_place_items(&[sword_t1.clone()], 1, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
         assert!(grid_can_place_items(&[sword_t1], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
     }
+
+    /// Spec `vlo-bag-status-window-spec.md`, "Where the art goes": every VLOFFLINE
+    /// sprite of the bag and status windows loads with its canvas size and frame count.
+    #[test]
+    fn vloffline_bag_and_status_art_is_in_the_client_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = crate::files::Files::scan(&root);
+        let want: [(&str, u16, u16, usize); 15] = [
+            (r"\spr\ui3\道具\daojumianban.spr", 214, 474, 1),
+            (r"\Spr\Ui3\道具\name.spr", 202, 30, 1),
+            (r"\spr\ui3\道具\yingliangtubiao.spr", 18, 18, 1),
+            (r"\spr\item\tongqian.spr", 24, 24, 1),
+            (r"\Spr\Ui3\vltk_vi\bag_getmoney.spr", 64, 28, 3),
+            (r"\Spr\Ui3\vltk_vi\bag_equip.spr", 72, 28, 3),
+            (r"\Spr\Ui3\vltk_vi\bag_close.spr", 65, 28, 3),
+            (r"\spr\Ui3\道具\道具－摆摊广告.spr", 64, 20, 3),
+            (r"\spr\Ui3\道具\道具－摆摊标价.spr", 64, 20, 3),
+            (r"\spr\Ui3\道具\道具－摆摊开关.spr", 64, 20, 2),
+            (r"\Spr\thuoctinh\f3nam.spr", 428, 430, 1),
+            (r"\Spr\thuoctinh\f3nu.spr", 428, 430, 1),
+            (r"\Spr\Ui3\vltk_vi\status_item.spr", 207, 29, 3),
+            (r"\spr\Ui3\状态与装备\装备和属性－关闭.spr", 207, 29, 3),
+            (r"\Spr\Ui3\状态与装备\状态加点按钮改.spr", 14, 14, 3),
+        ];
+        for (path, w, h, frames) in want {
+            let spr = files.spr(path).unwrap_or_else(|| panic!("{path} is missing"));
+            assert_eq!((spr.width, spr.height, spr.frames.len()), (w, h, frames), "{path}");
+        }
+    }
 }
