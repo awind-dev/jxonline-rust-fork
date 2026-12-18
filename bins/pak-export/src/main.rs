@@ -182,7 +182,7 @@ fn run() -> Result<(), String> {
         }
 
         if is_text_path(&job.path) {
-            let (text, _, _) = GBK.decode(&bytes);
+            let text = decode(&bytes);
             if lower.ends_with("npcs.txt") {
                 enqueue_npc_scripts(&mut queue, &text);
             }
@@ -369,7 +369,7 @@ fn fill_client() -> Result<(), String> {
             expand_wor(&mut queue, &job.path, &bytes, false, true);
         }
         if is_text_path(&job.path) {
-            let (text, _, _) = GBK.decode(&bytes);
+            let text = decode(&bytes);
             if lower.ends_with("npcs.txt") {
                 enqueue_npc_scripts(&mut queue, &text);
             }
@@ -890,8 +890,7 @@ fn lua_paths_in_bytes(bytes: &[u8]) -> Vec<String> {
                 }
             }
             let slice = &bytes[start..i + needle.len()];
-            let (text, _, err) = GBK.decode(slice);
-            if !err {
+            if let Some(text) = decode_path_bytes(slice) {
                 if let Some(path) = normalize_discovered(&text) {
                     found.push(path);
                 }
@@ -906,6 +905,19 @@ fn lua_paths_in_bytes(bytes: &[u8]) -> Vec<String> {
 
 fn decode(bytes: &[u8]) -> String {
     jx_data::decode_text_utf8_first(bytes)
+}
+
+fn decode_path_bytes(bytes: &[u8]) -> Option<String> {
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(body) {
+        return Some(text.to_owned());
+    }
+    let (text, _, err) = GBK.decode(bytes);
+    if err {
+        None
+    } else {
+        Some(text.into_owned())
+    }
 }
 
 fn ini_pairs(text: &str, section: &str) -> Vec<(String, String)> {

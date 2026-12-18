@@ -287,7 +287,7 @@ fn load_map_jpg(
 
     let jpg_bytes = read_map_file(files, &jpg_path)?;
     let wor_bytes = read_map_file(files, &wor_path)?;
-    let wor_text = jx_data::decode_gbk(&wor_bytes);
+    let wor_text = jx_data::decode_text_utf8_first(&wor_bytes);
     let (lt_rx, lt_ry) = parse_wor_lt_region(&wor_text)?;
 
     let img = Image::from_buffer(
@@ -700,7 +700,7 @@ pub fn sync_minimap_asset(
         if let (Some(name), Some(parent)) = (dir.file_name().map(|n| n.to_string_lossy()), dir.parent()) {
             let wor_path = parent.join(format!("{name}.wor"));
             if let Some(wor_bytes) = read_map_file(Some(&files), &wor_path) {
-                let wor_text = jx_data::decode_gbk(&wor_bytes);
+                let wor_text = jx_data::decode_text_utf8_first(&wor_bytes);
                 state.world_bounds = parse_wor_bounds(&wor_text);
             }
         }

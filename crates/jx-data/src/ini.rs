@@ -12,7 +12,7 @@ impl IniFile {
         let mut current = String::new();
 
         for raw in text.split('\n') {
-            let line = raw.trim().trim_end_matches('\r');
+            let line = raw.trim().trim_end_matches('\r').trim_start_matches('\u{feff}');
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
                 continue;
             }

@@ -71,10 +71,10 @@ fn run() -> Result<(), String> {
     fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {e}", out_path.display()))?;
     eprintln!("wrote: {}", out_path.display());
 
-    let (text, _, had_errors) = GBK.decode(&bytes);
-    if had_errors {
+    if bytes.iter().any(|&b| b == 0) {
         println!("{}", String::from_utf8_lossy(&bytes));
     } else {
+        let text = jx_data::decode_text_utf8_first(&bytes);
         print!("{text}");
         if !text.ends_with('\n') {
             println!();
