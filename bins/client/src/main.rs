@@ -3,6 +3,9 @@
 //! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
 
 mod audio;
+// Used by the bag window from step "Bag 6"; remove this allow then.
+#[allow(dead_code)]
+mod bag_layout;
 mod char_ui;
 mod dialog_ui;
 mod esc_menu;
