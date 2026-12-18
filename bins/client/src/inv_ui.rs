@@ -8,7 +8,7 @@ use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BG_CLOSE, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
+    load_icon, txt_nowrap, InGameUiState, PlayerStats, UiBlocker, BORDER_DIM, BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN,
     TEXT_MUTED,
 };
 use crate::bag_layout::{
@@ -429,6 +429,12 @@ pub fn equip_slots_live(inventory_open: bool, status_open: bool) -> bool {
     inventory_open || status_open
 }
 
+/// Spec R6a (`ThrowAwayItem` of `ShortcutKey.cpp`): a left press on the game world, outside
+/// every window, while a bag item is held, drops that item. Returns its uid.
+pub fn world_click_drop(held: Option<HeldItem>, pressed: bool, over_ui: bool) -> Option<u32> {
+    held.filter(|h| pressed && !over_ui && h.origin == HeldOrigin::Bag).map(|h| h.uid)
+}
+
 pub fn grid_used_cells(items: &[ClientItem]) -> usize {
     items
         .iter()
@@ -549,9 +555,6 @@ impl InventoryState {
 
 #[derive(Component)]
 pub struct InventoryPanel;
-
-#[derive(Component)]
-pub struct InvDropBtn;
 
 #[derive(Component)]
 pub struct InvEquipSlotBtn(pub usize);
@@ -809,32 +812,6 @@ pub fn spawn_inventory_panel(
             e.insert(crate::status_ui::IniBtnArt { spec, frames });
         }
 
-        // "Vứt bỏ" stays until the drop by a click on the ground (step "Bag 7") replaces it.
-        w.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(150.0 * SCALE),
-                top: Val::Px(12.0 * SCALE),
-                width: Val::Px(56.0 * SCALE),
-                height: Val::Px(20.0 * SCALE),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(BG_CLOSE),
-            BorderColor::all(BORDER_GOLD),
-            Visibility::Hidden,
-            InvDropBtn,
-        ))
-        .with_children(|b| {
-            b.spawn((
-                Text::new("Vứt bỏ"),
-                txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                TextColor(Color::WHITE),
-            ));
-        });
     });
 
     // Floating VLTK visible/hidden magic attribute tooltip card (left of InventoryPanel / StoreBox)
@@ -921,7 +898,7 @@ pub fn spawn_inventory_panel(
 pub fn update_inventory_ui(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    f: Res<Form>,
+    mut f: ResMut<Form>,
     audio: Res<Audio>,
     dialog: Res<DialogState>,
     shop: Res<crate::jx_features::ShopState>,
@@ -929,11 +906,10 @@ pub fn update_inventory_ui(
     ui_state: Res<InGameUiState>,
     mut inv: ResMut<InventoryState>,
     mut ui_pointer: ResMut<UiPointerState>,
-    drop_btn_q: Query<(&ComputedNode, &UiGlobalTransform), (With<InvDropBtn>, Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
-    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvDropBtn>)>,
-    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
-    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
-    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>)>,
+    tab_q: Query<(&InvBagTabBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagCell>)>,
+    eq_q: Query<(&InvEquipSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
+    bag_q: Query<(&InvBagSlotBtn, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>)>,
+    bag_cell_q: Query<(&InvBagCell, &ComputedNode, &UiGlobalTransform), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>)>,
 ) {
     inv.click_consumed = false;
 
@@ -944,6 +920,19 @@ pub fn update_inventory_ui(
         };
         if !valid {
             inv.held = None;
+        }
+    }
+
+    if f.in_game && !dialog.open && !dialog.dead {
+        let pressed = mouse.just_pressed(MouseButton::Left);
+        if let Some(uid) = world_click_drop(inv.held, pressed, ui_pointer.pointer_over_ui) {
+            inv.pending_drop = Some(uid);
+            inv.held = None;
+            inv.selected_bag_uid = None;
+            // `walk` acts on an armed press only: the player does not move or attack.
+            f.mouse_armed = false;
+            audio.play_ui(UiSound::PickPutItem);
+            return;
         }
     }
 
@@ -1014,20 +1003,6 @@ pub fn update_inventory_ui(
             ui_pointer.consume_left();
             audio.play_ui(UiSound::PickPutItem);
             return;
-        }
-        if let Some(uid) = inv.selected_bag_uid {
-            if drop_btn_q
-                .iter()
-                .any(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)))
-            {
-                inv.pending_drop = Some(uid);
-                inv.selected_bag_uid = None;
-                inv.held = None;
-                inv.click_consumed = true;
-                ui_pointer.consume_left();
-                audio.play_ui(UiSound::PickPutItem);
-                return;
-            }
         }
         if let Some(held) = inv.held {
             if let Some(InvSlotRef::Equip(slot)) = inv.hovered {
@@ -1202,14 +1177,13 @@ pub fn sync_inventory_ui(
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
-    mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InvDropBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
+    mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InventoryPanel>)>,
+    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
+    mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipIcon>, Without<InvBagIcon>)>,
-    mut drop_btn_vis: Query<&mut Visibility, (With<InvDropBtn>, Without<InvEquipIcon>, Without<InvBagIcon>)>,
 ) {
     let f = &res.f;
     let ui_state = &res.ui_state;
@@ -1415,16 +1389,6 @@ pub fn sync_inventory_ui(
         }
     }
 
-    let can_drop = inv
-        .selected_bag_uid
-        .is_some_and(|uid| inv.bag.iter().any(|i| i.uid == uid));
-    for mut vis in &mut drop_btn_vis {
-        *vis = if can_drop {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-    }
 }
 
 pub fn sync_inventory_tooltip(
@@ -1749,5 +1713,18 @@ mod tests {
         assert!(equip_slots_live(false, true));
         assert!(equip_slots_live(true, true));
         assert!(!equip_slots_live(false, false));
+    }
+
+    /// Spec R6a: a press on the game world with a held bag item drops that item.
+    #[test]
+    fn a_world_click_with_a_held_bag_item_drops_it() {
+        let bag = Some(HeldItem { origin: HeldOrigin::Bag, uid: 7 });
+        let chest = Some(HeldItem { origin: HeldOrigin::StoreBox, uid: 8 });
+        assert_eq!(world_click_drop(bag, true, false), Some(7));
+        // A press on a window, no press, or a chest item: no drop.
+        assert_eq!(world_click_drop(bag, true, true), None);
+        assert_eq!(world_click_drop(bag, false, false), None);
+        assert_eq!(world_click_drop(chest, true, false), None);
+        assert_eq!(world_click_drop(None, true, false), None);
     }
 }
