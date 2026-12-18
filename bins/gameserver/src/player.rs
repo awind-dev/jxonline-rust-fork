@@ -460,7 +460,14 @@ pub struct PlayerTables {
     pub series: [SeriesGrowth; 5],
     pub skills: HashMap<u16, SkillDef>,
     pub skill_by_name: HashMap<String, u16>,
+    /// `level_lead_exp.txt` rows: (lead EXP threshold to leave the level, party member count).
+    pub lead_levels: Vec<(i64, i32)>,
+    /// `level_add.txt` `LeadExpShare` per series (KLevelAdd::GetLeadExpShare).
+    pub lead_exp_share: [i32; 5],
 }
+
+/// `MAX_LEAD_LEVEL` in `KPlayerSet.h`.
+pub const MAX_LEAD_LEVEL: i32 = 100;
 
 impl PlayerTables {
     pub fn load(root: &DataRoot) -> Self {
@@ -490,9 +497,11 @@ impl PlayerTables {
         }
 
         let mut series: [SeriesGrowth; 5] = std::array::from_fn(|_| SeriesGrowth::default());
+        let mut lead_exp_share = [25; 5];
         if let Ok(txt) = root.read_text(r"\settings\npc\player\level_add.txt") {
             let tab = TabFile::parse(&txt);
             for (idx, row) in (2..=tab.height()).take(5).enumerate() {
+                lead_exp_share[idx] = tab.get_int(row, "LeadExpShare", 25);
                 series[idx] = SeriesGrowth {
                     life_per_level: tab.get_int(row, "LifePerLevel", 3),
                     stamina_per_level: tab.get_int(row, "StaminaPerLevel", 1),
@@ -506,6 +515,19 @@ impl PlayerTables {
                     light_res: tab.get_int(row, "lightingres", 0),
                     physics_res: tab.get_int(row, "physicres", 0),
                 };
+            }
+        }
+
+        // KTeamLeadExp::Init: column 2 = EXP, column 3 = member count. Thresholds exceed i32.
+        let mut lead_levels = Vec::new();
+        if let Ok(txt) = root.read_text(r"\settings\npc\player\level_lead_exp.txt") {
+            let tab = TabFile::parse(&txt);
+            for row in (2..=tab.height()).take(MAX_LEAD_LEVEL as usize) {
+                let exp = tab
+                    .get(row, "经验")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                lead_levels.push((exp, tab.get_int(row, "组队人数", 1)));
             }
         }
 
@@ -609,7 +631,38 @@ impl PlayerTables {
             series,
             skills,
             skill_by_name,
+            lead_levels,
+            lead_exp_share,
         }
+    }
+
+    /// Party members (leader excluded) a leader of `level` can lead (KTeamLeadExp::GetMemNumFromLevel).
+    pub fn lead_member_count(&self, level: i32) -> i32 {
+        if level < 1 {
+            return 1;
+        }
+        self.lead_levels.get(level as usize - 1).map(|r| r.1).unwrap_or(1)
+    }
+
+    /// Lead EXP needed to leave `level` (KTeamLeadExp::GetLevelExp).
+    pub fn lead_threshold(&self, level: i32) -> i64 {
+        if level < 1 {
+            return 0;
+        }
+        self.lead_levels.get(level as usize - 1).map(|r| r.0).unwrap_or(0)
+    }
+
+    /// First level whose threshold is above `exp` (KTeamLeadExp::GetLevel).
+    pub fn lead_level_for(&self, exp: i64) -> i32 {
+        if exp <= 0 {
+            return 1;
+        }
+        self.lead_levels
+            .iter()
+            .position(|r| exp < r.0)
+            .map(|i| i as i32 + 1)
+            .unwrap_or(MAX_LEAD_LEVEL)
+            .min(MAX_LEAD_LEVEL)
     }
 
     pub fn next_exp(&self, level: i32) -> i32 {
@@ -847,6 +900,10 @@ pub struct CharacterStats {
     pub store_box: Vec<ItemInstance>,
     pub store_cash: i32,
     pub portals: i32,
+    /// Leadership level (统率等级); see `PlayerTables::lead_member_count`.
+    pub lead_level: i32,
+    /// Cumulative leadership EXP.
+    pub lead_exp: i64,
     pub equip_hp_bonus: i32,
     pub equip_mp_bonus: i32,
     pub equip_sp_bonus: i32,
@@ -946,6 +1003,8 @@ impl CharacterStats {
             store_box: Vec::new(),
             store_cash: 0,
             portals: 5,
+            lead_level: 1,
+            lead_exp: 0,
             equip_hp_bonus: 0,
             equip_mp_bonus: 0,
             equip_sp_bonus: 0,
@@ -977,6 +1036,28 @@ impl CharacterStats {
 
     pub fn is_dead(&self) -> bool {
         self.life <= 0
+    }
+
+    /// KPlayer::AddLeadExp: no gain at max level or while dead. Returns true when lead EXP changed.
+    pub fn add_lead_exp(&mut self, amount: i64, tables: &PlayerTables) -> bool {
+        if amount <= 0 || self.lead_level >= MAX_LEAD_LEVEL || self.is_dead() {
+            return false;
+        }
+        self.lead_exp = self.lead_exp.saturating_add(amount);
+        if self.lead_exp >= tables.lead_threshold(self.lead_level) {
+            self.lead_level = tables.lead_level_for(self.lead_exp).max(self.lead_level);
+        }
+        true
+    }
+
+    /// Protocol line `lead <level> <exp> <next_threshold>`.
+    pub fn lead_line(&self, tables: &PlayerTables) -> String {
+        format!(
+            "lead {} {} {}\n",
+            self.lead_level,
+            self.lead_exp,
+            tables.lead_threshold(self.lead_level)
+        )
     }
 
     /// Record a quest journal entry (`AddNote`), keeping the latest 30 distinct entries.
@@ -2261,6 +2342,49 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
+    }
+
+    #[test]
+    fn leadership_table_matches_level_lead_exp() {
+        let Some(tables) = load_tables() else { return };
+        assert_eq!(tables.lead_member_count(1), 3);
+        assert_eq!(tables.lead_member_count(5), 3);
+        assert_eq!(tables.lead_member_count(6), 4);
+        assert_eq!(tables.lead_member_count(12), 5);
+        assert_eq!(tables.lead_member_count(19), 6);
+        assert_eq!(tables.lead_member_count(27), 7);
+        assert_eq!(tables.lead_member_count(100), 7);
+        // Out of range falls back to 1 (KTeamLeadExp::GetMemNumFromLevel).
+        assert_eq!(tables.lead_member_count(0), 1);
+        assert_eq!(tables.lead_threshold(1), 100);
+        assert_eq!(tables.lead_threshold(100), 4_139_977_600);
+        assert_eq!(tables.lead_exp_share, [25; 5]);
+    }
+
+    #[test]
+    fn add_lead_exp_levels_up_like_kplayer_add_lead_exp() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        assert_eq!((stats.lead_level, stats.lead_exp), (1, 0));
+        assert!(stats.add_lead_exp(99, &tables));
+        assert_eq!((stats.lead_level, stats.lead_exp), (1, 99));
+        assert!(stats.add_lead_exp(1, &tables));
+        assert_eq!(stats.lead_level, 2);
+        // One big gain skips several levels: 18_000 is the level-6 threshold.
+        stats.add_lead_exp(18_000 - 100, &tables);
+        assert_eq!((stats.lead_level, stats.lead_exp), (7, 18_000));
+        stats.add_lead_exp(10_000_000_000, &tables);
+        assert_eq!(stats.lead_level, 100);
+        // Max level: no more gain.
+        let before = stats.lead_exp;
+        assert!(!stats.add_lead_exp(5, &tables));
+        assert_eq!(stats.lead_exp, before);
+        // Dead role gains nothing.
+        let mut dead = CharacterStats::new_wood(&tables);
+        dead.life = 0;
+        assert!(!dead.add_lead_exp(500, &tables));
+        assert_eq!((dead.lead_level, dead.lead_exp), (1, 0));
+        assert!(!dead.add_lead_exp(0, &tables));
     }
 
     #[test]

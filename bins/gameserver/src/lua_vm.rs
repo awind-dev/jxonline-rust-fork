@@ -128,10 +128,6 @@ GetNpcName = function() return "" end
 CheckStoreBoxState = function() return 0 end
 CalcEquiproomItemCount = function() return 0 end
 GetMateName = function() return "" end
-GetTeamSize = function() return 0 end
-IsCaptain = function() return 0 end
-GetTeam = function() return 0 end
-GetTeamMember = function() return 0 end
 daiyitoushi_main = function()
     Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
 end
@@ -786,14 +782,43 @@ pub enum LuaDialog {
 
 #[derive(Clone, Debug)]
 pub struct ScriptPlayerView {
+    /// Party of the player (spec R9); default = no party.
+    pub team: ScriptTeamView,
     pub world: i32,
     pub x: i32,
     pub y: i32,
     pub stats: CharacterStats,
 }
 
+/// What scripts see of the player's party.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptTeamView {
+    /// Party id, 0 = no party.
+    pub id: u32,
+    pub is_leader: bool,
+    /// Player ids (`fnv1a(account)`), leader first, then members in join order.
+    pub members: Vec<u32>,
+}
+
+impl ScriptTeamView {
+    /// `GetTeamSize()`: people in the party, leader included; 0 without a party.
+    pub fn size(&self) -> i64 {
+        if self.id == 0 { 0 } else { self.members.len() as i64 }
+    }
+
+    /// `GetTeamMember(n)`: player id of slot `n` (1 = leader), 0 when there is no such slot.
+    pub fn member(&self, n: i64) -> i64 {
+        if self.id == 0 || n < 1 {
+            return 0;
+        }
+        self.members.get(n as usize - 1).map(|&id| id as i64).unwrap_or(0)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ScriptOutcome {
+    /// `LeaveTeam()` was called; the caller removes the player from the party.
+    pub leave_team: bool,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub skills_changed: bool,
@@ -991,6 +1016,43 @@ lua_cb!(cb_get_series, |ctx, lib, l| {
 
 lua_cb!(cb_get_level, |ctx, lib, l| {
     (lib.pushinteger)(l, ctx.player.stats.level as i64);
+    1
+});
+
+lua_cb!(cb_get_team_size, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.team.size());
+    1
+});
+
+lua_cb!(cb_is_captain, |ctx, lib, l| {
+    let v = ctx.player.team.id != 0 && ctx.player.team.is_leader;
+    (lib.pushinteger)(l, i64::from(v));
+    1
+});
+
+lua_cb!(cb_get_team, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.team.id as i64);
+    1
+});
+
+lua_cb!(cb_get_team_member, |ctx, lib, l| {
+    let n = (lib.tointegerx)(l, 1, ptr::null_mut());
+    (lib.pushinteger)(l, ctx.player.team.member(n));
+    1
+});
+
+// LeaveTeam(): leave now in the view (camp restored, R7); the caller applies it to the party.
+lua_cb!(cb_leave_team, |ctx, _lib, _l| {
+    if ctx.player.team.id != 0 {
+        ctx.player.team = ScriptTeamView::default();
+        ctx.player.stats.cur_camp = ctx.player.stats.camp;
+        ctx.outcome.leave_team = true;
+    }
+    0
+});
+
+lua_cb!(cb_get_lead_level, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.lead_level as i64);
     1
 });
 
@@ -1404,8 +1466,12 @@ fn register_jx_api(st: &LuaState) {
         ("AddOwnExp", cb_add_own_exp),
         ("AddRepute", cb_noop_zero),
         ("GetRepute", cb_noop_zero),
-        ("LeaveTeam", cb_noop_zero),
-        ("GetLeadLevel", cb_noop_zero),
+        ("LeaveTeam", cb_leave_team),
+        ("GetTeamSize", cb_get_team_size),
+        ("IsCaptain", cb_is_captain),
+        ("GetTeam", cb_get_team),
+        ("GetTeamMember", cb_get_team_member),
+        ("GetLeadLevel", cb_get_lead_level),
         ("GetName", cb_get_name),
     ];
     for &(name, f) in funcs {
@@ -1501,6 +1567,53 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    #[test]
+    fn team_view_values_match_spec_r9() {
+        let none = ScriptTeamView::default();
+        assert_eq!((none.size(), none.member(1)), (0, 0));
+        let v = ScriptTeamView { id: 7, is_leader: true, members: vec![11, 22] };
+        assert_eq!(v.size(), 2);
+        assert_eq!((v.member(1), v.member(2), v.member(3), v.member(0)), (11, 22, 0, 0));
+    }
+
+    #[test]
+    fn lua_team_functions_and_leave_team() {
+        let Some(base) = server_data() else { return };
+        let tables = PlayerTables::load(&base);
+        let dir = std::env::temp_dir().join(format!("jx_team_lua_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("script")).unwrap();
+        std::fs::write(
+            dir.join("script").join("team_probe.lua"),
+            "function main()\n\
+             Msg2Player(GetTeamSize()..\" \"..IsCaptain()..\" \"..GetTeam()..\" \"..GetTeamMember(1)..\" \"..GetTeamMember(3)..\" \"..GetLeadLevel())\n\
+             LeaveTeam()\n\
+             Msg2Player(GetTeamSize())\n\
+             end\n",
+        )
+        .unwrap();
+        let root = DataRoot::open(&dir).unwrap();
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.lead_level = 6;
+        stats.camp = 1;
+        stats.cur_camp = 3;
+        let mut pv = ScriptPlayerView {
+           team: ScriptTeamView { id: 7, is_leader: true, members: vec![11, 22] },
+            world: 53,
+            x: 0,
+            y: 0,
+            stats,
+        };
+        let out = match run_script(&root, &tables, &HashMap::new(), r"\script\team_probe.lua", "main", &mut pv) {
+            Ok(o) => o,
+            Err(e) if e.contains("cannot load Lua") => return, // liblua 5.4 not installed
+            Err(e) => panic!("{e}"),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.messages, vec!["2 1 7 11 0 6".to_string(), "0".to_string()]);
+        assert!(out.leave_team);
+        assert_eq!(pv.stats.cur_camp, 1, "LeaveTeam restores the own camp in the view");
+    }
+
     fn server_data() -> Option<DataRoot> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok()
@@ -1521,6 +1634,7 @@ mod tests {
         ] {
             // 1. Lv 5 Wood novice -> Talk -> select -> yes -> rejected ("cấp 10"), no skill 45
             let mut pv5 = ScriptPlayerView {
+                team: Default::default(),
                 world: wid,
                 x: pos.0,
                 y: pos.1,
@@ -1541,6 +1655,7 @@ mod tests {
 
             // 2. Lv 10 Wood -> recruiter inducts into Tangmen (camp=3, task2=10*256, entry skill 45 only)
             let mut pv10 = ScriptPlayerView {
+                team: Default::default(),
                 world: wid,
                 x: pos.0,
                 y: pos.1,
@@ -1593,6 +1708,7 @@ mod tests {
         let mut expected_main: Option<LuaDialog> = None;
         for (wid, script) in villages {
             let mut pv = ScriptPlayerView {
+                team: Default::default(),
                 world: wid,
                 x: 50000,
                 y: 100000,
@@ -1697,6 +1813,7 @@ mod tests {
         let loaded_worlds = HashMap::new();
         let script = r"\script\两湖区\巴陵县\trap\巴陵县东门.lua";
         let mut pv = ScriptPlayerView {
+            team: Default::default(),
             world: 53,
             x: 52864,
             y: 103680,
@@ -1724,6 +1841,7 @@ mod tests {
         let dummy = r"\script\两湖区\巴陵县\npc\巴陵县木人.lua";
 
         let mut pv = ScriptPlayerView {
+            team: Default::default(),
             world: 53,
             x: 53493,
             y: 95313,
@@ -1775,6 +1893,7 @@ mod tests {
 
         // Verify Vĩnh Lạc Trấn Võ Sư opens the exact same "Võ Sư:" dialog via shared template
         let mut pv_yl = ScriptPlayerView {
+            team: Default::default(),
             world: 99,
             x: 52160,
             y: 102368,
@@ -1811,6 +1930,7 @@ mod tests {
         ];
         for script in masters {
             let mut pv = ScriptPlayerView {
+                team: Default::default(),
                 world: 189,
                 x: 51484,
                 y: 101995,
@@ -1843,6 +1963,7 @@ mod tests {
         let script = r"\script\江南区\五毒教\墨蛛寨\npc\路人_桑珠.lua";
 
         let mut pv = ScriptPlayerView {
+            team: Default::default(),
             world: 186,
             x: 51111,
             y: 102122,
@@ -1901,6 +2022,7 @@ mod tests {
         let npc_script = r"\script\江南区\五毒教\银蟾寨\npc\路人_白莹莹.lua";
 
         let mut pv = ScriptPlayerView {
+            team: Default::default(),
             world: 179,
             x: 57909,
             y: 83279,
@@ -1969,6 +2091,7 @@ mod tests {
                     continue;
                 }
                 let mut pv = ScriptPlayerView {
+                    team: Default::default(),
                     world: wid,
                     x: npc.x,
                     y: npc.y,
@@ -2069,6 +2192,7 @@ mod tests {
 
         // End-to-end check on Ba Lăng Huyện key NPCs: Xa Phu, Chủ Tiệm Tạp Hóa, Thuyền Phu.
         let mk_pv = || ScriptPlayerView {
+            team: Default::default(),
             world: 53,
             x: 51200,
             y: 102400,
