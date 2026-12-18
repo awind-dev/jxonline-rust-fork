@@ -18,5 +18,5 @@ pub use obstacle::{
     OBSTACLE_TYPE_LB, OBSTACLE_TYPE_LT, OBSTACLE_TYPE_RB, OBSTACLE_TYPE_RT,
 };
 pub use tab::TabFile;
-pub use text::{decode_gbk, encode_gbk};
+pub use text::{decode_gbk, decode_text_utf8_first, encode_gbk};
 pub use vfs::{normalize, DataError, DataRoot};

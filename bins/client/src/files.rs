@@ -240,7 +240,7 @@ impl FilesInner {
     }
 
     pub fn text(&self, vpath: &str) -> Option<String> {
-        self.read(vpath).map(|b| jx_data::decode_gbk(&b))
+        self.read(vpath).map(|b| jx_data::decode_text_utf8_first(&b))
     }
 
     /// Decode (and cache) a sprite without holding the cache lock during I/O or RLE decode.

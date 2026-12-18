@@ -14,7 +14,7 @@ impl TabFile {
         if header.is_empty() {
             return Self::default();
         }
-        let columns: Vec<String> = header.split('\t').map(|cell| cell.trim().to_string()).collect();
+        let columns: Vec<String> = header.split('\t').map(|cell| cell.trim_start_matches('\u{feff}').trim().to_string()).collect();
         let rows = lines
             .filter(|line| !line.is_empty())
             .map(|line| line.split('\t').map(|cell| cell.to_string()).collect())

@@ -17,6 +17,15 @@ pub fn encode_gbk(text: &str) -> Vec<u8> {
     encoding_rs::GBK.encode(text).0.into_owned()
 }
 
+/// Decode text preferring UTF-8 (stripping an optional UTF-8 BOM), falling back to GBK.
+pub fn decode_text_utf8_first(bytes: &[u8]) -> String {
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(body) {
+        return text.to_owned();
+    }
+    decode_gbk(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

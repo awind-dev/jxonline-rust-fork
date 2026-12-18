@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::text::decode_gbk;
+use crate::text::decode_text_utf8_first;
 
 #[derive(Debug)]
 pub enum DataError {
@@ -74,7 +74,7 @@ impl DataRoot {
     }
 
     pub fn read_text(&self, virtual_path: &str) -> Result<String, DataError> {
-        Ok(decode_gbk(&self.read(virtual_path)?))
+        Ok(decode_text_utf8_first(&self.read(virtual_path)?))
     }
 
     /// Relative paths under `prefix`, using `/`, lowercase. Walks only that folder.
@@ -204,6 +204,22 @@ mod tests {
         assert!(root.exists(r"\settings\skills.txt"));
         assert_eq!(root.read_text(r"/Settings/Skills.txt").unwrap(), "SkillId\n1\n");
         assert!(!root.exists(r"\settings\missing.txt"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn reads_utf8_bom_and_gbk_fallback() {
+        let dir = std::env::temp_dir().join(format!("jx-data-vfs-enc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("settings")).unwrap();
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice("Thiên Hoàng Long Khí".as_bytes());
+        fs::write(dir.join("settings/utf8.txt"), utf8_bom).unwrap();
+        let (gbk, _, _) = encoding_rs::GBK.encode("两湖区");
+        fs::write(dir.join("settings/gbk.txt"), gbk.as_ref()).unwrap();
+
+        let root = DataRoot::open(&dir).unwrap();
+        assert_eq!(root.read_text(r"\settings\utf8.txt").unwrap(), "Thiên Hoàng Long Khí");
+        assert_eq!(root.read_text(r"\settings\gbk.txt").unwrap(), "两湖区");
         let _ = fs::remove_dir_all(&dir);
     }
 }
