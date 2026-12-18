@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy::prelude::*;
@@ -7,7 +5,19 @@ use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow, S
 
 use crate::jx_features::ShopState;
 use crate::ui_manager::{UiPointerState, UiSurfaceKind};
-use crate::{ui, Files, Form};
+use crate::Form;
+
+// In CursorMode order. Embed the loose CUR files so the client can also run
+// from a different working directory or with an alternate client data root.
+const CURSOR_ARTWORK: [&[u8]; 7] = [
+    include_bytes!("../../../data/client/cursors/normal.cur"),
+    include_bytes!("../../../data/client/cursors/attack.cur"),
+    include_bytes!("../../../data/client/cursors/talk.cur"),
+    include_bytes!("../../../data/client/cursors/pickup.cur"),
+    include_bytes!("../../../data/client/cursors/use.cur"),
+    include_bytes!("../../../data/client/cursors/buy.cur"),
+    include_bytes!("../../../data/client/cursors/sell.cur"),
+];
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum CursorMode {
@@ -49,78 +59,26 @@ pub(super) struct GameCursor {
 
 type CursorImage = (Image, (u16, u16));
 
-pub(super) fn load(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
-    const SLOTS: [&str; 7] = ["0", "1", "2", "3", "8", "5", "6"];
-    let mut artwork = load_artwork(&files, SLOTS);
-    if artwork.iter().any(Option::is_none) {
-        if let Some(root) = local_vloffline_client() {
-            // Only use this mount for cursor art when launching the client directly.
-            let cursor_files = Files::scan_with_pak(&root, Some(&root));
-            for (image, local_image) in artwork.iter_mut().zip(load_artwork(&cursor_files, SLOTS)) {
-                if image.is_none() {
-                    *image = local_image;
-                }
-            }
-        }
-    }
-    if artwork[CursorMode::Attack as usize].is_none()
-        || artwork[CursorMode::PickUp as usize].is_none()
-    {
-        warn!("VLOFFLINE attack or pickup cursor artwork is missing. Using system cursors for missing images.");
-    }
-
+pub(super) fn load(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     use SystemCursorIcon::{ContextMenu, Copy, Crosshair, Default as Arrow, Grab, Pointer};
     let fallbacks = [Arrow, Crosshair, ContextMenu, Grab, Pointer, Copy, Copy];
-    let icons = std::array::from_fn(|index| match artwork[index].take() {
+    let icons = std::array::from_fn(|index| match decode_cursor(CURSOR_ARTWORK[index]) {
         Some((image, hotspot)) => CustomCursor::Image(CustomCursorImage {
             handle: images.add(image),
             hotspot,
             ..default()
         })
         .into(),
-        None => fallbacks[index].into(),
+        None => {
+            warn!("Could not decode bundled cursor {index}. Using a system cursor.");
+            fallbacks[index].into()
+        }
     });
 
     commands.insert_resource(GameCursor {
         mode: CursorMode::Normal,
         icons,
     });
-}
-
-fn local_vloffline_client() -> Option<PathBuf> {
-    [
-        std::env::current_dir()
-            .ok()
-            .map(|dir| dir.join("VLOFFLINE/Client")),
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads/VLOFFLINE/Client")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|root| root.join("package.ini").is_file() || root.join("Package.ini").is_file())
-}
-
-fn load_artwork(files: &Files, slots: [&str; 7]) -> [Option<CursorImage>; 7] {
-    let lists: Vec<_> = [
-        "Ui/Ui3/UiPublicSetting.ini",
-        "Ui/UiPublicSetting.ini",
-        "Ui/Ui3/公共.ini",
-    ]
-    .iter()
-    .filter_map(|path| files.text(path))
-    .filter_map(|text| {
-        ui::parse_ini(&text)
-            .into_iter()
-            .find(|section| section.name.eq_ignore_ascii_case("CursorList"))
-    })
-    .collect();
-
-    slots.map(|slot| {
-        lists
-            .iter()
-            .filter_map(|list| list.str(slot))
-            .filter_map(|path| files.read(path))
-            .find_map(|bytes| decode_cursor(&bytes))
-    })
 }
 
 pub(super) fn apply(
@@ -201,6 +159,26 @@ fn decode_cursor(bytes: &[u8]) -> Option<CursorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_all_bundled_cursors_without_external_files() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .add_systems(Startup, load);
+        app.update();
+
+        let cursor = app.world().resource::<GameCursor>();
+        let images = app.world().resource::<Assets<Image>>();
+        let expected = [(5, 5), (5, 5), (8, 21), (7, 12), (10, 21), (2, 2), (2, 2)];
+        for (icon, hotspot) in cursor.icons.iter().zip(expected) {
+            let CursorIcon::Custom(CustomCursor::Image(icon)) = icon else {
+                panic!("expected a bundled cursor image");
+            };
+            assert_eq!(icon.hotspot, hotspot);
+            let image = images.get(&icon.handle).unwrap();
+            assert_eq!((image.width(), image.height()), (32, 32));
+        }
+    }
 
     #[test]
     fn paletted_cursor_preserves_hotspot_and_transparency() {
