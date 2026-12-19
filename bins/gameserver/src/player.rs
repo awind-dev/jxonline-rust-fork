@@ -1052,6 +1052,8 @@ pub struct EquipBonuses {
     pub vit_b: i32,
     pub eng_b: i32,
     pub ar: i32,
+    /// `167`: base weapon accuracy % modifier (`magic_attackratingenhance_p`).
+    pub ar_pct: i32,
     pub speed_pct: i32,
     pub attack_speed: i32,
     pub cast_speed: i32,
@@ -1089,6 +1091,35 @@ pub struct EquipBonuses {
     pub all_skill: i32,
     /// `140..=144`: Kim, Mộc, Thủy, Hỏa, Thổ.
     pub series_skill: [i32; 5],
+    /// `139` with `param3 > 0`: per-skill level bonus (`(skill_id, bonus)`).
+    pub specific_skills: Vec<(u16, i32)>,
+}
+
+impl EquipBonuses {
+    pub fn specific_skill_bonus(&self, skill_id: u16) -> i32 {
+        self.specific_skills
+            .iter()
+            .filter(|&&(sid, _)| sid == skill_id)
+            .map(|&(_, v)| v)
+            .sum()
+    }
+}
+
+/// Map normalized or Chinese faction name to `magic_requiremenpai` (39) ID (`0..=9`).
+pub fn faction_id_from_str(faction: &str) -> Option<u8> {
+    match faction {
+        "少林派" | "shaolin" | "thieulam" => Some(0),
+        "天王帮" | "tianwang" | "thienvuong" => Some(1),
+        "唐门" | "tangmen" | "duongmon" => Some(2),
+        "五毒教" | "wudu" | "ngudoc" => Some(3),
+        "峨嵋派" | "emei" | "ngami" => Some(4),
+        "翠烟门" | "cuiyan" | "thuyyen" => Some(5),
+        "丐帮" | "gaibang" | "caibang" => Some(6),
+        "天忍教" | "tianren" | "thiennhan" => Some(7),
+        "武当派" | "wudang" | "vodang" => Some(8),
+        "昆仑派" | "kunlun" | "conlon" => Some(9),
+        _ => None,
+    }
 }
 
 impl CharacterStats {
@@ -1265,7 +1296,7 @@ impl CharacterStats {
             return learned;
         }
         let eb = self.compute_equip_bonuses();
-        let mut bonus = eb.all_skill.max(0);
+        let mut bonus = eb.all_skill.max(0) + eb.specific_skill_bonus(skill_id).max(0);
         if let Some(def) = tables.skill_def(skill_id) {
             if (0..=4).contains(&def.series) {
                 bonus += eb.series_skill[def.series as usize].max(0);
@@ -1306,13 +1337,29 @@ impl CharacterStats {
         }
     }
 
-    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements.
+    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
+    /// or all 3 if wearing the complete Hoàng Kim set (`gold_set_id` with `gold_set_total` distinct pieces).
     pub fn equip_active_count(&self, slot: usize) -> u8 {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
             return 0;
         };
         if item.is_broken() {
             return 0;
+        }
+        if item.gold_set_id > 0 && item.gold_set_total > 0 {
+            let mut distinct_ids: Vec<u16> = Vec::new();
+            for other in self.equipped.iter().flatten() {
+                if !other.is_broken()
+                    && other.gold_set_id == item.gold_set_id
+                    && other.gold_id > 0
+                    && !distinct_ids.contains(&other.gold_id)
+                {
+                    distinct_ids.push(other.gold_id);
+                }
+            }
+            if distinct_ids.len() >= item.gold_set_total as usize {
+                return 3;
+            }
         }
         let mut count = u8::from(accrues(self.series, item.series));
         for &act_slot in &ACTIVATED_BY[slot] {
@@ -1336,6 +1383,7 @@ impl CharacterStats {
             b.base_min_dmg += item.min_dmg;
             b.base_max_dmg += item.max_dmg.max(item.min_dmg);
             b.base_defense += item.defense;
+            b.ar_pct += item.attack_rating_pct;
             for (idx, line) in item.magic.iter().enumerate() {
                 // Even indices (0,2,4) = dòng hiện; odd indices (1,3,5) = dòng ẩn unlocked by Five Elements.
                 if (idx & 1) == 1 && (idx >> 1) >= active {
@@ -1391,7 +1439,13 @@ impl CharacterStats {
                     119 => b.range_ret += line.val,
                     136 => b.steal_life_pct += line.val,
                     137 => b.steal_mana_pct += line.val,
-                    139 => b.all_skill += line.val,
+                    139 => {
+                        if line.param3 > 0 {
+                            b.specific_skills.push((line.param3 as u16, line.val));
+                        } else {
+                            b.all_skill += line.val;
+                        }
+                    }
                     140 => b.series_skill[0] += line.val,
                     141 => b.series_skill[1] += line.val,
                     142 => b.series_skill[2] += line.val,
@@ -1548,7 +1602,12 @@ impl CharacterStats {
     pub fn attack_rating(&self) -> i32 {
         let eb = self.compute_equip_bonuses();
         let eff_dex = self.dexterity + eb.dex_b;
-        (eff_dex * 4 - 28).max(0) + eb.ar
+        let base = (eff_dex * 4 - 28).max(0) + eb.ar;
+        if eb.ar_pct != 0 {
+            (base * (100 + eb.ar_pct).max(0) / 100).max(0)
+        } else {
+            base
+        }
     }
 
     pub fn defense(&self) -> i32 {
@@ -2082,6 +2141,20 @@ impl CharacterStats {
                 return Err("req_sex");
             }
         }
+        if let Some(req_fac) = item.req_faction {
+            if faction_id_from_str(&self.faction) != Some(req_fac) {
+                return Err("req_faction");
+            }
+        }
+        if item.req_str > 0 || item.req_dex > 0 {
+            let eb = self.compute_equip_bonuses();
+            if item.req_str > 0 && self.strength + eb.str_b < item.req_str {
+                return Err("req_str");
+            }
+            if item.req_dex > 0 && self.dexterity + eb.dex_b < item.req_dex {
+                return Err("req_dex");
+            }
+        }
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -2177,6 +2250,20 @@ impl CharacterStats {
                 return Err("req_sex");
             }
         }
+        if let Some(req_fac) = item.req_faction {
+            if faction_id_from_str(&self.faction) != Some(req_fac) {
+                return Err("req_faction");
+            }
+        }
+        if item.req_str > 0 || item.req_dex > 0 {
+            let eb = self.compute_equip_bonuses();
+            if item.req_str > 0 && self.strength + eb.str_b < item.req_str {
+                return Err("req_str");
+            }
+            if item.req_dex > 0 && self.dexterity + eb.dex_b < item.req_dex {
+                return Err("req_dex");
+            }
+        }
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -2258,6 +2345,9 @@ impl CharacterStats {
             return Err("bag_full");
         };
         let mut item = self.equipped[slot].take().unwrap();
+        if slot == 10 {
+            self.horse = false;
+        }
         let name = item.name.clone();
         item.grid_tab = tab;
         item.grid_x = gx;
@@ -2939,6 +3029,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             icon: "\\spr\\item\\equip\\closeweapon\\obj-sword01.spr".into(),
@@ -2946,6 +3039,7 @@ mod tests {
             min_dmg: 4,
             max_dmg: 7,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 20,
             max_durability: 20,
             width: 1,
@@ -2953,7 +3047,10 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
-            magic: vec![MagicLine { attr_id: 85, val: 15 }],
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![MagicLine { attr_id: 85, val: 15, param3: 0 }],
             magic_times: Vec::new(),
         });
         stats.bag.push(ItemInstance {
@@ -2967,6 +3064,9 @@ mod tests {
             level: 2,
             req_level: 1,
             req_sex: Some(0),
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 200,
             icon: "\\spr\\item\\equip\\boots\\obj-shoes01.spr".into(),
@@ -2974,6 +3074,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 12,
+            attack_rating_pct: 0,
             durability: 20,
             max_durability: 20,
             width: 2,
@@ -2981,7 +3082,10 @@ mod tests {
             grid_x: 1,
             grid_y: 0,
             grid_tab: 0,
-            magic: vec![MagicLine { attr_id: 111, val: 15 }], // +15% walk/run speed -> +1..+2
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![MagicLine { attr_id: 111, val: 15, param3: 0 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
         });
 
@@ -3029,6 +3133,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: Some(0),
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             icon: String::new(),
@@ -3036,6 +3143,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 40,
+            attack_rating_pct: 0,
             durability: 15,
             max_durability: 15,
             width: 2,
@@ -3043,11 +3151,14 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![
-                MagicLine { attr_id: 85, val: 20 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
-                MagicLine { attr_id: 101, val: 15 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
-                MagicLine { attr_id: 89, val: 30 },  // idx 2: Dòng hiện -> Nội +30 (always active)
-                MagicLine { attr_id: 102, val: 18 }, // idx 3: Dòng ẩn 2 -> Kháng hỏa +18%
+                MagicLine { attr_id: 85, val: 20, param3: 0 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
+                MagicLine { attr_id: 101, val: 15, param3: 0 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
+                MagicLine { attr_id: 89, val: 30, param3: 0 },  // idx 2: Dòng hiện -> Nội +30 (always active)
+                MagicLine { attr_id: 102, val: 18, param3: 0 }, // idx 3: Dòng ẩn 2 -> Kháng hỏa +18%
             ],
             magic_times: Vec::new(),
         });
@@ -3063,6 +3174,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -3070,6 +3184,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 5,
+            attack_rating_pct: 0,
             durability: 15,
             max_durability: 15,
             width: 2,
@@ -3077,6 +3192,9 @@ mod tests {
             grid_x: 2,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3092,6 +3210,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -3099,6 +3220,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 1,
@@ -3106,6 +3228,9 @@ mod tests {
             grid_x: 4,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3120,6 +3245,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -3127,6 +3255,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 1,
@@ -3134,6 +3263,9 @@ mod tests {
             grid_x: 5,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3179,6 +3311,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: Some(1), // Female only
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -3186,6 +3321,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 5,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 2,
@@ -3193,6 +3329,9 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3207,6 +3346,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: Some(0), // Male only
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 50,
             icon: String::new(),
@@ -3214,6 +3356,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 10,
+            attack_rating_pct: 0,
             durability: 15,
             max_durability: 15,
             width: 2,
@@ -3221,6 +3364,9 @@ mod tests {
             grid_x: 2,
             grid_y: 0,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3253,6 +3399,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             icon: String::new(),
@@ -3260,6 +3409,7 @@ mod tests {
             min_dmg: 10,
             max_dmg: 15,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 1,
             max_durability: 20,
             width: 1,
@@ -3267,7 +3417,10 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
-            magic: vec![MagicLine { attr_id: 85, val: 50 }],
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![MagicLine { attr_id: 85, val: 50, param3: 0 }],
             magic_times: Vec::new(),
         });
         stats.equip_from_bag(401, &tables).unwrap();
@@ -3407,6 +3560,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             icon: String::new(),
@@ -3414,6 +3570,7 @@ mod tests {
             min_dmg: 10,
             max_dmg: 14,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 20,
             max_durability: 20,
             width: 1,
@@ -3421,7 +3578,10 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
-            magic: vec![MagicLine { attr_id: 100, val: 10 }],
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![MagicLine { attr_id: 100, val: 10, param3: 0 }],
             magic_times: Vec::new(),
         });
         stats.equip_from_bag(501, &tables).unwrap();
@@ -3584,10 +3744,14 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 1,
@@ -3595,6 +3759,9 @@ mod tests {
             grid_x: u8::MAX,
             grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             price: 0,
             obj_idx: 0,
             icon: String::new(),
@@ -3661,25 +3828,32 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
             icon: String::new(),
             magic: vec![
-                crate::item::MagicLine { attr_id: 115, val: 30 },
-                crate::item::MagicLine { attr_id: 115, val: 10 }, // hidden idx 1, inactive (same series Wood does not accrue Wood)
-                crate::item::MagicLine { attr_id: 116, val: 20 },
+                crate::item::MagicLine { attr_id: 115, val: 30, param3: 0 },
+                crate::item::MagicLine { attr_id: 115, val: 10, param3: 0 }, // hidden idx 1, inactive (same series Wood does not accrue Wood)
+                crate::item::MagicLine { attr_id: 116, val: 20, param3: 0 },
             ],
             magic_times: Vec::new(),
         });
@@ -3778,25 +3952,32 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 0,
             max_dmg: 0,
             defense: 100,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 2,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
             icon: String::new(),
             magic: vec![
-                crate::item::MagicLine { attr_id: 114, val: 7 },
-                crate::item::MagicLine { attr_id: 0, val: 0 },
-                crate::item::MagicLine { attr_id: 150, val: 25 },
+                crate::item::MagicLine { attr_id: 114, val: 7, param3: 0 },
+                crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 },
+                crate::item::MagicLine { attr_id: 150, val: 25, param3: 0 },
             ],
             magic_times: Vec::new(),
         });
@@ -3811,7 +3992,7 @@ mod tests {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
-        let filler = crate::item::MagicLine { attr_id: 0, val: 0 };
+        let filler = crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 };
         stats.equipped[2] = Some(ItemInstance {
             uid: 9003,
             name: "Elem Blade".into(),
@@ -3822,29 +4003,36 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
             icon: String::new(),
             magic: vec![
-                crate::item::MagicLine { attr_id: 122, val: 11 },
+                crate::item::MagicLine { attr_id: 122, val: 11, param3: 0 },
                 filler.clone(),
-                crate::item::MagicLine { attr_id: 123, val: 12 },
+                crate::item::MagicLine { attr_id: 123, val: 12, param3: 0 },
                 filler.clone(),
-                crate::item::MagicLine { attr_id: 124, val: 13 },
+                crate::item::MagicLine { attr_id: 124, val: 13, param3: 0 },
                 filler,
-                crate::item::MagicLine { attr_id: 125, val: 14 },
+                crate::item::MagicLine { attr_id: 125, val: 14, param3: 0 },
             ],
             magic_times: Vec::new(),
         });
@@ -3866,8 +4054,8 @@ mod tests {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
-        let f = || crate::item::MagicLine { attr_id: 0, val: 0 };
-        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let f = || crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 };
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         stats.equipped[2] = Some(ItemInstance {
             uid: 9004,
             name: "Inner Blade".into(),
@@ -3878,17 +4066,24 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -3919,7 +4114,7 @@ mod tests {
         let mut stats = CharacterStats::new_wood(&tables);
         assert_eq!(stats.freeze_frames_after_reduce(60), 60);
         assert_eq!(stats.hurt_chance_pct(), 50);
-        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
         stats.equipped[2] = Some(ItemInstance {
             uid: 9005,
@@ -3931,17 +4126,24 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -3961,7 +4163,7 @@ mod tests {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
-        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
         stats.equipped[2] = Some(ItemInstance {
             uid: 9006,
@@ -3973,17 +4175,24 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4016,7 +4225,7 @@ mod tests {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
-        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
         stats.equipped[2] = Some(ItemInstance {
             uid: 9007,
@@ -4028,17 +4237,24 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             count: 1,
             min_dmg: 5,
             max_dmg: 10,
             defense: 0,
+            attack_rating_pct: 0,
             durability: 30,
             max_durability: 30,
             width: 1,
             height: 3,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4077,5 +4293,103 @@ mod tests {
             }
         }
         assert_eq!(doubled, 200);
+    }
+
+    #[test]
+    fn gold_equip_reqs_base_167_param3_skill_and_full_set_activation() {
+        let root = DataRoot::open(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+        )
+        .unwrap();
+        let tables = PlayerTables::load(&root);
+        let cat = crate::item::ItemCatalog::load(&root);
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 100;
+        stats.sex = 0;
+
+        // 1. req_faction & req_str enforcement on gold_id 6 (Shaolin weapon, base_prop 167 = -10%)
+        let staff = cat.make_gold_equip_by_id(6, 700, 1).expect("gold_id 6");
+        let staff_skill_id = staff
+            .magic
+            .iter()
+            .find(|m| m.attr_id == 139 && m.param3 > 0)
+            .expect("139+param3")
+            .param3 as u16;
+        let staff_skill_bonus = staff
+            .magic
+            .iter()
+            .find(|m| m.attr_id == 139 && m.param3 > 0)
+            .unwrap()
+            .val;
+        let staff_ar_flat: i32 = staff
+            .magic
+            .iter()
+            .enumerate()
+            .filter(|&(idx, m)| (idx & 1) == 0 && m.attr_id == 166)
+            .map(|(_, m)| m.val)
+            .sum();
+        stats.add_to_bag(staff).unwrap();
+
+        // Wrong faction -> blocked
+        stats.faction = "wudu".into();
+        stats.strength = 500;
+        assert_eq!(stats.equip_from_bag(700, &tables), Err("req_faction"));
+
+        // Right faction, insufficient strength -> blocked
+        stats.faction = "shaolin".into();
+        stats.strength = 10;
+        assert_eq!(stats.equip_from_bag(700, &tables), Err("req_str"));
+
+        // Meets all reqs -> equips, applies base 167 (-10% AR) and param3 specific skill bonus
+        stats.strength = 500;
+        let ar_before = stats.attack_rating();
+        assert!(stats.equip_from_bag(700, &tables).is_ok());
+        assert_eq!(stats.attack_rating(), (ar_before + staff_ar_flat) * 90 / 100);
+
+        // 2. Full set activation: equip all 4 pieces of Định Quốc (set 37: IDs 186..=189)
+        let mut set_stats = CharacterStats::new_wood(&tables);
+        set_stats.level = 100;
+        set_stats.sex = 0;
+        set_stats.strength = 500;
+        set_stats.dexterity = 500;
+        set_stats.series = 0; // Kim
+        for (i, gid) in (186..=189).enumerate() {
+            let mut piece = cat.make_gold_equip_by_id(gid, 800 + i as u32, 42).unwrap();
+            // Force non-accruing series to prove full-set unlocks all 3 hidden lines regardless of Five Elements
+            piece.series = 0;
+            piece.req_sex = None;
+            let uid = piece.uid;
+            set_stats.add_to_bag(piece).unwrap();
+            set_stats.equip_from_bag(uid, &tables).unwrap();
+        }
+        let worn_set_slots: Vec<usize> = set_stats
+            .equipped
+            .iter()
+            .enumerate()
+            .filter_map(|(s, o)| o.as_ref().filter(|it| it.gold_set_id == 37).map(|_| s))
+            .collect();
+        assert_eq!(worn_set_slots.len(), 4);
+        for s in &worn_set_slots {
+            assert_eq!(set_stats.equip_active_count(*s), 3, "slot {s} should be fully active");
+        }
+
+        // Remove 1 piece -> no longer full set -> drops back to normal Five Elements activation (0)
+        set_stats.unequip_slot(worn_set_slots[0], &tables).unwrap();
+        assert_eq!(set_stats.equip_active_count(worn_set_slots[1]), 0);
+
+        // Verify param3 specific skill bonus applies only to matching skill_id when active
+        stats.learn_magic(staff_skill_id, 5);
+        stats.learn_magic(45, 5);
+        // Activate weapon slot's hidden lines by setting full set on staff for this check
+        if let Some(w) = stats.equipped[2].as_mut() {
+            w.gold_set_id = 999;
+            w.gold_set_total = 1;
+        }
+        assert_eq!(
+            stats.effective_skill_level(staff_skill_id, &tables),
+            5 + staff_skill_bonus
+        );
+        assert_eq!(stats.effective_skill_level(45, &tables), 5);
     }
 }

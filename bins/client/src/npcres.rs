@@ -639,27 +639,54 @@ impl PlayerRes {
         }
     }
 
+    /// Mirrors `KItemChangeRes::GetHorseRes(nParti, nLevel)` (`HorseRes.txt` value - 2).
+    pub fn horse_res(&self, particular: u8, level: i32) -> Option<usize> {
+        if level <= 0 {
+            return None;
+        }
+        let row = particular as usize * 10 + level as usize + 2;
+        self.horse_res_tbl.get(row.checked_sub(1)?).copied().flatten()
+    }
+
     /// Resolve 0-based horse row index matching `KItemChangeRes::GetHorseRes` (`HorseRes.txt` value - 2):
-    /// 0=Xích Thố (MA_HH_001), 1=Chiếu Dạ Ngọc Sư Tử (MA_HH_002), 2=Đích Lô (MA_HH_003),
-    /// 5=Ô Vân Đạp Tuyết (MA_HH_006), 9=Tuyệt Ảnh (MA_HH_010), 10=Bôn Tiêu (MA_HH_011).
-    pub fn horse_res_from_item(&self, icon: &str, name: &str) -> usize {
+    /// Uses `HorseRes.txt` (`particular`, `level`) first, falling back to icon/name for legacy stub horses
+    /// (e.g. `level = 60/80` from `ItemCatalog::make_horse`).
+    pub fn horse_res_from_item(&self, particular: u8, level: i32, icon: &str, name: &str) -> usize {
+        if let Some(res) = self.horse_res(particular, level) {
+            return res;
+        }
         let ic = icon.to_ascii_lowercase();
-        if ic.contains("horse012") || name.contains("照夜") {
-            return 1; // Chiếu Dạ Ngọc Sư Tử (HorseRes=3 -> 3-2=1 -> MA_HH_002)
+        if ic.contains("horse012") || name.contains("照夜") || name.contains("Chiếu Dạ") {
+            return 1; // Chiếu Dạ Ngọc Sư Tử (HorseRes=3 -> 1 -> MA_HH_002)
         }
-        if ic.contains("horse011") || ic.contains("horse009") || name.contains("赤兔") {
-            return 0; // Xích Thố (HorseRes=2 -> 2-2=0 -> MA_HH_001)
+        if ic.contains("horse011") || name.contains("赤兔") || name.contains("Xích Thố") {
+            return 0; // Xích Thố (HorseRes=2 -> 0 -> MA_HH_001)
         }
-        if ic.contains("horse008") || name.contains("的卢") {
-            return 2; // Đích Lô (HorseRes=4 -> 4-2=2 -> MA_HH_003)
+        if ic.contains("horse008") || name.contains("的卢") || name.contains("Đích Lô") {
+            return 2; // Đích Lô (HorseRes=4 -> 2 -> MA_HH_003)
         }
-        if ic.contains("horse010") || name.contains("乌云") {
-            return 5; // Ô Vân Đạp Tuyết (HorseRes=7 -> 7-2=5 -> MA_HH_006)
+        if ic.contains("horse009") || name.contains("Hắc Mã") {
+            return 3; // Hắc Mã (HorseRes=5 -> 3 -> MA_HH_004)
         }
-        if ic.contains("horse005") || name.contains("绝影") {
-            return 9; // Tuyệt Ảnh (HorseRes=11 -> 11-2=9 -> MA_HH_010)
+        if ic.contains("horse001") || name.contains("Thanh Thông") || name.contains("Thanh Mã") {
+            return 4; // Thanh Thông / Thanh Mã (HorseRes=6 -> 4 -> MA_HH_005)
         }
-        // Default to Chiếu Dạ Ngọc Sư Tử (row 1)
+        if ic.contains("horse010") || name.contains("乌云") || name.contains("Ô Vân") {
+            return 5; // Ô Vân Đạp Tuyết (HorseRes=7 -> 5 -> MA_HH_006)
+        }
+        if ic.contains("horse002") || name.contains("Hồng Mã") {
+            return 6; // Hồng Mã (HorseRes=8 -> 6 -> MA_HH_007)
+        }
+        if ic.contains("horse007") || name.contains("Bạch Mã") {
+            return 7; // Bạch Mã (HorseRes=9 -> 7 -> MA_HH_008)
+        }
+        if ic.contains("horse003") || name.contains("Hoàng Mã") {
+            return 8; // Hoàng Mã (HorseRes=10 -> 8 -> MA_HH_009)
+        }
+        if ic.contains("horse005") || name.contains("绝影") || name.contains("Tuyệt") {
+            return 9; // Tuyệt Ảnh (HorseRes=11 -> 9 -> MA_HH_010)
+        }
+        // Default fallback
         1
     }
 
@@ -1112,5 +1139,27 @@ mod shxt_tests {
                 "expected Run body sprite for sex={sex}"
             );
         }
+    }
+
+    #[test]
+    fn horse_res_from_item_resolves_horse_res_txt_sprites() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.exists() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let res = PlayerRes::load(&files);
+        // 3x horses from horse.txt -> HorseRes.txt (value - 2)
+        assert_eq!(res.horse_res_from_item(0, 3, r"\spr\item\equip\horse\horse003.spr", "Hoàng Mã"), 8);
+        assert_eq!(res.horse_res_from_item(1, 3, r"\spr\item\equip\horse\horse001.spr", "Thanh Thông"), 4);
+        assert_eq!(res.horse_res_from_item(2, 3, r"\spr\item\equip\horse\horse007.spr", "Bạch Mã"), 7);
+        assert_eq!(res.horse_res_from_item(3, 3, r"\spr\item\equip\horse\horse009.spr", "Hắc Mã"), 3);
+        assert_eq!(res.horse_res_from_item(4, 3, r"\spr\item\equip\horse\horse002.spr", "Hồng Mã"), 6);
+        // 8x horses (particular = 5)
+        assert_eq!(res.horse_res_from_item(5, 5, r"\spr\item\equip\horse\horse012.spr", "Chiếu Dạ Ngọc Sư Tử"), 1);
+        // Verify Hồng Mã (horse_idx = 6) resolves to MA_HH_007 ride sprite
+        let app = res.appearance_from_equipped(None, None, None, Some(6), 0);
+        let path = res.part_path(PlayerAction::Stand, 12, app).expect("horse head spr");
+        assert!(path.contains("MA_HH_007"), "expected MA_HH_007 for Hồng Mã, got {path}");
     }
 }

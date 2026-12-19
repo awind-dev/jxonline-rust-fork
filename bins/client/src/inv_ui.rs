@@ -190,6 +190,49 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
     }
 }
 
+pub fn format_magic_line_with_param3(attr_id: u16, val: i32, param3: i32) -> String {
+    if attr_id == 139 && param3 > 0 {
+        let sname = crate::vi::skill_name(param3 as u16, "");
+        if !sname.is_empty() {
+            return format!("Kỹ năng {sname} +{val}");
+        }
+        return format!("Kỹ năng #{param3} +{val}");
+    }
+    format_magic_line(attr_id, val)
+}
+
+fn faction_label(fid: u8) -> &'static str {
+    match fid {
+        0 => "Thiếu Lâm",
+        1 => "Thiên Vương",
+        2 => "Đường Môn",
+        3 => "Ngũ Độc",
+        4 => "Nga Mi",
+        5 => "Thúy Yên",
+        6 => "Cái Bang",
+        7 => "Thiên Nhẫn",
+        8 => "Võ Đang",
+        9 => "Côn Lôn",
+        _ => "Môn phái",
+    }
+}
+
+fn client_faction_id(faction: &str) -> Option<u8> {
+    match faction {
+        "少林派" | "shaolin" | "thieulam" => Some(0),
+        "天王帮" | "tianwang" | "thienvuong" => Some(1),
+        "唐门" | "tangmen" | "duongmon" => Some(2),
+        "五毒教" | "wudu" | "ngudoc" => Some(3),
+        "峨嵋派" | "emei" | "ngami" => Some(4),
+        "翠烟门" | "cuiyan" | "thuyyen" => Some(5),
+        "丐帮" | "gaibang" | "caibang" => Some(6),
+        "天忍教" | "tianren" | "thiennhan" => Some(7),
+        "武当派" | "wudang" | "vodang" => Some(8),
+        "昆仑派" | "kunlun" | "conlon" => Some(9),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ClientItem {
     pub uid: u32,
@@ -202,11 +245,15 @@ pub struct ClientItem {
     pub level: i32,
     pub req_level: i32,
     pub req_sex: Option<u8>,
+    pub req_str: i32,
+    pub req_dex: i32,
+    pub req_faction: Option<u8>,
     pub quality: u8,
     pub active_count: u8,
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    pub attack_rating_pct: i32,
     pub durability: i32,
     pub max_durability: i32,
     pub width: u8,
@@ -214,6 +261,8 @@ pub struct ClientItem {
     pub grid_x: u8,
     pub grid_y: u8,
     pub grid_tab: u8,
+    pub gold_set_id: u16,
+    pub gold_set_total: u8,
     pub magic: Vec<(u16, i32)>,
     pub magic_times: Vec<i32>,
     pub icon: String,
@@ -312,36 +361,78 @@ impl ClientItem {
         } else {
             icon_raw.to_string()
         };
-        let (genre, count, durability, max_durability, width, height, grid_x, grid_y, grid_tab, name_start) =
-            if let Some(rest) = p[15].strip_prefix('g') {
-                let segs: Vec<&str> = rest.split(':').collect();
-                if segs.len() >= 2 {
-                    if let (Ok(g), Ok(c)) = (segs[0].parse::<u8>(), segs[1].parse::<u16>()) {
-                        let dur = segs.get(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
-                        let max_dur = segs.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
-                        let w = segs
-                            .get(4)
-                            .and_then(|s| s.parse::<u8>().ok())
-                            .unwrap_or(1)
-                            .clamp(1, BAG_GRID_W as u8);
-                        let h = segs
-                            .get(5)
-                            .and_then(|s| s.parse::<u8>().ok())
-                            .unwrap_or(1)
-                            .clamp(1, BAG_GRID_H as u8);
-                        let gx = segs.get(6).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
-                        let gy = segs.get(7).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
-                        let gtab = segs.get(8).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                        (g, c.max(1), dur, max_dur, w, h, gx, gy, gtab, 16usize)
-                    } else {
-                        (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
-                    }
+        let (
+            genre,
+            count,
+            durability,
+            max_durability,
+            width,
+            height,
+            grid_x,
+            grid_y,
+            grid_tab,
+            req_str,
+            req_dex,
+            req_faction,
+            attack_rating_pct,
+            gold_set_id,
+            gold_set_total,
+            name_start,
+        ) = if let Some(rest) = p[15].strip_prefix('g') {
+            let segs: Vec<&str> = rest.split(':').collect();
+            if segs.len() >= 2 {
+                if let (Ok(g), Ok(c)) = (segs[0].parse::<u8>(), segs[1].parse::<u16>()) {
+                    let dur = segs.get(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
+                    let max_dur = segs.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                    let w = segs
+                        .get(4)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, BAG_GRID_W as u8);
+                    let h = segs
+                        .get(5)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, BAG_GRID_H as u8);
+                    let gx = segs.get(6).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
+                    let gy = segs.get(7).and_then(|s| s.parse::<u8>().ok()).unwrap_or(u8::MAX);
+                    let gtab = segs.get(8).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                    let r_str = segs.get(9).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
+                    let r_dex = segs.get(10).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0).max(0);
+                    let r_fac = segs
+                        .get(11)
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .and_then(|v| if (0..=9).contains(&v) { Some(v as u8) } else { None });
+                    let ar_pct = segs.get(12).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                    let gset = segs.get(13).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+                    let gtot = segs.get(14).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                    (
+                        g,
+                        c.max(1),
+                        dur,
+                        max_dur,
+                        w,
+                        h,
+                        gx,
+                        gy,
+                        gtab,
+                        r_str,
+                        r_dex,
+                        r_fac,
+                        ar_pct,
+                        gset,
+                        gtot,
+                        16usize,
+                    )
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 15usize)
-            };
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
+            }
+        } else {
+            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
+        };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
         } else {
@@ -358,11 +449,15 @@ impl ClientItem {
             level: n(4)?,
             req_level: n(5)?,
             req_sex,
+            req_str,
+            req_dex,
+            req_faction,
             quality: n(7)?.clamp(0, 3) as u8,
             active_count: n(8)?.clamp(0, 3) as u8,
             min_dmg: n(9)?,
             max_dmg: n(10)?,
             defense: n(11)?,
+            attack_rating_pct,
             durability,
             max_durability,
             width,
@@ -370,6 +465,8 @@ impl ClientItem {
             grid_x,
             grid_y,
             grid_tab,
+            gold_set_id,
+            gold_set_total,
             magic,
             magic_times,
             icon,
@@ -407,6 +504,13 @@ impl ClientItem {
         }
         if self.defense > 0 {
             s.push(format!("Né tránh +{}", self.defense));
+        }
+        if self.attack_rating_pct != 0 {
+            if self.attack_rating_pct > 0 {
+                s.push(format!("Độ chính xác +{}%", self.attack_rating_pct));
+            } else {
+                s.push(format!("Độ chính xác {}%", self.attack_rating_pct));
+            }
         }
         s.join(" · ")
     }
@@ -1654,11 +1758,31 @@ pub fn sync_inventory_tooltip(
             InvTipLineKind::Req => {
                 node.display = Display::Flex;
                 let sex_mismatch = item.req_sex.is_some_and(|rs| stats.sex != rs as i32);
-                text.0 = match item.req_sex_label() {
-                    Some(sex_lbl) => format!("Yêu cầu cấp {} · Giới tính: {sex_lbl}", item.req_level),
-                    None => format!("Yêu cầu cấp {}", item.req_level),
-                };
-                color.0 = if stats.level < item.req_level || sex_mismatch {
+                let str_mismatch = item.req_str > 0 && stats.strength < item.req_str;
+                let dex_mismatch = item.req_dex > 0 && stats.dexterity < item.req_dex;
+                let fac_mismatch = item
+                    .req_faction
+                    .is_some_and(|rf| client_faction_id(&stats.faction) != Some(rf));
+                let mut req_parts = vec![format!("Yêu cầu cấp {}", item.req_level)];
+                if item.req_str > 0 {
+                    req_parts.push(format!("Sức mạnh {}", item.req_str));
+                }
+                if item.req_dex > 0 {
+                    req_parts.push(format!("Thân pháp {}", item.req_dex));
+                }
+                if let Some(sex_lbl) = item.req_sex_label() {
+                    req_parts.push(format!("Giới tính: {sex_lbl}"));
+                }
+                if let Some(rf) = item.req_faction {
+                    req_parts.push(format!("Môn phái: {}", faction_label(rf)));
+                }
+                text.0 = req_parts.join(" · ");
+                color.0 = if stats.level < item.req_level
+                    || sex_mismatch
+                    || str_mismatch
+                    || dex_mismatch
+                    || fac_mismatch
+                {
                     TEXT_RED
                 } else {
                     TEXT_MAIN
@@ -1669,7 +1793,8 @@ pub fn sync_inventory_tooltip(
                     node.display = Display::Flex;
                     let is_hidden = (idx & 1) == 1;
                     let active = !is_hidden || (worn_slot.is_some() && (idx >> 1) < item.active_count as usize);
-                    let line = format_magic_line(attr_id, val);
+                    let param3 = item.magic_times.get(idx).copied().unwrap_or(0);
+                    let line = format_magic_line_with_param3(attr_id, val, param3);
                     if active {
                         text.0 = line;
                         color.0 = TEXT_BLUE;

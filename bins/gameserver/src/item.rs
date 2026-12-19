@@ -127,6 +127,7 @@ pub fn accrued_by(dst: u8) -> u8 {
 pub struct MagicLine {
     pub attr_id: u16,
     pub val: i32,
+    pub param3: i32,
 }
 
 pub fn equip_slots_for_detail(detail: u16) -> &'static [usize] {
@@ -180,6 +181,12 @@ pub struct ItemInstance {
     pub req_level: i32,
     /// `magic_requiresex` (38): `None` = unisex, `Some(0)` = Male, `Some(1)` = Female.
     pub req_sex: Option<u8>,
+    /// `magic_requirestr` (32)
+    pub req_str: i32,
+    /// `magic_requiredex` (33)
+    pub req_dex: i32,
+    /// `magic_requiremenpai` (39): `Some(0..=9)` for sect-restricted Hoàng Kim gear.
+    pub req_faction: Option<u8>,
     pub quality: u8, // 0 = normal (white), 1 = magic (blue), 2 = gold (Hoàng Kim)
     pub price: i32,
     pub icon: String,
@@ -187,6 +194,8 @@ pub struct ItemInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    /// `magic_attackratingenhance_p` (167) base weapon accuracy % modifier.
+    pub attack_rating_pct: i32,
     /// Current durability (`-1` = indestructible / non-wearing; `0` = broken when `max_durability > 0`).
     pub durability: i32,
     /// Maximum durability from `settings/item/*.txt` (`0` = no durability system on this slot).
@@ -199,6 +208,12 @@ pub struct ItemInstance {
     pub grid_y: u8,
     /// Tab index within Bag (`0..BAG_TABS`) or StoreBox (`0..STORE_BOX_TABS`).
     pub grid_tab: u8,
+    /// 1-based `004/goldequip.txt` ID (`0` for non-table items).
+    pub gold_id: u16,
+    /// `所在套装` set ID from `004/goldequip.txt` (`0` if not part of a set).
+    pub gold_set_id: u16,
+    /// Total distinct pieces in `gold_set_id` required to unlock all hidden attributes on the set.
+    pub gold_set_total: u8,
     /// Up to 6 magic attributes: even indices (0, 2, 4) = dòng hiện, odd indices (1, 3, 5) = dòng ẩn.
     pub magic: Vec<MagicLine>,
     /// Parallel frame durations for medicine attributes; empty for equipment.
@@ -260,7 +275,13 @@ impl ItemInstance {
         } else {
             self.magic
                 .iter()
-                .map(|m| format!("{}:{}", m.attr_id, m.val))
+                .map(|m| {
+                    if m.param3 != 0 {
+                        format!("{}:{}:{}", m.attr_id, m.val, m.param3)
+                    } else {
+                        format!("{}:{}", m.attr_id, m.val)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(",")
         };
@@ -271,10 +292,11 @@ impl ItemInstance {
         };
         let name = self.name.replace(' ', "_");
         let req_sex = self.req_sex.map(|s| s as i32).unwrap_or(-1);
+        let req_faction = self.req_faction.map(|f| f as i32).unwrap_or(-1);
         let w = self.width.max(1);
         let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -299,6 +321,12 @@ impl ItemInstance {
             self.grid_x,
             self.grid_y,
             self.grid_tab,
+            self.req_str,
+            self.req_dex,
+            req_faction,
+            self.attack_rating_pct,
+            self.gold_set_id,
+            self.gold_set_total,
             name
         )
     }
@@ -660,10 +688,52 @@ impl DropRateTable {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct GoldMagicRow {
+    pub attr_id: u16,
+    pub p1_min: i32,
+    pub p1_max: i32,
+    pub p3_min: i32,
+    pub p3_max: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct GoldEquipTemplate {
+    pub gold_id: u16,
+    pub name: String,
+    pub genre: u8,
+    pub detail: u16,
+    pub particular: u16,
+    pub icon: String,
+    pub obj_idx: i32,
+    pub width: u8,
+    pub height: u8,
+    pub series: u8,
+    pub price: i32,
+    pub level: i32,
+    pub min_dmg: i32,
+    pub max_dmg: i32,
+    pub defense: i32,
+    pub max_durability: i32,
+    pub attack_rating_pct: i32,
+    pub req_level: i32,
+    pub req_sex: Option<u8>,
+    pub req_str: i32,
+    pub req_dex: i32,
+    pub req_faction: Option<u8>,
+    pub magic_indices: [i32; 6],
+    pub set_id: u16,
+    pub set_total: u8,
+}
+
 #[derive(Clone, Default)]
 pub struct ItemCatalog {
     pub templates: Vec<ItemTemplate>,
     pub magic_rows: Vec<MagicAttrRow>,
+    /// 1-based rows from `settings/item/004/magicattrib_ge.txt` (index `id - 1`).
+    pub gold_magic_rows: Vec<GoldMagicRow>,
+    /// 1-based rows from `settings/item/004/goldequip.txt` (index `gold_id - 1`).
+    pub gold_equips: Vec<GoldEquipTemplate>,
     pub potions: Vec<PotionTemplate>,
     pub simple_items: Vec<SimpleItemTemplate>,
     /// 1-based index into `settings/goods.txt` (index 0 is a dummy placeholder).
@@ -1123,9 +1193,172 @@ impl ItemCatalog {
             }
         }
 
+        let mut gold_magic_rows = Vec::new();
+        if let Ok(txt) = root.read_text(r"\settings\item\004\magicattrib_ge.txt") {
+            for raw in txt.lines().skip(1) {
+                let line = raw.trim_end_matches('\r');
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                let attr_id = cols
+                    .get(4)
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .unwrap_or(0);
+                let p1_min = cols
+                    .get(5)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(0);
+                let p1_max = cols
+                    .get(6)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(p1_min);
+                let p3_min = cols
+                    .get(9)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(0);
+                let p3_max = cols
+                    .get(10)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(p3_min);
+                gold_magic_rows.push(GoldMagicRow {
+                    attr_id,
+                    p1_min,
+                    p1_max,
+                    p3_min,
+                    p3_max,
+                });
+            }
+        }
+
+        let mut gold_equips = Vec::new();
+        if let Ok(txt) = root.read_text(r"\settings\item\004\goldequip.txt") {
+            for raw in txt.lines().skip(1) {
+                let line = raw.trim_end_matches('\r');
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 53 {
+                    continue;
+                }
+                let name = cols[0].trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let col_i32 = |i: usize, def: i32| -> i32 {
+                    cols.get(i)
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(def)
+                };
+                let genre = col_i32(1, ITEM_GENRE_EQUIP as i32).clamp(0, 255) as u8;
+                let detail = col_i32(2, 0).clamp(0, u16::MAX as i32) as u16;
+                let particular = col_i32(3, 0).clamp(0, u16::MAX as i32) as u16;
+                let icon = cols[4].trim().to_string();
+                let obj_idx = col_i32(5, 22).max(1);
+                let width = col_i32(6, 1).clamp(1, BAG_GRID_W as i32) as u8;
+                let height = col_i32(7, 1).clamp(1, BAG_GRID_H as i32) as u8;
+                let series = col_i32(9, 0).clamp(0, 4) as u8;
+                let price = col_i32(10, 99999).max(1);
+                let level = col_i32(11, 1).clamp(1, 10);
+
+                let mut min_dmg = 0;
+                let mut max_dmg = 0;
+                let mut defense = 0;
+                let mut max_durability = 0;
+                let mut attack_rating_pct = 0;
+                for s in 0..7 {
+                    let ty = col_i32(13 + s * 3, 0);
+                    if ty == 0 {
+                        continue;
+                    }
+                    let vmin = col_i32(14 + s * 3, 0);
+                    let vmax = col_i32(15 + s * 3, vmin);
+                    let avg = (vmin + vmax) / 2;
+                    match ty {
+                        28 => min_dmg += avg.max(0),
+                        29 => max_dmg += avg.max(0),
+                        30 => defense += avg.max(0),
+                        31 => max_durability += avg.max(0),
+                        167 => attack_rating_pct += avg,
+                        _ => {}
+                    }
+                }
+
+                let mut req_level = 1;
+                let mut req_sex = None;
+                let mut req_str = 0;
+                let mut req_dex = 0;
+                let mut req_faction = None;
+                for s in 0..6 {
+                    let ty = col_i32(34 + s * 2, 0);
+                    if ty == 0 {
+                        continue;
+                    }
+                    let val = col_i32(35 + s * 2, 0);
+                    match ty {
+                        32 => req_str = val.max(0),
+                        33 => req_dex = val.max(0),
+                        36 => req_level = val.max(1),
+                        38 if val == 0 || val == 1 => req_sex = Some(val as u8),
+                        39 if (0..=9).contains(&val) => req_faction = Some(val as u8),
+                        _ => {}
+                    }
+                }
+
+                let mut magic_indices = [0i32; 6];
+                for s in 0..6 {
+                    magic_indices[s] = col_i32(46 + s, 0);
+                }
+                let set_id = col_i32(52, 0).clamp(0, u16::MAX as i32) as u16;
+                let gold_id = (gold_equips.len() + 1) as u16;
+                gold_equips.push(GoldEquipTemplate {
+                    gold_id,
+                    name,
+                    genre,
+                    detail,
+                    particular,
+                    icon,
+                    obj_idx,
+                    width,
+                    height,
+                    series,
+                    price,
+                    level,
+                    min_dmg,
+                    max_dmg,
+                    defense,
+                    max_durability,
+                    attack_rating_pct,
+                    req_level,
+                    req_sex,
+                    req_str,
+                    req_dex,
+                    req_faction,
+                    magic_indices,
+                    set_id,
+                    set_total: 0,
+                });
+            }
+            let mut set_counts: std::collections::HashMap<u16, u8> = std::collections::HashMap::new();
+            for ge in &gold_equips {
+                if ge.set_id > 0 {
+                    let entry = set_counts.entry(ge.set_id).or_insert(0);
+                    *entry = entry.saturating_add(1);
+                }
+            }
+            for ge in &mut gold_equips {
+                if ge.set_id > 0 {
+                    ge.set_total = *set_counts.get(&ge.set_id).unwrap_or(&0);
+                }
+            }
+        }
+
         Self {
             templates,
             magic_rows,
+            gold_magic_rows,
+            gold_equips,
             potions,
             simple_items,
             goods,
@@ -1226,6 +1459,9 @@ impl ItemCatalog {
                         level: tpl.level,
                         req_level: tpl.req_level,
                         req_sex: tpl.req_sex,
+                        req_str: 0,
+                        req_dex: 0,
+                        req_faction: None,
                         quality: 0,
                         price: unit_price,
                         icon: tpl.icon.clone(),
@@ -1233,6 +1469,7 @@ impl ItemCatalog {
                         min_dmg: tpl.min_dmg,
                         max_dmg: tpl.max_dmg,
                         defense: tpl.defense,
+                        attack_rating_pct: 0,
                         durability,
                         max_durability: tpl.max_durability,
                         width: tpl.width,
@@ -1240,6 +1477,9 @@ impl ItemCatalog {
                         grid_x: u8::MAX,
                         grid_y: u8::MAX,
                         grid_tab: 0,
+                        gold_id: 0,
+                        gold_set_id: 0,
+                        gold_set_total: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
@@ -1261,6 +1501,9 @@ impl ItemCatalog {
                         level: spec.level.max(1),
                         req_level: 1,
                         req_sex: None,
+                        req_str: 0,
+                        req_dex: 0,
+                        req_faction: None,
                         quality: 0,
                         price: unit_price,
                         icon: tpl.icon.clone(),
@@ -1268,6 +1511,7 @@ impl ItemCatalog {
                         min_dmg: 0,
                         max_dmg: 0,
                         defense: 0,
+                        attack_rating_pct: 0,
                         durability: -1,
                         max_durability: 0,
                         width: tpl.width,
@@ -1275,6 +1519,9 @@ impl ItemCatalog {
                         grid_x: u8::MAX,
                         grid_y: u8::MAX,
                         grid_tab: 0,
+                        gold_id: 0,
+                        gold_set_id: 0,
+                        gold_set_total: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
@@ -1389,6 +1636,7 @@ impl ItemCatalog {
                 magic.push(MagicLine {
                     attr_id: row.attr_id,
                     val,
+                    param3: 0,
                 });
             }
             return magic;
@@ -1468,6 +1716,7 @@ impl ItemCatalog {
             magic.push(MagicLine {
                 attr_id: row.attr_id,
                 val,
+                param3: 0,
             });
         }
         magic
@@ -1506,6 +1755,9 @@ impl ItemCatalog {
             level: tpl.level,
             req_level,
             req_sex: tpl.req_sex,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality,
             price,
             icon: tpl.icon.clone(),
@@ -1513,6 +1765,7 @@ impl ItemCatalog {
             min_dmg: tpl.min_dmg,
             max_dmg: tpl.max_dmg,
             defense: tpl.defense,
+            attack_rating_pct: 0,
             durability,
             max_durability,
             width: tpl.width,
@@ -1520,6 +1773,9 @@ impl ItemCatalog {
             grid_x: u8::MAX,
             grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic,
             magic_times: Vec::new(),
         }
@@ -1597,6 +1853,9 @@ impl ItemCatalog {
                     level: level.max(1),
                     req_level: 1,
                     req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_faction: None,
                     quality: 0,
                     price: tpl.price,
                     icon: tpl.icon.clone(),
@@ -1604,6 +1863,7 @@ impl ItemCatalog {
                     min_dmg: 0,
                     max_dmg: 0,
                     defense: 0,
+                    attack_rating_pct: 0,
                     durability: -1,
                     max_durability: 0,
                     width: tpl.width,
@@ -1611,6 +1871,9 @@ impl ItemCatalog {
                     grid_x: u8::MAX,
                     grid_y: u8::MAX,
                     grid_tab: 0,
+                    gold_id: 0,
+                    gold_set_id: 0,
+                    gold_set_total: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                 })
@@ -1632,6 +1895,9 @@ impl ItemCatalog {
             level: tpl.level,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: tpl.price,
             icon: tpl.icon.clone(),
@@ -1639,6 +1905,7 @@ impl ItemCatalog {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 1,
@@ -1646,15 +1913,106 @@ impl ItemCatalog {
             grid_x: u8::MAX,
             grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: tpl
                 .effects
                 .iter()
                 .map(|e| MagicLine {
                     attr_id: e.attr_id,
                     val: e.rate,
+                    param3: 0,
                 })
                 .collect(),
             magic_times: tpl.effects.iter().map(|e| e.frames).collect(),
+        })
+    }
+
+    /// Build a Hoàng Kim equipment instance from `settings/item/004/goldequip.txt` +
+    /// `settings/item/004/magicattrib_ge.txt` (`gold_id` is 1-based, matching `AddGoldItem(0, gold_id)`).
+    /// Rolls each magic line uniformly in `[p1_min, p1_max]` using `(seed, slot)`.
+    pub fn make_gold_equip_by_id(&self, gold_id: i32, uid: u32, seed: u64) -> Option<ItemInstance> {
+        if gold_id <= 0 {
+            return None;
+        }
+        let tpl = self.gold_equips.get((gold_id - 1) as usize)?;
+        let mut magic = Vec::with_capacity(6);
+        for (slot, &idx) in tpl.magic_indices.iter().enumerate() {
+            if idx <= 0 {
+                continue;
+            }
+            let Some(row) = self.gold_magic_rows.get((idx - 1) as usize) else {
+                continue;
+            };
+            if row.attr_id == 0 {
+                continue;
+            }
+            let roll_range = |lo_raw: i32, hi_raw: i32, salt: u64| -> i32 {
+                let lo = lo_raw.min(hi_raw);
+                let hi = lo_raw.max(hi_raw);
+                if lo == hi {
+                    lo
+                } else {
+                    let span = (hi as i64 - lo as i64) as u64 + 1;
+                    lo + (splitmix(seed ^ salt) % span) as i32
+                }
+            };
+            let val = roll_range(
+                row.p1_min,
+                row.p1_max,
+                ((slot as u64) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            );
+            let param3 = roll_range(
+                row.p3_min,
+                row.p3_max,
+                ((slot as u64) + 17).wrapping_mul(0xBF58_476D_1CE4_E5B9),
+            );
+            magic.push(MagicLine {
+                attr_id: row.attr_id,
+                val,
+                param3,
+            });
+        }
+        let durability = if tpl.max_durability > 0 {
+            tpl.max_durability
+        } else {
+            -1
+        };
+        Some(ItemInstance {
+            uid,
+            name: tpl.name.clone(),
+            genre: tpl.genre,
+            count: 1,
+            detail: tpl.detail,
+            particular: tpl.particular,
+            series: tpl.series,
+            level: tpl.level,
+            req_level: tpl.req_level,
+            req_sex: tpl.req_sex,
+            req_str: tpl.req_str,
+            req_dex: tpl.req_dex,
+            req_faction: tpl.req_faction,
+            quality: 2,
+            price: tpl.price,
+            icon: tpl.icon.clone(),
+            obj_idx: tpl.obj_idx,
+            min_dmg: tpl.min_dmg,
+            max_dmg: tpl.max_dmg,
+            defense: tpl.defense,
+            attack_rating_pct: tpl.attack_rating_pct,
+            durability,
+            max_durability: tpl.max_durability,
+            width: tpl.width.max(1),
+            height: tpl.height.max(1),
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            gold_id: tpl.gold_id,
+            gold_set_id: tpl.set_id,
+            gold_set_total: tpl.set_total,
+            magic,
+            magic_times: Vec::new(),
         })
     }
 
@@ -1664,6 +2022,36 @@ impl ItemCatalog {
             it.height = 1;
             self.hydrate_medicine(it);
             return;
+        }
+        if it.genre == ITEM_GENRE_EQUIP && it.gold_id > 0 {
+            if let Some(ge) = self.gold_equips.get((it.gold_id - 1) as usize) {
+                it.gold_set_id = ge.set_id;
+                it.gold_set_total = ge.set_total;
+                if it.attack_rating_pct == 0 {
+                    it.attack_rating_pct = ge.attack_rating_pct;
+                }
+                if it.req_str == 0 {
+                    it.req_str = ge.req_str;
+                }
+                if it.req_dex == 0 {
+                    it.req_dex = ge.req_dex;
+                }
+                if it.req_faction.is_none() {
+                    it.req_faction = ge.req_faction;
+                }
+                if it.icon.is_empty() && !ge.icon.is_empty() {
+                    it.icon = ge.icon.clone();
+                }
+                it.width = ge.width.max(1);
+                it.height = ge.height.max(1);
+                if it.max_durability == 0 && ge.max_durability > 0 {
+                    it.max_durability = ge.max_durability;
+                    if it.durability < 0 {
+                        it.durability = ge.max_durability;
+                    }
+                }
+                return;
+            }
         }
         if it.genre == ITEM_GENRE_EQUIP {
             let tpl = if it.detail < 10 {
@@ -1728,6 +2116,7 @@ impl ItemCatalog {
                 .map(|e| MagicLine {
                     attr_id: e.attr_id,
                     val: e.rate,
+                    param3: 0,
                 })
                 .collect();
             it.magic_times = tpl.effects.iter().map(|e| e.frames).collect();
@@ -1752,10 +2141,14 @@ impl ItemCatalog {
             level,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 2,
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: 2,
@@ -1763,12 +2156,15 @@ impl ItemCatalog {
             grid_x: u8::MAX,
             grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             price: 50000,
             obj_idx: 40,
             icon: icon.to_string(),
             magic: vec![
-                MagicLine { attr_id: 111, val: 60 }, // Tốc độ di chuyển +60%
-                MagicLine { attr_id: 85, val: 500 }, // Sinh lực +500
+                MagicLine { attr_id: 111, val: 60, param3: 0 }, // Tốc độ di chuyển +60%
+                MagicLine { attr_id: 85, val: 500, param3: 0 }, // Sinh lực +500
             ],
             magic_times: Vec::new(),
         }
@@ -1799,6 +2195,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: Some(sex),
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 500_000,
                 icon: cap_icon.to_string(),
@@ -1806,6 +2205,7 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 120,
+                attack_rating_pct: 0,
                 durability: -1, // Có dòng 43: Không thể phá hủy
                 max_durability: 25,
                 width: 2,
@@ -1813,11 +2213,14 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 85, val: 200 },  // Sinh lực tối đa +200
-                    MagicLine { attr_id: 114, val: 15 },  // Kháng tất cả +15%
-                    MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
-                    MagicLine { attr_id: 43, val: 1 },    // Không thể phá hủy
+                    MagicLine { attr_id: 85, val: 200, param3: 0 },  // Sinh lực tối đa +200
+                    MagicLine { attr_id: 114, val: 15, param3: 0 },  // Kháng tất cả +15%
+                    MagicLine { attr_id: 139, val: 1, param3: 0 },   // Kỹ năng vốn có +1
+                    MagicLine { attr_id: 43, val: 1, param3: 0 },    // Không thể phá hủy
                 ],
                 magic_times: Vec::new(),
             },
@@ -1832,6 +2235,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: Some(sex),
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 800_000,
                 icon: armor_icon.to_string(),
@@ -1839,6 +2245,7 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 260,
+                attack_rating_pct: 0,
                 durability: 60,
                 max_durability: 60,
                 width: 2,
@@ -1846,11 +2253,14 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 85, val: 260 },  // Sinh lực tối đa +260
-                    MagicLine { attr_id: 114, val: 20 },  // Kháng tất cả +20%
-                    MagicLine { attr_id: 104, val: 25 },  // Phòng thủ vật lý +25%
-                    MagicLine { attr_id: 113, val: 40 },  // Thời gian phục hồi +40%
+                    MagicLine { attr_id: 85, val: 260, param3: 0 },  // Sinh lực tối đa +260
+                    MagicLine { attr_id: 114, val: 20, param3: 0 },  // Kháng tất cả +20%
+                    MagicLine { attr_id: 104, val: 25, param3: 0 },  // Phòng thủ vật lý +25%
+                    MagicLine { attr_id: 113, val: 40, param3: 0 },  // Thời gian phục hồi +40%
                 ],
                 magic_times: Vec::new(),
             },
@@ -1865,6 +2275,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 1_200_000,
                 icon: r"\spr\item\equip\closeweapon\obj-sword24.spr".to_string(),
@@ -1872,6 +2285,7 @@ impl ItemCatalog {
                 min_dmg: 85,
                 max_dmg: 145,
                 defense: 0,
+                attack_rating_pct: 0,
                 durability: 80,
                 max_durability: 80,
                 width: 1,
@@ -1879,13 +2293,16 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 115, val: 30 },  // Tốc độ xuất chiêu +30%
-                    MagicLine { attr_id: 126, val: 120 }, // Sát thương vật lý +120%
-                    MagicLine { attr_id: 123, val: 65 },  // Băng sát ngoại công +65
-                    MagicLine { attr_id: 136, val: 8 },   // Hút sinh lực 8%
-                    MagicLine { attr_id: 137, val: 6 },   // Hút nội lực 6%
-                    MagicLine { attr_id: 139, val: 2 },   // Kỹ năng vốn có +2
+                    MagicLine { attr_id: 115, val: 30, param3: 0 },  // Tốc độ xuất chiêu +30%
+                    MagicLine { attr_id: 126, val: 120, param3: 0 }, // Sát thương vật lý +120%
+                    MagicLine { attr_id: 123, val: 65, param3: 0 },  // Băng sát ngoại công +65
+                    MagicLine { attr_id: 136, val: 8, param3: 0 },   // Hút sinh lực 8%
+                    MagicLine { attr_id: 137, val: 6, param3: 0 },   // Hút nội lực 6%
+                    MagicLine { attr_id: 139, val: 2, param3: 0 },   // Kỹ năng vốn có +2
                 ],
                 magic_times: Vec::new(),
             },
@@ -1900,6 +2317,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 900_000,
                 icon: r"\spr\item\equip\nick\obj-neck15.spr".to_string(),
@@ -1907,6 +2327,7 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 0,
+                attack_rating_pct: 0,
                 durability: -1,
                 max_durability: 0,
                 width: 2,
@@ -1914,11 +2335,14 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 114, val: 25 },  // Kháng tất cả +25%
-                    MagicLine { attr_id: 85, val: 180 },  // Sinh lực tối đa +180
-                    MagicLine { attr_id: 89, val: 180 },  // Nội lực tối đa +180
-                    MagicLine { attr_id: 139, val: 1 },   // Kỹ năng vốn có +1
+                    MagicLine { attr_id: 114, val: 25, param3: 0 },  // Kháng tất cả +25%
+                    MagicLine { attr_id: 85, val: 180, param3: 0 },  // Sinh lực tối đa +180
+                    MagicLine { attr_id: 89, val: 180, param3: 0 },  // Nội lực tối đa +180
+                    MagicLine { attr_id: 139, val: 1, param3: 0 },   // Kỹ năng vốn có +1
                 ],
                 magic_times: Vec::new(),
             },
@@ -1933,6 +2357,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 650_000,
                 icon: r"\spr\item\equip\ring\obj-ring10.spr".to_string(),
@@ -1940,6 +2367,7 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 0,
+                attack_rating_pct: 0,
                 durability: -1,
                 max_durability: 0,
                 width: 1,
@@ -1947,11 +2375,14 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 85, val: 150 },  // Sinh lực tối đa +150
-                    MagicLine { attr_id: 102, val: 30 },  // Kháng hỏa +30%
-                    MagicLine { attr_id: 110, val: 40 },  // Thời gian choáng -40%
-                    MagicLine { attr_id: 134, val: 12 },  // Chuyển hóa sát thương thành nội lực +12%
+                    MagicLine { attr_id: 85, val: 150, param3: 0 },  // Sinh lực tối đa +150
+                    MagicLine { attr_id: 102, val: 30, param3: 0 },  // Kháng hỏa +30%
+                    MagicLine { attr_id: 110, val: 40, param3: 0 },  // Thời gian choáng -40%
+                    MagicLine { attr_id: 134, val: 12, param3: 0 },  // Chuyển hóa sát thương thành nội lực +12%
                 ],
                 magic_times: Vec::new(),
             },
@@ -1966,6 +2397,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 700_000,
                 icon: r"\spr\item\equip\boots\obj-shoes20.spr".to_string(),
@@ -1973,6 +2407,7 @@ impl ItemCatalog {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 95,
+                attack_rating_pct: 0,
                 durability: 50,
                 max_durability: 50,
                 width: 2,
@@ -1980,11 +2415,14 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 111, val: 40 },  // Tốc độ di chuyển +40%
-                    MagicLine { attr_id: 150, val: 25 },  // Né tránh +25%
-                    MagicLine { attr_id: 106, val: 40 },  // Thời gian làm chậm -40%
-                    MagicLine { attr_id: 85, val: 160 },  // Sinh lực tối đa +160
+                    MagicLine { attr_id: 111, val: 40, param3: 0 },  // Tốc độ di chuyển +40%
+                    MagicLine { attr_id: 150, val: 25, param3: 0 },  // Né tránh +25%
+                    MagicLine { attr_id: 106, val: 40, param3: 0 },  // Thời gian làm chậm -40%
+                    MagicLine { attr_id: 85, val: 160, param3: 0 },  // Sinh lực tối đa +160
                 ],
                 magic_times: Vec::new(),
             },
@@ -2006,6 +2444,9 @@ impl ItemCatalog {
                 level: 10,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 2,
                 price: 1_200_000,
                 icon: icon.to_string(),
@@ -2013,6 +2454,7 @@ impl ItemCatalog {
                 min_dmg: 85,
                 max_dmg: 145,
                 defense: 0,
+                attack_rating_pct: 0,
                 durability: 80,
                 max_durability: 80,
                 width,
@@ -2020,13 +2462,16 @@ impl ItemCatalog {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
             grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
                 magic: vec![
-                    MagicLine { attr_id: 115, val: 30 },
-                    MagicLine { attr_id: 126, val: 120 },
-                    MagicLine { attr_id: 123, val: 65 },
-                    MagicLine { attr_id: 136, val: 8 },
-                    MagicLine { attr_id: 137, val: 6 },
-                    MagicLine { attr_id: 139, val: 2 },
+                    MagicLine { attr_id: 115, val: 30, param3: 0 },
+                    MagicLine { attr_id: 126, val: 120, param3: 0 },
+                    MagicLine { attr_id: 123, val: 65, param3: 0 },
+                    MagicLine { attr_id: 136, val: 8, param3: 0 },
+                    MagicLine { attr_id: 137, val: 6, param3: 0 },
+                    MagicLine { attr_id: 139, val: 2, param3: 0 },
                 ],
                 magic_times: Vec::new(),
             }
@@ -2246,6 +2691,9 @@ impl ItemCatalog {
                     level: item_level.max(1),
                     req_level: 1,
                     req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_faction: None,
                     quality: 0,
                     price: simple.price,
                     icon: simple.icon.clone(),
@@ -2253,6 +2701,7 @@ impl ItemCatalog {
                     min_dmg: 0,
                     max_dmg: 0,
                     defense: 0,
+                    attack_rating_pct: 0,
                     durability: -1,
                     max_durability: 0,
                     width: simple.width,
@@ -2260,6 +2709,9 @@ impl ItemCatalog {
                     grid_x: u8::MAX,
                     grid_y: u8::MAX,
                     grid_tab: 0,
+                    gold_id: 0,
+                    gold_set_id: 0,
+                    gold_set_total: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                 });
@@ -2609,6 +3061,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 0,
             price: 1,
             icon: String::new(),
@@ -2616,6 +3071,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 0,
+            attack_rating_pct: 0,
             durability: -1,
             max_durability: 0,
             width: BAG_GRID_W as u8,
@@ -2623,6 +3079,9 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: tab,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
             magic: vec![],
             magic_times: Vec::new(),
         }
@@ -2658,5 +3117,70 @@ mod tests {
         grid_ensure_all_placed(&mut bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         assert_eq!((bag[0].grid_tab, bag[0].grid_x, bag[0].grid_y), (0, 0, 0));
         assert_eq!((bag[1].grid_tab, bag[1].grid_x, bag[1].grid_y), (1, 4, 7));
+    }
+
+    #[test]
+    fn gold_equip_004_loads_all_207_items_and_rolls_id_184_and_sect_weapon() {
+        let root = DataRoot::open(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+        )
+        .unwrap();
+        let cat = ItemCatalog::load(&root);
+        assert_eq!(cat.gold_equips.len(), 207);
+        assert_eq!(cat.gold_magic_rows.len(), 415);
+
+        // Verify 0 out-of-bounds magic indices across all 207 gold items
+        for ge in &cat.gold_equips {
+            for &idx in &ge.magic_indices {
+                if idx > 0 {
+                    assert!(
+                        (idx as usize) <= cat.gold_magic_rows.len(),
+                        "gold_id {} has OOB magic index {}",
+                        ge.gold_id,
+                        idx
+                    );
+                }
+            }
+        }
+
+        // ID 184: Kim Phong Thiên Lý Thảo Thượng Phi (Vân Nhi reward)
+        let boots = cat
+            .make_gold_equip_by_id(184, 500, 12345)
+            .expect("gold_id 184");
+        assert_eq!(boots.name, "Kim Phong Thiên Lý Thảo Thượng Phi");
+        assert_eq!(boots.quality, 2);
+        assert_eq!(boots.detail, 5);
+        assert_eq!(boots.series, 4);
+        assert_eq!(boots.req_level, 30);
+        assert_eq!(boots.defense, 140);
+        assert_eq!(boots.max_durability, 75);
+        assert_eq!(boots.durability, 75);
+        assert_eq!(boots.gold_id, 184);
+        assert_eq!(boots.gold_set_id, 36);
+        assert_eq!(boots.gold_set_total, 9);
+        assert_eq!(boots.magic.len(), 3);
+        assert_eq!(boots.magic[0].attr_id, 85);
+        assert!((120..=200).contains(&boots.magic[0].val));
+        assert_eq!(boots.magic[1].attr_id, 105);
+        assert!((5..=15).contains(&boots.magic[1].val));
+        assert_eq!(boots.magic[2].attr_id, 111);
+        assert!((20..=30).contains(&boots.magic[2].val));
+
+        // ID 6: Phục Ma Tử Kim Côn (Shaolin weapon with base 167, req 32/39, magic 139 + param3)
+        let staff = cat
+            .make_gold_equip_by_id(6, 501, 67890)
+            .expect("gold_id 6");
+        assert_eq!(staff.quality, 2);
+        assert_eq!(staff.detail, 0);
+        assert_eq!(staff.attack_rating_pct, -10);
+        assert_eq!(staff.req_faction, Some(0)); // Shaolin
+        assert!(staff.req_str > 0);
+        assert_eq!(staff.gold_set_id, 2);
+        assert_eq!(staff.gold_set_total, 5);
+        assert!(
+            staff.magic.iter().any(|m| m.attr_id == 139 && m.param3 > 0),
+            "expected specific skill bonus (139 with param3 > 0) on gold_id 6: {:?}",
+            staff.magic
+        );
     }
 }

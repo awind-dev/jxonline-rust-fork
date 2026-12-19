@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ROLES_PER_ACCOUNT: usize = 3;
-pub const EQUIP_SLOTS: usize = 10;
+pub const EQUIP_SLOTS: usize = 11;
 pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct RoleSummary {
 pub struct MagicLineData {
     pub attr_id: u16,
     pub val: i32,
+    #[serde(default)]
+    pub param3: i32,
 }
 
 fn default_item_count() -> u16 {
@@ -76,6 +78,12 @@ pub struct ItemData {
     pub req_level: i32,
     #[serde(default)]
     pub req_sex: Option<u8>,
+    #[serde(default)]
+    pub req_str: i32,
+    #[serde(default)]
+    pub req_dex: i32,
+    #[serde(default)]
+    pub req_faction: Option<u8>,
     pub quality: u8,
     pub price: i32,
     pub icon: String,
@@ -83,6 +91,8 @@ pub struct ItemData {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    #[serde(default)]
+    pub attack_rating_pct: i32,
     #[serde(default = "default_durability")]
     pub durability: i32,
     #[serde(default)]
@@ -97,6 +107,12 @@ pub struct ItemData {
     pub grid_y: u8,
     #[serde(default)]
     pub grid_tab: u8,
+    #[serde(default)]
+    pub gold_id: u16,
+    #[serde(default)]
+    pub gold_set_id: u16,
+    #[serde(default)]
+    pub gold_set_total: u8,
     pub magic: Vec<MagicLineData>,
 }
 

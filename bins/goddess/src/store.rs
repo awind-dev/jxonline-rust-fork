@@ -680,6 +680,9 @@ mod tests {
                 level: 1,
                 req_level: 1,
                 req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
                 quality: 1,
                 price: 400,
                 icon: r"\spr\item\equip\armor\obj-ma-cloth13-1.spr".into(),
@@ -687,6 +690,7 @@ mod tests {
                 min_dmg: 0,
                 max_dmg: 0,
                 defense: 90,
+                attack_rating_pct: 0,
                 durability: 20,
                 max_durability: 20,
                 width: 2,
@@ -694,7 +698,10 @@ mod tests {
                 grid_x: u8::MAX,
                 grid_y: u8::MAX,
                 grid_tab: 0,
-                magic: vec![MagicLineData { attr_id: 85, val: 20 }],
+                gold_id: 0,
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic: vec![MagicLineData { attr_id: 85, val: 20, param3: 0 }],
             });
             let crc = role_crc32(&role);
             assert!(matches!(

@@ -115,6 +115,9 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         level: it.level,
         req_level: it.req_level,
         req_sex: it.req_sex,
+        req_str: it.req_str,
+        req_dex: it.req_dex,
+        req_faction: it.req_faction,
         quality: it.quality,
         price: it.price,
         icon: it.icon.clone(),
@@ -122,6 +125,7 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         min_dmg: it.min_dmg,
         max_dmg: it.max_dmg,
         defense: it.defense,
+        attack_rating_pct: it.attack_rating_pct,
         durability: it.durability,
         max_durability: it.max_durability,
         width: it.width.max(1),
@@ -129,12 +133,16 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         grid_x: it.grid_x,
         grid_y: it.grid_y,
         grid_tab: it.grid_tab,
+        gold_id: it.gold_id,
+        gold_set_id: it.gold_set_id,
+        gold_set_total: it.gold_set_total,
         magic: it
             .magic
             .iter()
             .map(|m| MagicLineData {
                 attr_id: m.attr_id,
                 val: m.val,
+                param3: m.param3,
             })
             .collect(),
     }
@@ -152,6 +160,9 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         level: d.level,
         req_level: d.req_level,
         req_sex: d.req_sex,
+        req_str: d.req_str,
+        req_dex: d.req_dex,
+        req_faction: d.req_faction,
         quality: d.quality,
         price: d.price,
         icon: d.icon.clone(),
@@ -159,6 +170,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         min_dmg: d.min_dmg,
         max_dmg: d.max_dmg,
         defense: d.defense,
+        attack_rating_pct: d.attack_rating_pct,
         durability: d.durability,
         max_durability: d.max_durability,
         width: d.width.max(1),
@@ -166,12 +178,16 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         grid_x: d.grid_x,
         grid_y: d.grid_y,
         grid_tab: d.grid_tab,
+        gold_id: d.gold_id,
+        gold_set_id: d.gold_set_id,
+        gold_set_total: d.gold_set_total,
         magic: d
             .magic
             .iter()
             .map(|m| MagicLine {
                 attr_id: m.attr_id,
                 val: m.val,
+                param3: m.param3,
             })
             .collect(),
         magic_times: Vec::new(),
@@ -1880,7 +1896,22 @@ fn emit_script_outcome(
         if gold_id <= 0 {
             continue;
         }
-        let _ = (gold_id, next_uid.load(Ordering::Relaxed));
+        let uid = next_uid.fetch_add(1, Ordering::Relaxed);
+        let seed = (uid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ ((gold_id as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        if let Some(item) = item_catalog.make_gold_equip_by_id(gold_id, uid, seed) {
+            let iname = item.name.clone();
+            if role.stats.add_to_bag(item).is_ok() {
+                inv_changed = true;
+            } else {
+                out.push_str(&format!(
+                    "msg Hành trang không đủ chỗ trống để nhận [{}]!\n",
+                    clean_line(&iname)
+                ));
+            }
+        } else {
+            eprintln!("[lua] AddGoldItem: unknown gold_id={gold_id}");
+        }
     }
     for spec in &outcome.added_items {
         let uid = next_uid.fetch_add(1, Ordering::Relaxed);
@@ -1924,10 +1955,14 @@ fn emit_script_outcome(
                     level: 1,
                     req_level: 1,
                     req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_faction: None,
                     quality: 0,
                     min_dmg: 0,
                     max_dmg: 0,
                     defense: 0,
+                    attack_rating_pct: 0,
                     durability: -1,
                     max_durability: 0,
                     width: 1,
@@ -1935,6 +1970,9 @@ fn emit_script_outcome(
                     grid_x: u8::MAX,
                     grid_y: u8::MAX,
                     grid_tab: 0,
+                    gold_id: 0,
+                    gold_set_id: 0,
+                    gold_set_total: 0,
                     price: 0,
                     obj_idx: 0,
                     icon: String::new(),
@@ -4555,7 +4593,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();
             };
-            role.stats.horse = !role.stats.horse;
+            if !role.stats.horse {
+                if role.stats.equipped[10].is_none() {
+                    return "msg Bạn không có ngựa!\nfail no_horse\n".to_string();
+                }
+                role.stats.horse = true;
+            } else {
+                role.stats.horse = false;
+            }
             let on = if role.stats.horse { 1 } else { 0 };
             let msg = if role.stats.horse {
                 "Đã lên ngựa! Tốc độ di chuyển tăng mạnh."
@@ -4577,6 +4622,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let (rw, sx, sy) = if wid == 193 {
                 let tx = 145 * 256 + 128;
                 let ty = 183 * 512 + 256;
+                find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
+                    .map(|(nx, ny)| (wid, nx, ny))
+                    .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
+            } else if wid == 90 {
+                let tx = 226 * 256 + 128;
+                let ty = 205 * 512 + 256;
                 find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
                     .map(|(nx, ny)| (wid, nx, ny))
                     .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
@@ -6130,6 +6181,9 @@ mod tests {
             level: 1,
             req_level: 1,
             req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
             quality: 1,
             price: 100,
             icon: String::new(),
@@ -6137,6 +6191,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             defense: 30,
+            attack_rating_pct: 0,
             durability: 15,
             max_durability: 15,
             width: 2,
@@ -6144,7 +6199,10 @@ mod tests {
             grid_x: 0,
             grid_y: 0,
             grid_tab: 0,
-            magic: vec![MagicLine { attr_id: 85, val: 25 }],
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![MagicLine { attr_id: 85, val: 25, param3: 0 }],
             magic_times: Vec::new(),
         }).unwrap();
         role.stats.equip_from_bag(10, &tables).unwrap();
@@ -6160,6 +6218,95 @@ mod tests {
         assert_eq!(restored.stats.life_max, base_hp + 25);
         assert_eq!(restored.stats.life, base_hp + 25);
         assert_eq!(restored.stats.defense(), role.stats.defense());
+    }
+
+    #[test]
+    fn role_data_roundtrip_preserves_horse_slot_10() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let catalog = ItemCatalog::load(&root);
+
+        let mut role = Role {
+            name: "Huy".into(),
+            world: 53,
+            x: 50432,
+            y: 100864,
+            stats: CharacterStats::new_wood(&tables),
+            stat_dirty: false,
+            inv_dirty: false,
+            last_combat_tick: 0,
+            last_trap_id: 0,
+            dialog: None,
+            pending_events: Vec::new(),
+            pending_msgs: Vec::new(),
+            pending_warp: None,
+            open_box_at: None,
+            open_shop_at: None,
+            open_shop_id: 0,
+            open_ktc: false,
+            active_aura: None,
+            last_move_at: None,
+            last_attack_at: None,
+            team_id: 0,
+        };
+        role.stats.level = 36;
+        let horse = ItemInstance {
+            uid: 198,
+            name: "Hồng Mã".into(),
+            genre: crate::item::ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: 10,
+            particular: 4,
+            series: 0,
+            level: 3,
+            req_level: 30,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 0,
+            price: 10000,
+            icon: r"\spr\item\equip\horse\horse002.spr".into(),
+            obj_idx: 40,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: -1,
+            max_durability: 0,
+            width: 2,
+            height: 3,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic: vec![
+                MagicLine { attr_id: 111, val: 20, param3: 0 },
+                MagicLine { attr_id: 85, val: 20, param3: 0 },
+            ],
+            magic_times: Vec::new(),
+        };
+        role.stats.add_to_bag(horse).unwrap();
+        role.stats.equip_from_bag(198, &tables).unwrap();
+        assert!(role.stats.equipped[10].is_some());
+
+        let data = role.to_role_data("huy");
+        assert_eq!(data.equipped.len(), 11);
+        assert_eq!(data.equipped[10].as_ref().map(|i| i.uid), Some(198));
+
+        let json = serde_json::to_string(&data).unwrap();
+        let parsed: RoleData = serde_json::from_str(&json).unwrap();
+        let mut obs = HashMap::new();
+        obs.insert((53, 50432 / 512, 100864 / 1024), Box::new([0u8; 16 * 32]));
+        let restored = Role::from_role_data(&parsed, &tables, &catalog, &obs, (53, 50432, 100864));
+        let worn_horse = restored.stats.equipped[10].as_ref().expect("horse preserved in slot 10");
+        assert_eq!(worn_horse.uid, 198);
+        assert_eq!(worn_horse.name, "Hồng Mã");
+        assert_eq!(worn_horse.particular, 4);
+        assert_eq!(worn_horse.level, 3);
     }
 
     #[test]

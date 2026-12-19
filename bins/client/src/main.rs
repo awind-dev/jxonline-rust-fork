@@ -1854,7 +1854,7 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
-                "fail wrong_weapon" | "fail horse_limit" => "",
+                "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
@@ -3677,12 +3677,9 @@ fn animate_player(
         p.prev_action = Some(action);
     }
     let horse_idx = if stats.horse {
-        Some(
-            inv.equipped[10]
-                .as_ref()
-                .map(|i| player_res.horse_res_from_item(&i.icon, &i.name))
-                .unwrap_or(1),
-        )
+        inv.equipped[10]
+            .as_ref()
+            .map(|i| player_res.horse_res_from_item(i.particular as u8, i.level, &i.icon, &i.name))
     } else {
         None
     };
