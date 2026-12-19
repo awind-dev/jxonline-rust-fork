@@ -67,6 +67,16 @@ Log in with any password (e.g. `1234`) on these accounts to auto-provision a **L
 
 Any other account name (e.g. `test`) starts as a standard Lv.1 character with 500 lượng.
 
+### Thẻ Admin
+
+```bash
+JX_ADMIN_CARD_ACCOUNTS=gm ./start.sh
+```
+
+Để giữ cấu hình trên máy local, lưu danh sách vào `.run/admin-card-accounts`. Biến môi trường `JX_ADMIN_CARD_ACCOUNTS` được ưu tiên nếu có đặt. Dùng tên tài khoản đăng nhập. Chạy `unset JX_ADMIN_CARD_ACCOUNTS` để dùng lại danh sách local. GameServer cấp thẻ khi nhân vật của tài khoản trong danh sách vào game. Mở hành trang bằng **F4** và nhấp chuột phải vào **Thẻ Admin**. Nếu hành trang đã đầy khi vào game, dọn một ô rồi đăng nhập lại.
+
+Thẻ cấp kỹ năng 90 và 120 của môn phái hiện tại ở cấp 1 hoặc cấp tối đa, cùng các bộ Hoàng Kim môn phái, Định Quốc, Kim Phong, Nhu Tình, An Bang, ngựa yêu cầu cấp 80 trở lên và đồ xanh có thuộc tính ngẫu nhiên theo loại trang bị. Thẻ dùng được nhiều lần. Bỏ tài khoản khỏi danh sách đã cấu hình rồi khởi động lại GameServer để thu hồi quyền sử dụng.
+
 ### In-Game Controls & Hotkeys
 
 | Key | Action |
