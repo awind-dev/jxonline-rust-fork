@@ -15,7 +15,7 @@ use crate::bag_layout::{
     GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
     TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
-use crate::item_hover::{DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN};
+use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{
     UiLayer, UiPointerState, UiSurface, UiSurfaceKind,
@@ -1005,7 +1005,8 @@ pub fn update_inventory_ui(
                 ui_pointer.consume_left();
                 p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
-            } else if let Some((gx, gy)) = inv.hovered_bag_cell {
+            } else if let Some(cell) = inv.hovered_bag_cell {
+                let (gx, gy) = inv.find_held_item(&p0.box_items).map_or(cell, |it| put_down_cell(it, cell));
                 let dst_tab = inv.active_tab;
                 match held.origin {
                     HeldOrigin::Bag => {
@@ -1027,11 +1028,8 @@ pub fn update_inventory_ui(
                 ui_pointer.consume_left();
                 p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
-            } else if !p0.box_open {
-                inv.held = None;
-                inv.click_consumed = true;
-                ui_pointer.consume_left();
             }
+            // Anywhere else in the window the item stays on the mouse, as in the original.
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Equip(slot)) if inv.equipped.get(slot).and_then(Option::as_ref).is_some() => {

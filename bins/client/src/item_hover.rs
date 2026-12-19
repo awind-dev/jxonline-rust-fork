@@ -168,6 +168,14 @@ pub fn popup_position(cursor: Vec2, size: Vec2, screen: Vec2) -> Vec2 {
     Vec2::new(x.floor(), y.min(screen.y - size.y).max(0.0).floor())
 }
 
+/// `KWndObjectMatrix::DropObject`: the item is centred on the cell under the cursor, then
+/// kept inside the grid. Returns its top left cell.
+pub fn put_down_cell(item: &ClientItem, cell: (u8, u8)) -> (u8, u8) {
+    let (w, h) = item.dims();
+    let first = |at: u8, size: usize, grid: usize| (at as usize + size.div_ceil(2)).min(grid).saturating_sub(size) as u8;
+    (first(cell.0, w, BAG_GRID_W), first(cell.1, h, BAG_GRID_H))
+}
+
 /// The cells that a carried item would take in a grid.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DropPreview {
@@ -179,11 +187,12 @@ pub struct DropPreview {
 }
 
 impl DropPreview {
-    /// `own` is the uid to ignore when the item is moved inside the same grid.
+    /// `cell` is the one under the cursor. `own` is the uid to ignore when the item is moved inside the same grid.
     pub fn new(item: &ClientItem, items: &[ClientItem], tab: u8, cell: (u8, u8), own: Option<u32>) -> Self {
+        let cell = put_down_cell(item, cell);
         let (x, y) = (cell.0 as usize, cell.1 as usize);
         let (w, h) = item.dims();
-        // The server adds a stack to the same item under the cursor.
+        // The server adds a stack to the same item in that cell.
         let stacks = |it: &ClientItem, i: usize| {
             let (ix, iy) = item_grid_pos(it, i, BAG_GRID_W, BAG_GRID_H);
             let (iw, ih) = it.dims();
@@ -279,10 +288,12 @@ pub fn sync_carried_item(
         let (w, h) = item.dims();
         let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
         node.display = Display::Flex;
-        node.left = Val::Px(at.x);
-        node.top = Val::Px(at.y);
-        node.width = Val::Px((px_w - 2.0) * SCALE);
-        node.height = Val::Px((px_h - 2.0) * SCALE);
+        // `CoreDrawGameObj`: the cursor is hidden, so the middle of the item is what the player aims with.
+        let size = Vec2::new(px_w - 2.0, px_h - 2.0) * SCALE;
+        node.left = Val::Px((at.x - size.x / 2.0).floor());
+        node.top = Val::Px((at.y - size.y / 2.0).floor());
+        node.width = Val::Px(size.x);
+        node.height = Val::Px(size.y);
         if let Some(h) = load_icon(&files, &mut images, &mut cache, &item.icon) {
             if img.image != h {
                 img.image = h;
@@ -544,6 +555,16 @@ mod tests {
     }
 
     #[test]
+    fn an_item_is_put_down_around_the_cell_under_the_cursor() {
+        let sized = |w: u8, h: u8| item(&format!("7 0 1 0 3 20 1 0 0 5 10 0 80 none a.spr g0:1:25:25:{w}:{h}:0:0 X"));
+        assert_eq!(put_down_cell(&sized(1, 1), (3, 4)), (3, 4));
+        assert_eq!(put_down_cell(&sized(1, 3), (3, 4)), (3, 3));
+        assert_eq!(put_down_cell(&sized(2, 2), (3, 4)), (2, 3));
+        assert_eq!(put_down_cell(&sized(2, 4), (0, 0)), (0, 0));
+        assert_eq!(put_down_cell(&sized(2, 4), (5, 9)), (4, 6));
+    }
+
+    #[test]
     fn a_drop_is_golden_where_the_server_takes_it_and_red_elsewhere() {
         let potion = |uid: u32, x: u8| item(&format!("{uid} 0 0 0 1 0 -1 0 0 0 0 0 40 none p.spr g1:5:-1:0:1:1:{x}:0:0 P"));
         let blade = sword(0, 0, 25, "none");
@@ -551,7 +572,9 @@ mod tests {
         let drop = |it: &ClientItem, x, y| DropPreview::new(it, &items, 0, (x, y), Some(it.uid));
         assert!(drop(&blade, 4, 0).ok && drop(&blade, 0, 1).ok, "free cells and its own cells");
         assert!(!drop(&blade, 2, 0).ok, "a potion is in the way");
-        assert!(!drop(&blade, 4, 8).ok, "three cells high, two left");
+        assert!(drop(&blade, 4, 9).ok, "moved up to stay inside the grid");
+        assert_eq!(drop(&blade, 4, 5).color_over(4, 4, 1, 1), Some(CELL_PUT_DOWN), "centred on the cursor");
+        assert_eq!(drop(&blade, 4, 5).color_over(4, 7, 1, 1), None);
         assert!(drop(&items[1], 3, 0).ok, "the same potion takes the stack");
         assert!(!drop(&items[1], 0, 2).ok);
         let p = drop(&blade, 4, 0);

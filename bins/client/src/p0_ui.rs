@@ -16,7 +16,7 @@ use jx_spr::Spr;
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{load_icon, HudActions, PlayerStats, SkillCatalog};
-use crate::item_hover::{DropPreview, CELL_MOUSE_OVER};
+use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER};
 use crate::inv_ui::{
     grid_used_cells, hoang_kim_border_glow, item_grid_pos, ClientItem,
     HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W,
@@ -1569,22 +1569,23 @@ pub fn handle_p0_buttons_and_keys(
 
     if let Some(held) = inv.held {
         ui_pointer.consume_left();
-        if let Some((gx, gy)) = hovered_cell {
-            let dst_tab = p0.box_active_tab.min(BOX_TABS - 1);
-            match held.origin {
-                HeldOrigin::StoreBox => {
-                    let same_pos = p0
-                        .box_items
-                        .iter()
-                        .find(|i| i.uid == held.uid)
-                        .is_some_and(|i| i.grid_tab == dst_tab && i.grid_x == gx && i.grid_y == gy);
-                    if !same_pos {
-                        let _ = net.tx.send(format!("box_move {} {dst_tab} {gx} {gy}", held.uid));
-                    }
+        // Between the cells the item stays on the mouse.
+        let Some(cell) = hovered_cell else { return };
+        let (gx, gy) = inv.find_held_item(&p0.box_items).map_or(cell, |it| put_down_cell(it, cell));
+        let dst_tab = p0.box_active_tab.min(BOX_TABS - 1);
+        match held.origin {
+            HeldOrigin::StoreBox => {
+                let same_pos = p0
+                    .box_items
+                    .iter()
+                    .find(|i| i.uid == held.uid)
+                    .is_some_and(|i| i.grid_tab == dst_tab && i.grid_x == gx && i.grid_y == gy);
+                if !same_pos {
+                    let _ = net.tx.send(format!("box_move {} {dst_tab} {gx} {gy}", held.uid));
                 }
-                HeldOrigin::Bag => {
-                    let _ = net.tx.send(format!("box_put {} {dst_tab} {gx} {gy}", held.uid));
-                }
+            }
+            HeldOrigin::Bag => {
+                let _ = net.tx.send(format!("box_put {} {dst_tab} {gx} {gy}", held.uid));
             }
         }
         inv.held = None;
