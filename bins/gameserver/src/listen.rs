@@ -33,6 +33,7 @@ use crate::region::LoadedMap;
 const TICK: Duration = Duration::from_millis(1000 / 18);
 
 pub(crate) enum ActiveDialog {
+    AdminCard(crate::admin_card::Dialog),
     Talk {
         script: String,
         pages: Vec<String>,
@@ -508,6 +509,7 @@ fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
 
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
+    pub(crate) admin_card_accounts: HashSet<String>,
     pub(crate) spawn_world: i32,
     pub(crate) spawn_x: i32,
     pub(crate) spawn_y: i32,
@@ -972,6 +974,7 @@ pub fn serve(
 
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
+        admin_card_accounts: crate::admin_card::configured_accounts(),
         spawn_world,
         spawn_x,
         spawn_y,
@@ -2378,9 +2381,13 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     );
                     relocated = true;
                 }
+                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_))) {
+                    existing.dialog = None;
+                }
+                let issued = crate::admin_card::issue(existing, world, acct_name);
                 cached_reply = Some((
                     format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
-                    relocated,
+                    relocated || issued,
                 ));
                 None
             } else {
@@ -2390,8 +2397,8 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
             None
         }
     };
-    if let Some((reply, relocated)) = cached_reply {
-        if relocated {
+    if let Some((reply, needs_save)) = cached_reply {
+        if needs_save {
             save_account_snapshot(world, acct_name);
         }
         // The role stays in its party; the new client has no party data yet.
@@ -2615,7 +2622,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         r
     };
 
-    let (loaded_role, rescued) = if let Some(goddess) = &world.goddess {
+    let (mut loaded_role, rescued) = if let Some(goddess) = &world.goddess {
         match goddess.load_role(role_name) {
             Ok(data) => {
                 if !data.account.eq_ignore_ascii_case(acct_name) {
@@ -2700,6 +2707,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         (make_starter(), false)
     };
 
+    let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
     let (reply, role_out, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
@@ -2719,7 +2727,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
         (reply, role_out, online)
     };
-    if rescued {
+    if rescued || issued {
         save_account_snapshot(world, acct_name);
     }
     world.online_count.store(online, Ordering::Relaxed);
@@ -3572,11 +3580,27 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             };
             let action = {
                 let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                let Some(record) = accounts.get_mut(&name) else {
+                    return "fail enter first\n".to_string();
+                };
+                let active = record.active_session == Some(session_id);
+                let Some(role) = record.role.as_mut() else {
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
                     None => return "dlg_close\nok choose\n".to_string(),
+                    Some(ActiveDialog::AdminCard(dialog)) => {
+                        if !active {
+                            role.dialog = Some(ActiveDialog::AdminCard(dialog));
+                            return "dlg_close\nfail admin_card_denied\n".into();
+                        }
+                        let (reply, changed) = crate::admin_card::choose(role, world, &name, dialog, idx);
+                        drop(accounts);
+                        if changed {
+                            save_account_snapshot(world, &name);
+                        }
+                        return reply;
+                    }
                     Some(ActiveDialog::Talk {
                         script,
                         pages,
@@ -5483,7 +5507,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             }
             let action = {
                 let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                let Some(record) = accounts.get_mut(&name) else {
+                    return "fail enter first\n".to_string();
+                };
+                let active = record.active_session == Some(session_id);
+                let Some(role) = record.role.as_mut() else {
                     return "fail enter first\n".to_string();
                 };
                 if role.stats.is_dead() {
@@ -5492,6 +5520,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "fail no_item\n".to_string();
                 };
+                if crate::admin_card::is_card(&role.stats.bag[idx]) {
+                    return if active {
+                        crate::admin_card::open(role, world, &name, uid)
+                    } else {
+                        "fail admin_card_denied\n".into()
+                    };
+                }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
                     if role.stats.bag[idx].count <= 1 {
@@ -6041,6 +6076,138 @@ fail bag_full
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn admin_card_redeems_rewards_through_game_commands() {
+        use crate::item::{BAG_CAPACITY, BAG_TABS};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let root = DataRoot::open(path).expect("server data");
+        let mut world = World {
+            accounts: Default::default(),
+            admin_card_accounts: HashSet::from(["cardtest".to_string()]),
+            spawn_world: 53,
+            spawn_x: 0,
+            spawn_y: 0,
+            frames: Default::default(),
+            next_session: Default::default(),
+            goddess: None,
+            save_tx: None,
+            tickets: Default::default(),
+            online_count: Default::default(),
+            bishop_tx: None,
+            player_tables: PlayerTables::load(&root),
+            item_catalog: ItemCatalog::load(&root),
+            quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+            root: Mutex::new(root),
+            loaded_worlds: Default::default(),
+            indoor_worlds: Default::default(),
+            revive_positions: Default::default(),
+            default_revive: Default::default(),
+            npcs: Default::default(),
+            map_objs: Default::default(),
+            gold_templates: Default::default(),
+            ground_items: Default::default(),
+            next_uid: AtomicU32::new(1),
+            obstacles: Default::default(),
+            trades: Default::default(),
+            teams: Default::default(),
+            projectiles: Default::default(),
+            traps: Default::default(),
+            trap_scripts: Default::default(),
+            safe_zones: Default::default(),
+            toggle_gate_tids: Default::default(),
+        };
+        world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
+            account: "cardtest".into(),
+            role: "CardTest".into(),
+            expires_at: Instant::now() + Duration::from_secs(30),
+        });
+        let mut account = None;
+        assert!(command("token cardtest-ticket", &mut account, 1, &world).starts_with("ok CardTest"));
+        assert!(enter_role(&world, "unlisted", "NoAdminCard", 2).starts_with("ok "));
+        assert!(!command("inv", &mut Some("unlisted".into()), 2, &world).contains("Thẻ_Admin"));
+        let card = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+            role.stats.faction = "唐门".into();
+            role.stats.bag.iter().find(|it| crate::admin_card::is_card(it)).unwrap().clone()
+        };
+        let use_card = format!("useitem {}", card.uid);
+        let run = |cmd: &str| command(cmd, &mut account.clone(), 1, &world);
+
+        assert_eq!(command(&use_card, &mut account.clone(), 2, &world), "fail admin_card_denied
+");
+        assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
+        assert!(run("choose 0").contains("Kỹ năng 120"));
+        assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
+fail admin_card_denied
+");
+        assert!(run("choose 2").contains("skill 710 1 20 120"));
+        assert!(run(&use_card).contains("Thẻ Admin"));
+        run("choose 0");
+        assert!(run("choose 1").contains("skill 339 20"));
+
+        for (choice, count) in [6, 5, 9, 4, 4].into_iter().enumerate() {
+            run(&use_card);
+            assert!(run("choose 2").contains("An Bang"));
+            let reply = run(&format!("choose {choice}"));
+            assert!(reply.contains(&format!("Đã nhận {count} trang bị")), "{reply}");
+        }
+        run(&use_card);
+        assert!(run("choose 1").contains("Băng Hàn"));
+        assert!(run("choose 0").contains("Đã nhận 5 trang bị"));
+        run(&use_card);
+        assert!(run("choose 3").contains("Ô Vân Đạp Tuyết"));
+        assert!(run("choose 4").contains("Chiếu Dạ Ngọc Sư Tử"));
+        assert!(run("choose 0").contains("Đã nhận 1 trang bị"));
+        run(&use_card);
+        run("choose 4");
+        assert!(run("choose 0").contains("Đã nhận 1 trang bị"));
+
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts["cardtest"].role.as_ref().unwrap();
+            let saved = role.to_role_data("cardtest");
+            let restored = Role::from_role_data(
+                &saved, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 32, 32),
+            );
+            assert_eq!(restored.stats.have_magic(710), 1);
+            assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
+            assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
+        }
+
+        for detail in 0..10 {
+            let blue = world.item_catalog.make_card_blue(detail, 1, 100 + u32::from(detail)).unwrap();
+            assert_eq!(blue.quality, 1);
+            assert_eq!(blue.detail, u16::from(detail));
+        }
+        assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 37);
+
+        // Leave enough space for the first reward only. The entire transaction must fail.
+        let before = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+            role.stats.bag = vec![card.clone()];
+            let mut filler = card.clone();
+            filler.genre = crate::item::ITEM_GENRE_QUEST;
+            for i in 0..(usize::from(BAG_TABS) * BAG_CAPACITY - 5) {
+                filler.uid = 1000 + i as u32;
+                filler.grid_x = u8::MAX;
+                filler.grid_y = u8::MAX;
+                role.stats.add_to_bag(filler.clone()).unwrap();
+            }
+            role.stats.inv_lines()
+        };
+        run(&use_card);
+        run("choose 2");
+        assert!(run("choose 4").contains("không đủ chỗ"));
+        assert_eq!(run("inv"), format!("{before}ok inv
+"));
+
+        assert!(run(&use_card).contains("Thẻ Admin"));
+        world.admin_card_accounts.clear();
+        assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
+    }
 
     #[test]
     fn baling_safe_zone_is_watertight_at_all_gates() {

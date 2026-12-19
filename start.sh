@@ -15,6 +15,9 @@ JX_PUBLIC_HOST="${JX_PUBLIC_HOST:-127.0.0.1}"
 JX_CLIENT_DATA="${JX_CLIENT_DATA:-data/client}"
 JX_LOG_DIR="${JX_LOG_DIR:-logs}"
 JX_RUN_DIR="${JX_RUN_DIR:-.run}"
+if [[ -z "${JX_ADMIN_CARD_ACCOUNTS+x}" && -r "$JX_RUN_DIR/admin-card-accounts" ]]; then
+    export JX_ADMIN_CARD_ACCOUNTS="$(<"$JX_RUN_DIR/admin-card-accounts")"
+fi
 JX_RELEASE="${JX_RELEASE:-0}"
 JX_BIND_HOST="${JX_BIND_HOST:-127.0.0.1}"
 JX_GS_LINK_HOST="${JX_GS_LINK_HOST:-127.0.0.1}"
@@ -43,6 +46,7 @@ Biến môi trường tùy chọn:
   JX_BISHOP_CLIENT_PORT=5622   Cổng Bishop cho Client đăng nhập
   JX_BISHOP_GS_PORT=5632       Cổng Bishop cho GameServer kết nối
   JX_GS_PORT=6666              Cổng GameServer cho Client vào game
+  JX_ADMIN_CARD_ACCOUNTS=gm    Tài khoản nhận Thẻ Admin, phân cách bằng dấu phẩy
   JX_GS_TIMEOUT=60             Số giây tối đa log GameServer được đứng yên khi chờ mở cổng
   JX_PUBLIC_HOST=127.0.0.1     IP công khai GameServer gửi cho Client qua Bishop
   JX_PAK_ROOT=/path/to/Client  Gắn .pak khi đặt biến này. Mặc định dùng dữ liệu trong project.
@@ -315,6 +319,7 @@ echo "  JX Online Rust đã sẵn sàng!"
 echo "    - Goddess    : 127.0.0.1:$JX_GODDESS_PORT  (pid $GODDESS_PID)"
 echo "    - Bishop     : 127.0.0.1:$JX_BISHOP_CLIENT_PORT (client) / $JX_BISHOP_GS_PORT (gs)  (pid $BISHOP_PID)"
 echo "    - GameServer : $JX_PUBLIC_HOST:$JX_GS_PORT  (pid $GS_PID)"
+printf '    - Thẻ Admin   : %s\n' "${JX_ADMIN_CARD_ACCOUNTS:-chưa bật}"
 echo "    - Logs       : $JX_LOG_DIR/{goddess,bishop,gameserver}.log"
 echo "=========================================================="
 

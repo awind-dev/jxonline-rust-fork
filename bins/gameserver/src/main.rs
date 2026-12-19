@@ -1,4 +1,5 @@
 mod admin;
+mod admin_card;
 mod aura;
 mod bishop_link;
 mod boot;
