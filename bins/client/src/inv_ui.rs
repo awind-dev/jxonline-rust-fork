@@ -927,11 +927,14 @@ pub fn update_inventory_ui(
     }
 
     let allow_ptr = bag_or_status_has_pointer(&ui_pointer);
-    let phys_cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
+    // Where the windows overlap, only the one on top takes the pointer.
+    let cursor_on = |kind| ui_pointer.cursor_phys.filter(|_| ui_pointer.allows(kind));
+    let equip_cursor = cursor_on(UiSurfaceKind::StatusPanel);
+    let bag_cursor = cursor_on(UiSurfaceKind::InventoryPanel);
     let hovered_tab = if allow_ptr {
         tab_q
             .iter()
-            .find(|(_, cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(**tf, pt)))
+            .find(|(_, cn, tf)| cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(**tf, pt)))
             .map(|(t, _, _)| t.0)
     } else {
         None
@@ -939,7 +942,7 @@ pub fn update_inventory_ui(
     let mut new_hover = None;
     if allow_ptr {
         for (slot, cn, tf) in &eq_q {
-            if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+            if cn.size.x > 0.0 && equip_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
                 new_hover = Some(InvSlotRef::Equip(slot.0));
                 break;
             }
@@ -948,7 +951,7 @@ pub fn update_inventory_ui(
             let page = page_items(&inv.bag, inv.active_tab);
             for (tile, cn, tf) in &bag_q {
                 if let Some(&idx) = page.get(tile.0) {
-                    if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+                    if cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
                         new_hover = Some(InvSlotRef::Bag(idx));
                         break;
                     }
@@ -961,7 +964,7 @@ pub fn update_inventory_ui(
     let mut hovered_cell = None;
     if allow_ptr {
         for (cell, cn, tf) in &bag_cell_q {
-            if cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
+            if cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
                 hovered_cell = Some((cell.0, cell.1));
                 break;
             }
@@ -1631,6 +1634,45 @@ mod tests {
         assert!(bag_or_status_has_pointer(&on(UiSurfaceKind::StatusPanel)));
         assert!(!bag_or_status_has_pointer(&on(UiSurfaceKind::SkillsPanel)));
         assert!(!bag_or_status_has_pointer(&UiPointerState::default()), "pointer on the world");
+    }
+
+    /// At 800x600 the bag covers a part of the status window with its equipment slots.
+    #[test]
+    fn the_window_on_top_takes_the_pointer_where_the_bag_covers_the_status_window() {
+        use crate::ui_manager::{UiPointerState, UiSurfaceKind};
+        use bevy::ecs::system::RunSystemOnce;
+        let line = "42 2 3 0 1 1 0 1 1 0 0 36 100 85:20 \\spr\\item\\x.spr x";
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let item = ClientItem { grid_tab: 0, ..ClientItem::parse_fields(&fields).expect("parse item") };
+
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.insert_resource(Form { in_game: true, ..Default::default() });
+        world.insert_resource(Audio::silent());
+        world.init_resource::<DialogState>();
+        world.init_resource::<crate::jx_features::ShopState>();
+        world.init_resource::<P0State>();
+        world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
+        world.insert_resource(InventoryState { bag: vec![item], ..Default::default() });
+        let place = || (ComputedNode { size: Vec2::splat(30.0), ..Default::default() }, UiGlobalTransform::default());
+        world.spawn((InvEquipSlotBtn(2), place()));
+        world.spawn((InvBagSlotBtn(0), place()));
+        world.spawn((InvBagCell(0, 0), place()));
+
+        let mut hover = |top| {
+            world.insert_resource(UiPointerState {
+                top_surface: Some(top),
+                cursor_phys: Some(Vec2::ZERO),
+                ..Default::default()
+            });
+            world.run_system_once(update_inventory_ui).expect("run the bag input");
+            let inv = world.resource::<InventoryState>();
+            (inv.hovered, inv.hovered_bag_cell)
+        };
+        assert!(hover(UiSurfaceKind::InventoryPanel) == (Some(InvSlotRef::Bag(0)), Some((0, 0))));
+        assert!(hover(UiSurfaceKind::StatusPanel) == (Some(InvSlotRef::Equip(2)), None));
+        assert!(hover(UiSurfaceKind::SkillsPanel) == (None, None));
     }
 
     #[test]
