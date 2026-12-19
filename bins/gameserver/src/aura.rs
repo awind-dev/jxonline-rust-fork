@@ -229,11 +229,16 @@ pub fn tick_auras(
         let Some((aura_sid, aura_lv)) = role.active_aura else {
             continue;
         };
+        if role.stats.is_dead() {
+            role.active_aura = None;
+            continue;
+        }
         let in_safe = safe_zones
             .get(&role.world)
             .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
-        if role.stats.is_dead() || role.stats.fight_state == 0 || in_safe {
-            role.active_aura = None;
+        if role.stats.fight_state == 0 || in_safe {
+            // Pause aura inside safe zones / non-combat without clearing `active_aura`,
+            // so stepping back out of town automatically resumes the aura.
             continue;
         }
         ally_positions.push((acct.clone(), role.world, role.x, role.y));
@@ -457,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn aura_applies_poison_and_clears_on_safe_zone() {
+    fn aura_pauses_in_safe_zone_resumes_outside_and_clears_on_death() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = jx_data::DataRoot::open(path) else { return };
         let tables = PlayerTables::load(&root);
@@ -478,8 +483,8 @@ mod tests {
             },
         );
 
-        let mut near_npc = make_test_npc(10, 193, 37450, 93758, 500);
-        let mut far_npc = make_test_npc(11, 193, 39000, 93758, 500);
+        let near_npc = make_test_npc(10, 193, 37450, 93758, 500);
+        let far_npc = make_test_npc(11, 193, 39000, 93758, 500);
         let mut npcs = vec![near_npc.clone(), far_npc.clone()];
         let safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
 
@@ -497,7 +502,7 @@ mod tests {
         assert_eq!(npcs[0].aggro.as_deref(), Some("wudu_test"));
         assert_eq!(npcs[1].poison_ticks, 0, "far NPC outside aura radius must not get poisoned");
 
-        // Moving into a safe zone deactivates the aura cleanly
+        // Moving into a safe zone pauses poison damage but preserves active_aura
         let cell = accounts
             .get("wudu_test")
             .and_then(|a| a.role.as_ref())
@@ -505,8 +510,7 @@ mod tests {
             .expect("role present");
         let _ = Instant::now();
         let _ = NpcGoldTemplateTable::default();
-        near_npc.poison_ticks = 0;
-        far_npc.poison_ticks = 0;
+        npcs[0] = make_test_npc(10, 193, 37450, 93758, 500);
         let mut sz = HashMap::new();
         sz.insert(193, HashSet::from([cell]));
         tick_auras(
@@ -517,11 +521,39 @@ mod tests {
             &mut accounts,
             &mut npcs,
         );
-        let aura_after_safe = accounts
+        let aura_in_safe = accounts
             .get("wudu_test")
             .and_then(|a| a.role.as_ref())
             .and_then(|r| r.active_aura);
-        assert_eq!(aura_after_safe, None, "aura must clear inside safe zone");
+        assert_eq!(aura_in_safe, Some((69, 10)), "aura must stay armed while inside safe zone");
+        assert_eq!(npcs[0].poison_ticks, 0, "aura must not poison NPCs while caster is in safe zone");
+
+        // Stepping back out of safe zone resumes poison automatically without re-casting
+        tick_auras(
+            AURA_PULSE_INTERVAL_TICKS * 3,
+            &root,
+            &tables,
+            &safe_zones,
+            &mut accounts,
+            &mut npcs,
+        );
+        assert!(npcs[0].hp < 500 && npcs[0].poison_ticks > 0, "aura must automatically resume after leaving safe zone");
+
+        // Dying clears the active aura
+        accounts.get_mut("wudu_test").unwrap().role.as_mut().unwrap().stats.life = 0;
+        tick_auras(
+            AURA_PULSE_INTERVAL_TICKS * 4,
+            &root,
+            &tables,
+            &safe_zones,
+            &mut accounts,
+            &mut npcs,
+        );
+        let aura_after_death = accounts
+            .get("wudu_test")
+            .and_then(|a| a.role.as_ref())
+            .and_then(|r| r.active_aura);
+        assert_eq!(aura_after_death, None, "aura must clear on death");
     }
 
     #[test]

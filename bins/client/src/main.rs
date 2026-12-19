@@ -1854,7 +1854,7 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
-                "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" => "",
+                "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" | "fail aura_skill" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
@@ -2200,20 +2200,24 @@ fn send_actions(
     mut inv: ResMut<inv_ui::InventoryState>,
     mut dialog: ResMut<dialog_ui::DialogState>,
     net: Res<Net>,
+    mut synced_aura: Local<Option<u16>>,
 ) {
-    if let Some(sid) = actions.pending_aura_skill.take() {
-        let _ = net.tx.send(format!("cast {sid}"));
-    }
-    for candidate in [Some(stats.left_skill), stats.right_skill].into_iter().flatten() {
-        if catalog.0.get(&candidate).is_some_and(|m| m.is_aura)
-            && stats.skills.iter().any(|s| s.id == candidate && s.level >= 1)
-        {
-            // Keep active aura synced on server when placed in Left or Right slot.
-            let _ = candidate;
-        }
-    }
+    let _ = actions.pending_aura_skill.take();
     if !f.in_game {
+        *synced_aura = None;
         return;
+    }
+    if stats.hp <= 0 {
+        *synced_aura = None;
+    } else {
+        let want_aura = stats.right_skill.filter(|sid| {
+            catalog.0.get(sid).is_some_and(|m| m.is_aura)
+                && stats.skills.iter().any(|s| s.id == *sid && s.level >= 1)
+        });
+        if want_aura != *synced_aura {
+            *synced_aura = want_aura;
+            let _ = net.tx.send(format!("aura {}", want_aura.unwrap_or(0)));
+        }
     }
     if let Some(stat) = actions.add_stat.take() {
         let _ = net.tx.send(format!("addstat {stat} 1"));
@@ -2943,23 +2947,30 @@ fn walk(
                         f.mouse_armed = false;
                         picked_npc = true;
                     } else if npc.kind == 0 {
-                        p.sitting = false;
-                        p.attack_target = Some(nid);
-                        p.attack_skill = if stats.left_skill == 210 {
-                            stats.basic_skill_id()
-                        } else {
-                            stats.left_skill
-                        };
-                        p.talk_target = None;
-                        p.pickup_target = None;
-                        p.obj_target = None;
-                        p.target = None;
-                        p.path.clear();
-                        p.path_goal = None;
-                        p.last_click_cell = None;
-                        p.hold_replan_cd = 0.0;
-                        f.mouse_armed = false;
-                        picked_npc = true;
+                        let left_is_aura = nav
+                            .catalog
+                            .0
+                            .get(&stats.left_skill)
+                            .is_some_and(|m| m.is_aura);
+                        if !left_is_aura {
+                            p.sitting = false;
+                            p.attack_target = Some(nid);
+                            p.attack_skill = if stats.left_skill == 210 {
+                                stats.basic_skill_id()
+                            } else {
+                                stats.left_skill
+                            };
+                            p.talk_target = None;
+                            p.pickup_target = None;
+                            p.obj_target = None;
+                            p.target = None;
+                            p.path.clear();
+                            p.path_goal = None;
+                            p.last_click_cell = None;
+                            p.hold_replan_cd = 0.0;
+                            f.mouse_armed = false;
+                            picked_npc = true;
+                        }
                     }
                 }
             }

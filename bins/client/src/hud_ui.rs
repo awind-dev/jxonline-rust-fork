@@ -1061,6 +1061,15 @@ impl PlayerStats {
             .collect()
     }
 
+    /// Skills allowed in the Left or Right hotbar picker (`IsAura` skills are Right-slot only, matching `LRSkill = 2`).
+    pub fn usable_skills_for_side(&self, side: Option<SkillSlotSide>, catalog: &SkillCatalog) -> Vec<SkillEntry> {
+        let mut list = self.usable_skills();
+        if side == Some(SkillSlotSide::Left) {
+            list.retain(|s| !catalog.0.get(&s.id).is_some_and(|m| m.is_aura));
+        }
+        list
+    }
+
     pub fn hotkey_label(&self, skill_id: u16) -> Option<&'static str> {
         self.quick_keys
             .iter()
@@ -2497,6 +2506,7 @@ pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState,
 pub fn sync_button_states(
     f: Res<Form>,
     stats: Res<PlayerStats>,
+    catalog: Option<Res<SkillCatalog>>,
     ui_state: Res<InGameUiState>,
     p0: Res<crate::p0_ui::P0State>,
     player: Query<&Player>,
@@ -2507,7 +2517,10 @@ pub fn sync_button_states(
     }
     let (is_running, is_sitting) = player.single().map(|p| (p.running, p.sitting)).unwrap_or((true, false));
     let visible = stats.visible_skills();
-    let usable = stats.usable_skills();
+    let usable = match catalog.as_deref() {
+        Some(cat) => stats.usable_skills_for_side(ui_state.skill_picker, cat),
+        None => stats.usable_skills(),
+    };
 
     for mut b in &mut btns {
         match b.action {
@@ -2680,7 +2693,7 @@ pub fn update_ui_input(
     let released = mouse.just_released(MouseButton::Left);
     let right_released = mouse.just_released(MouseButton::Right);
     let visible = stats.visible_skills();
-    let usable = stats.usable_skills();
+    let usable = stats.usable_skills_for_side(ui_state.skill_picker, &catalog);
     let mut hovered_skill_id: Option<u16> = None;
 
     for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
@@ -2743,18 +2756,15 @@ pub fn update_ui_input(
                 }
                 HudBtnAction::PickSkillTile(idx) => {
                     if let Some(entry) = usable.get(idx) {
+                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
                         match ui_state.skill_picker {
-                            Some(SkillSlotSide::Left) => {
+                            Some(SkillSlotSide::Left) if !is_aura => {
                                 stats.left_skill = entry.id;
                             }
                             Some(SkillSlotSide::Right) => {
                                 stats.right_skill = Some(entry.id);
                             }
-                            None => {}
-                        }
-                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
-                        if entry.level >= 1 && is_aura {
-                            actions.pending_aura_skill = Some(entry.id);
+                            _ => {}
                         }
                         ui_state.skill_picker = None;
                     }
@@ -2824,7 +2834,11 @@ pub fn update_ui_input(
                         {
                             actions.add_skill = Some(entry.id);
                         } else if entry.level >= 1 {
-                            stats.left_skill = entry.id;
+                            if catalog.0.get(&entry.id).is_some_and(|m| m.is_aura) {
+                                stats.right_skill = Some(entry.id);
+                            } else {
+                                stats.left_skill = entry.id;
+                            }
                         }
                     }
                 }
@@ -3268,7 +3282,7 @@ pub fn sync_skill_picker(
     for mut t in &mut title_q {
         t.0 = format!("Đặt chiêu {side_txt} · Di chuột + F2–F8 để gán phím");
     }
-    let usable = stats.usable_skills();
+    let usable = stats.usable_skills_for_side(Some(side), &catalog);
     for (tile, mut node) in &mut tiles_q {
         node.display = if tile.0 < usable.len() {
             Display::Flex
@@ -3706,5 +3720,44 @@ mod tests {
             let s67 = states.0.get(&67).expect("Status67 lucky graphic");
             assert!(files.find(&s67.spr_path).is_some(), "missing {}", s67.spr_path);
         }
+    }
+
+    #[test]
+    fn aura_skills_are_excluded_from_left_slot_picker_but_allowed_on_right() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let catalog = SkillCatalog::load(&files);
+        let mut st = PlayerStats::default();
+        st.skills = vec![
+            SkillEntry {
+                id: 53,
+                level: 1,
+                max_level: 1,
+                req_level: 1,
+                skill_style: 0,
+            },
+            SkillEntry {
+                id: 69, // Vô Hình Độc (IsAura = 1, LRSkill = 2)
+                level: 10,
+                max_level: 20,
+                req_level: 10,
+                skill_style: 2,
+            },
+        ];
+        let left_ids: Vec<u16> = st
+            .usable_skills_for_side(Some(SkillSlotSide::Left), &catalog)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let right_ids: Vec<u16> = st
+            .usable_skills_for_side(Some(SkillSlotSide::Right), &catalog)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(!left_ids.contains(&69), "aura skill 69 must not appear in Left slot picker");
+        assert!(right_ids.contains(&69), "aura skill 69 must appear in Right slot picker");
     }
 }

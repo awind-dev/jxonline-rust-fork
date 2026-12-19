@@ -2813,6 +2813,12 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let sdef = world.player_tables.skill_def(skill_id);
     if !CharacterStats::is_basic_attack(skill_id) {
         if let Some(d) = sdef {
+            if d.skill_style == 3 {
+                return "msg Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể trực tiếp thi triển.\nfail passive_skill\n".to_string();
+            }
+            if d.is_aura {
+                return "msg Kỹ năng vòng sáng chỉ hỗ trợ, không thể dùng để tấn công trực tiếp.\nfail aura_skill\n".to_string();
+            }
             if let Err(err_msg) = d.check_horse(attacker.stats.horse) {
                 return format!("msg {err_msg}\nfail horse_limit\n");
             }
@@ -3721,6 +3727,34 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 role.stats.stat_line(&world.player_tables)
             )
         }
+        "aura" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let skill_id = parts.next().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if skill_id == 0 {
+                role.active_aura = None;
+                return "ok aura 0\n".to_string();
+            }
+            if role.stats.is_dead() {
+                return "fail player_dead\n".to_string();
+            }
+            if role.stats.have_magic(skill_id) < 1 {
+                return "fail skill_not_learned\n".to_string();
+            }
+            let sdef = world.player_tables.skill_def(skill_id);
+            if !sdef.is_some_and(|d| d.is_aura) {
+                role.active_aura = None;
+                return "ok aura 0\n".to_string();
+            }
+            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
+            role.active_aura = Some((skill_id, lv));
+            format!("ok aura {skill_id}\n")
+        }
         "attack" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -3797,6 +3831,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     if let Some(d) = sdef {
                         if d.skill_style == 3 {
                             return "msg Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể trực tiếp thi triển.\nfail passive_skill\n".to_string();
+                        }
+                        if d.is_aura {
+                            return "msg Kỹ năng vòng sáng chỉ hỗ trợ, không thể dùng để tấn công trực tiếp.\nfail aura_skill\n".to_string();
                         }
                         if let Err(err_msg) = d.check_horse(role.stats.horse) {
                             return format!("msg {err_msg}\nfail horse_limit\n");

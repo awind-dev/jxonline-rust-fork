@@ -3940,15 +3940,21 @@ pub fn tick_player_buff_effects(
     }
 
     // Authentic VLTK 1 behavior: selecting an Aura skill (`IsAura == 1`) onto the Right-Click slot
-    // immediately activates its foot aura under the character!
+    // immediately activates its foot aura under the character, and switching away turns it off!
     let active_right_aura = stats.right_skill.filter(|sid| {
         skills
             .0
             .get(sid)
             .is_some_and(|m| m.is_aura && m.state_special_id > 0)
+            && stats.skills.iter().any(|s| s.id == *sid && s.level >= 1)
     });
     if active_right_aura != *last_right_aura {
         *last_right_aura = active_right_aura;
+        for (e, _, _, _, existing) in &effects {
+            if existing.is_aura {
+                commands.entity(e).despawn();
+            }
+        }
         if let Some(aid) = active_right_aura {
             actions.pending_buffs.push(aid);
         }
@@ -4044,6 +4050,12 @@ pub fn tick_player_buff_effects(
                 commands.entity(e).despawn();
                 continue;
             }
+        } else if b.is_aura {
+            if active_right_aura != Some(b.skill_id) {
+                commands.entity(e).despawn();
+                continue;
+            }
+            b.duration = b.t + 10.0;
         }
         if dead || b.t >= b.duration {
             commands.entity(e).despawn();
