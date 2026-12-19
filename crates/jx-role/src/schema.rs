@@ -188,8 +188,8 @@ pub struct RoleData {
     pub store_cash: i32,
     #[serde(default = "default_portals")]
     pub portals: i32,
-    #[serde(default)]
-    pub quick_potions: [Option<QuickPotionRef>; 3],
+    #[serde(default, deserialize_with = "read_quick_potions")]
+    pub quick_potions: QuickPotions,
     /// Leadership (统率) level; sets how many party members the role can lead.
     #[serde(default = "default_lead_level")]
     pub lead_level: i32,
@@ -225,6 +225,27 @@ impl RoleData {
             .max()
             .unwrap_or(0)
     }
+}
+
+/// Quick-use item slots on the bottom bar. The bar art has nine; the 2003 source had three.
+pub const QUICK_SLOTS: usize = 9;
+
+pub type QuickPotions = [Option<QuickPotionRef>; QUICK_SLOTS];
+
+/// Level-1 life, mana and mixed potions in slots 1 to 3; the rest are empty.
+pub fn starter_quick_potions() -> QuickPotions {
+    std::array::from_fn(|i| (i < 3).then_some(QuickPotionRef { genre: 1, detail: i as u8, level: 1 }))
+}
+
+/// Records saved before the bar had nine slots hold a shorter list; the missing slots are empty.
+fn read_quick_potions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<QuickPotions, D::Error> {
+    let saved = Vec::<Option<QuickPotionRef>>::deserialize(d)?;
+    if saved.len() > QUICK_SLOTS {
+        return Err(serde::de::Error::invalid_length(saved.len(), &"at most 9 quick slots"));
+    }
+    let mut slots = [None; QUICK_SLOTS];
+    slots[..saved.len()].copy_from_slice(&saved);
+    Ok(slots)
 }
 
 /// Standard IEEE 802.3 CRC32 (matches Goddess `TRoleData` corruption guard).
@@ -316,11 +337,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         store_box: Vec::new(),
         store_cash: 0,
         portals: 5,
-        quick_potions: [
-            Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
-            Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
-            Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
-        ],
+        quick_potions: starter_quick_potions(),
         lead_level: 1,
         lead_exp: 0,
         skill_states: Vec::new(),

@@ -2733,6 +2733,11 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
     reply
 }
 
+/// 1-based quick slot number from a command argument.
+fn parse_quick_slot(arg: &str) -> Option<usize> {
+    arg.parse().ok().filter(|n| (1..=jx_role::QUICK_SLOTS).contains(n))
+}
+
 fn format_potion_use_msg(tpl: &PotionTemplate) -> String {
     let mut parts = Vec::new();
     for eff in &tpl.effects {
@@ -5379,12 +5384,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let Some(slot) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
-                return "fail usepotion <1|2|3>\n".to_string();
+            let Some(slot) = parts.next().and_then(parse_quick_slot) else {
+                return "fail usepotion <1-9>\n".to_string();
             };
-            if !(1..=3).contains(&slot) {
-                return "fail usepotion <1|2|3>\n".to_string();
-            }
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -5617,22 +5619,19 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let Some(slot) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
+            let Some(slot) = parts.next().and_then(parse_quick_slot) else {
+                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
             };
             let Some(detail) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
+                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
             };
             let Some(level) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
-                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
+                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
             };
             let genre = parts
                 .next()
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(ITEM_GENRE_MEDICINE);
-            if !(1..=3).contains(&slot) {
-                return "fail bindpotion <1|2|3> <detail> <level> [genre]\n".to_string();
-            }
             let bind_name = if genre == ITEM_GENRE_TOWNPORTAL {
                 world
                     .item_catalog
@@ -6503,6 +6502,81 @@ mod tests {
             is_open_walkable_pos(&obstacles, 195, 682 * 32, 2863 * 32, MIN_OUTDOOR_OPEN_CELLS),
             "world 195 entry (682, 2863) from Long Tuyền Thôn is blocked or trapped"
         );
+    }
+
+    /// A server with the real item tables, no maps, and one role in game.
+    fn world_with_role(acct: &str) -> Option<World> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let root = DataRoot::open(path).ok()?;
+        let player_tables = PlayerTables::load(&root);
+        let item_catalog = ItemCatalog::load(&root);
+        let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
+        let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
+        let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
+        Some(World {
+            accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
+            spawn_world: 53,
+            spawn_x: 1,
+            spawn_y: 1,
+            frames: AtomicU64::new(0),
+            projectiles: Mutex::new(Vec::new()),
+            next_session: AtomicU64::new(2),
+            goddess: None,
+            save_tx: None,
+            tickets: Default::default(),
+            online_count: Default::default(),
+            bishop_tx: None,
+            gold_templates: NpcGoldTemplateTable::load(&root),
+            quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+            root: Mutex::new(root),
+            player_tables,
+            loaded_worlds: HashMap::new(),
+            indoor_worlds: HashSet::new(),
+            revive_positions: HashMap::new(),
+            default_revive: HashMap::new(),
+            npcs: Mutex::new(Vec::new()),
+            map_objs: Vec::new(),
+            item_catalog,
+            ground_items: Mutex::new(Vec::new()),
+            next_uid: AtomicU32::new(1),
+            obstacles: HashMap::new(),
+            trades: Default::default(),
+            teams: Default::default(),
+            traps: HashMap::new(),
+            trap_scripts: HashMap::new(),
+            safe_zones: HashMap::new(),
+            toggle_gate_tids: HashSet::new(),
+        })
+    }
+
+    #[test]
+    fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
+        let Some(world) = world_with_role("acc") else { return };
+        let mut account = Some("acc".to_string());
+        let mut run = |line: &str| command(line, &mut account, 1, &world);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let stats = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats;
+            stats.add_potion(&world.item_catalog, 0, 1, 2, &mut || 7).unwrap();
+        }
+
+        for slot in ["0", "10", "x"] {
+            assert!(run(&format!("bindpotion {slot} 0 1")).starts_with("fail bindpotion <1-9>"));
+            assert!(run(&format!("usepotion {slot}")).starts_with("fail usepotion <1-9>"));
+        }
+        assert!(run("usepotion 9").ends_with("ok usepotion 0\n"), "slot 9 starts empty");
+        let bound = run("bindpotion 9 0 1");
+        assert!(bound.ends_with("ok bindpotion 9\n"), "{bound}");
+        assert!(bound.contains(" pot9=2 qpot9=0:1 ") && bound.contains(" qpot8=none "), "{bound}");
+        let used = run("usepotion 9");
+        assert!(used.ends_with("ok usepotion 9\n"), "{used}");
+        assert!(used.contains(" pot9=1 "), "{used}");
+
+        let accounts = world.accounts.lock().unwrap();
+        let saved = accounts["acc"].role.as_ref().unwrap().to_role_data("acc");
+        assert_eq!(saved.quick_potions[8], Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }));
+        let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
+        assert_eq!(back.stats.quick_potions, saved.quick_potions);
     }
 
     #[test]

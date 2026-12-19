@@ -334,7 +334,7 @@ impl PanelKeys<'_> {
     }
 }
 
-/// `P` key and clicks on the party panel.
+/// `P` key, the tool bar button and clicks on the party panel.
 pub fn update_team_panel(
     f: Res<Form>,
     keys: PanelKeys,
@@ -343,6 +343,7 @@ pub fn update_team_panel(
     audio: Res<Audio>,
     mut team: ResMut<TeamState>,
     mut pointer: ResMut<UiPointerState>,
+    mut actions: ResMut<crate::hud_ui::HudActions>,
     btn_q: Query<(&PanelBtn, &ComputedNode, &UiGlobalTransform)>,
     row_q: Query<(&TeamPanelRow, &ComputedNode, &UiGlobalTransform)>,
     near_q: Query<(&TeamPanelNearRow, &ComputedNode, &UiGlobalTransform)>,
@@ -351,7 +352,7 @@ pub fn update_team_panel(
         team.panel_open = false;
         return;
     }
-    if keys.toggle_pressed() {
+    if std::mem::take(&mut actions.toggle_team) || keys.toggle_pressed() {
         team.panel_open = !team.panel_open;
         audio.play_ui(UiSound::WndOpenClose);
         if team.panel_open {

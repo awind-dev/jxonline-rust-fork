@@ -2282,7 +2282,7 @@ impl Default for ChatState {
                 },
                 ChatEntry {
                     channel: "other".into(),
-                    text: "[Phím tắt] Enter: Chat · H: Lên ngựa · G: Bản đồ TG · I: Hành trang · 1/2/3: Uống thuốc".into(),
+                    text: "[Phím tắt] Enter: Chat · H: Lên ngựa · G: Bản đồ TG · I: Hành trang · 1–9: Uống thuốc".into(),
                     color: TEXT_JADE,
                 },
             ],
@@ -2606,7 +2606,7 @@ pub fn update_chat_ui(
 }
 
 // ============================================================================
-// 4. Horse Riding (`H` / toolbar button) & Quick-Slot Potions (`1/2/3`)
+// 4. Horse Riding (`H` / toolbar button) & Quick-Slot Potions (`1` to `9`)
 // ============================================================================
 
 #[derive(Component)]
@@ -2644,15 +2644,10 @@ pub fn handle_horse_and_potions(
             audio.play_ui(UiSound::WndOpenClose);
         }
         let allow_pot_hotkeys = !(ui_state.inventory_open && inv.hovered_is_medicine());
-        let pot_slot = if allow_pot_hotkeys && keys.just_pressed(KeyCode::Digit1) {
-            Some(1u8)
-        } else if allow_pot_hotkeys && keys.just_pressed(KeyCode::Digit2) {
-            Some(2u8)
-        } else if allow_pot_hotkeys && keys.just_pressed(KeyCode::Digit3) {
-            Some(3u8)
-        } else {
-            actions.use_potion.take()
-        };
+        let pot_slot = allow_pot_hotkeys
+            .then(|| crate::hud_ui::pressed_quick_slot(&keys))
+            .flatten()
+            .or_else(|| actions.use_potion.take());
         if let Some(slot) = pot_slot {
             let _ = net.tx.send(format!("usepotion {slot}"));
         }

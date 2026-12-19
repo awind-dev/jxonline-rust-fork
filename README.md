@@ -14,7 +14,7 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 - **`goddess`** — Standalone RoleDB server (default TCP port `5001`) storing accounts and characters as atomic JSON files under `data/roledb/` (max 3 roles/account, CRC32 check, TTL session locking, periodic snapshots).
 - **`bishop`** — Standalone Login Gateway & GameServer router (default TCP port `5622` for clients, `5632` for GameServer links). Authenticates accounts and manages up to 3 characters per account (create/select/delete) via `goddess`, routes players by map ID and load to a registered `gameserver`, and issues single-use login handoff tokens.
 - **`gameserver`** — 18 Hz tick TCP game server loading world/region data, obstacle grids, town safe zones, player tables, NPC patrol & combat, death/revive, ground loot drops with Five-Elements visible/hidden affixes, NPC dialog/quest/formula scripts via Lua 5.4 (with a Lua 4 compatibility prelude), `bishop` registration + token handoff, and `goddess` persistence (autosave + save-on-disconnect, falling back gracefully to RAM if offline).
-- **`client`** — Bevy 0.20 client connecting through `bishop` by default with an INI-driven login screen, Wuxia Character Select / Create / Delete UI, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered Male (`MA_*`) & Female (`FM_*`) player & 3-layer mounted horse sprite animations, animated **Vòng sáng Hoàng Kim** foot halo, authentic Vietnamese VLTK 1 UI3 panels (`[F3]` Status, `[F4]` Silhouette Equipment & Bag with Five-Elements & Hoàng Kim styling, `[F5]` Skills, `[G]` 29-node World Map, `[B]` Kỳ Trân Các Shop, `[H]` Mount/Dismount, `[Q/E/C]` Potions, `[Tab]` Minimap, `[Enter]` Chat, `[F2..F8]` Skill hotkeys, `[M]` Mute), and BGM/SFX audio playback (CoreAudio on macOS, PulseAudio/ALSA on Linux).
+- **`client`** — Bevy 0.20 client connecting through `bishop` by default with the original INI-driven screens (start, server list, login, character select), character create / delete, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered Male (`MA_*`) & Female (`FM_*`) player & 3-layer mounted horse sprite animations, animated **Vòng sáng Hoàng Kim** foot halo, authentic Vietnamese VLTK 1 UI3 panels (`[C]` Status & Silhouette Equipment, `[I]` Bag with Five-Elements & Hoàng Kim styling, `[S]` Skills, `[G]` 29-node World Map, `[B]` Kỳ Trân Các Shop, `[H]` Mount/Dismount, `[1..9]` Quick items, `[Tab]` Minimap, `[Enter]` Chat, `[F2..F8]` Skill hotkeys, `[M]` Mute), and BGM/SFX audio playback (CoreAudio on macOS, PulseAudio/ALSA on Linux).
 - **`pak-unpack`** — Extracts a single virtual path from JX `.pak` archives.
 - **`pak-export`** — Bulk-exports required server/client tables, maps, sprites, ground tiles, NPC/player assets, and audio into `data/`.
 
@@ -67,17 +67,25 @@ Log in with any password (e.g. `1234`) on these accounts to auto-provision a **L
 
 Any other account name (e.g. `test`) starts as a standard Lv.1 character with 500 lượng.
 
+### From Start to the Game
+
+The client opens on the start screen: **Bắt đầu trò chơi** → pick a server → log in → pick or create a character. Every step works with the mouse or with the arrow keys, `Tab`, `Enter` and `Esc`.
+
+- The server list is `data/client/settings/ServerList.ini`. The client sends passwords as plain text, so keep only servers you trust in it; the bundled list has `127.0.0.1` only.
+- **Ghi nhớ** saves the account name in `login.ini` under `$XDG_CONFIG_HOME/jxonline` (default `~/.config/jxonline`), next to the last server. The password is never saved.
+- If the window never appears on Linux X11, the input method service (for example `ibus`) may not be answering. Start with `XMODIFIERS=@im=none ./start.sh --client`.
+
 ### In-Game Controls & Hotkeys
 
 | Key | Action |
 |---|---|
-| `F3` / `C` | Character Attributes (Thuộc tính nhân vật) |
-| `F4` / `I` | Equipment & Inventory (Trang bị & Hành trang) |
-| `F5` / `S` | Martial Arts & Skills (Võ công kỹ năng) |
+| `C` | Character Attributes (Thuộc tính nhân vật) |
+| `I` | Inventory (Hành trang) |
+| `S` | Martial Arts & Skills (Võ công kỹ năng) |
 | `G` | World Map & Fast Travel (Bản đồ thế giới) |
 | `B` | Kỳ Trân Các Shop (Thuốc, Chiến Mã, Rương Hoàng Kim) |
 | `H` | Mount / Dismount Horse (Lên / Xuống ngựa) |
-| `Q` / `E` / `C` | Quick-use HP / MP / Full Potions |
+| `1`–`9` | Use the item in quick slot 1–9. Drop a bag item on a slot to bind it; right-click a slot to use it |
 | `R` / `V` | Toggle Run/Walk · Meditate (Thiền) |
 | `Tab` | Toggle Minimap |
 | `Enter` | Open / Send Chat |
@@ -121,6 +129,8 @@ Connects to Bishop at `127.0.0.1:5622` by default (env: `JX_SERVER_ADDR`). Optio
 - `JX_MOUNT=1` — Automatically mount horse after entering game.
 - `JX_OPEN_PANELS=1` / `JX_OPEN_INV=1` / `JX_SHOW_TIP=1` — Auto-open HUD/Inventory/Tooltip panels on enter.
 - `JX_SHOT=file.png` — Capture a screenshot and exit.
+- `JX_PHASE=start|server|login|select` — Screen to open or capture instead of entering the game (`select` needs `JX_AUTOLOGIN`).
+- `JX_WINDOW=800x600` — Run in a window of this size instead of full screen.
 
 ## Asset Tooling
 
@@ -133,10 +143,13 @@ cargo run -p pak-unpack -- --root /path/to/jx/Client [--list package.ini] [--out
 Export asset sets into `data/`:
 
 ```bash
-cargo run -p pak-export -- [client|spr|ground|npc|player|audio]
+cargo run -p pak-export -- [client|spr|ground|npc|player|audio|ui]
 ```
 
 Running `pak-export` without a subcommand performs the default server/client export.
+
+- `ui` exports the start, login, character select and HUD layouts with their sprites and bitmap fonts. It reads the installed client in `JX_GAME_ROOT` (loose files first, then `.pak`) and never overwrites: files that differ are listed and kept.
+- `JX_OUT_ROOT=/some/dir` writes to another directory instead of `data/`, so you can compare before copying.
 
 ## Testing
 

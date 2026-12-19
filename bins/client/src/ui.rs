@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
 
 use crate::files::{full_frame_image, Files};
 
@@ -23,10 +22,6 @@ pub struct Rect4 {
 impl Rect4 {
     pub fn contains(&self, p: Vec2) -> bool {
         p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
-    }
-    /// Top-left of this rect in Bevy world space (window centred on origin).
-    pub fn top_left(&self) -> Vec3 {
-        Vec3::new(self.x - W / 2.0, H / 2.0 - self.y, 0.0)
     }
 }
 
@@ -69,23 +64,6 @@ pub fn parse_ini(text: &str) -> Vec<Section> {
     out
 }
 
-/// Marks everything created for the login screen so it can be torn down.
-#[derive(Component)]
-pub struct LoginUi;
-
-#[derive(Component)]
-pub struct Widget {
-    pub name: String,
-    pub rect: Rect4,
-    pub frames: Vec<Handle<Image>>,
-    pub up: usize,
-    pub down: usize,
-    pub over: usize,
-    pub checkbox: bool,
-    pub checked: bool,
-    pub was_hot: bool,
-}
-
 /// Load a single frame of a `.spr` file as a Bevy `Handle<Image>` for `ImageNode`.
 pub fn load_spr_frame(
     files: &Files,
@@ -99,7 +77,6 @@ pub fn load_spr_frame(
 }
 
 /// Load all frames of a `.spr` file as Bevy `Handle<Image>`s.
-#[allow(dead_code)]
 pub fn load_spr_frames(
     files: &Files,
     images: &mut Assets<Image>,
@@ -151,98 +128,4 @@ pub fn load_spr_crop(
         bevy::asset::RenderAssetUsages::default(),
     );
     Some(images.add(cropped))
-}
-
-/// Spawn every `Image=` element of a UI ini. Returns the parsed sections so the
-/// caller can pick up text fields (`Account`, `Password`) by name.
-pub fn spawn_ui(
-    commands: &mut Commands,
-    files: &Files,
-    images: &mut Assets<Image>,
-    ini_path: &str,
-) -> Vec<Section> {
-    let Some(text) = files.text(ini_path) else {
-        warn!("missing UI ini {ini_path}");
-        return Vec::new();
-    };
-    let sections = parse_ini(&text);
-    for (i, s) in sections.iter().enumerate() {
-        let Some(img) = s.str("image") else { continue };
-        let Some(spr) = files.spr(img) else { continue };
-        let rect = s.rect();
-        let (w, h) = (spr.width as f32, spr.height as f32);
-        // Elements whose Width/Height is absent use the sprite size.
-        let rect = Rect4 { w: if rect.w > 0.0 { rect.w } else { w }, h: if rect.h > 0.0 { rect.h } else { h }, ..rect };
-        let frames: Vec<Handle<Image>> =
-            (0..spr.frames.len()).filter_map(|f| full_frame_image(&spr, f)).map(|im| images.add(im)).collect();
-        let Some(first) = frames.first().cloned() else { continue };
-        let is_main = s.name.eq_ignore_ascii_case("main");
-        let mut pos = rect.top_left();
-        pos.z = i as f32 * 0.01;
-        let sprite = Sprite::from_image(first);
-        let mut e = commands.spawn((sprite, Anchor::TOP_LEFT, Transform::from_translation(pos), LoginUi));
-        if !is_main && frames.len() > 1 {
-            e.insert(Widget {
-                name: s.name.clone(),
-                rect,
-                frames,
-                up: s.num("up").unwrap_or(0.0) as usize,
-                down: s.num("down").unwrap_or(1.0) as usize,
-                over: s.num("over").unwrap_or(2.0) as usize,
-                checkbox: s.num("checkbox").unwrap_or(0.0) > 0.0,
-                checked: false,
-                was_hot: false,
-            });
-        }
-    }
-    sections
-}
-
-/// Map cursor position into the centred 800x600 UI coordinate space.
-pub fn ui_cursor(win: &Window) -> Option<Vec2> {
-    let p = win.cursor_position()?;
-    Some(p - Vec2::new((win.width() - W) / 2.0, (win.height() - H) / 2.0))
-}
-
-#[derive(Resource, Default)]
-pub struct Clicked(pub Option<String>);
-
-pub fn buttons(
-    mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
-    mut q: Query<(&mut Widget, &mut Sprite)>,
-    mut clicked: ResMut<Clicked>,
-    audio: Res<crate::audio::Audio>,
-) {
-    let cursor = win.iter().next().and_then(ui_cursor);
-    let pressed = mouse.pressed(MouseButton::Left);
-    let released = mouse.just_released(MouseButton::Left);
-    for (mut w, mut sprite) in &mut q {
-        let hot = cursor.is_some_and(|p| w.rect.contains(p));
-        if hot && !w.was_hot {
-            audio.play_ui(crate::audio::UiSound::OverOutgameBtn);
-        }
-        w.was_hot = hot;
-        if hot && released {
-            if w.checkbox {
-                w.checked = !w.checked;
-            }
-            audio.play_ui(crate::audio::UiSound::WndOpenClose);
-            clicked.0 = Some(w.name.clone());
-        }
-        let f = if w.checkbox {
-            if w.checked { w.down } else { w.up }
-        } else if hot && pressed {
-            w.down
-        } else if hot {
-            w.over
-        } else {
-            w.up
-        };
-        if let Some(h) = w.frames.get(f) {
-            if sprite.image != *h {
-                sprite.image = h.clone();
-            }
-        }
-    }
 }

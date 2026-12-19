@@ -164,8 +164,13 @@ pub fn update_esc_menu(
     audio: Res<Audio>,
     mut esc: ResMut<EscMenuState>,
     mut ui_pointer: ResMut<UiPointerState>,
+    mut actions: ResMut<crate::hud_ui::HudActions>,
     btn_q: Query<(&EscMenuBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
+    if std::mem::take(&mut actions.open_system_menu) && f.in_game {
+        esc.open = true;
+        return;
+    }
     if !f.in_game || !esc.open {
         esc.hovered = None;
         return;

@@ -593,7 +593,7 @@ mod tests {
             store_box: vec![],
             store_cash: 0,
             portals: 5,
-            quick_potions: [None; 3],
+            quick_potions: [None; jx_role::QUICK_SLOTS],
             lead_level: 1,
             lead_exp: 0,
             skill_states: vec![],

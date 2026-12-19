@@ -16,8 +16,9 @@ use jx_spr::Spr;
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{load_icon, HudActions, PlayerStats, SkillCatalog};
+use crate::item_hover::{DropPreview, CELL_MOUSE_OVER};
 use crate::inv_ui::{
-    grid_can_place_items, grid_used_cells, hoang_kim_border_glow, item_grid_pos, ClientItem,
+    grid_used_cells, hoang_kim_border_glow, item_grid_pos, ClientItem,
     HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W,
 };
 use crate::jx_features::ChatState;
@@ -582,20 +583,12 @@ fn spawn_storebox_grid(
                         origin: HeldOrigin::StoreBox,
                         uid: it.uid,
                     });
-                let bg = if is_held {
-                    Color::srgba(0.46, 0.36, 0.10, 0.78)
-                } else if it.quality >= 2 {
-                    Color::srgba(0.30, 0.21, 0.03, 0.95)
-                } else if it.quality > 0 {
-                    Color::srgba(0.11, 0.16, 0.26, 0.95)
-                } else if it.genre == 0 {
-                    Color::srgba(0.19, 0.19, 0.21, 0.94)
-                } else {
-                    BTN_BG
-                };
-                let border = if is_held {
-                    Color::srgb(1.0, 0.92, 0.35)
-                } else if it.quality >= 2 {
+                // The carried item is on the mouse, not in its cells.
+                if is_held {
+                    continue;
+                }
+                let bg = box_item_fill(it);
+                let border = if it.quality >= 2 {
                     Color::srgb(1.0, 0.84, 0.20)
                 } else if it.quality > 0 {
                     Color::srgb(0.35, 0.72, 1.0)
@@ -615,14 +608,14 @@ fn spawn_storebox_grid(
                         height: Val::Px(px_h),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(if is_held { 2.0 } else { 1.5 })),
+                        border: UiRect::all(Val::Px(1.5)),
                         overflow: Overflow::clip(),
                         ..default()
                     },
                     BackgroundColor(bg),
                     BorderColor::all(border),
                 ));
-                if !is_held && it.has_border_glow() {
+                if it.has_border_glow() {
                     tile.insert(hoang_kim_border_glow());
                 }
                 tile.with_children(|tile| {
@@ -1145,57 +1138,45 @@ fn item_quality_color(q: u8) -> Color {
 
 }
 
-/// Live green/red multi-cell placement preview on StoreBox 6×10 cells while holding any item.
+fn box_item_fill(it: &ClientItem) -> Color {
+    match (it.quality, it.genre) {
+        (2.., _) => Color::srgba(0.30, 0.21, 0.03, 0.95),
+        (1, _) => Color::srgba(0.11, 0.16, 0.26, 0.95),
+        (_, 0) => Color::srgba(0.19, 0.19, 0.21, 0.94),
+        _ => BTN_BG,
+    }
+}
+
+/// Live gold/red multi-cell placement preview on StoreBox 6×10 cells while holding any item.
 pub fn sync_storebox_grid_preview(
     p0: Res<P0State>,
     inv: Res<InventoryState>,
     mut cells_q: Query<(&StoreBoxCell, &mut BackgroundColor, &mut BorderColor)>,
+    mut tiles_q: Query<(&P0Btn, &mut BackgroundColor), Without<StoreBoxCell>>,
 ) {
     if !p0.box_open {
         return;
     }
-    let held_preview = inv.held.and_then(|held| {
-        let it = inv.find_held_item(&p0.box_items)?;
-        let (hx, hy) = p0.hovered_box_cell?;
-        let (w, h) = it.dims();
-        let ignore = if held.origin == HeldOrigin::StoreBox {
-            Some(held.uid)
-        } else {
-            None
-        };
-        let ok = grid_can_place_items(
-            &p0.box_items,
-            p0.box_active_tab.min(BOX_TABS - 1),
-            BAG_GRID_W,
-            BAG_GRID_H,
-            hx as usize,
-            hy as usize,
-            w,
-            h,
-            ignore,
-        );
-        Some((hx as usize, hy as usize, w, h, ok))
+    let tab = p0.box_active_tab.min(BOX_TABS - 1);
+    let held_preview = inv.find_held_item(&p0.box_items).zip(p0.hovered_box_cell).map(|(it, cell)| {
+        let own = inv.held.filter(|h| h.origin == HeldOrigin::StoreBox).map(|h| h.uid);
+        DropPreview::new(it, &p0.box_items, tab, cell, own)
     });
     for (cell, mut bg, mut border) in &mut cells_q {
-        let cx = cell.0 as usize;
-        let cy = cell.1 as usize;
-        if let Some((hx, hy, w, h, ok)) = held_preview {
-            if cx >= hx && cx < hx + w && cy >= hy && cy < hy + h {
-                bg.0 = if ok {
-                    Color::srgba(0.14, 0.44, 0.20, 0.92)
-                } else {
-                    Color::srgba(0.48, 0.12, 0.12, 0.92)
-                };
-                *border = BorderColor::all(if ok {
-                    Color::srgb_u8(140, 224, 165)
-                } else {
-                    Color::srgb_u8(235, 72, 72)
-                });
-                continue;
-            }
-        }
-        bg.0 = Color::srgba(0.14, 0.13, 0.11, 0.92);
+        let over = held_preview.and_then(|p| p.color_over(cell.0 as usize, cell.1 as usize, 1, 1));
+        bg.0 = over.unwrap_or(Color::srgba(0.14, 0.13, 0.11, 0.92));
         *border = BorderColor::all(Color::srgb(0.30, 0.25, 0.18));
+    }
+    for (btn, mut bg) in &mut tiles_q {
+        let P0Btn::BoxItem(uid) = *btn else { continue };
+        let Some((i, it)) = p0.box_items.iter().enumerate().find(|(_, it)| it.uid == uid) else { continue };
+        let (x, y) = item_grid_pos(it, i, BAG_GRID_W, BAG_GRID_H);
+        let (w, h) = it.dims();
+        bg.0 = match held_preview.and_then(|p| p.color_over(x, y, w, h)) {
+            Some(c) => c,
+            None if p0.hovered_box_uid == Some(uid) => CELL_MOUSE_OVER,
+            None => box_item_fill(it),
+        };
     }
 }
 

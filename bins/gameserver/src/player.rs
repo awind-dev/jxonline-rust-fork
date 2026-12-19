@@ -1015,7 +1015,7 @@ pub struct CharacterStats {
     pub equip_ws_bonus: i32,
     pub equip_speed_bonus: i32,
     pub horse: bool,
-    pub quick_potions: [Option<QuickPotionRef>; 3],
+    pub quick_potions: jx_role::QuickPotions,
     pub life_potion: PotionState,
     pub mana_potion: PotionState,
     pub stamina_potion: PotionState,
@@ -1177,11 +1177,7 @@ impl CharacterStats {
             equip_ws_bonus: 0,
             equip_speed_bonus: 0,
             horse: false,
-            quick_potions: [
-                Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
-            ],
+            quick_potions: jx_role::starter_quick_potions(),
             life_potion: PotionState::default(),
             mana_potion: PotionState::default(),
             stamina_potion: PotionState::default(),
@@ -2759,8 +2755,14 @@ impl CharacterStats {
                 .join(",")
         };
         let sstates = if sstates.is_empty() { "none".to_string() } else { sstates };
+        let slots: String = self
+            .quick_potions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
+            .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={} lucky={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2801,12 +2803,7 @@ impl CharacterStats {
             self.camp,
             self.cur_camp,
             if self.horse { 1 } else { 0 },
-            self.quick_potion_count(0),
-            self.quick_potion_count(1),
-            self.quick_potion_count(2),
-            qpot(self.quick_potions[0]),
-            qpot(self.quick_potions[1]),
-            qpot(self.quick_potions[2]),
+            slots,
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
             self.portals.max(0),

@@ -39,6 +39,7 @@ impl UiLayer {
     pub const MODAL_DIALOG: i32 = 60;
     pub const MODAL_DEATH: i32 = 70;
     pub const MODAL_ESC: i32 = 80;
+    pub const CARRIED_ITEM: i32 = 89;
     pub const TOOLTIP: i32 = 90;
     pub const CHAR_SELECT: i32 = 100;
 }
@@ -171,6 +172,8 @@ pub const LEFT_DOCK_TOP: f32 = 54.0;
 pub const RIGHT_DOCK_TOP: f32 = 46.0;
 pub const KTC_RIGHT: f32 = 6.0;
 pub const KTC_TOP: f32 = 218.0;
+/// Height of the painted bottom bar, up to the top of the skill boxes.
+pub const BOTTOM_HUD_H: f32 = 92.0;
 
 /// Computed non-overlapping layout coordinates for the current window size and open docks.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -291,7 +294,7 @@ pub fn place_tooltip_near_cursor(cursor_logical: Vec2, tip_size: Vec2, win_size:
     let min_x = 8.0;
     let max_x = (win_size.x - tip_size.x - 8.0).max(min_x);
     let min_y = 36.0;
-    let max_y = (win_size.y - tip_size.y - 72.0).max(min_y);
+    let max_y = (win_size.y - tip_size.y - BOTTOM_HUD_H).max(min_y);
 
     let prefer_left = cursor_logical.x - tip_size.x - gap;
     let x = if prefer_left >= min_x {
@@ -976,12 +979,12 @@ mod tests {
         // Right-side hover -> placed cleanly to the left of cursor
         let pos_r = place_tooltip_near_cursor(Vec2::new(1000.0, 300.0), tip, win);
         assert!(pos_r.x + tip.x < 1000.0);
-        assert!(pos_r.y >= 36.0 && pos_r.y + tip.y <= win.y - 72.0);
+        assert!(pos_r.y >= 36.0 && pos_r.y + tip.y <= win.y - BOTTOM_HUD_H);
 
         // Left-side hover -> flips to the right of cursor, never clipped off left edge
         let pos_l = place_tooltip_near_cursor(Vec2::new(100.0, 680.0), tip, win);
         assert!(pos_l.x > 100.0);
-        assert!(pos_l.y + tip.y <= win.y - 72.0);
+        assert!(pos_l.y + tip.y <= win.y - BOTTOM_HUD_H);
     }
 
     #[test]
@@ -1016,6 +1019,7 @@ mod tests {
         world.init_resource::<crate::hud_ui::SkillCatalog>();
         world.init_resource::<crate::hud_ui::PlayerStats>();
         world.init_resource::<crate::hud_ui::HudActions>();
+        world.init_resource::<UiPointerState>();
         world.init_resource::<InGameUiState>();
         world.init_resource::<ChatState>();
         world.init_resource::<DialogState>();

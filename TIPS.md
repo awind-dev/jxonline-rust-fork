@@ -142,3 +142,30 @@ python3 scripts/convert_data_utf8.py --root data/server/script --convert
 - Không bulk-decode cả file mixed bằng một bảng mã. Script đổi theo từng ô TAB / từng dòng `key=value`.
 - Không convert file đã có `U+FFFD`; phải lấy lại bản gốc rồi convert.
 - Loader vẫn fallback GBK cho file sót và field nhị phân trong `.dat`. Sau khi convert xong một lô file mới, chạy lại `--inventory` để chắc không còn `gbk` / `tcvn3` / `mixed`.
+
+---
+
+## 4. Font bitmap `.fnt` của giao diện
+
+Giao diện gốc vẽ chữ bằng font `.fnt` trong `data/client/Font/`. Client đọc chúng trong `bins/client/src/bitmap_font.rs`.
+
+### Định dạng (số nguyên little-endian)
+
+| Vị trí | Kiểu | Nội dung |
+|---|---|---|
+| 0 | 4 byte | `ASF\0` |
+| 4 | `u32` | kích thước vùng dữ liệu |
+| 8 | `u32` | số glyph (512) |
+| 12 | `u16`, `u16` | rộng, cao của một ô chữ |
+| 16 | `u32` × số glyph | offset từng glyph, tính từ đầu vùng dữ liệu; `0` là ô trống |
+| tiếp theo | byte | dữ liệu nén chạy dài |
+
+- Mỗi byte dữ liệu: độ dài = `b & 31`, mức = `b >> 5`. Chạy liên tục qua các dòng tới khi đủ `rộng × cao` điểm.
+- Mức `0` trong suốt, `4` là viền, `7` là thân chữ. Thân và viền tô hai màu riêng.
+- Chỉ mục glyph là **byte TCVN3**, không phải Unicode. Ô 256–511 là bản sao, không dùng.
+- Mỗi ký tự tiến nửa bề rộng ô.
+
+### Lưu ý
+
+- Chỉ cần một ký tự không có trong TCVN3 (chữ Hán, chữ hoa có dấu thanh, dấu `·`), **cả dòng** chuyển sang font Noto. Tránh các ký tự này trong chữ ngắn của giao diện.
+- Font là file nhị phân, không chạy qua `convert_data_utf8.py`.
