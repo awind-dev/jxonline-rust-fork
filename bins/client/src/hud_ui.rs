@@ -1756,6 +1756,10 @@ pub fn spawn_in_game_ui(
                     }
                     spawn_vital(bar, files, images, &header, "Level", None, HudTextKind::Level);
                     spawn_vital(bar, files, images, &header, "WorldSort", None, HudTextKind::WorldRank);
+                    if let Some(sec) = header.get("WorldSort") {
+                        let tip = sec.str("Tip").unwrap_or_default().to_string();
+                        bar.spawn((abs_node(sec.rect(), Vec2::ZERO), crate::rank_ui::RankButton(tip)));
+                    }
                 });
 
                 // Active Effects Strip (Buffs & Debuffs) below the Stamina bar. Three fit beside

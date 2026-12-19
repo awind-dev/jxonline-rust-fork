@@ -114,6 +114,8 @@ Thẻ cấp kỹ năng 90 và 120 của môn phái hiện tại ở cấp 1 ho�
 | `-` / `=` | Volume down / up |
 | `Esc` | Close the open panel, or open the system menu |
 
+Click the **Hạng** number in the top bar to open the ranking boards: the ten best characters by level and by money, for everyone and for each sect. The server ranks them when it starts and once a day.
+
 ### System Options (Tùy chọn)
 
 Open **Tùy chọn hệ thống** on the start screen, or press `Esc` in the game and choose **Tùy chọn**. You can choose full screen or a window, the window size (800×600 to 2560×1440, up to the size of your monitor), and the music and sound volume. Full screen always uses the size of the monitor.

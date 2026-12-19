@@ -26,6 +26,7 @@ mod p0_ui;
 mod pathfind;
 mod pregame_ui;
 mod quest_ui;
+mod rank_ui;
 mod rich_text;
 mod skill_tooltip;
 mod status_ui;
@@ -612,6 +613,7 @@ fn main() {
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
+        .init_resource::<rank_ui::RankState>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
         .insert_resource(chat_ui::ChatState::default())
@@ -686,6 +688,7 @@ fn main() {
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
                         team_ui::update_team_panel,
+                        rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
@@ -730,6 +733,7 @@ fn main() {
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
                         team_ui::sync_team_hp,
+                        rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                     )
                         .chain(),
                 )
@@ -874,6 +878,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("quest ")
                         || l.starts_with("note ")
                         || l == "quests_end"
+                        || l.starts_with("ladder")
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
                         || l.starts_with("kill ")
@@ -927,6 +932,7 @@ struct NetExtras<'w> {
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
+    rank: ResMut<'w, rank_ui::RankState>,
 }
 
 fn network(
@@ -953,6 +959,7 @@ fn network(
         skill_catalog,
         mut team,
         mut pregame,
+        mut rank,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
@@ -974,6 +981,9 @@ fn network(
             if msg.starts_with("team_invited ") {
                 audio.play_ui(audio::UiSound::PopupOutgameWnd);
             }
+            continue;
+        }
+        if rank.handle_line(&msg) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -1407,6 +1417,7 @@ fn network(
                     | ["ok", "attack"]
                     | ["ok", "inv"]
                     | ["ok", "quests"]
+                    | ["ok", "ladder"]
                     | ["ok", "equip"]
                     | ["ok", "unequip"]
                     | ["ok", "dropitem"]
@@ -1683,6 +1694,7 @@ fn enter_game(
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     quest_ui::spawn_quest_panel(&mut commands);
+    rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
@@ -4338,6 +4350,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(GroundLoot::default());
     world.insert_resource(dialog_ui::DialogState::default());
     world.insert_resource(quest_ui::QuestJournalState::default());
+    world.insert_resource(rank_ui::RankState::default());
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
     world.insert_resource(chat_ui::ChatState::default());

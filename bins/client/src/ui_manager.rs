@@ -34,6 +34,7 @@ impl UiLayer {
     pub const DOCK_LEFT: i32 = 25;
     pub const DOCK_RIGHT: i32 = 26;
     pub const DOCK_RIGHT_AUX: i32 = 27;
+    pub const RANK: i32 = 30;
     pub const POPUP: i32 = 35;
     pub const MODAL_MAP: i32 = 50;
     pub const MODAL_SHOP: i32 = 52;
@@ -71,6 +72,7 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    RankPanel,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -579,6 +581,7 @@ pub struct EscapeParams<'w> {
     p0: ResMut<'w, P0State>,
     quest: ResMut<'w, QuestJournalState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
+    rank: ResMut<'w, crate::rank_ui::RankState>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -595,7 +598,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.wm.open
         || p.minimap.expanded
         || p.quest.open
-        || p.team.panel_open;
+        || p.team.panel_open
+        || p.rank.open;
     if !any_open {
         return false;
     }
@@ -623,6 +627,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.minimap.expanded = false;
     p.quest.open = false;
     p.team.panel_open = false;
+    p.rank.open = false;
     true
 }
 
@@ -987,6 +992,7 @@ mod tests {
         world.init_resource::<P0State>();
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
+        world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1025,6 +1031,7 @@ mod tests {
         world.resource_mut::<MinimapState>().expanded = true;
         world.resource_mut::<QuestJournalState>().open = true;
         world.resource_mut::<crate::team_ui::TeamState>().panel_open = true;
+        world.resource_mut::<crate::rank_ui::RankState>().open = true;
 
         press_esc(&mut world, &mut schedule);
         let ui = world.resource::<InGameUiState>();
@@ -1035,6 +1042,7 @@ mod tests {
         assert!(!world.resource::<WorldMapState>().open && !world.resource::<MinimapState>().expanded);
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<crate::team_ui::TeamState>().panel_open);
+        assert!(!world.resource::<crate::rank_ui::RankState>().open);
         let mut cmds: Vec<String> = sent.try_iter().collect();
         cmds.sort();
         assert_eq!(cmds, ["box_close", "shop_close"], "the server knows that both are closed");
@@ -1049,7 +1057,7 @@ mod tests {
     /// Each window alone keeps the menu closed, so none is missing from the list.
     #[test]
     fn esc_with_any_single_window_open_does_not_open_the_menu() {
-        let open: [(&str, fn(&mut World)); 11] = [
+        let open: [(&str, fn(&mut World)); 12] = [
             ("bag", |w| w.resource_mut::<InGameUiState>().inventory_open = true),
             ("status", |w| w.resource_mut::<InGameUiState>().status_open = true),
             ("skills", |w| w.resource_mut::<InGameUiState>().skills_open = true),
@@ -1060,6 +1068,7 @@ mod tests {
             ("world map", |w| w.resource_mut::<WorldMapState>().open = true),
             ("minimap", |w| w.resource_mut::<MinimapState>().expanded = true),
             ("quests", |w| w.resource_mut::<QuestJournalState>().open = true),
+            ("ranking", |w| w.resource_mut::<crate::rank_ui::RankState>().open = true),
             ("party", |w| w.resource_mut::<crate::team_ui::TeamState>().panel_open = true),
         ];
         for (name, open) in open {
