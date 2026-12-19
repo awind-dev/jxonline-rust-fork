@@ -133,6 +133,7 @@ fn curated_vietnamese_world_name(world_id: i32) -> Option<&'static str> {
         179 => "La Tiêu Sơn",
         193 => "Vũ Di Sơn",
         195 => "Nhạn Đãng Sơn",
+        21 => "Thanh Thành Sơn",
         13 => "Nga Mi Sơn",
         14 => "Mãnh Hổ Động Huyệt",
         15 => "Giảng Kinh Đường",
@@ -804,6 +805,19 @@ impl QuestGuideIndex {
                         format!("Quay về gặp {npc_vn} nộp Nhãn Kính Vương Mãng Xà."),
                     );
                 }
+                let musk_item = stats.event_items.get("142").copied().unwrap_or(0);
+                if musk_item < 1 {
+                    let pharmacy_loc = self
+                        .format_script_targets(
+                            r"\script\中原南区\扬州\npc\扬州_药店老板对话.lua",
+                            2,
+                        )
+                        .unwrap_or_else(|| "Dương Châu — Chủ Tiệm Thuốc".into());
+                    return (
+                        format!("Chủ Tiệm Thuốc: {pharmacy_loc}"),
+                        "Đến Dược điếm Dương Châu mua Xạ Hương (500 lượng) (0/1) rồi vào Kim Xà Huyết Trạch bắt Nhãn Kính Vương Mãng Xà.".to_string(),
+                    );
+                }
                 let snake_loc = self
                     .format_script_targets(
                         r"\script\江南区\五毒教\五毒教\npc\战斗_wul40_眼镜王蟒蛇.lua",
@@ -812,7 +826,7 @@ impl QuestGuideIndex {
                     .unwrap_or_else(|| "Kim Xà Huyết Trạch — khu Ngũ Độc Giáo (183) / Kim Xà Trại (185)".into());
                 (
                     format!("Nhãn Kính Vương Mãng Xà: {snake_loc}"),
-                    "Vào Kim Xà Huyết Trạch (khu Ngũ Độc) đánh Nhãn Kính Vương Mãng Xà bắt rắn (0/1).".to_string(),
+                    "Mang theo Xạ Hương vào Kim Xà Huyết Trạch (khu Ngũ Độc) đánh Nhãn Kính Vương Mãng Xà bắt rắn (0/1).".to_string(),
                 )
             }
             _ => (
@@ -1888,7 +1902,7 @@ mod tests {
 
     #[test]
     fn wudu_lv40_shows_next_step_for_snake_and_return_to_van_bat_ta() {
-        let Some((_root, tables, idx)) = build_index_for_worlds(&[183, 185]) else {
+        let Some((_root, tables, idx)) = build_index_for_worlds(&[80, 183, 185]) else {
             return;
         };
 
@@ -1897,6 +1911,21 @@ mod tests {
         stats.faction = "wudu".into();
         stats.tasks.insert(10, 40 * 256 + 10);
 
+        let q40_musk = idx
+            .build_entries(183, &stats)
+            .into_iter()
+            .find(|e| e.title.contains("cấp 40"))
+            .expect("wudu Lv.40 musk entry");
+        assert_eq!(q40_musk.status, "active");
+        assert!(
+            q40_musk.location.contains("Dương Châu")
+                && q40_musk.desc.contains("Xạ Hương"),
+            "unexpected Lv.40 musk guidance: {} | {}",
+            q40_musk.location,
+            q40_musk.desc
+        );
+
+        stats.event_items.insert("142".into(), 1);
         let q40_hunt = idx
             .build_entries(183, &stats)
             .into_iter()

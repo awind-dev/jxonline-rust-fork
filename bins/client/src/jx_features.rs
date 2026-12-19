@@ -102,6 +102,7 @@ pub const WORLD_MAP_NODES: &[WorldMapNode] = &[
     WorldMapNode { world_id: 101, name: "Đạo Hương Thôn", x: 501.0, y: 328.0, kind: WorldMapKind::Town },
     WorldMapNode { world_id: 78, name: "Tương Dương", x: 421.0, y: 342.0, kind: WorldMapKind::City },
     // Tây Nam
+    WorldMapNode { world_id: 21, name: "Thanh Thành Sơn", x: 85.0, y: 381.0, kind: WorldMapKind::Field },
     WorldMapNode { world_id: 11, name: "Thành Đô", x: 145.0, y: 387.0, kind: WorldMapKind::City },
     WorldMapNode { world_id: 13, name: "Nga Mi Phái", x: 35.0, y: 410.0, kind: WorldMapKind::Sect },
     WorldMapNode { world_id: 20, name: "Giang Tân Thôn", x: 195.0, y: 416.0, kind: WorldMapKind::Town },
