@@ -5,3 +5,6 @@ out/
 data/roledb/
 logs/
 .run/
+docs/
+.idea/
+plans/
