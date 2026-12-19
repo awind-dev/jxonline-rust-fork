@@ -82,6 +82,8 @@ pub struct SkillDef {
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
+    /// `Skills.txt` `Series`: `-1` = no element, `0..=4` = Kim/Mộc/Thủy/Hỏa/Thổ.
+    pub series: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
@@ -97,6 +99,34 @@ pub struct EvaluatedSkillDamage {
     pub slow_frames: u64,
     pub stun_frames: u64,
     pub is_outer: bool,
+    /// `magic_ignoredefense_p` from the skill data (`KSkills.cpp` damage attrib slot 1); not an equipment attribute in Minh Phụng.
+    pub ignore_def: i32,
+    /// Equipment elemental damage (attrs 122..125) snapshotted at cast time (`KNpc::AppendSkillEffect`, physical skills only).
+    pub eq_fire: i32,
+    pub eq_cold: i32,
+    pub eq_light: i32,
+    pub eq_poison: i32,
+    /// `magic_poisonenhance_p`: shortens the poison tick interval by this percent (`KNpc::AppendSkillEffect`).
+    pub poison_enh: i32,
+    /// Skill `deadlystrike_p` + passive `deadlystrikeenhance_p`. Equipment `146` is added at hit time.
+    pub deadly_pct: i32,
+    /// Skill `steallife_p`. Equipment `136` is added at hit time.
+    pub steal_life: i32,
+    /// Skill `stealmana_p`. Equipment `137` is added at hit time.
+    pub steal_mana: i32,
+}
+
+/// `KNpcAttribModify::MixPoisonDamage`: returns mixed `(damage, total_time, interval)`.
+pub fn mix_poison(d1: u64, t1: u64, c1: u64, d2: u64, t2: u64, c2: u64) -> (u64, u64, u64) {
+    if c1 == 0 || d1 == 0 {
+        return (d2, t2, c2);
+    }
+    if c2 == 0 || d2 == 0 {
+        return (d1, t1, c1);
+    }
+    let d = ((c1 + c2) * d1 / c1 + (c1 + c2) * d2 / c2) / 2;
+    let t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1);
+    (d, t, ((c1 + c2) / 2).max(1))
 }
 
 /// Authentic VLTK 1 `EqtLimit` weapon requirement labels (`detail * 100 + particular`).
@@ -449,6 +479,12 @@ impl SkillDef {
             slow_frames,
             stun_frames,
             is_outer,
+            ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
+            deadly_pct: attrs.get("deadlystrike_p").map(|(v1, _, _)| *v1).unwrap_or(0)
+                + attrs.get("deadlystrikeenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            ..Default::default()
         }
     }
 
@@ -627,6 +663,7 @@ impl PlayerTables {
                 let time_per_cast = tab.get_int(row, "TimePerCast", 0);
                 let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
+                let series = tab.get_int(row, "Series", -1);
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
@@ -671,6 +708,7 @@ impl PlayerTables {
                         target_self,
                         target_ally,
                         target_enemy,
+                        series,
                         lvl_set_script,
                         lvl_settings,
                     },
@@ -1019,7 +1057,16 @@ pub struct EquipBonuses {
     pub cast_speed: i32,
     pub dmg_pct: i32,
     pub flat_dmg: i32,
-    pub def_pct: i32,
+    pub fire_dmg: i32,
+    pub cold_dmg: i32,
+    pub light_dmg: i32,
+    pub poison_dmg: i32,
+    pub in_phys_dmg: i32,
+    pub in_cold_dmg: i32,
+    pub in_fire_dmg: i32,
+    pub in_light_dmg: i32,
+    pub in_poison_dmg: i32,
+    pub def_flat: i32,
     pub rphy: i32,
     pub rcold: i32,
     pub rlight: i32,
@@ -1027,6 +1074,21 @@ pub struct EquipBonuses {
     pub rpois: i32,
     pub steal_life_pct: i32,
     pub steal_mana_pct: i32,
+    pub freeze_reduce: i32,
+    pub poison_reduce: i32,
+    pub stun_reduce: i32,
+    pub hit_recover: i32,
+    pub dmg_to_mana: i32,
+    pub melee_ret: i32,
+    pub melee_ret_pct: i32,
+    pub range_ret_pct: i32,
+    pub poison_enhance: i32,
+    pub exp_pct: i32,
+    pub range_ret: i32,
+    pub deadly_strike: i32,
+    pub all_skill: i32,
+    /// `140..=144`: Kim, Mộc, Thủy, Hỏa, Thổ.
+    pub series_skill: [i32; 5],
 }
 
 impl CharacterStats {
@@ -1195,6 +1257,55 @@ impl CharacterStats {
             .unwrap_or(-1)
     }
 
+    /// Learned level plus equipment `139` (all skills) and `140..=144` (matching series).
+    /// Basic attacks stay at the learned level. Capped at `MAX_SKILLLEVEL - 1` (63).
+    pub fn effective_skill_level(&self, skill_id: u16, tables: &PlayerTables) -> i32 {
+        let learned = self.have_magic(skill_id);
+        if learned < 1 || Self::is_basic_attack(skill_id) {
+            return learned;
+        }
+        let eb = self.compute_equip_bonuses();
+        let mut bonus = eb.all_skill.max(0);
+        if let Some(def) = tables.skill_def(skill_id) {
+            if (0..=4).contains(&def.series) {
+                bonus += eb.series_skill[def.series as usize].max(0);
+            }
+        }
+        (learned + bonus).clamp(1, 63)
+    }
+
+    pub fn skills_with_equip_bonus(&self, tables: &PlayerTables) -> Vec<PlayerSkill> {
+        self.skills
+            .iter()
+            .map(|s| PlayerSkill {
+                id: s.id,
+                level: if s.level > 0 {
+                    self.effective_skill_level(s.id, tables)
+                } else {
+                    s.level
+                },
+            })
+            .collect()
+    }
+
+    /// Equipment steal (`136`/`137`) plus any skill steal on this hit.
+    pub fn apply_steal(&mut self, dmg: i32, skill_life_pct: i32, skill_mana_pct: i32) {
+        if dmg <= 0 {
+            return;
+        }
+        let eb = self.compute_equip_bonuses();
+        let life_pct = eb.steal_life_pct + skill_life_pct.max(0);
+        let mana_pct = eb.steal_mana_pct + skill_mana_pct.max(0);
+        if life_pct > 0 && self.life > 0 {
+            let leech = (dmg * life_pct / 100).max(1);
+            self.life = (self.life + leech).min(self.life_max);
+        }
+        if mana_pct > 0 {
+            let leech = (dmg * mana_pct / 100).max(1);
+            self.mana = (self.mana + leech).min(self.mana_max);
+        }
+    }
+
     /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements.
     pub fn equip_active_count(&self, slot: usize) -> u8 {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
@@ -1247,7 +1358,18 @@ impl CharacterStats {
                     104 => b.rphy += line.val,
                     105 => b.rcold += line.val,
                     111 => b.speed_pct += line.val,
+                    106 => b.freeze_reduce += line.val,
+                    108 => b.poison_reduce += line.val,
+                    110 => b.stun_reduce += line.val,
+                    113 => b.hit_recover += line.val,
+                    117 => b.melee_ret += line.val,
+                    118 => b.melee_ret_pct += line.val,
+                    120 => b.range_ret_pct += line.val,
+                    134 => b.dmg_to_mana += line.val,
+                    164 => b.poison_enhance += line.val,
+                    176 => b.exp_pct += line.val,
                     114 => {
+                        b.rphy += line.val;
                         b.rcold += line.val;
                         b.rfire += line.val;
                         b.rlight += line.val;
@@ -1255,11 +1377,28 @@ impl CharacterStats {
                     }
                     115 => b.attack_speed += line.val,
                     116 => b.cast_speed += line.val,
-                    121..=125 => b.flat_dmg += line.val,
+                    121 => b.flat_dmg += line.val,
+                    122 => b.fire_dmg += line.val,
+                    123 => b.cold_dmg += line.val,
+                    124 => b.light_dmg += line.val,
+                    125 => b.poison_dmg += line.val,
+                    168 => b.in_phys_dmg += line.val,
+                    169 => b.in_cold_dmg += line.val,
+                    170 => b.in_fire_dmg += line.val,
+                    171 => b.in_light_dmg += line.val,
+                    172 => b.in_poison_dmg += line.val,
                     126 => b.dmg_pct += line.val,
+                    119 => b.range_ret += line.val,
                     136 => b.steal_life_pct += line.val,
                     137 => b.steal_mana_pct += line.val,
-                    150 => b.def_pct += line.val,
+                    139 => b.all_skill += line.val,
+                    140 => b.series_skill[0] += line.val,
+                    141 => b.series_skill[1] += line.val,
+                    142 => b.series_skill[2] += line.val,
+                    143 => b.series_skill[3] += line.val,
+                    144 => b.series_skill[4] += line.val,
+                    146 => b.deadly_strike += line.val,
+                    150 => b.def_flat += line.val,
                     166 => b.ar += line.val,
                     _ => {}
                 }
@@ -1311,7 +1450,7 @@ impl CharacterStats {
         } else {
             self.strength + eb.str_b
         };
-        let eq = (eb.base_min_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
+        let eq = ((eb.base_min_dmg + eb.flat_dmg) * (100 + eb.dmg_pct) + 50) / 100;
         scaling_stat / 5 + 1 + eq
     }
 
@@ -1322,8 +1461,88 @@ impl CharacterStats {
         } else {
             self.strength + eb.str_b
         };
-        let eq = (eb.base_max_dmg * (100 + eb.dmg_pct) + 50) / 100 + eb.flat_dmg;
+        let eq = ((eb.base_max_dmg + eb.flat_dmg) * (100 + eb.dmg_pct) + 50) / 100;
         scaling_stat / 5 + 1 + eq
+    }
+
+    /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
+    /// is snapshotted into the missile at cast time, and only for physical (outer) skills.
+    pub fn snapshot_equip_elem_damage(&self, eval: &mut EvaluatedSkillDamage) {
+        // `magic_poisonenhance_p` (164): the poison interval becomes `interval * (100 - enhance) / 100`
+        // while the total poison time stays, so poison ticks more often (applies to every skill).
+        let enh = self.compute_equip_bonuses().poison_enhance.clamp(0, 99);
+        eval.poison_enh = enh;
+        if enh > 0 && eval.poison_dmg > 0 {
+            let c_old = eval.poison_interval.max(1);
+            let total = (eval.poison_ticks.max(1) as u64) * c_old;
+            let c_new = (c_old * (100 - enh) as u64 / 100).max(1);
+            eval.poison_interval = c_new;
+            eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
+        }
+        if !eval.is_outer {
+            // Inner (nội công) skills: only the matching-element inner line adds to the skill's
+            // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
+            if eval.elem_dmg > 0 {
+                let eb = self.compute_equip_bonuses();
+                let add = match eval.elem {
+                    None => eb.in_phys_dmg,
+                    Some(SkillElement::Cold) => eb.in_cold_dmg,
+                    Some(SkillElement::Fire) => eb.in_fire_dmg,
+                    Some(SkillElement::Light) => eb.in_light_dmg,
+                    Some(SkillElement::Poison) => eb.in_poison_dmg,
+                };
+                eval.elem_dmg += add.max(0);
+            }
+            return;
+        }
+        let eb = self.compute_equip_bonuses();
+        eval.eq_fire = eb.fire_dmg.max(0);
+        eval.eq_cold = eb.cold_dmg.max(0);
+        eval.eq_light = eb.light_dmg.max(0);
+        let eq_poison = eb.poison_dmg.max(0);
+        // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
+        // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
+        if eq_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
+            let c1 = eval.poison_interval.max(1);
+            let t1 = (eval.poison_ticks.max(1) as u64) * c1;
+            let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_poison as u64, 60, 10);
+            eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
+            eval.poison_interval = c;
+            eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
+        } else {
+            eval.eq_poison = eq_poison;
+        }
+    }
+
+    /// `KNpc::SetImmediatelySkillEffect`: freeze time is `time * (100 - m_CurrentFreezeTimeReducePercent) / 100`.
+    pub fn freeze_frames_after_reduce(&self, frames: u64) -> u64 {
+        Self::reduce_frames(frames, self.compute_equip_bonuses().freeze_reduce)
+    }
+
+    /// Poison time is `time * (100 - m_CurrentPoisonTimeReducePercent) / 100`.
+    pub fn poison_frames_after_reduce(&self, frames: u64) -> u64 {
+        Self::reduce_frames(frames, self.compute_equip_bonuses().poison_reduce)
+    }
+
+    /// Stun time is `time * (100 - m_CurrentStunTimeReducePercent) / 100`.
+    pub fn stun_frames_after_reduce(&self, frames: u64) -> u64 {
+        Self::reduce_frames(frames, self.compute_equip_bonuses().stun_reduce)
+    }
+
+    fn reduce_frames(frames: u64, pct: i32) -> u64 {
+        frames * (100 - pct.clamp(0, 100)) as u64 / 100
+    }
+
+    /// `KNpc::DoHurt`: at `m_CurrentHitRecover >= 100` the hit never staggers; otherwise the chance
+    /// is `50 + recover * 50 / 100` percent and the stagger lasts `hurt_frame * (100 - recover) / 100`.
+    pub fn hurt_chance_pct(&self) -> i32 {
+        let r = self.compute_equip_bonuses().hit_recover;
+        if r >= 100 { 0 } else { 50 + r.max(0) * 50 / 100 }
+    }
+
+    pub fn hurt_frames(&self, base_hurt_frame: i32) -> i32 {
+        let r = self.compute_equip_bonuses().hit_recover.clamp(0, 100);
+        base_hurt_frame * (100 - r) / 100
     }
 
     pub fn attack_rating(&self) -> i32 {
@@ -1335,7 +1554,7 @@ impl CharacterStats {
     pub fn defense(&self) -> i32 {
         let eb = self.compute_equip_bonuses();
         let eff_dex = self.dexterity + eb.dex_b;
-        let eq_def = (eb.base_defense * (100 + eb.def_pct) + 50) / 100;
+        let eq_def = eb.base_defense + eb.def_flat;
         let baiguolu = if self.has_skill_state(442) { 15 } else { 0 };
         eff_dex / 4 + eq_def + baiguolu
     }
@@ -1399,6 +1618,11 @@ impl CharacterStats {
     /// EXP multiplier from active skill states (2x when skill 440 Tiên Thảo Lộ is active).
     pub fn exp_multiplier(&self) -> i32 {
         if self.has_skill_state(440) { 2 } else { 1 }
+    }
+
+    /// SHXT extension attr `176` (G only): `+%` experience from kills. No Minh Phụng counterpart.
+    pub fn exp_bonus_pct(&self) -> i32 {
+        self.compute_equip_bonuses().exp_pct.max(0)
     }
 
     pub fn resistances(&self, tables: &PlayerTables) -> (i32, i32, i32, i32, i32) {
@@ -3536,5 +3760,322 @@ mod tests {
         assert_eq!(stats.exp_multiplier(), 1);
         assert_eq!(stats.defense(), base_def);
         assert_eq!(stats.lucky(), 10);
+    }
+
+    #[test]
+    fn magic_150_adds_flat_defense_and_114_adds_all_five_resists() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        let base_def = stats.defense();
+        stats.equipped[3] = Some(ItemInstance {
+            uid: 9002,
+            name: "Test Armor".into(),
+            genre: 0,
+            detail: 2,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 100,
+            durability: 30,
+            max_durability: 30,
+            width: 2,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![
+                crate::item::MagicLine { attr_id: 114, val: 7 },
+                crate::item::MagicLine { attr_id: 0, val: 0 },
+                crate::item::MagicLine { attr_id: 150, val: 25 },
+            ],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!(eb.def_flat, 25);
+        assert_eq!((eb.rphy, eb.rcold, eb.rfire, eb.rlight, eb.rpois), (7, 7, 7, 7, 7));
+        assert_eq!(stats.defense(), base_def + 125);
+    }
+
+    #[test]
+    fn magic_122_125_are_split_elemental_channels_snapshotted_only_for_outer_skills() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        let filler = crate::item::MagicLine { attr_id: 0, val: 0 };
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9003,
+            name: "Elem Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![
+                crate::item::MagicLine { attr_id: 122, val: 11 },
+                filler.clone(),
+                crate::item::MagicLine { attr_id: 123, val: 12 },
+                filler.clone(),
+                crate::item::MagicLine { attr_id: 124, val: 13 },
+                filler,
+                crate::item::MagicLine { attr_id: 125, val: 14 },
+            ],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!((eb.fire_dmg, eb.cold_dmg, eb.light_dmg, eb.poison_dmg), (11, 12, 13, 14));
+        assert_eq!(eb.flat_dmg, 0, "elemental lines must not merge into physical flat damage");
+
+        let mut outer = EvaluatedSkillDamage { is_outer: true, ..Default::default() };
+        stats.snapshot_equip_elem_damage(&mut outer);
+        assert_eq!((outer.eq_fire, outer.eq_cold, outer.eq_light, outer.eq_poison), (11, 12, 13, 14));
+
+        let mut inner = EvaluatedSkillDamage::default();
+        stats.snapshot_equip_elem_damage(&mut inner);
+        assert_eq!((inner.eq_fire, inner.eq_cold, inner.eq_light, inner.eq_poison), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn magic_168_172_add_only_to_matching_element_inner_skills() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        let f = || crate::item::MagicLine { attr_id: 0, val: 0 };
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9004,
+            name: "Inner Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![l(168, 1), f(), l(169, 2), f(), l(170, 3), f(), l(171, 4), f(), l(172, 5)],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!((eb.in_phys_dmg, eb.in_cold_dmg, eb.in_fire_dmg, eb.in_light_dmg, eb.in_poison_dmg), (1, 2, 3, 4, 5));
+
+        let run = |elem, outer| {
+            let mut e = EvaluatedSkillDamage { elem_dmg: 100, elem, is_outer: outer, ..Default::default() };
+            stats.snapshot_equip_elem_damage(&mut e);
+            e.elem_dmg
+        };
+        assert_eq!(run(None, false), 101);
+        assert_eq!(run(Some(SkillElement::Cold), false), 102);
+        assert_eq!(run(Some(SkillElement::Fire), false), 103);
+        assert_eq!(run(Some(SkillElement::Light), false), 104);
+        assert_eq!(run(Some(SkillElement::Poison), false), 105);
+        assert_eq!(run(Some(SkillElement::Cold), true), 100, "outer skills never take inner lines");
+    }
+
+    #[test]
+    fn status_time_reduction_and_hit_recover_follow_knpc_formulas() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        assert_eq!(stats.freeze_frames_after_reduce(60), 60);
+        assert_eq!(stats.hurt_chance_pct(), 50);
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let f = || l(0, 0);
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9005,
+            name: "Calm Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![l(106, 25), f(), l(108, 50), f(), l(110, 10), f(), l(113, 40)],
+            magic_times: Vec::new(),
+        });
+        assert_eq!(stats.freeze_frames_after_reduce(60), 45);
+        assert_eq!(stats.poison_frames_after_reduce(60), 30);
+        assert_eq!(stats.stun_frames_after_reduce(60), 54);
+        assert_eq!(stats.hurt_chance_pct(), 70);
+        assert_eq!(stats.hurt_frames(10), 6);
+    }
+
+    #[test]
+    fn phase4_bonuses_parse_and_poison_enhance_shortens_interval() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let f = || l(0, 0);
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9006,
+            name: "Phase4 Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![
+                l(117, 3), f(), l(118, 10), f(), l(120, 7), f(), l(134, 20), f(), l(164, 50), f(), l(176, 15),
+            ],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!(
+            (eb.melee_ret, eb.melee_ret_pct, eb.range_ret_pct, eb.dmg_to_mana, eb.poison_enhance, eb.exp_pct),
+            (3, 10, 7, 20, 50, 15)
+        );
+        assert_eq!(stats.exp_bonus_pct(), 15);
+
+        // Skill poison: 6 ticks x 10 frames = 60 frames; enhance 50% -> interval 5, 12 ticks.
+        let mut ev = EvaluatedSkillDamage {
+            poison_dmg: 10,
+            poison_ticks: 6,
+            poison_interval: 10,
+            ..Default::default()
+        };
+        stats.snapshot_equip_elem_damage(&mut ev);
+        assert_eq!((ev.poison_interval, ev.poison_ticks, ev.poison_enh), (5, 12, 50));
+    }
+
+    #[test]
+    fn phase4_deadly_skill_bonus_and_steal_helpers() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        let l = |attr_id, val| crate::item::MagicLine { attr_id, val };
+        let f = || l(0, 0);
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9007,
+            name: "Phase4b Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![l(119, 4), f(), l(139, 2), f(), l(141, 1), f(), l(146, 25)],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!((eb.range_ret, eb.all_skill, eb.series_skill[1], eb.deadly_strike), (4, 2, 1, 25));
+
+        stats.learn_magic(45, 5); // Tích Lịch đơn, hệ Mộc
+        let metal_id = tables
+            .skills
+            .iter()
+            .find(|(_, d)| d.series == 0)
+            .map(|(id, _)| *id)
+            .expect("a metal skill");
+        stats.learn_magic(metal_id, 4);
+        assert_eq!(stats.effective_skill_level(53, &tables), 1);
+        assert_eq!(stats.effective_skill_level(45, &tables), 8); // +2 all +1 wood
+        assert_eq!(stats.effective_skill_level(metal_id, &tables), 6); // +2 all only
+
+        stats.life = 10;
+        stats.life_max = 100;
+        stats.mana = 10;
+        stats.mana_max = 100;
+        stats.apply_steal(50, 10, 4);
+        assert_eq!(stats.life, 15);
+        assert_eq!(stats.mana, 12);
+
+        assert_eq!(crate::combat::apply_deadly_strike(40, 0, 1), 40);
+        let mut doubled = 0;
+        for seed in 0..200u64 {
+            if crate::combat::apply_deadly_strike(40, 100, seed) == 80 {
+                doubled += 1;
+            }
+        }
+        assert_eq!(doubled, 200);
     }
 }

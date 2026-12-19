@@ -16,7 +16,7 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
+    apply_deadly_strike, build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
     NpcGoldTemplateTable, NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{
@@ -1216,8 +1216,12 @@ fn apply_npc_death_rewards(
         Some(share) => share,
         None => {
             let exp_mult = role.stats.exp_multiplier();
-            role.stats
-                .add_combat_exp(ev.exp.saturating_mul(exp_mult), ev.npc_level as i32, &world.player_tables)
+            let exp_pct = role.stats.exp_bonus_pct();
+            role.stats.add_combat_exp(
+                (ev.exp.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32,
+                ev.npc_level as i32,
+                &world.player_tables,
+            )
         }
     };
     out.push_str(&format!("kill {} {gained} {levels}\n", ev.npc_id));
@@ -1356,7 +1360,74 @@ fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
     save_account_snapshot(world, &ev.acct);
 }
 
+/// Applies the skill's own element effect, then the equipment elemental channels
+/// (`KNpcAttribModify::AddFire/Cold/Lighting/PoisonDamageV`) snapshotted at cast time.
 fn apply_skill_element_effect(
+    target: &mut crate::combat::NpcInstance,
+    now: u64,
+    skill_lv: i32,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    elem: Option<crate::player::SkillElement>,
+    base: i32,
+) -> i32 {
+    let skill_dmg = apply_skill_element_effect_inner(target, now, skill_lv, eval_dmg, elem, base);
+    skill_dmg + apply_equip_elem_effect(target, now, eval_dmg)
+}
+
+/// Each equipment channel is resisted separately (`KNpc::CalcDamage` per `DAMAGE_TYPE`).
+/// Cold slows for `defNORMAL_COLD_TIME` (60) frames; poison deals per-tick damage for
+/// `defPOISON_DAMAGE_TIME` (60) frames every `defPOISON_DAMAGE_INTERVAL` (10) frames and is mixed
+/// with any existing poison (`KNpcAttribModify::MixPoisonDamage`).
+fn apply_equip_elem_effect(
+    target: &mut crate::combat::NpcInstance,
+    now: u64,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+) -> i32 {
+    use crate::player::SkillElement;
+    const COLD_TIME: u64 = 60;
+    const POISON_TIME: u64 = 60;
+    const POISON_INTERVAL: u64 = 10;
+    let mut extra = 0;
+    if eval_dmg.eq_fire > 0 {
+        extra += target.apply_resist(eval_dmg.eq_fire, Some(SkillElement::Fire));
+    }
+    if eval_dmg.eq_light > 0 {
+        extra += target.apply_resist(eval_dmg.eq_light, Some(SkillElement::Light));
+    }
+    if eval_dmg.eq_cold > 0 {
+        extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
+        target.slow_until = target.slow_until.max(now + COLD_TIME);
+    }
+    if eval_dmg.eq_poison > 0 {
+        let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison)) as u64;
+        let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
+        let t2 = POISON_TIME;
+        if target.poison_ticks > 0 && target.poison_dmg > 0 {
+            let d1 = target.poison_dmg as u64;
+            let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
+            let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
+            let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
+            let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1).max(1);
+            let mixed_c = ((c1 + c2) / 2).max(1);
+            target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
+            target.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 255) as u8;
+            target.poison_interval = mixed_c;
+            target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
+        } else {
+            target.poison_dmg = d2.max(1) as i32;
+            target.poison_ticks = (t2 / c2) as u8;
+            target.poison_interval = c2;
+            target.next_poison_tick = now + c2;
+        }
+    }
+    extra
+}
+
+fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::EvaluatedSkillDamage) -> i32 {
+    eval.deadly_pct + stats.compute_equip_bonuses().deadly_strike
+}
+
+fn apply_skill_element_effect_inner(
     target: &mut crate::combat::NpcInstance,
     now: u64,
     skill_lv: i32,
@@ -1455,17 +1526,21 @@ fn tick_projectiles(world: &World, now: u64) {
             {
                 let npc = &mut npcs[primary_idx];
                 let was_unaggroed = npc.aggro.is_none();
-                if !proj.uses_ar || check_hit_target(proj.player_ar, npc.def, proj.seed) {
+                if !proj.uses_ar || check_hit_target(proj.player_ar, npc.def, proj.eval_dmg.ignore_def, proj.seed) {
                     let mitigated = npc.apply_split_resist(proj.phys_base, proj.elem_base, proj.elem);
-                    let dmg = apply_skill_element_effect(
-                        npc,
-                        now,
-                        proj.skill_lv,
-                        &proj.eval_dmg,
-                        proj.elem,
-                        mitigated,
-                    )
-                    .max(1);
+                    let dmg = apply_deadly_strike(
+                        apply_skill_element_effect(
+                            npc,
+                            now,
+                            proj.skill_lv,
+                            &proj.eval_dmg,
+                            proj.elem,
+                            mitigated,
+                        )
+                        .max(1),
+                        hit_deadly_pct(&role.stats, &proj.eval_dmg),
+                        proj.seed ^ 0xC817,
+                    );
                     primary_dmg = Some(dmg);
                     npc.hp = (npc.hp - dmg).max(0);
                     if npc.hp <= 0 {
@@ -1516,17 +1591,9 @@ fn tick_projectiles(world: &World, now: u64) {
             }
 
             if let Some(dmg) = primary_dmg {
-                let eb = role.stats.compute_equip_bonuses();
-                if eb.steal_life_pct > 0 && role.stats.life > 0 {
-                    let leech = (dmg * eb.steal_life_pct / 100).max(1);
-                    role.stats.life = (role.stats.life + leech).min(role.stats.life_max);
-                    role.stat_dirty = true;
-                }
-                if eb.steal_mana_pct > 0 {
-                    let leech = (dmg * eb.steal_mana_pct / 100).max(1);
-                    role.stats.mana = (role.stats.mana + leech).min(role.stats.mana_max);
-                    role.stat_dirty = true;
-                }
+                role.stats
+                    .apply_steal(dmg, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
+                role.stat_dirty = true;
             }
 
             if proj.aoe_radius > 0.0 {
@@ -1545,16 +1612,22 @@ fn tick_projectiles(world: &World, now: u64) {
                         continue;
                     }
                     let smitigated = other.apply_split_resist(splash_phys, splash_elem, proj.elem);
-                    let sdmg = apply_skill_element_effect(
-                        other,
-                        now,
-                        proj.skill_lv,
-                        &proj.eval_dmg,
-                        proj.elem,
-                        smitigated,
-                    )
-                    .max(1);
+                    let sdmg = apply_deadly_strike(
+                        apply_skill_element_effect(
+                            other,
+                            now,
+                            proj.skill_lv,
+                            &proj.eval_dmg,
+                            proj.elem,
+                            smitigated,
+                        )
+                        .max(1),
+                        hit_deadly_pct(&role.stats, &proj.eval_dmg),
+                        proj.seed ^ 0xC817 ^ (other.id as u64),
+                    );
                     other.hp = (other.hp - sdmg).max(0);
+                    role.stats
+                        .apply_steal(sdmg, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
                     if other.hp <= 0 {
                         other.state = NpcState::Dead {
                             death_tick: now,
@@ -1807,17 +1880,7 @@ fn emit_script_outcome(
         if gold_id <= 0 {
             continue;
         }
-        let uid = next_uid.fetch_add(1, Ordering::Relaxed);
-        if let Some(item) = item_catalog.make_gold_equip_by_id(gold_id as usize, uid) {
-            let iname = item.name.clone();
-            if role.stats.add_to_bag(item).is_ok() {
-                inv_changed = true;
-            } else {
-                out.push_str(&format!(
-                    "msg Hành trang đã đầy, không thể nhận [{iname}]!\n"
-                ));
-            }
-        }
+        let _ = (gold_id, next_uid.load(Ordering::Relaxed));
     }
     for spec in &outcome.added_items {
         let uid = next_uid.fetch_add(1, Ordering::Relaxed);
@@ -2703,10 +2766,10 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let skill_lv = if CharacterStats::is_basic_attack(skill_id) {
         1
     } else {
-        let lv = attacker.stats.have_magic(skill_id);
-        if lv < 1 {
+        if attacker.stats.have_magic(skill_id) < 1 {
             return "fail skill_not_learned\n".to_string();
         }
+        let lv = attacker.stats.effective_skill_level(skill_id, &world.player_tables);
         lv
     };
     let sdef = world.player_tables.skill_def(skill_id);
@@ -2742,8 +2805,51 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     attacker.last_combat_tick = now;
     let seed = now ^ (target_hash as u64) << 13 ^ (attacker.x as u64);
     let raw = damage_roll(attacker.stats.damage_min(), attacker.stats.damage_max(), seed ^ 0xA55A).max(1);
-    let dmg = (raw - target.stats.defense() / 4).max(1);
+    let mut dmg = (raw - target.stats.defense() / 4).max(1);
+    let eval = {
+        let root = world.root.lock().expect("root");
+        let sdef = world.player_tables.skill_def(skill_id);
+        let boosted = attacker.stats.skills_with_equip_bonus(&world.player_tables);
+        let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives(
+            &root,
+            Some(&world.player_tables),
+            &boosted,
+            sdef,
+            skill_id,
+            raw,
+            skill_lv,
+            seed ^ 0x5A5A,
+        );
+        attacker.stats.snapshot_equip_elem_damage(&mut ev);
+        ev
+    };
+    dmg = apply_deadly_strike(dmg, hit_deadly_pct(&attacker.stats, &eval), seed ^ 0xC817);
     target.stats.life = (target.stats.life - dmg).max(0);
+    attacker.stats.apply_steal(dmg, eval.steal_life, eval.steal_mana);
+    if dmg > 0 {
+        let tb = target.stats.compute_equip_bonuses();
+        if tb.dmg_to_mana > 0 {
+            target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);
+        }
+        let melee = if CharacterStats::is_basic_attack(skill_id) {
+            skill_id != 2
+        } else {
+            world
+                .player_tables
+                .skill_def(skill_id)
+                .map(|d| d.is_melee)
+                .unwrap_or(true)
+        };
+        let reflect = if melee {
+            tb.melee_ret.max(0) + dmg * tb.melee_ret_pct.max(0) / 100
+        } else {
+            tb.range_ret.max(0) + dmg * tb.range_ret_pct.max(0) / 100
+        };
+        if reflect > 0 {
+            attacker.stats.life = (attacker.stats.life - reflect).max(0);
+            attacker.pending_events.push(format!("phit {target_hash} {reflect}"));
+        }
+    }
     target.last_combat_tick = now;
     let attacker_hash = crate::team::fnv1a(attacker_name);
     target.pending_events.push(format!("phit {attacker_hash} {dmg}"));
@@ -2767,6 +2873,26 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
             });
         }
         target.pending_events.push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
+    }
+    if attacker.stats.life <= 0 {
+        attacker.stats.clear_potion_states();
+        let (lost_exp, lost_money, dropped_money) = attacker.stats.apply_npc_death_punish();
+        attacker.stats.move_state = MoveState::Stand;
+        attacker.dialog = None;
+        if dropped_money > 0 {
+            let mut ground = world.ground_items.lock().expect("ground_items");
+            ground.push(GroundItem {
+                id: world.next_uid.fetch_add(1, Ordering::Relaxed),
+                world: attacker.world,
+                x: attacker.x,
+                y: attacker.y,
+                spawned_tick: now,
+                kind: GroundKind::Money(dropped_money),
+            });
+        }
+        attacker
+            .pending_events
+            .push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
     }
     format!(
         "hit {target_hash} {dmg} {thp} {thp_max}\nmsg Bạn đã tấn công [{tname}] gây {dmg} sát thương!\nok attack {target_hash}\n"
@@ -3501,10 +3627,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             if role.stats.is_dead() {
                 return "fail player_dead\n".to_string();
             }
-            let lv = role.stats.have_magic(skill_id);
-            if lv < 1 {
+            if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
+            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
             let sdef = world.player_tables.skill_def(skill_id);
             if let Some(d) = sdef {
                 if let Err(err_msg) = d.check_horse(role.stats.horse) {
@@ -3623,11 +3749,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let skill_lv = if CharacterStats::is_basic_attack(skill_id) {
                     1
                 } else {
-                    let lv = role.stats.have_magic(skill_id);
-                    if lv < 1 {
+                    if role.stats.have_magic(skill_id) < 1 {
                         return "fail skill_not_learned\n".to_string();
                     }
-                    lv
+                    role.stats.effective_skill_level(skill_id, &world.player_tables)
                 };
                 let sdef = world.player_tables.skill_def(skill_id);
                 if !CharacterStats::is_basic_attack(skill_id) {
@@ -3664,16 +3789,19 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
-                    crate::player::SkillDef::evaluate_skill_damage_with_passives(
+                    let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives(
                         &root,
                         Some(&world.player_tables),
-                        &role.stats.skills,
+                        &boosted,
                         sdef,
                         skill_id,
                         base_dmg,
                         skill_lv,
                         seed ^ 0x5A5A,
-                    )
+                    );
+                    role.stats.snapshot_equip_elem_damage(&mut ev);
+                    ev
                 };
                 let phys_base = eval_dmg.phys_dmg;
                 let elem_base = eval_dmg.elem_dmg;
@@ -3753,9 +3881,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
-                    if !uses_ar || check_hit_target(player_ar, npc.def, seed) {
+                    if !uses_ar || check_hit_target(player_ar, npc.def, eval_dmg.ignore_def, seed) {
                         let mitigated = npc.apply_split_resist(phys_base, elem_base, elem);
-                        let dmg = apply_elem(npc, mitigated).max(1);
+                        let dmg = apply_deadly_strike(
+                            apply_elem(npc, mitigated).max(1),
+                            hit_deadly_pct(&role.stats, &eval_dmg),
+                            seed ^ 0xC817,
+                        );
                         npc.hp = (npc.hp - dmg).max(0);
                         if npc.hp <= 0 {
                             npc.state = NpcState::Dead {
@@ -3825,8 +3957,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             continue;
                         }
                         let smitigated = other.apply_split_resist(splash_phys, splash_elem, elem);
-                        let sdmg = apply_elem(other, smitigated).max(1);
+                        let sdmg = apply_deadly_strike(
+                            apply_elem(other, smitigated).max(1),
+                            hit_deadly_pct(&role.stats, &eval_dmg),
+                            seed ^ 0xC817 ^ (other.id as u64),
+                        );
                         other.hp = (other.hp - sdmg).max(0);
+                        role.stats
+                            .apply_steal(sdmg, eval_dmg.steal_life, eval_dmg.steal_mana);
                         if other.hp <= 0 {
                             other.state = NpcState::Dead {
                                 death_tick: now,
@@ -3871,6 +4009,13 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         }
                     }
                 }
+                match &primary_step {
+                    CombatStep::Hit { dmg, .. } | CombatStep::Kill { dmg, .. } => {
+                        role.stats
+                            .apply_steal(*dmg, eval_dmg.steal_life, eval_dmg.steal_mana);
+                    }
+                    CombatStep::Miss => {}
+                }
                 primary_step
             };
 
@@ -3900,27 +4045,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         out.push_str(&format!("miss {npc_id}\n"));
                     }
                     CombatStep::Hit { dmg, hp, hp_max } => {
-                        let eb = role.stats.compute_equip_bonuses();
-                        if eb.steal_life_pct > 0 && role.stats.life > 0 {
-                            let leech = (dmg * eb.steal_life_pct / 100).max(1);
-                            role.stats.life = (role.stats.life + leech).min(role.stats.life_max);
-                        }
-                        if eb.steal_mana_pct > 0 {
-                            let leech = (dmg * eb.steal_mana_pct / 100).max(1);
-                            role.stats.mana = (role.stats.mana + leech).min(role.stats.mana_max);
-                        }
                         out.push_str(&format!("hit {npc_id} {dmg} {hp} {hp_max}\n"));
                     }
                     CombatStep::Kill { dmg, hp_max, ev } => {
-                        let eb = role.stats.compute_equip_bonuses();
-                        if eb.steal_life_pct > 0 && role.stats.life > 0 {
-                            let leech = (dmg * eb.steal_life_pct / 100).max(1);
-                            role.stats.life = (role.stats.life + leech).min(role.stats.life_max);
-                        }
-                        if eb.steal_mana_pct > 0 {
-                            let leech = (dmg * eb.steal_mana_pct / 100).max(1);
-                            role.stats.mana = (role.stats.mana + leech).min(role.stats.mana_max);
-                        }
                         out.push_str(&format!("hit {npc_id} {dmg} 0 {hp_max}\n"));
                         apply_npc_death_rewards(
                             world,
@@ -5070,14 +5197,25 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     2 => {
                         let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                         let seed = now ^ (streak as u64 * 0x9E37);
-                        let item = if streak % 5 == 0 || choice == 4 {
-                            ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed)
-                        } else {
-                            world
-                                .item_catalog
-                                .roll_equip_drop(role.stats.level as i16, uid, seed)
-                                .unwrap_or_else(|| ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed))
-                        };
+                        let item = world
+                            .item_catalog
+                            .roll_equip_drop(role.stats.level as i16, uid, seed)
+                            .unwrap_or_else(|| {
+                                world
+                                    .item_catalog
+                                    .make_lua_item(
+                                        0,
+                                        0,
+                                        0,
+                                        (role.stats.level as i32).clamp(1, 10),
+                                        (uid % 5) as u8,
+                                        uid,
+                                    )
+                                    .or_else(|| world.item_catalog.make_potion(uid, 0, 1, 1))
+                                    .unwrap_or_else(|| {
+                                        world.item_catalog.make_lua_item(0, 0, 0, 1, 0, uid).expect("fallback item")
+                                    })
+                            });
                         let iname = item.name.clone();
                         if role.stats.add_to_bag(item).is_ok() {
                             out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được trang bị [{iname}]!\n"));
@@ -5750,21 +5888,8 @@ fail bag_full
                             if role.stats.cash < 10_000 {
                                 return "msg Không đủ 10.000 lượng bạc để mua Rương Hoàng Kim!\nok buy fail\n".to_string();
                             }
-                            let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                            let seed = world.frames.load(Ordering::Relaxed).wrapping_add(uid as u64 * 97);
-                            let gold_item = crate::item::ItemCatalog::roll_gold_equip(uid, role.stats.sex as u8, seed);
-                            let gname = gold_item.name.clone();
-                            if role.stats.add_to_bag(gold_item).is_err() {
-                                return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                            return "msg Tính năng Rương Hoàng Kim đã ngừng hỗ trợ.\nok buy fail\n".to_string();
                             }
-                            role.stats.cash -= 10_000;
-                            role.stat_dirty = false;
-                            format!(
-                                "msg Chúc mừng! Nhận được Trang bị Hoàng Kim [{gname}] (-10.000 lượng)!\n{}{}ok buy gold_set\n",
-                                role.stats.stat_line(&world.player_tables),
-                                role.stats.inv_lines()
-                            )
-                        }
                         "weapon" | "armor" | "boot" | "belt" | "ring" => {
                             let (cost, want_detail) = match item_key {
                                 "weapon" => (100, 0u8),

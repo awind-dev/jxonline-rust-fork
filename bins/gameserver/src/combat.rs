@@ -532,9 +532,22 @@ pub fn rng_percent(seed: u64) -> i32 {
     (z % 100) as i32
 }
 
-pub fn check_hit_target(ar: i32, def: i32, seed: u64) -> bool {
-    let pct = (ar * 100 / (ar + def).max(1)).clamp(30, 95);
-    rng_percent(seed) < pct
+/// Mirrors `KNpc::CheckHitTarget`: `nPercent = AR * 100 / (AR + Def * (100 - ignore) / 100)`,
+/// clamped to `MIN_HIT_PERCENT` (5) .. `MAX_HIT_PERCENT` (95); 50% when `AR + Def == 0`.
+pub fn check_hit_target(ar: i32, def: i32, ignore_def_pct: i32, seed: u64) -> bool {
+    let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
+    let pct = if ar + defense == 0 { 50 } else { ar * 100 / (ar + defense) };
+    rng_percent(seed) < pct.clamp(5, 95)
+}
+
+/// Deadly strike doubles the hit. The Minh Phụng dump stores `m_CurrentDeadlyStrike` and skill
+/// `deadlystrike_p`, but never rolls them; VLTK combat treats a successful roll as double damage.
+pub fn apply_deadly_strike(dmg: i32, pct: i32, seed: u64) -> i32 {
+    if dmg > 0 && pct > 0 && rng_percent(seed) < pct.min(100) {
+        dmg.saturating_mul(2)
+    } else {
+        dmg
+    }
 }
 
 pub fn damage_roll(min_dmg: i32, max_dmg: i32, seed: u64) -> i32 {
@@ -806,13 +819,58 @@ pub fn tick_npcs(
                     npc.state = NpcState::Attack { until: now + 10 };
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
-                    if check_hit_target(npc.ar, role.stats.defense(), seed) {
+                    if check_hit_target(npc.ar, role.stats.defense(), 0, seed) {
                         let dmg = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
                         role.stats.life = (role.stats.life - dmg).max(0);
                         if role.stats.move_state == crate::player::MoveState::Sit {
                             role.stats.move_state = crate::player::MoveState::Stand;
                         }
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
+                        if dmg > 0 {
+                            let eb = role.stats.compute_equip_bonuses();
+                            // `magic_damagetomana_p` (`KNpc::CalcDamage`): mana += pct * damage taken / 100.
+                            if eb.dmg_to_mana > 0 {
+                                role.stats.mana =
+                                    (role.stats.mana + eb.dmg_to_mana * dmg / 100).min(role.stats.mana_max);
+                            }
+                            // `magic_meleedamagereturn_v/_p`: attacker takes unresisted magic damage
+                            // `flat + damage * pct / 100` (NPC hits are melee).
+                            let reflect = eb.melee_ret.max(0) + dmg * eb.melee_ret_pct.max(0) / 100;
+                            if reflect > 0 && npc.hp > 0 {
+                                npc.hp = (npc.hp - reflect).max(0);
+                                role.pending_events
+                                    .push(format!("hit {} {} {} {}", npc.id, reflect, npc.hp, npc.hp_max));
+                                if npc.hp <= 0 {
+                                    npc.state = NpcState::Dead {
+                                        death_tick: now,
+                                        revive_at: now + npc.revive_ticks,
+                                    };
+                                    if let Some(acct) = npc.aggro.take() {
+                                        let prev_temps = [
+                                            role.stats.task_temps.get(&28).copied().unwrap_or(0),
+                                            role.stats.task_temps.get(&29).copied().unwrap_or(0),
+                                            role.stats.task_temps.get(&30).copied().unwrap_or(0),
+                                        ];
+                                        poison_deaths.push(NpcDeathEvent {
+                                            acct,
+                                            npc_id: npc.id,
+                                            exp: npc.exp,
+                                            npc_level: npc.level,
+                                            npc_elite: npc.elite,
+                                            npc_name: npc.name.clone(),
+                                            npc_world: npc.world,
+                                            npc_x: npc.x,
+                                            npc_y: npc.y,
+                                            has_drops: npc.has_drops,
+                                            drop_rate_file: npc.drop_rate_file.clone(),
+                                            script: npc.script.clone(),
+                                            prev_temps,
+                                        });
+                                    }
+                                    npc.recover_gold_data();
+                                }
+                            }
+                        }
                         let (abraded, notices) =
                             role.stats.abrade_equipped(crate::player::AbradeKind::Defend, seed ^ 0x4445_4641);
                         if abraded {

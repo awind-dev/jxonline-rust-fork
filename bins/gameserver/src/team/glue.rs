@@ -402,7 +402,10 @@ pub fn share_kill_exp(
         let Some(r) = people.role_mut(&acct) else {
             continue;
         };
-        let (gained, levels) = r.stats.add_combat_exp(raw, npc_level, tables);
+        let exp_mult = r.stats.exp_multiplier();
+        let exp_pct = r.stats.exp_bonus_pct();
+        let boosted = (raw.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32;
+        let (gained, levels) = r.stats.add_combat_exp(boosted, npc_level, tables);
         r.stat_dirty = true;
         let level = r.stats.level;
         if acct == killer {

@@ -660,37 +660,12 @@ impl DropRateTable {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct GoldEquipTemplate {
-    pub gold_id: usize,
-    pub name: String,
-    pub detail: u16,
-    pub particular: u16,
-    pub series: u8,
-    pub level: i32,
-    pub req_level: i32,
-    pub req_sex: Option<u8>,
-    pub price: i32,
-    pub icon: String,
-    pub obj_idx: i32,
-    pub min_dmg: i32,
-    pub max_dmg: i32,
-    pub defense: i32,
-    pub max_durability: i32,
-    pub width: u8,
-    pub height: u8,
-    /// `(attr_id, min_val, max_val)` resolved from `magicattrib_ge.txt`.
-    pub magic_defs: Vec<(u16, i32, i32)>,
-}
-
 #[derive(Clone, Default)]
 pub struct ItemCatalog {
     pub templates: Vec<ItemTemplate>,
     pub magic_rows: Vec<MagicAttrRow>,
     pub potions: Vec<PotionTemplate>,
     pub simple_items: Vec<SimpleItemTemplate>,
-    /// 1-based `gold_id` from `settings/item/goldequip.txt` -> `GoldEquipTemplate`.
-    pub gold_equips: std::collections::HashMap<usize, GoldEquipTemplate>,
     /// 1-based index into `settings/goods.txt` (index 0 is a dummy placeholder).
     pub goods: Vec<ShopGoodSpec>,
     /// 1-based `shop_id` from `settings/buysell.txt` -> list of `goods_id` entries.
@@ -1148,176 +1123,16 @@ impl ItemCatalog {
             }
         }
 
-        let mut gold_magic_map: std::collections::HashMap<i32, (u16, i32, i32)> =
-            std::collections::HashMap::new();
-        if let Ok(txt) = root.read_text(r"\settings\item\magicattrib_ge.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in 2..=tab.height() {
-                let attr_id = tab.get_int(row, "属性调整类别", 0);
-                if attr_id <= 0 {
-                    continue;
-                }
-                let min_v = tab.get_int(row, "参数1最小值", 0);
-                let max_v = tab.get_int(row, "参数1最大值", min_v).max(min_v);
-                gold_magic_map.insert((row - 1) as i32, (attr_id as u16, min_v, max_v));
-            }
-        }
-
-        let mut gold_equips = std::collections::HashMap::new();
-        if let Ok(txt) = root.read_text(r"\settings\item\goldequip.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in 2..=tab.height() {
-                let gold_id = row - 1;
-                let name = tab.get(row, "名称").unwrap_or("").trim().to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                let detail = tab.get_int(row, "DetailType", 0).clamp(0, u16::MAX as i32) as u16;
-                let particular = tab
-                    .get_int(row, "ParticularType", 0)
-                    .clamp(0, u16::MAX as i32) as u16;
-                let series = tab.get_int(row, "五行属性", 0).clamp(0, 4) as u8;
-                let level = tab.get_int(row, "等级", 1).max(1);
-                let price = tab.get_int(row, "价格", 99999).max(1);
-                let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
-                let obj_idx = tab.get_int(row, "对应物件索引", 1).max(1);
-                let (def_w, def_h) = default_item_dims(ITEM_GENRE_EQUIP, detail, particular);
-                let width = tab
-                    .get_int(row, "宽度", def_w as i32)
-                    .clamp(1, BAG_GRID_W as i32) as u8;
-                let height = tab
-                    .get_int(row, "高度", def_h as i32)
-                    .clamp(1, BAG_GRID_H as i32) as u8;
-
-                let mut min_dmg = 0i32;
-                let mut max_dmg = 0i32;
-                let mut defense = 0i32;
-                let mut max_durability = 0i32;
-                for i in 1..=7 {
-                    let t = tab.get_int(row, &format!("基础属性{i}类型"), 0);
-                    let vmin = tab.get_int(row, &format!("基础属性{i}最小值"), 0);
-                    let vmax = tab.get_int(row, &format!("基础属性{i}最大值"), vmin).max(vmin);
-                    match t {
-                        28 => min_dmg = vmax.max(1),
-                        29 => max_dmg = vmax.max(min_dmg),
-                        30 => defense = vmax.max(1),
-                        31 => max_durability = vmax.max(1),
-                        _ => {}
-                    }
-                }
-
-                let mut req_level = 1i32;
-                let mut req_sex: Option<u8> = None;
-                for i in 1..=6 {
-                    let rt = tab.get_int(row, &format!("需求属性{i}类型"), 0);
-                    let rv = tab.get_int(row, &format!("需求属性{i}数值"), 0);
-                    match rt {
-                        36 => req_level = rv.max(1),
-                        38 => {
-                            if rv == 0 || rv == 1 {
-                                req_sex = Some(rv as u8);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                let mut magic_defs = Vec::new();
-                for i in 1..=6 {
-                    let mid = tab.get_int(row, &format!("魔法属性索引{i}"), 0);
-                    if mid > 0 {
-                        if let Some(&def) = gold_magic_map.get(&mid) {
-                            magic_defs.push(def);
-                        }
-                    }
-                }
-
-                gold_equips.insert(
-                    gold_id,
-                    GoldEquipTemplate {
-                        gold_id,
-                        name,
-                        detail,
-                        particular,
-                        series,
-                        level,
-                        req_level,
-                        req_sex,
-                        price,
-                        icon,
-                        obj_idx,
-                        min_dmg,
-                        max_dmg,
-                        defense,
-                        max_durability,
-                        width,
-                        height,
-                        magic_defs,
-                    },
-                );
-            }
-        }
-
         Self {
             templates,
             magic_rows,
             potions,
             simple_items,
-            gold_equips,
             goods,
             shops,
             drop_rates,
             map_normal_drop_rates,
         }
-    }
-
-    /// Build a Hoàng Kim (`quality = 2`) equipment instance from 1-based `gold_id` in `goldequip.txt`.
-    pub fn make_gold_equip_by_id(&self, gold_id: usize, uid: u32) -> Option<ItemInstance> {
-        let tpl = self.gold_equips.get(&gold_id)?;
-        let durability = if tpl.max_durability > 0 {
-            tpl.max_durability
-        } else {
-            -1
-        };
-        let magic = tpl
-            .magic_defs
-            .iter()
-            .enumerate()
-            .map(|(idx, &(attr_id, min_v, max_v))| {
-                let span = (max_v - min_v + 1).max(1) as u64;
-                let r = splitmix((uid as u64) ^ ((gold_id as u64) << 16) ^ (idx as u64 * 0x9E37));
-                let val = min_v + (r % span) as i32;
-                MagicLine { attr_id, val }
-            })
-            .collect();
-        Some(ItemInstance {
-            uid,
-            name: tpl.name.clone(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: tpl.detail,
-            particular: tpl.particular,
-            series: tpl.series,
-            level: tpl.level,
-            req_level: tpl.req_level,
-            req_sex: tpl.req_sex,
-            quality: 2,
-            price: tpl.price,
-            icon: tpl.icon.clone(),
-            obj_idx: tpl.obj_idx,
-            min_dmg: tpl.min_dmg,
-            max_dmg: tpl.max_dmg,
-            defense: tpl.defense,
-            durability,
-            max_durability: tpl.max_durability,
-            width: tpl.width,
-            height: tpl.height,
-            grid_x: u8::MAX,
-            grid_y: u8::MAX,
-            grid_tab: 0,
-            magic,
-            magic_times: Vec::new(),
-        })
     }
 
     pub fn shop_contains(&self, shop_id: i32, goods_id: usize) -> bool {
@@ -2254,85 +2069,6 @@ impl ItemCatalog {
         }
     }
 
-    /// Roll one random iconic Hoàng Kim equipment piece (for Shop / Boss loot).
-    pub fn roll_gold_equip(uid: u32, sex: u8, seed: u64) -> ItemInstance {
-        let mut dummy = uid;
-        let mut pool = Self::make_gold_set(sex, &mut || {
-            let id = dummy;
-            dummy = dummy.wrapping_add(1);
-            id
-        });
-        pool.push(ItemInstance {
-            uid,
-            name: "Định Quốc Ngân Tàm Yêu Đái".to_string(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 6,
-            particular: 0,
-            series: 1,
-            level: 10,
-            req_level: 1,
-            req_sex: None,
-            quality: 2,
-            price: 600_000,
-            icon: r"\spr\item\equip\sash\obj-sash20.spr".to_string(),
-            obj_idx: 29,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 80,
-            durability: 40,
-            max_durability: 40,
-            width: 2,
-            height: 1,
-            grid_x: u8::MAX,
-            grid_y: u8::MAX,
-            grid_tab: 0,
-            magic: vec![
-                MagicLine { attr_id: 85, val: 180 },
-                MagicLine { attr_id: 101, val: 30 },
-                MagicLine { attr_id: 108, val: 40 },
-                MagicLine { attr_id: 135, val: 15 },
-            ],
-            magic_times: Vec::new(),
-        });
-        pool.push(ItemInstance {
-            uid,
-            name: "An Bang Điền Hoàng Thạch Ngọc Bội".to_string(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 9,
-            particular: 0,
-            series: 4,
-            level: 10,
-            req_level: 1,
-            req_sex: None,
-            quality: 2,
-            price: 650_000,
-            icon: r"\spr\item\equip\waist\obj-waist10.spr".to_string(),
-            obj_idx: 31,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            durability: -1,
-            max_durability: 0,
-            width: 1,
-            height: 2,
-            grid_x: u8::MAX,
-            grid_y: u8::MAX,
-            grid_tab: 0,
-            magic: vec![
-                MagicLine { attr_id: 85, val: 160 },
-                MagicLine { attr_id: 103, val: 30 },
-                MagicLine { attr_id: 105, val: 30 },
-                MagicLine { attr_id: 135, val: 20 },
-            ],
-            magic_times: Vec::new(),
-        });
-        let idx = (splitmix(seed ^ 0x474F_4C44) as usize) % pool.len();
-        let mut item = pool.swap_remove(idx);
-        item.uid = uid;
-        item
-    }
 
     pub fn roll_money_drop(npc_level: i16, seed: u64) -> i32 {
         let lv = (npc_level as i32).clamp(1, 100);
@@ -2645,23 +2381,6 @@ mod tests {
         }
         assert!(zero_count > 0 && positive_count > 0, "expected mixed money drops per MoneyRate, got zero={zero_count} pos={positive_count}");
     }
-    #[test]
-    fn builds_hoang_kim_equipment_sets_for_both_genders() {
-        for sex in [0u8, 1u8] {
-            let mut next = 100u32;
-            let set = ItemCatalog::make_gold_set(sex, &mut || {
-                let id = next;
-                next += 1;
-                id
-            });
-            assert_eq!(set.len(), 6);
-            assert!(set.iter().all(|it| it.quality == 2 && it.magic.len() >= 4));
-            assert!(set.iter().all(|it| it.req_sex.is_none() || it.req_sex == Some(sex)));
-        }
-        let rolled = ItemCatalog::roll_gold_equip(999, 0, 42);
-        assert_eq!(rolled.uid, 999);
-        assert_eq!(rolled.quality, 2);
-    }
 
     #[test]
     fn loads_potions_from_potion_txt() {
@@ -2739,24 +2458,6 @@ mod tests {
         assert_eq!(thbt_price, 15 * KTC_COIN_TO_SILVER);
     }
 
-    #[test]
-    fn goldequip_table_loads_newtask_hoang_kim_rewards() {
-        let Some(root) = server_data() else { return };
-        let cat = ItemCatalog::load(&root);
-        assert!(cat.gold_equips.len() >= 185, "expected >=185 goldequip rows");
-        for gid in [168usize, 169, 177, 184, 185] {
-            let it = cat
-                .make_gold_equip_by_id(gid, 3000 + gid as u32)
-                .unwrap_or_else(|| panic!("gold_id {gid} missing"));
-            assert_eq!(it.quality, 2);
-            assert!(!it.name.is_empty());
-            assert!(!it.magic.is_empty(), "expected magic lines on gold_id {gid}");
-        }
-        let boots = cat.make_gold_equip_by_id(184, 3184).expect("gold 184");
-        assert_eq!(boots.name, "Kim Phong Thiên Lý Thảo Thượng Phi");
-        assert_eq!(boots.detail, 5);
-        assert!(boots.magic.iter().any(|m| m.attr_id == 111 && m.val >= 20));
-    }
 
     #[test]
     fn map_normal_drop_rate_drops_fresh_meat_on_baling_world_53() {

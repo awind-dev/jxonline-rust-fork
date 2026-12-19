@@ -154,7 +154,8 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
         112 => format!("Tầm nhìn ban đêm +{val}"),
         113 => format!("Thời gian phục hồi +{val}%"),
         114 => format!("Kháng tất cả +{val}%"),
-        115 => format!("Tốc độ xuất chiêu +{val}%"),
+        115 => format!("Tốc độ đánh ngoại công +{val}%"),
+        116 => format!("Tốc độ xuất chiêu nội công +{val}%"),
         117 => format!("Phản đòn cận chiến +{val}"),
         121 => format!("Sát thương vật lý +{val}"),
         122 => format!("Hỏa sát ngoại công +{val}"),
@@ -172,7 +173,18 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
         142 => format!("Kỹ năng hệ Thủy +{val}"),
         143 => format!("Kỹ năng hệ Hỏa +{val}"),
         144 => format!("Kỹ năng hệ Thổ +{val}"),
-        150 => format!("Né tránh +{val}%"),
+        150 => format!("Né tránh +{val}"),
+        118 => format!("Phản đòn cận chiến +{val}%"),
+        119 => format!("Phản đòn tầm xa +{val}"),
+        120 => format!("Phản đòn tầm xa +{val}%"),
+        146 => format!("Tỷ lệ chí mạng +{val}%"),
+        164 => format!("Tăng sát thương độc +{val}%"),
+        176 => format!("Tăng điểm kinh nghiệm +{val}%"),
+        168 => format!("Sát thương vật lý nội công +{val}"),
+        169 => format!("Băng sát nội công +{val}"),
+        170 => format!("Hỏa sát nội công +{val}"),
+        171 => format!("Lôi sát nội công +{val}"),
+        172 => format!("Độc sát nội công +{val}"),
         166 => format!("Độ chính xác +{val}"),
         _ => format!("Thuộc tính ({attr_id}) +{val}"),
     }
@@ -1761,7 +1773,7 @@ mod tests {
         assert_eq!(item.defense, 36);
         assert_eq!(item.magic, vec![(85, 20), (101, 15), (150, 25)]);
         assert_eq!(item.base_stats_line(), "Né tránh +36");
-        assert_eq!(format_magic_line(150, 25), "Né tránh +25%");
+        assert_eq!(format_magic_line(150, 25), "Né tránh +25");
         assert_eq!(series_name(accrued_by(0)), "Thổ");
 
         let med_line = "500 2 0 0 5 1 -1 0 0 0 0 0 3000 153:500:100,154:500:100 \\spr\\item\\medecine\\obj-potion13.spr g1:5 五花玉露丸";
