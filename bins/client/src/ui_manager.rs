@@ -39,6 +39,7 @@ impl UiLayer {
     pub const MODAL_DIALOG: i32 = 60;
     pub const MODAL_DEATH: i32 = 70;
     pub const MODAL_ESC: i32 = 80;
+    pub const MODAL_OPTIONS: i32 = 82;
     pub const CARRIED_ITEM: i32 = 89;
     pub const TOOLTIP: i32 = 90;
     pub const CHAR_SELECT: i32 = 100;

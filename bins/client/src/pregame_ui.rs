@@ -17,6 +17,7 @@ use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText};
 use crate::char_ui::{self, load_jpg_image, CharSelectState, CharUiAssets, LoginPhase};
 use crate::files::{frame_image, Files};
+use crate::options_ui::OptionsUi;
 use crate::ui::{parse_ini, Rect4, Section, H, W};
 use crate::{skip_pending_replies, Form, Net};
 
@@ -338,11 +339,7 @@ struct Remembered {
 
 impl Remembered {
     fn path() -> Option<PathBuf> {
-        let dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        dir("XDG_CONFIG_HOME")
-            .or_else(|| dir("APPDATA"))
-            .or_else(|| dir("HOME").map(|h| h.join(".config")))
-            .map(|d| d.join("jxonline").join("login.ini"))
+        crate::options::config_file("login.ini")
     }
 
     fn load(path: &Path) -> Self {
@@ -645,6 +642,7 @@ pub struct Ctx<'w> {
     assets: Res<'w, CharUiAssets>,
     net: Res<'w, Net>,
     audio: Res<'w, Audio>,
+    options: ResMut<'w, OptionsUi>,
     exit: MessageWriter<'w, AppExit>,
 }
 
@@ -656,7 +654,8 @@ impl Ctx<'_> {
         self.audio.play_ui(UiSound::WndOpenClose);
         match btn {
             Btn::EnterGame => self.open_servers(),
-            Btn::GameConfig | Btn::Designers => {}
+            Btn::GameConfig => self.options.open = true,
+            Btn::Designers => {}
             Btn::Exit => {
                 self.exit.write(AppExit::Success);
             }
@@ -920,6 +919,9 @@ pub fn update_input(
     // Always drain, so a key pressed on another screen is not replayed here.
     let events: Vec<KeyboardInput> = key_events.read().cloned().collect();
     let scroll: f32 = wheel.read().map(|w| w.y).sum();
+    if ctx.options.open {
+        return;
+    }
     let Some(screen) = screen_of(&ctx.f) else { return };
     if ctx.ui.built.map(|b| b.0) != Some(screen) {
         return;
@@ -1062,6 +1064,14 @@ fn line_style(sec: &Section) -> BitmapText {
         border: sec.color("BorderColor").unwrap_or(Color::BLACK),
         align: Align::from_ini(sec.num("HAlign").unwrap_or(0.0)),
         ..default()
+    }
+}
+
+/// The options window takes the place of the start menu, as in the original.
+pub fn hide_menu_under_options(options: Res<OptionsUi>, mut q: Query<&mut Visibility, With<ButtonImage>>) {
+    let want = if options.open { Visibility::Hidden } else { Visibility::Inherited };
+    for mut v in &mut q {
+        v.set_if_neq(want);
     }
 }
 

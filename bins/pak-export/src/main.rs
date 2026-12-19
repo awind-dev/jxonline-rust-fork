@@ -1663,6 +1663,7 @@ const UI_INIS: &[&str] = &[
     "UiSkillTree",
     "弹出说明文字",
     "UiPubLicSetting",
+    "UiOptions",
 ];
 
 const UI_FONTS: &[&str] = &[
