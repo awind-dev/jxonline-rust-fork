@@ -8,3 +8,4 @@ logs/
 docs/
 .idea/
 plans/
+__pycache__/
