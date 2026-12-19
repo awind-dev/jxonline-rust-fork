@@ -2842,7 +2842,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
             }
             if let Err(req_wp) = d.check_weapon(attacker.stats.equipped_weapon_code()) {
                 return format!(
-                    "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                    "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                 );
             }
         }
@@ -3716,7 +3716,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
                     return format!(
-                        "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                        "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                     );
                 }
             }
@@ -3874,7 +3874,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         }
                         if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
                             return format!(
-                                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí.\nfail wrong_weapon\n"
+                                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                             );
                         }
                     }
@@ -6036,7 +6036,7 @@ fail bag_full
                             role.stats.cash -= 500;
                             role.stat_dirty = false;
                             format!(
-                                "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [F4] để trang bị.\n{}{}ok buy horse\n",
+                                "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [I] để trang bị.\n{}{}ok buy horse\n",
                                 role.stats.stat_line(&world.player_tables),
                                 role.stats.inv_lines()
                             )
