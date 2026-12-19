@@ -2168,6 +2168,13 @@ fn walk(
         p.hovered_npc = None;
         nav.loot.hovered_drop = None;
         p.anim_t += dt;
+        // The server refuses every other position while a window is open.
+        if let Some(Snap { pos, .. }) = sync.snap.take() {
+            p.pos = pos;
+            pt.translation = Vec3::new(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001);
+            ct.translation.x = pos.x;
+            ct.translation.y = -pos.y / 2.0;
+        }
         return;
     }
 

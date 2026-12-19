@@ -3130,7 +3130,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return "fail player_dead\n".to_string();
                 }
                 if role.is_movement_locked() {
-                    return format!("fail blocked {} {}\n", role.x, role.y);
+                    // The client still reports its position while a window is open.
+                    role.stats.move_state = MoveState::Stand;
+                    let reply = if (x, y) == (role.x, role.y) { "ok move" } else { "fail blocked" };
+                    return format!("{reply} {} {}\n", role.x, role.y);
                 }
                 // Anti-cheat: cap effective movement speed by wall-clock time budget.
                 // Uses scene units (screen Y scaled by 0.5). Generous slack preserves
@@ -6888,6 +6891,32 @@ fail admin_card_denied
         let accounts = world.accounts.lock().unwrap();
         let bag = &accounts["acc"].role.as_ref().unwrap().stats.bag;
         assert_eq!(bag.iter().map(|i| (i.uid, i.count)).collect::<Vec<_>>(), [(8, 6)]);
+    }
+
+    #[test]
+    fn an_open_shop_stops_the_player_but_accepts_the_same_position() {
+        let Some(world) = world_with_role("a") else { return };
+        let mut account = Some("a".to_string());
+        let (x, y) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+            role.open_shop_at = Some((role.world, role.x, role.y));
+            role.stats.move_state = MoveState::Run;
+            (role.x, role.y)
+        };
+        let state = || {
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts["a"].role.as_ref().unwrap();
+            (role.x, role.y, role.stats.move_state)
+        };
+
+        let reply = command(&format!("move {x} {y} stand"), &mut account, 1, &world);
+        assert_eq!(reply, format!("ok move {x} {y}\n"));
+        assert_eq!(state(), (x, y, MoveState::Stand));
+
+        let reply = command(&format!("move {} {y} run", x + 8), &mut account, 1, &world);
+        assert_eq!(reply, format!("fail blocked {x} {y}\n"));
+        assert_eq!(state(), (x, y, MoveState::Stand));
     }
 
     #[test]
