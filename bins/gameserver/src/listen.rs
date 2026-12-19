@@ -677,14 +677,36 @@ fn build_safe_zones(
             continue;
         }
 
-        let walk_s = |gx: i32, gy: i32| -> bool {
+        let cell_raw = |gx: i32, gy: i32| -> Option<u8> {
             let rx = gx.div_euclid(16);
             let ry = gy.div_euclid(32);
             let cx = gx.rem_euclid(16) as usize;
             let cy = gy.rem_euclid(32) as usize;
             map.obstacles
                 .get(&(rx, ry))
-                .is_some_and(|g| !jx_data::is_blocked(g, cx * 32 + cy))
+                .map(|g| jx_data::obstacle_raw(g, cx * 32 + cy))
+        };
+        let walk_s = |gx: i32, gy: i32| -> bool {
+            cell_raw(gx, gy)
+                .is_some_and(|raw| jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL)
+        };
+        let edge_open = |raw: u8, dx: i32, dy: i32| -> bool {
+            if jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL {
+                return true;
+            }
+            match jx_data::raw_obstacle_type(raw) {
+                jx_data::OBSTACLE_TYPE_LT => matches!((dx, dy), (1, 0) | (0, 1)),
+                jx_data::OBSTACLE_TYPE_RT => matches!((dx, dy), (-1, 0) | (0, 1)),
+                jx_data::OBSTACLE_TYPE_LB => matches!((dx, dy), (1, 0) | (0, -1)),
+                jx_data::OBSTACLE_TYPE_RB => matches!((dx, dy), (-1, 0) | (0, -1)),
+                _ => false,
+            }
+        };
+        let can_step = |ux: i32, uy: i32, dx: i32, dy: i32| -> bool {
+            let (Some(ru), Some(rv)) = (cell_raw(ux, uy), cell_raw(ux + dx, uy + dy)) else {
+                return false;
+            };
+            edge_open(ru, dx, dy) && edge_open(rv, -dx, -dy)
         };
 
         let mut barrier = HashSet::with_capacity(gate_cells.len() * 9);
@@ -736,7 +758,7 @@ fn build_safe_zones(
         while let Some((ux, uy)) = q.pop_front() {
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let v = (ux + dx, uy + dy);
-                if safe.contains(&v) || barrier.contains(&v) || !walk_s(v.0, v.1) {
+                if safe.contains(&v) || barrier.contains(&v) || !can_step(ux, uy, dx, dy) {
                     continue;
                 }
                 safe.insert(v);
@@ -748,10 +770,11 @@ fn build_safe_zones(
             .difference(&gate_cells)
             .copied()
             .filter(|&(x, y)| {
-                walk_s(x, y)
-                    && [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        .iter()
-                        .any(|&(dx, dy)| safe.contains(&(x + dx, y + dy)))
+                [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|&(dx, dy)| {
+                        safe.contains(&(x + dx, y + dy)) && can_step(x + dx, y + dy, -dx, -dy)
+                    })
             })
             .collect();
         safe.extend(halo_in);
@@ -5508,6 +5531,19 @@ mod tests {
             assert!(safe.contains(&pt), "missing gate IN {pt:?}");
         }
 
+        // Half-diagonal obstacle cells along walkable street edges in Ba Lăng Huyện (197, 196)
+        // must be included in safe_zones so brushing walls doesn't flip fight_state.
+        for pt in [
+            (1582, 3138), // LT1
+            (1581, 3139), // LT1
+            (1580, 3140), // LT1
+            (1578, 3144), // LT1
+            (1583, 3148), // RB1
+            (1583, 3151), // RT1
+        ] {
+            assert!(safe.contains(&pt), "missing half-diagonal walkway cell {pt:?}");
+        }
+
         // Gate OUT points + East Gate edge gap + wild deer + north wilds (521, 977) are outside safe zone
         for pt in [
             (1654, 3242),
@@ -5521,6 +5557,73 @@ mod tests {
         ] {
             assert!(!safe.contains(&pt), "leak at {pt:?}");
         }
+    }
+
+    #[test]
+    fn half_diagonal_wall_keeps_safe_zone_watertight() {
+        // Build a synthetic single-region map with a diagonal wall of LT cells
+        // separating bottom-right (safe interior) from top-left (outside).
+        // Wall cells: (x, y) where x + y == 6 for x in 0..=6, plus full walls
+        // sealing the rest of the 16x32 region border.
+        let mut grid = Box::new([0u8; 16 * 32]);
+        let full = (jx_data::OBSTACLE_TYPE_FULL << 4) | jx_data::OBSTACLE_NORMAL;
+        let lt = (jx_data::OBSTACLE_TYPE_LT << 4) | jx_data::OBSTACLE_NORMAL;
+        for x in 0..16 {
+            for y in 0..32 {
+                if x == 0 || x == 15 || y == 0 || y == 31 {
+                    grid[x * 32 + y] = full;
+                }
+            }
+        }
+        // Diagonal LT barrier from (1, 5) to (5, 1): open on (+x, +y), blocked on (-x, -y)
+        for i in 1..=5 {
+            grid[i * 32 + (6 - i)] = lt;
+        }
+        // Place a dummy toggle gate trap far inside the interior border so BFS runs
+        let mut traps = HashMap::new();
+        traps.insert((14, 30), 999_999u32);
+        let mut trap_scripts = HashMap::new();
+        // Use a real toggle-gate script from data/server if available; otherwise skip
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let real_scripts = index_trap_scripts(&root);
+        let Some((_, toggle_vpath)) = real_scripts.iter().find(|(_, vp)| {
+            root.read_text(vp).is_ok_and(|t| {
+                let c: String = t.chars().filter(|ch| !ch.is_whitespace()).collect();
+                c.contains("SetFightState(0)") && c.contains("SetFightState(1)")
+            })
+        }) else {
+            return;
+        };
+        trap_scripts.insert(999_999u32, toggle_vpath.clone());
+
+        let mut obstacles = HashMap::new();
+        obstacles.insert((0, 0), grid);
+        let map = crate::region::LoadedMap {
+            id: 9999,
+            folder: "diag_test".into(),
+            indoor: false,
+            cells: 512,
+            spawn_x: 8 * 32 + 16,
+            spawn_y: 8 * 32 + 16,
+            obstacles,
+            real_regions: [(0, 0)].into_iter().collect(),
+            traps,
+            npcs: Vec::new(),
+            objs: Vec::new(),
+        };
+        let (safe_zones, _) = build_safe_zones(&root, &[map], &trap_scripts);
+        let safe = safe_zones.get(&9999).expect("synthetic safe zone");
+
+        // Interior and the open-facing LT diagonal wall cells must be safe
+        assert!(safe.contains(&(8, 8)));
+        for i in 1..=5 {
+            assert!(safe.contains(&(i as i32, (6 - i) as i32)), "missing LT cell ({i}, {})", 6 - i);
+        }
+        // Top-left side behind the LT diagonal wall must NOT leak into safe_zones
+        assert!(!safe.contains(&(1, 1)), "BFS leaked across LT diagonal wall to (1, 1)");
+        assert!(!safe.contains(&(2, 2)), "BFS leaked across LT diagonal wall to (2, 2)");
+        assert!(!safe.contains(&(2, 3)), "BFS leaked across LT diagonal wall to (2, 3)");
     }
 
     #[test]

@@ -1240,6 +1240,224 @@ impl QuestGuideIndex {
             });
         }
 
+        // Chính tuyến Tà phái — Hoàng Kim (Uworld1003: 10..420; mốc thưởng 430 xử lý ở khối Hoàng Kim bên dưới)
+        if (10..430).contains(&u1003) {
+            let lookup_npc = |script: &str, name: &str, fallback_world: i32, fallback_xy: Option<(i32, i32)>| -> String {
+                let key = norm_script(script);
+                if let Some(l) = self.by_script.get(&key) {
+                    return self.format_npc_location(cur_world, l, name, Some(fallback_world));
+                }
+                if let Some(l) = self.all_by_script.get(&key).and_then(|v| v.first()) {
+                    return self.format_npc_location(cur_world, l, name, Some(fallback_world));
+                }
+                match fallback_xy {
+                    Some((fx, fy)) => format!("{name} — {} ({fx}, {fy})", self.world_label(fallback_world)),
+                    None => format!("{name} — {}", self.world_label(fallback_world)),
+                }
+            };
+
+            let (status, title, location, desc): (&str, &str, String, String) = match u1003 {
+                10 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 20): Gặp Vân Nhi",
+                    lookup_npc(r"\script\中原北区\朱仙镇\npc\朱仙镇_云儿对话.lua", "Vân Nhi", 100, Some((215, 198))),
+                    "Đối thoại Vân Nhi tại Chu Tiên Trấn để nhận nhiệm vụ đi Lâm An gặp Thái Công Công lấy Thiên Hương Ngọc Chi Cao.".into(),
+                ),
+                20 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 20): Gặp Thái Công Công",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_蔡公公.lua", "Thái Công Công", 176, Some((203, 200))),
+                    "Gặp Thái Công Công tại Lâm An, nhận nhiệm vụ lên Phục Ngưu Sơn diệt Tiểu Kỳ Nhi lấy lại Túc Kim Phật Tượng.".into(),
+                ),
+                30 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 20): Đánh bại Tiểu Kỳ Nhi",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_小祺儿.lua", "Tiểu Kỳ Nhi", 90, Some((226, 205))),
+                    "Đánh bại Tiểu Kỳ Nhi tại Phục Ngưu Sơn Đông để đoạt lại Túc Kim Phật Tượng.".into(),
+                ),
+                40 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 20): Trả tượng Kim Phật cho Thái Công Công",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_蔡公公.lua", "Thái Công Công", 176, Some((203, 200))),
+                    "Quay về Lâm An giao Túc Kim Phật Tượng cho Thái Công Công nhận Thiên Hương Ngọc Chi Cao.".into(),
+                ),
+                50 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 20): Giao Thiên Hương Ngọc Chi Cao cho Vân Nhi",
+                    lookup_npc(r"\script\中原北区\朱仙镇\npc\朱仙镇_云儿对话.lua", "Vân Nhi", 100, Some((215, 198))),
+                    "Quay về Chu Tiên Trấn giao Thiên Hương Ngọc Chi Cao cho Vân Nhi nhận 30.000 EXP, ngựa cấp 20 và Giày Hoàng Kim.".into(),
+                ),
+                100 | 108 | 109 => {
+                    let loc = lookup_npc(r"\script\task\newtask\master\xiepai\扬州_镖师.lua", "Tiêu Sư", 80, Some((199, 194)));
+                    if stats.level >= 30 {
+                        (
+                            "ready",
+                            "Hoàng Kim Tà phái (Cấp 30): Hỏi Tiêu Sư Dương Châu",
+                            loc,
+                            "Đến Dương Châu đối thoại Tiêu Sư hỏi tung tích Hạ Hầu Phục và Trấn Minh Chi Liên.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Hoàng Kim Tà phái (Cấp 30): Luyện đạt cấp 30",
+                            loc,
+                            format!("Luyện đạt cấp 30 (hiện cấp {}) rồi gặp Tiêu Sư tại Dương Châu.", stats.level),
+                        )
+                    }
+                }
+                110 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 30): Đánh bại Hạ Hầu Phục",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_夏侯复.lua", "Hạ Hầu Phục", 21, Some((338, 246))),
+                    "Lên Thanh Thành Sơn đánh bại Hạ Hầu Phục để hỏi tung tích Trấn Minh Chi Liên.".into(),
+                ),
+                120 | 130 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 30): Quay về gặp Vân Nhi hỏi Thái Nghê",
+                    lookup_npc(r"\script\中原北区\朱仙镇\npc\朱仙镇_云儿对话.lua", "Vân Nhi", 100, Some((215, 198))),
+                    "Quay về Chu Tiên Trấn gặp Vân Nhi hỏi tung tích Thái Nghê (vợ cũ Hạ Hầu Phục).".into(),
+                ),
+                140 | 151 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 30): Gặp Phó Lôi Thư (cần 1 vạn lượng)",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_傅雷书.lua", "Phó Lôi Thư", 174, Some((199, 203))),
+                    "Đến Long Tuyền Thôn mang theo 1 vạn lượng gặp Phó Lôi Thư hỏi tung tích Thái Nghê.".into(),
+                ),
+                150 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 30): Gặp Mặc Thù Hương Chủ Tang Châu",
+                    lookup_npc(r"\script\江南区\五毒教\墨蛛寨\npc\路人_桑珠.lua", "Tang Châu", 186, Some((199, 199))),
+                    "Vào Mặc Thù Trại (Ngũ Độc Giáo) gặp Tang Châu hỏi tung tích Trấn Minh Chi Liên.".into(),
+                ),
+                160 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 30): Quay về hỏi Phó Lôi Thư",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_傅雷书.lua", "Phó Lôi Thư", 174, Some((199, 203))),
+                    "Quay về Long Tuyền Thôn gặp Phó Lôi Thư hỏi tung tích con của Tang Châu, nhận 80.000 EXP và Mũ Hoàng Kim.".into(),
+                ),
+                170 | 208 | 209 => {
+                    let loc = lookup_npc(r"\script\中原南区\武当派\父母殿\npc\wdnpc04\wdnpc04.lua", "Diêu Thạch Môn", 81, None);
+                    if stats.level >= 40 {
+                        (
+                            "ready",
+                            "Hoàng Kim Tà phái (Cấp 40): Gặp Diêu Thạch Môn tại Võ Đang",
+                            loc,
+                            "Lên Phụ Mẫu Điện (Võ Đang Phái) gặp Diêu Thạch Môn nhận nhiệm vụ truy bắt phản đồ Tiêu Vô Thường.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Hoàng Kim Tà phái (Cấp 40): Luyện đạt cấp 40",
+                            loc,
+                            format!("Luyện đạt cấp 40 (hiện cấp {}) rồi gặp Diêu Thạch Môn tại Phụ Mẫu Điện (Võ Đang).", stats.level),
+                        )
+                    }
+                }
+                210 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 40): Đánh bại Tiêu Vô Thường",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_肖无常.lua", "Tiêu Vô Thường", 92, Some((243, 200))),
+                    "Lên Thục Cương Sơn đánh bại Tiêu Vô Thường đoạt lại Chiến Lược Đồ.".into(),
+                ),
+                220 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 40): Trả Chiến Lược Đồ cho Diêu Thạch Môn",
+                    lookup_npc(r"\script\中原南区\武当派\父母殿\npc\wdnpc04\wdnpc04.lua", "Diêu Thạch Môn", 81, None),
+                    "Quay về Phụ Mẫu Điện (Võ Đang) gặp Diêu Thạch Môn nhận Trấn Minh Chi Liên, 280.000 EXP và tẩy điểm kỹ năng.".into(),
+                ),
+                230 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 50): Gặp Phó Lôi Thư hỏi Trấn Minh Chi Liên",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_傅雷书.lua", "Phó Lôi Thư", 174, Some((199, 203))),
+                    "Quay về Long Tuyền Thôn gặp Phó Lôi Thư hỏi lai lịch Trấn Minh Chi Liên và Thiên Hoàng Long Khí.".into(),
+                ),
+                300 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 50): Dò tin quân Kim tại Biện Kinh",
+                    lookup_npc(r"\script\中原北区\汴京\汴京\npc\汴京_妓女1对话.lua", "Kỹ Nữ", 37, None),
+                    "Đến Biện Kinh dò hỏi tin tức quân Kim để biết manh mối về Trần Tam Bảo.".into(),
+                ),
+                310 | 328 | 329 => {
+                    let loc = lookup_npc(r"\script\中原北区\汴京\汴京\npc\汴京_路人18陈三宝对话.lua", "Trần Tam Bảo", 37, None);
+                    if stats.level >= 50 {
+                        (
+                            "ready",
+                            "Hoàng Kim Tà phái (Cấp 50): Gặp Trần Tam Bảo tại Biện Kinh",
+                            loc,
+                            "Gặp Trần Tam Bảo tại Biện Kinh nhận nhiệm vụ lên Nhạn Đãng Sơn đánh Lục Phi lấy lại bình Lam Hoa.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Hoàng Kim Tà phái (Cấp 50): Luyện đạt cấp 50",
+                            loc,
+                            format!("Luyện đạt cấp 50 (hiện cấp {}) rồi gặp Trần Tam Bảo tại Biện Kinh.", stats.level),
+                        )
+                    }
+                }
+                330 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 50): Đánh bại Lục Phi",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_陆非.lua", "Lục Phi", 195, Some((74, 191))),
+                    "Lên Nhạn Đãng Sơn đánh bại Lục Phi lấy lại bình Lam Hoa.".into(),
+                ),
+                340 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 50): Trả bình Lam Hoa cho Trần Tam Bảo",
+                    lookup_npc(r"\script\中原北区\汴京\汴京\npc\汴京_路人18陈三宝对话.lua", "Trần Tam Bảo", 37, None),
+                    "Quay về Biện Kinh giao bình Lam Hoa cho Trần Tam Bảo để hỏi tung tích Đồ Đơn Đại Nhân.".into(),
+                ),
+                350 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 50): Đánh bại Đồ Đơn Đại Nhân",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_徒单大人.lua", "Đồ Đơn Đại Nhân", 40, Some((211, 189))),
+                    "Vào Thiết Tháp đánh bại Đồ Đơn Đại Nhân nhận 350.000 EXP và Tiên Thảo Lộ.".into(),
+                ),
+                360 => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 60): Gặp Đoan Mộc Duệ tại Thiên Nhẫn Giáo",
+                    lookup_npc(r"\script\中原北区\天忍教\天忍教室内3\npc\trnpc08\trnpc08.lua", "Đoan Mộc Duệ", 45, None),
+                    "Đến Thiên Nhẫn Giáo gặp Đoan Mộc Duệ hỏi tung tích Hoàn Nhan Hùng Khang.".into(),
+                ),
+                400 | 408 | 409 => {
+                    let loc = lookup_npc(r"\script\task\newtask\master\xiepai\路人_端木清.lua", "Đoan Mộc Thanh", 121, Some((252, 280)));
+                    if stats.level >= 60 {
+                        (
+                            "ready",
+                            "Hoàng Kim Tà phái (Cấp 60): Gặp Đoan Mộc Thanh tại Long Môn Trấn",
+                            loc,
+                            "Đến Long Môn Trấn gặp Đoan Mộc Thanh nhận nhiệm vụ vào Linh Cốc Động diệt Liêu Định.".into(),
+                        )
+                    } else {
+                        (
+                            "locked",
+                            "Hoàng Kim Tà phái (Cấp 60): Luyện đạt cấp 60",
+                            loc,
+                            format!("Luyện đạt cấp 60 (hiện cấp {}) rồi gặp Đoan Mộc Thanh tại Long Môn Trấn.", stats.level),
+                        )
+                    }
+                }
+                410 => (
+                    "active",
+                    "Hoàng Kim Tà phái (Cấp 60): Đánh bại Liêu Định",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\战斗_廖定.lua", "Liêu Định", 94, Some((193, 196))),
+                    "Vào Linh Cốc Động đánh bại Liêu Định lấy thủ cấp về giao Đoan Mộc Thanh.".into(),
+                ),
+                _ => (
+                    "ready",
+                    "Hoàng Kim Tà phái (Cấp 60): Báo cáo Đoan Mộc Thanh",
+                    lookup_npc(r"\script\task\newtask\master\xiepai\路人_端木清.lua", "Đoan Mộc Thanh", 121, Some((252, 280))),
+                    "Quay về Long Môn Trấn giao thủ cấp Liêu Định cho Đoan Mộc Thanh để mở mốc nhận thưởng Hoàng Kim tại Long Ngũ.".into(),
+                ),
+            };
+            entries.push(QuestEntry {
+                status,
+                title: title.into(),
+                location,
+                desc,
+            });
+        }
+
         // Mốc thưởng & tẩy điểm Hoàng Kim (Uworld1001 / 1002 / 1003)
         if u1001 == 50 || u1001 == 120 || u1001 == 190 || u1001 == 260 || u1001 == 320 || u1002 == 310 || u1003 == 430 {
             let (status, title, desc) = match u1001 {
@@ -1883,5 +2101,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn uworld1003_xiepai_main_quest_guide_tracks_all_steps_with_coords() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let slots = load_worlds(&root);
+        let mut maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| matches!(s.id, 37 | 53 | 80 | 100 | 121 | 174 | 176 | 183 | 186 | 195))
+            .filter_map(|s| load_map(&root, s))
+            .collect();
+        crate::map_spawns::populate_missing_spawns(&mut maps);
+        let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
+        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.faction = "wudu".into();
+        stats.tasks.insert(1000, 1000);
+
+        // Step 10 (Lv 20): Vân Nhi at Chu Tiên Trấn (215, 198)
+        stats.level = 20;
+        stats.tasks.insert(1003, 10);
+        let q10 = idx
+            .build_entries(37, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=10 entry");
+        assert!(q10.location.contains("Vân Nhi") && q10.location.contains("(215, 198)"), "got {}", q10.location);
+
+        // Step 20: Thái Công Công at Lâm An (203, 200)
+        stats.tasks.insert(1003, 20);
+        let q20 = idx
+            .build_entries(100, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=20 entry");
+        assert!(q20.location.contains("Thái Công Công") && q20.location.contains("(203, 200)"), "got {}", q20.location);
+
+        // Step 100 at Lv 20 -> locked (needs Lv 30), at Lv 30 -> ready
+        stats.tasks.insert(1003, 100);
+        let q100_low = idx
+            .build_entries(100, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=100 locked");
+        assert_eq!(q100_low.status, "locked");
+        stats.level = 30;
+        let q100_ok = idx
+            .build_entries(100, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=100 ready");
+        assert_eq!(q100_ok.status, "ready");
+        assert!(q100_ok.location.contains("Tiêu Sư") && q100_ok.location.contains("(199, 194)"), "got {}", q100_ok.location);
+
+        // Step 140 -> Phó Lôi Thư at Long Tuyền Thôn (199, 203)
+        stats.tasks.insert(1003, 140);
+        let q140 = idx
+            .build_entries(100, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=140");
+        assert!(q140.location.contains("Phó Lôi Thư") && q140.location.contains("(199, 203)"), "got {}", q140.location);
+
+        // Step 330 -> Lục Phi at Nhạn Đãng Sơn (74, 191)
+        stats.level = 50;
+        stats.tasks.insert(1003, 330);
+        let q330 = idx
+            .build_entries(37, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=330");
+        assert!(q330.location.contains("Lục Phi") && q330.location.contains("(74, 191)"), "got {}", q330.location);
+
+        // Step 400 -> Đoan Mộc Thanh at Long Môn Trấn (252, 280)
+        stats.level = 60;
+        stats.tasks.insert(1003, 400);
+        let q400 = idx
+            .build_entries(37, &stats)
+            .into_iter()
+            .find(|e| e.title.starts_with("Hoàng Kim Tà phái"))
+            .expect("Uworld1003=400");
+        assert!(q400.location.contains("Đoan Mộc Thanh") && q400.location.contains("(252, 280)"), "got {}", q400.location);
+
+        // Step 430 -> handed off to the Hoàng Kim reward entry (no duplicate)
+        stats.tasks.insert(1003, 430);
+        let entries430 = idx.build_entries(53, &stats);
+        assert!(entries430.iter().all(|e| !e.title.starts_with("Hoàng Kim Tà phái")));
+        assert!(entries430.iter().any(|e| e.title.contains("Thưởng Hoàng Kim")));
     }
 }

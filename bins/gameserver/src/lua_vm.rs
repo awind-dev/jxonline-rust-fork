@@ -3392,5 +3392,10 @@ mod tests {
         assert_eq!(pv.stats.tasks.get(&189).copied(), Some(30));
         assert_eq!(pv.stats.tasks.get(&1003).copied(), Some(10));
         assert!(matches!(o_l2.dialog, Some(LuaDialog::Select { .. })));
+        assert!(
+            o_l2.messages.iter().any(|m| m.contains("Chu Tiên Trấn") && m.contains("Vân Nhi")),
+            "expected Msg2Player hint from letter2.lua, got {:?}",
+            o_l2.messages
+        );
     }
 }
