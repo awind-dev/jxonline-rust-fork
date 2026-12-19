@@ -494,7 +494,39 @@ struct Sync {
     pending_jump_land: Option<Vec2>,
     force_stand: bool,
     /// server rejected our position; go back here
-    snap: Option<Vec2>,
+    snap: Option<Snap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Snap {
+    pos: Vec2,
+    /// The place we asked for may be an obstacle, so a new path must avoid it.
+    obstacle: bool,
+}
+
+impl Sync {
+    /// Takes the replies that say where the server has the player.
+    /// The last reply wins: an older correction must not undo a later warp.
+    fn take_position_reply(&mut self, parts: &[&str]) {
+        let pos = |x: &str, y: &str| Vec2::new(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+        match *parts {
+            ["warp", w, x, y, ..] => {
+                let n = |v: &str| v.parse::<i32>().unwrap_or(0);
+                self.pending_warp = Some((n(w), n(x), n(y)));
+                self.pending_jump_land = None;
+                self.snap = None;
+            }
+            ["fail", reason @ ("blocked" | "speed_hack"), x, y] => {
+                self.snap = Some(Snap { pos: pos(x, y), obstacle: reason == "blocked" });
+            }
+            ["ok", "move", _, _] => self.snap = None,
+            ["ok", "jump", x, y] => {
+                self.pending_jump_land = Some(pos(x, y));
+                self.snap = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn main() {
@@ -1214,7 +1246,7 @@ fn network(
         }
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            sync.pending_warp = Some((n(1), n(2), n(3)));
+            sync.take_position_reply(&parts);
             p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
             p0.auto.blacklist.clear();
             p0.auto.stuck_target = None;
@@ -1421,16 +1453,8 @@ fn network(
                 inv.held = Some(inv_ui::HeldItem { origin, uid });
             }
             // already reflected in preceding lines
-        } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
-            sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
-        } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
-            sync.snap = None;
-        } else if parts.len() == 4 && parts[..2] == ["ok", "jump"] {
-            sync.pending_jump_land = Some(Vec2::new(
-                parts[2].parse().unwrap_or(0.0),
-                parts[3].parse().unwrap_or(0.0),
-            ));
-            sync.snap = None;
+        } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
+            sync.take_position_reply(&parts);
         } else if parts.len() >= 4 && parts[..2] == ["ok", "login"] && !f.in_game {
             char_ui.roles = std::mem::take(&mut f.incoming_roles);
             char_ui.clamp_selected();
@@ -2194,7 +2218,7 @@ fn walk(
         }
     }
 
-    if let Some(s) = sync.snap.take() {
+    if let Some(Snap { pos: s, obstacle }) = sync.snap.take() {
         let rejected = p.pos;
         p.pos = s;
         p.jump = None;
@@ -2207,7 +2231,7 @@ fn walk(
             let rc = pathfind::scene_to_cell(rejected);
             if p.path_retries < 2 {
                 p.path_retries += 1;
-                if rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
+                if obstacle && rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
                     nav.path_grid.map.blocked_overrides.insert(rc);
                 }
                 plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
@@ -4676,5 +4700,28 @@ mod tests {
         assert!(world.get_entity(scene).is_err());
         assert!(world.contains_resource::<MadeInGame>());
         assert!(!world.resource::<Form>().in_game);
+    }
+
+    #[test]
+    fn a_warp_drops_the_older_position_replies() {
+        let mut sync = Sync::default();
+        sync.take_position_reply(&["ok", "jump", "100", "200"]);
+        sync.take_position_reply(&["fail", "blocked", "100", "200"]);
+        sync.take_position_reply(&["warp", "78", "50944", "108064"]);
+        assert_eq!(sync.pending_warp, Some((78, 50944, 108064)));
+        assert_eq!(sync.snap, None);
+        assert_eq!(sync.pending_jump_land, None);
+    }
+
+    #[test]
+    fn a_move_refused_for_its_speed_puts_the_player_back() {
+        let mut sync = Sync::default();
+        sync.take_position_reply(&["fail", "speed_hack", "50944", "108064"]);
+        let pos = Vec2::new(50944.0, 108064.0);
+        assert_eq!(sync.snap, Some(Snap { pos, obstacle: false }));
+        sync.take_position_reply(&["fail", "blocked", "50944", "108064"]);
+        assert_eq!(sync.snap, Some(Snap { pos, obstacle: true }));
+        sync.take_position_reply(&["ok", "move", "50944", "108064"]);
+        assert_eq!(sync.snap, None);
     }
 }
