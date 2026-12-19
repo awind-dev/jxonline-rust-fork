@@ -102,6 +102,12 @@ The client opens on the start screen: **Bắt đầu trò chơi** → pick a ser
 | `-` / `=` | Volume down / up |
 | `Esc` | Close the open panel, or open the system menu |
 
+### System Options (Tùy chọn)
+
+Open **Tùy chọn hệ thống** on the start screen, or press `Esc` in the game and choose **Tùy chọn**. You can choose full screen or a window, the window size (800×600 to 2560×1440, up to the size of your monitor), and the music and sound volume. Full screen always uses the size of the monitor.
+
+The choices are saved in `options.ini` in `$XDG_CONFIG_HOME/jxonline`, `%APPDATA%\jxonline` or `~/.config/jxonline`. Delete the file to go back to the defaults.
+
 ### Manual Launch (Per Service)
 
 #### 1. Start Goddess (RoleDB Server)
@@ -140,7 +146,7 @@ Connects to Bishop at `127.0.0.1:5622` by default (env: `JX_SERVER_ADDR`). Optio
 - `JX_OPEN_PANELS=1` / `JX_OPEN_INV=1` / `JX_SHOW_TIP=1` — Auto-open HUD/Inventory/Tooltip panels on enter.
 - `JX_SHOT=file.png` — Capture a screenshot and exit.
 - `JX_PHASE=start|server|login|select` — Screen to open or capture instead of entering the game (`select` needs `JX_AUTOLOGIN`).
-- `JX_WINDOW=800x600` — Run in a window of this size instead of full screen.
+- `JX_WINDOW=800x600` — Run in a window of this size for this run. It does not change the saved options.
 
 ## Asset Tooling
 

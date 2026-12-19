@@ -958,6 +958,25 @@ enum AudioCmd {
         master: f32,
         muted: bool,
     },
+    SetLevels(Levels),
+}
+
+/// Music and sound effect volume from the options window, 0 to 1. Both are applied on top of
+/// the master volume.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Levels {
+    music: f32,
+    sound: f32,
+}
+
+impl Levels {
+    const MUSIC_MIX: f32 = 0.65;
+    const SOUND_MIX: f32 = 0.85;
+
+    /// Gain of the music and of the sound effects.
+    fn gains(self, master: f32) -> (f32, f32) {
+        (master * Self::MUSIC_MIX * self.music, master * Self::SOUND_MIX * self.sound)
+    }
 }
 
 struct ActiveVoice {
@@ -973,8 +992,7 @@ fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Re
     let mut sfx_cache: HashMap<String, Option<Arc<Vec<f32>>>> = HashMap::new();
     let mut master = 0.8f32;
     let mut muted = false;
-    let music_mix = 0.65f32;
-    let sfx_mix = 0.85f32;
+    let mut levels = Levels { music: 1.0, sound: 1.0 };
 
     let mut mix_buf = [0.0f32; CHUNK_FRAMES * 2];
     let mut out_pcm = [0i16; CHUNK_FRAMES * 2];
@@ -1034,6 +1052,7 @@ fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Re
                         master = m.clamp(0.0, 1.0);
                         muted = mu;
                     }
+                    AudioCmd::SetLevels(l) => levels = l,
                 },
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
@@ -1041,16 +1060,16 @@ fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Re
         }
 
         mix_buf.fill(0.0);
-        let eff_master = if muted { 0.0 } else { master };
+        let (music_gain, sound_gain) = levels.gains(if muted { 0.0 } else { master });
 
         if let Some(stream) = bgm.as_mut() {
-            if !stream.mix_into(&mut mix_buf, eff_master * music_mix) {
+            if !stream.mix_into(&mut mix_buf, music_gain) {
                 bgm = None;
             }
         }
 
         voices.retain_mut(|v| {
-            let gain = v.gain * eff_master * sfx_mix;
+            let gain = v.gain * sound_gain;
             let avail = v.samples.len().saturating_sub(v.cursor);
             let n = avail.min(mix_buf.len());
             for (dst, &src) in mix_buf[..n].iter_mut().zip(&v.samples[v.cursor..v.cursor + n]) {
@@ -1293,6 +1312,12 @@ impl Audio {
         let _ = self.tx.send(AudioCmd::StopTag("select_voice"));
     }
 
+    /// Music and sound effect volume in percent.
+    pub fn set_levels(&self, music: u8, sound: u8) {
+        let levels = Levels { music: music as f32 / 100.0, sound: sound as f32 / 100.0 };
+        let _ = self.tx.send(AudioCmd::SetLevels(levels));
+    }
+
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         let _ = self.tx.send(AudioCmd::SetVolume {
@@ -1317,6 +1342,14 @@ impl Audio {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn music_and_sound_volume_do_not_change_each_other() {
+        let (music, sound) = Levels { music: 1.0, sound: 1.0 }.gains(0.8);
+        assert_eq!(Levels { music: 0.0, sound: 1.0 }.gains(0.8), (0.0, sound));
+        assert_eq!(Levels { music: 1.0, sound: 0.0 }.gains(0.8), (music, 0.0));
+        assert_eq!(Levels { music: 1.0, sound: 1.0 }.gains(0.0), (0.0, 0.0));
+    }
 
     fn client_files() -> Option<Files> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");

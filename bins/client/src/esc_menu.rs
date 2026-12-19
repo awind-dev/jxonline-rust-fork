@@ -7,14 +7,16 @@
 //! (`\spr\Ui3\系统\系统－*.spr`) and live in `Spr/Ui3/vltk_vi/esc_*.spr`, because
 //! `data/client` has the Chinese sprites under the original paths.
 //!
-//! "THOÁT" returns to the login screen and "TRỞ LẠI" closes the menu. The client has
-//! no Help, Options or auto-play (ủy thác) feature yet, so those buttons do nothing.
+//! "THOÁT" returns to the login screen and "TRỞ LẠI" closes the menu. The options window opens over the
+//! menu, which is hidden until that window closes. The client has
+//! no Help or auto-play (ủy thác) feature yet, so those buttons do nothing.
 
 use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
+use crate::options_ui::OptionsUi;
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
@@ -165,13 +167,14 @@ pub fn update_esc_menu(
     mut esc: ResMut<EscMenuState>,
     mut ui_pointer: ResMut<UiPointerState>,
     mut actions: ResMut<crate::hud_ui::HudActions>,
+    mut options: ResMut<OptionsUi>,
     btn_q: Query<(&EscMenuBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
     if std::mem::take(&mut actions.open_system_menu) && f.in_game {
         esc.open = true;
         return;
     }
-    if !f.in_game || !esc.open {
+    if !f.in_game || !esc.open || options.open {
         esc.hovered = None;
         return;
     }
@@ -202,19 +205,25 @@ pub fn update_esc_menu(
             esc.hovered = None;
             esc.exit_requested = btn == EscMenuBtn::ExitGame;
         }
-        // No Help, Options or auto-play feature in the client yet.
-        EscMenuBtn::Help | EscMenuBtn::Options | EscMenuBtn::OffLine => {}
+        EscMenuBtn::Options => {
+            audio.play_ui(UiSound::WndOpenClose);
+            options.open = true;
+            esc.hovered = None;
+        }
+        // No Help or auto-play feature in the client yet.
+        EscMenuBtn::Help | EscMenuBtn::OffLine => {}
     }
 }
 
 pub fn sync_esc_menu(
     esc: Res<EscMenuState>,
+    options: Res<OptionsUi>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut overlay_q: Query<&mut Node, With<EscMenuOverlay>>,
     mut btn_q: Query<(&EscMenuBtn, &EscBtnFrames, &mut ImageNode)>,
 ) {
     for mut n in &mut overlay_q {
-        let want = if esc.open { Display::Flex } else { Display::None };
+        let want = if esc.open && !options.open { Display::Flex } else { Display::None };
         if n.display != want {
             n.display = want;
         }

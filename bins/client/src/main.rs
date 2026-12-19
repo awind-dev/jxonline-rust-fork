@@ -18,6 +18,8 @@ mod inv_ui;
 mod item_hover;
 mod jx_features;
 mod minimap;
+mod options;
+mod options_ui;
 mod npcres;
 mod p0_ui;
 mod pathfind;
@@ -520,10 +522,9 @@ fn main() {
         _ => {}
     }
 
-    let window_size = std::env::var("JX_WINDOW").ok().and_then(|v| {
-        let (w, h) = v.split_once('x')?;
-        Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
-    });
+    let options = options::Options::load();
+    let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
+    let (window_mode, window_size) = options.start_window(forced_size);
 
     App::new()
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
@@ -533,12 +534,8 @@ fn main() {
         }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "JX Online".into(),
-                resolution: window_size.unwrap_or((1920, 1080)).into(),
-                mode: if window_size.is_some() {
-                    bevy::window::WindowMode::Windowed
-                } else {
-                    bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
-                },
+                resolution: window_size.into(),
+                mode: window_mode,
                 resizable: true,
                 ..default()
             }),
@@ -547,6 +544,9 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
+        .insert_resource(options)
+        .init_resource::<options::PendingSize>()
+        .init_resource::<options_ui::OptionsUi>()
         .insert_resource(char_ui::CharSelectState::default())
         .insert_resource(char_ui::CharUiAssets::default())
         .init_resource::<pregame_ui::PreGame>()
@@ -598,10 +598,19 @@ fn main() {
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
         .add_systems(PostUpdate, return_to_login)
         .add_systems(
+            PostUpdate,
+            (options_ui::sync_options_window, options_ui::sync_options_parts)
+                .chain()
+                .before(bevy::ui::UiSystems::Prepare)
+                .before(bitmap_font::sync_bitmap_texts),
+        )
+        .add_systems(
             Update,
             (
                 (
                     char_ui::sync_cover_bg_images,
+                    options_ui::update_options,
+                    options::resize_window,
                     pregame_ui::update_input,
                     network,
                     char_ui::sync_char_screen_lifecycle,
@@ -611,6 +620,7 @@ fn main() {
                     char_ui::sync_char_texts,
                     pregame_ui::sync_screen,
                     pregame_ui::sync_widgets,
+                    pregame_ui::hide_menu_under_options,
                 )
                     .chain(),
                 enter_game,
@@ -701,6 +711,7 @@ fn main() {
 fn setup(
     mut commands: Commands,
     f: Res<Form>,
+    options: Res<options::Options>,
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
@@ -724,6 +735,7 @@ fn setup(
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
+    audio.set_levels(options.music, options.sound);
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
     commands.insert_resource(audio);
