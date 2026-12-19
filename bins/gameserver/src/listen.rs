@@ -233,6 +233,7 @@ impl Role {
             // A party changes cur_camp only while it lasts; parties are not saved (spec R7).
             cur_camp: if self.team_id != 0 { self.stats.camp } else { self.stats.cur_camp },
             rank: self.stats.rank,
+            world_stat: self.stats.world_stat,
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
             skills: self
@@ -325,6 +326,7 @@ impl Role {
             stats.cur_camp = c;
         }
         stats.rank = data.rank;
+        stats.world_stat = data.world_stat.max(0);
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
         stats.fight_state = data.fight_state;

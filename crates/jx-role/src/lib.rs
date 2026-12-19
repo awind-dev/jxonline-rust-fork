@@ -148,6 +148,7 @@ mod tests {
             lead_level: 1,
             lead_exp: 0,
             skill_states: Vec::new(),
+            world_stat: 0,
             saved_at_unix: 1700000000,
         }
     }
@@ -237,6 +238,13 @@ mod tests {
 
         let starter = starter_role_data("acc", "Name", 1, 0, 53);
         assert_eq!((starter.lead_level, starter.lead_exp), (1, 0));
+    }
+
+    #[test]
+    fn a_role_saved_before_the_world_ranking_loads_as_not_ranked() {
+        let mut json = serde_json::to_value(sample_role()).unwrap();
+        json.as_object_mut().unwrap().remove("world_stat");
+        assert_eq!(serde_json::from_value::<RoleData>(json).unwrap().world_stat, 0);
     }
 
     #[test]

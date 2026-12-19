@@ -116,6 +116,7 @@ fn main() -> ExitCode {
         store.seed_ten_sect_accounts();
         eprintln!("goddess: JX_DEV_VIP=1 -> seeded dev VIP accounts (do NOT use in production)");
     }
+    store.update_world_ranking();
     let (accts, roles) = store.counts();
     println!("goddess: opened {db_dir} ({accts} accounts, {roles} roles)");
     if internal_token.is_empty() {

@@ -988,6 +988,8 @@ pub struct CharacterStats {
     pub camp: i32,
     pub cur_camp: i32,
     pub rank: i32,
+    /// Place in the world level ranking (`m_nWorldStat`), 0 when not ranked.
+    pub world_stat: i32,
     pub sex: i32,
     pub cash: i32,
     pub rev_pos: (i32, i32),
@@ -1154,6 +1156,7 @@ impl CharacterStats {
             camp: 0,
             cur_camp: 0,
             rank: 0,
+            world_stat: 0,
             sex: 0,
             cash: 0,
             rev_pos: (53, 0),
@@ -2806,7 +2809,7 @@ impl CharacterStats {
             .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
             .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2852,6 +2855,7 @@ impl CharacterStats {
             self.mana_potion.remaining_frames.max(0),
             self.portals.max(0),
             self.lucky(),
+            self.world_stat,
             sstates,
         )
     }
@@ -3938,12 +3942,12 @@ mod tests {
         assert_eq!(stats.lucky(), 0);
         assert_eq!(stats.exp_multiplier(), 1);
         let base_def = stats.defense();
-        assert!(stats.stat_line(&tables).contains("lucky=0 sstates=none"));
+        assert!(stats.stat_line(&tables).contains("lucky=0 wrank=0 sstates=none"));
 
         // Apply Thiên Sơn Bảo Lộ (441, lv 1, 64800 frames = 1 hour)
         assert!(stats.apply_skill_state(441, 1, 64800));
         assert_eq!(stats.lucky(), 10);
-        assert!(stats.stat_line(&tables).contains("lucky=10 sstates=441:1:64800"));
+        assert!(stats.stat_line(&tables).contains("lucky=10 wrank=0 sstates=441:1:64800"));
 
         // Tick 100 frames, then re-apply same skill/level -> resets to 64800, does NOT stack time or lucky
         for _ in 0..100 {

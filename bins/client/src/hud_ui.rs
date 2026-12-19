@@ -670,6 +670,8 @@ pub struct ActiveSkillState {
 pub struct PlayerStats {
     pub series: u8,
     pub level: i32,
+    /// Place in the world level ranking, 0 when not ranked.
+    pub world_rank: i32,
     pub exp: i32,
     pub next_exp: i32,
     pub hp: i32,
@@ -731,6 +733,7 @@ impl Default for PlayerStats {
         Self {
             series: 1,
             level: 1,
+            world_rank: 0,
             exp: 0,
             next_exp: 100,
             hp: 41,
@@ -876,6 +879,7 @@ impl PlayerStats {
             match k {
                 "series" => self.series = val.clamp(0, 4) as u8,
                 "level" => self.level = val.max(1),
+                "wrank" => self.world_rank = val.max(0),
                 "exp" => self.exp = val.max(0),
                 "next" => self.next_exp = val.max(1),
                 "hp" => self.hp = val.max(0),
@@ -1277,6 +1281,7 @@ pub struct BarFill {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HudTextKind {
     Level,
+    WorldRank,
     HpText,
     MpText,
     SpText,
@@ -1750,6 +1755,7 @@ pub fn spawn_in_game_ui(
                         spawn_vital(bar, files, images, &header, name, Some(kind), text);
                     }
                     spawn_vital(bar, files, images, &header, "Level", None, HudTextKind::Level);
+                    spawn_vital(bar, files, images, &header, "WorldSort", None, HudTextKind::WorldRank);
                 });
 
                 // Active Effects Strip (Buffs & Debuffs) below the Stamina bar. Three fit beside
@@ -2748,6 +2754,7 @@ pub fn sync_top_and_bars(
         let hotkey = |skill: Option<u16>| skill.and_then(|id| stats.hotkey_label(id)).unwrap_or("").to_string();
         let want = match tag.0 {
             HudTextKind::Level => stats.level.to_string(),
+            HudTextKind::WorldRank => stats.world_rank.to_string(),
             HudTextKind::HpText => format!("{}/{}", stats.hp, stats.hp_max),
             HudTextKind::MpText => format!("{}/{}", stats.mp, stats.mp_max),
             HudTextKind::SpText => format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
@@ -2974,7 +2981,7 @@ pub fn sync_status_panel(
             StatusField::Lucky => t.text = stats.lucky.to_string(),
             StatusField::Repute => t.text = "100".into(),
             StatusField::Level => t.text = stats.level.to_string(),
-            StatusField::Rank => t.text = if stats.level >= 100 { "1".into() } else { "99".into() },
+            StatusField::Rank => t.text = stats.world_rank.to_string(),
             StatusField::Life => t.text = format!("{}/{}", stats.hp, stats.hp_max),
             StatusField::Mana => t.text = format!("{}/{}", stats.mp, stats.mp_max),
             StatusField::Stamina => t.text = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
@@ -3195,6 +3202,14 @@ mod tests {
         assert!((east_run.x - 180.0).abs() < 0.01);
         let south_run = scene_step(Vec2::new(0.0, 2.0), 10, 1.0);
         assert!((south_run.y * 0.5 - 90.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_world_rank_comes_from_the_server() {
+        let mut st = PlayerStats::default();
+        assert_eq!(st.world_rank, 0);
+        st.apply_stat_line("stat level=150 wrank=7");
+        assert_eq!(st.world_rank, 7);
     }
 
     #[test]
@@ -3438,6 +3453,9 @@ mod tests {
         };
         for name in ["Main", "Stamina_Image", "Life_Image", "Mana_Image", "Exp_Image"] {
             has_image(&header, name);
+        }
+        for name in ["Stamina", "Life", "Mana", "Exp", "Level", "WorldSort"] {
+            assert!(header.get(name).is_some() && header.get(&format!("{name}_Text")).is_some(), "[{name}]");
         }
         for (name, _) in TOOL_BUTTONS {
             has_image(&tools, name);
