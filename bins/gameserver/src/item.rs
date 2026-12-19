@@ -1823,6 +1823,17 @@ impl ItemCatalog {
         }
     }
 
+    pub(crate) fn make_card_blue(&self, detail: u8, series: u8, uid: u32) -> Option<ItemInstance> {
+        let templates: Vec<_> = self.templates.iter()
+            .filter(|tpl| tpl.detail == detail && tpl.level == 10)
+            .collect();
+        let seed = splitmix(u64::from(uid));
+        let tpl = templates.get((seed as usize).checked_rem(templates.len())?)?;
+        let series = series.min(4);
+        let magic = self.roll_equip_magic_with_levels(tpl, series, 0, 0, Some([10; 6]), seed);
+        (!magic.is_empty()).then(|| Self::build_equip_instance(tpl, series, magic, uid))
+    }
+
     /// Builds an `ItemInstance` from Lua `AddItem(genre, detail, particular, level, series, luck)` parameters.
     pub fn make_lua_item(
         &self,
