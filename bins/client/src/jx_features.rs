@@ -17,7 +17,7 @@ use crate::hud_ui::{
     clean_asset_path, HudActions, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog,
     SkillCatalog, UiBlocker, GAME_FPS,
 };
-use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
+use crate::ui_manager::{HeldClickGuard, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net, Player};
 
 const BG_MODAL: Color = Color::srgba(0.09, 0.07, 0.05, 0.94);
@@ -1079,6 +1079,7 @@ pub struct ShopState {
     pub qty: u16,
     pub page: usize,
     pub sell_mode: bool,
+    pub held_click: HeldClickGuard,
 }
 
 #[derive(Component)]
@@ -2014,6 +2015,7 @@ pub fn update_shop_ui(
     mut ui_pointer: ResMut<UiPointerState>,
     mut inp: ShopInputParams,
     mut q: ShopUiQueries,
+    mut was_open: Local<bool>,
 ) {
     if !f.in_game {
         return;
@@ -2035,7 +2037,13 @@ pub fn update_shop_ui(
         n.display = if inp.shop.open { Display::Flex } else { Display::None };
     }
     if !inp.shop.open {
+        inp.shop.held_click.on_close();
+        *was_open = false;
         return;
+    }
+    if !*was_open {
+        inp.shop.held_click.on_open(mouse.pressed(MouseButton::Left));
+        *was_open = true;
     }
 
     if inp.shop.qty == 0 {
@@ -2058,7 +2066,15 @@ pub fn update_shop_ui(
 
     let allow_ptr = ui_pointer.allows(UiSurfaceKind::ShopModal);
     let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
-    let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::ShopModal);
+    let left_held = mouse.pressed(MouseButton::Left);
+    let left_just_released = mouse.just_released(MouseButton::Left);
+    let click_ready = inp.shop.held_click.allow_click(left_held, left_just_released);
+    if !click_ready && left_just_released {
+        ui_pointer.consume_left();
+    }
+    let released = click_ready
+        && left_just_released
+        && ui_pointer.allows_left(UiSurfaceKind::ShopModal);
 
     if released {
         if let Some(pt) = cursor {

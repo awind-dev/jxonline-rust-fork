@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
+use crate::ui_manager::{HeldClickGuard, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
 const MAX_OPT_ROWS: usize = 6;
@@ -31,6 +31,9 @@ pub struct DialogState {
     pub close_hovered: bool,
     pub pending_choose: Option<usize>,
     pub pending_close: bool,
+    /// Bumped on every `dlg_end` so a follow-up page can ignore the click still held.
+    pub page_serial: u64,
+    pub held_click: HeldClickGuard,
     pub dead: bool,
     pub death_lost_exp: i32,
     pub death_lost_money: i32,
@@ -411,6 +414,7 @@ pub fn update_dialog_ui(
     audio: Res<Audio>,
     mut dialog: ResMut<DialogState>,
     mut ui_pointer: ResMut<UiPointerState>,
+    mut last_page: Local<u64>,
     close_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DialogCloseBtn>, Without<DeathReviveBtn>)>,
     opt_q: Query<(&DialogOptBtn, &ComputedNode, &UiGlobalTransform), (Without<DialogCloseBtn>, Without<DeathReviveBtn>)>,
     revive_q: Query<(&ComputedNode, &UiGlobalTransform), (With<DeathReviveBtn>, Without<DialogCloseBtn>, Without<DialogOptBtn>)>,
@@ -452,11 +456,29 @@ pub fn update_dialog_ui(
     if !dialog.open {
         dialog.hovered = None;
         dialog.close_hovered = false;
+        dialog.held_click.on_close();
+        *last_page = 0;
         return;
     }
 
+    if dialog.page_serial != *last_page {
+        dialog.held_click.on_open(mouse.pressed(MouseButton::Left));
+        *last_page = dialog.page_serial;
+    }
+
     let allow_ptr = ui_pointer.allows(UiSurfaceKind::DialogModal);
-    let left_rel = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::DialogModal);
+    let left_held = mouse.pressed(MouseButton::Left);
+    let left_just_released = mouse.just_released(MouseButton::Left);
+    let click_ready = dialog.held_click.allow_click(left_held, left_just_released);
+    if !click_ready && left_just_released {
+        ui_pointer.consume_left();
+    }
+    let left_down = click_ready
+        && mouse.just_pressed(MouseButton::Left)
+        && ui_pointer.allows_left(UiSurfaceKind::DialogModal);
+    let left_rel = click_ready
+        && left_just_released
+        && ui_pointer.allows_left(UiSurfaceKind::DialogModal);
 
     let close_hot = allow_ptr
         && phys_cursor.is_some_and(|pt| {
@@ -495,7 +517,8 @@ pub fn update_dialog_ui(
     }
 
     let mut chosen: Option<usize> = None;
-    if left_rel {
+    // Original `KWndMessageListBox::OnLButtonDown` activates the row on mouse down.
+    if left_down {
         if let Some(i) = dialog.hovered {
             chosen = Some(i);
             ui_pointer.consume_left();
@@ -657,5 +680,19 @@ mod tests {
         assert_eq!(clean, "先去磨练磨练，到了十级以后再来找我吧！");
         let wrapped = wrap_cjk(&clean, 20);
         assert!(wrapped.contains('\n'));
+    }
+
+    #[test]
+    fn opening_click_does_not_choose_the_first_dialog_row() {
+        let mut dialog = DialogState {
+            open: true,
+            options: vec!["Giao dịch".into(), "Không giao dịch".into()],
+            page_serial: 1,
+            ..Default::default()
+        };
+        dialog.held_click.on_open(true);
+        assert!(!dialog.held_click.allow_click(true, false));
+        assert!(!dialog.held_click.allow_click(false, true));
+        assert!(dialog.held_click.allow_click(true, false));
     }
 }

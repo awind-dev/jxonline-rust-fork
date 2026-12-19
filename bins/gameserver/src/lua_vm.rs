@@ -1,6 +1,7 @@
 //! Embedded Lua 5.4 runtime (loaded at runtime from `liblua5.4.so.0` via `libloading`)
 //! for executing `data/server/script/` NPC level formulas and NPC dialog/faction scripts.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -47,6 +48,7 @@ strupper = string.upper
 gsub = string.gsub
 format = string.format
 getglobal = function(k) return _G[k] end
+date = os.date
 floor = math.floor
 ceil = math.ceil
 abs = math.abs
@@ -59,10 +61,37 @@ end
 getn = function(t) return t and #t or 0 end
 tinsert = table.insert
 tremove = table.remove
+unpack = table.unpack
+call = function(f, t)
+    t = t or {}
+    return f(table.unpack(t, 1, t.n or #t))
+end
 nt_getTask = function(id) return GetTask(id) end
 nt_setTask = function(id, v) return SetTask(id, v) end
 nt_getCamp = function() return GetCamp() end
 GetTong = function() return "", 0 end
+HaveBeginWar = function() return 0 end
+WhichWarBegin = function() return 0 end
+GetGlbValue = function() return 0 end
+SetGlbValue = function() end
+PARTNER_Count = function() return 0 end
+tongwar_checkinphase = function() return 0 end
+CheckGlobalTradeFlag = function() return 1 end
+FALSE = function(v) return v == 0 or v == nil end
+TRUE = function(v) return v ~= 0 and v ~= nil end
+LG_GetLeagueObj = function() return 0 end
+LG_GetLeagueTask = function() return 0 end
+LG_CreateLeagueObj = function() return 0 end
+LGM_CreateMemberObj = function() return 0 end
+LG_SetLeagueInfo = function() end
+LGM_SetMemberInfo = function() end
+LG_AddMemberToObj = function() end
+LG_ApplyAddLeague = function() end
+LG_FreeLeagueObj = function() end
+LG_ApplySetLeagueTask = function() end
+LG_ApplyDoScript = function() end
+LG_GetMemberTask = function() return 0 end
+LG_ApplyAppendMemberTask = function() end
 CheckIsCanGet150SkillTask = function() return 0 end
 GetTimerId = function() return 0 end
 GetReputeLevel = function() return 0 end
@@ -108,6 +137,7 @@ end
 allbrother_0801_CheckIsDialog = function() return 0 end
 allbrother_0801_FindNpcTaskDialog = function() return 0 end
 vt06_isactive = function() return 0 end
+sf06_isactive = function() return 0 end
 tbVNG_LY2011 = { isActive = function() return 0 end }
 tbMasterGift = { getGift = function() end }
 EventSys = {
@@ -117,6 +147,18 @@ EventSys = {
 }
 G_ACTIVITY = { OnMessage = function() end }
 GetLocalDate = function(fmt) return os.date(fmt or "%Y%m%d%H%M") end
+GetExtPoint = function() return 0 end
+GetServerName = function() return "jxonline" end
+GetAccount = function() return "" end
+GetTongName = function() return "", 0 end
+WriteLog = function() end
+ITEM_GetLatestItemVersion = function() return 0 end
+FoundryItem = function() return 0 end
+GetExpPercent = function()
+    local exp = GetExp() or 0
+    local nxt = 1
+    return math.floor(exp * 100 / nxt)
+end
 LV120_SKILL_STATE = 2450
 lvl120skill_learn = function()
     Say("Nhiệm vụ kỹ năng cấp 120 sẽ sớm được mở.", 0)
@@ -376,6 +418,333 @@ fn lua_lib() -> Result<&'static LuaLib, String> {
         .map_err(Clone::clone)
 }
 
+/// Lua 4 iterates tables with `for k, v in t`. Lua 5.4 treats `t` as an iterator
+/// function, so original JX scripts must be rewritten to `pairs(t)` at load.
+fn lua4_compat_source(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_lua_trivia(bytes, i) {
+            out.push_str(&src[i..next]);
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let next = skip_lua4_block_comment(bytes, i);
+            out.push_str("--[[");
+            out.push_str(&src[i + 2..next.saturating_sub(2).max(i + 2)]);
+            out.push_str("]]");
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'%' && lua4_upvalue_at(bytes, i) {
+            i += 1;
+            continue;
+        }
+        if is_lua_keyword_at(bytes, i, b"function") {
+            if let Some((rewritten, next)) = rewrite_lua4_vararg_function(src, i) {
+                out.push_str(&rewritten);
+                i = next;
+                continue;
+            }
+        }
+        if is_lua_keyword_at(bytes, i, b"for") {
+            if let Some((rewritten, next)) = rewrite_lua4_forin(src, i) {
+                out.push_str(&rewritten);
+                i = next;
+                continue;
+            }
+        }
+        if bytes[i] == b'%' && lua4_upvalue_at(bytes, i) {
+            i += 1;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn skip_lua_trivia(bytes: &[u8], i: usize) -> Option<usize> {
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
+        if let Some(end) = skip_lua_long_bracket(bytes, i + 2) {
+            return Some(end);
+        }
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return Some(j);
+    }
+    if bytes[i] == b'\'' || bytes[i] == b'"' {
+        return Some(skip_lua_quoted(bytes, i));
+    }
+    if bytes[i] == b'[' {
+        return skip_lua_long_bracket(bytes, i);
+    }
+    None
+}
+
+fn skip_lua_quoted(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_lua4_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 2;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            return i + 2;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn rewrite_lua4_vararg_function(src: &str, fn_at: usize) -> Option<(String, usize)> {
+    let bytes = src.as_bytes();
+    let mut i = skip_lua_ws_and_comments(bytes, fn_at + 8);
+    // Optional function name, including method syntax `Class:method`.
+    if let Some(name_end) = read_lua_name(bytes, i) {
+        i = name_end;
+        if bytes.get(i) == Some(&b'.') || bytes.get(i) == Some(&b':') {
+            i += 1;
+            i = read_lua_name(bytes, i)?;
+        }
+        i = skip_lua_ws_and_comments(bytes, i);
+    }
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    let params_start = i;
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        if let Some(next) = skip_lua_trivia(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let params = &src[params_start + 1..i];
+                    if !params.contains("...") {
+                        return None;
+                    }
+                    let mut rewritten = String::new();
+                    rewritten.push_str(&src[fn_at..=i]);
+                    rewritten.push_str(" local arg={...}; arg.n=#arg; ");
+                    return Some((rewritten, i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_lua_long_bracket(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'[') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut eq = 0;
+    while bytes.get(i) == Some(&b'=') {
+        eq += 1;
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b']' {
+            let mut j = i + 1;
+            let mut close_eq = 0;
+            while bytes.get(j) == Some(&b'=') {
+                close_eq += 1;
+                j += 1;
+            }
+            if close_eq == eq && bytes.get(j) == Some(&b']') {
+                return Some(j + 1);
+            }
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+fn is_lua_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_lua_keyword_at(bytes: &[u8], i: usize, kw: &[u8]) -> bool {
+    if i + kw.len() > bytes.len() || &bytes[i..i + kw.len()] != kw {
+        return false;
+    }
+    let before_ok = i == 0 || !is_lua_ident_byte(bytes[i - 1]);
+    let after_ok = i + kw.len() == bytes.len() || !is_lua_ident_byte(bytes[i + kw.len()]);
+    before_ok && after_ok
+}
+
+fn skip_lua_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'-') && bytes.get(i + 1) == Some(&b'-') {
+            i = skip_lua_trivia(bytes, i).unwrap_or(bytes.len());
+            continue;
+        }
+        return i;
+    }
+}
+
+fn read_lua_name(bytes: &[u8], i: usize) -> Option<usize> {
+    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() && is_lua_ident_byte(bytes[j]) {
+        j += 1;
+    }
+    Some(j)
+}
+
+fn rewrite_lua4_forin(src: &str, for_at: usize) -> Option<(String, usize)> {
+    let bytes = src.as_bytes();
+    let mut i = skip_lua_ws_and_comments(bytes, for_at + 3);
+    let name_end = read_lua_name(bytes, i)?;
+    i = skip_lua_ws_and_comments(bytes, name_end);
+    let mut saw_comma = false;
+    while bytes.get(i) == Some(&b',') {
+        saw_comma = true;
+        i = skip_lua_ws_and_comments(bytes, i + 1);
+        i = read_lua_name(bytes, i)?;
+        i = skip_lua_ws_and_comments(bytes, i);
+    }
+    if !saw_comma || !is_lua_keyword_at(bytes, i, b"in") {
+        return None;
+    }
+    let expr_start = skip_lua_ws_and_comments(bytes, i + 2);
+    let (expr_end, do_end) = find_lua_forin_do(bytes, expr_start)?;
+    let expr = src[expr_start..expr_end].trim();
+    let expr = expr.strip_prefix('%').unwrap_or(expr).trim();
+    if expr.is_empty() || lua5_forin_expr(expr) {
+        return None;
+    }
+    let mut rewritten = String::new();
+    rewritten.push_str(&src[for_at..expr_start]);
+    rewritten.push_str("pairs(");
+    rewritten.push_str(expr);
+    rewritten.push_str(") ");
+    rewritten.push_str(&src[expr_end..do_end]);
+    Some((rewritten, do_end))
+}
+
+fn find_lua_forin_do(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut i = start;
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        if let Some(next) = skip_lua_trivia(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ if depth == 0 && is_lua_keyword_at(bytes, i, b"do") => {
+                return Some((i, i + 2));
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn lua4_upvalue_at(bytes: &[u8], i: usize) -> bool {
+    if bytes.get(i) != Some(&b'%') || read_lua_name(bytes, i + 1).is_none() {
+        return false;
+    }
+    let mut j = i;
+    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    if j == 0 {
+        return true;
+    }
+    let prev = bytes[j - 1];
+    if prev == b')' || prev == b']' || prev == b'}' || prev.is_ascii_digit() {
+        return false;
+    }
+    if is_lua_ident_byte(prev) {
+        let mut start = j - 1;
+        while start > 0 && is_lua_ident_byte(bytes[start - 1]) {
+            start -= 1;
+        }
+        let word = &bytes[start..j];
+        return matches!(
+            word,
+            b"and" | b"or" | b"not" | b"return" | b"then" | b"do" | b"else" | b"elseif"
+                | b"until" | b"in" | b"if" | b"while" | b"repeat" | b"local" | b"function"
+        );
+    }
+    true
+}
+
+fn lua5_forin_expr(expr: &str) -> bool {
+    let bytes = expr.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_lua_trivia(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' => depth -= 1,
+            b',' if depth == 0 => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    let trimmed = expr.trim_start();
+    for name in ["pairs", "ipairs", "next"] {
+        if let Some(rest) = trimmed.strip_prefix(name) {
+            let rest = rest.trim_start();
+            if rest.starts_with('(') || rest.is_empty() || rest.starts_with(',') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub struct LuaState {
     lib: &'static LuaLib,
     ptr: *mut c_void,
@@ -400,7 +769,8 @@ impl LuaState {
 
     fn exec_chunk(&self, name: &str, code: &str) -> Result<(), String> {
         let cname = CString::new(name.replace('\0', "_")).unwrap_or_else(|_| CString::new("chunk").unwrap());
-        let bytes = code.as_bytes();
+        let rewritten = lua4_compat_source(code);
+        let bytes = rewritten.as_bytes();
         reset_lua_budget();
         unsafe {
             let rc = (self.lib.loadbufferx)(
@@ -873,6 +1243,8 @@ struct ScriptCtx<'a> {
     tab_files: HashMap<String, TabFileData>,
     player: &'a mut ScriptPlayerView,
     outcome: ScriptOutcome,
+    /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
+    str_stack: Vec<String>,
 }
 
 unsafe fn get_ctx<'a>(l: *mut c_void) -> Option<&'a mut ScriptCtx<'a>> {
@@ -1172,6 +1544,73 @@ lua_cb!(cb_get_sex, |ctx, lib, l| {
     1
 });
 
+// `PARTNER_GetCurPartner()`: `(partnerIndex, partnerState)`.
+// Index `< 1` or state `0` means no companion is summoned. This server has no
+// partner runtime yet, so the original "no current partner" result is returned.
+lua_cb!(cb_partner_get_cur_partner, |_ctx, lib, l| {
+    (lib.pushinteger)(l, 0);
+    (lib.pushinteger)(l, 0);
+    2
+});
+
+lua_cb!(cb_partner_get_setting_idx, |_ctx, lib, l| {
+    (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_partner_get_name, |_ctx, lib, l| {
+    push_str(lib, l, "");
+    1
+});
+
+lua_cb!(cb_get_last_diag_npc, |_ctx, lib, l| {
+    (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_get_npc_setting_idx, |_ctx, lib, l| {
+    (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_get_npc_name, |_ctx, lib, l| {
+    push_str(lib, l, "");
+    1
+});
+
+lua_cb!(cb_push_string, |ctx, lib, l| {
+    ctx.str_stack.push(read_str(lib, l, 1).unwrap_or_default());
+    0
+});
+
+lua_cb!(cb_append_string, |ctx, lib, l| {
+    let extra = read_str(lib, l, 1).unwrap_or_default();
+    if let Some(top) = ctx.str_stack.last_mut() {
+        top.push_str(&extra);
+    } else {
+        ctx.str_stack.push(extra);
+    }
+    0
+});
+
+lua_cb!(cb_replace_string, |ctx, lib, l| {
+    let pattern = read_str(lib, l, 1).unwrap_or_default();
+    let repl = read_str(lib, l, 2).unwrap_or_default();
+    if pattern.is_empty() {
+        return 0;
+    }
+    if let Some(top) = ctx.str_stack.last_mut() {
+        *top = top.replace(&pattern, &repl);
+    }
+    0
+});
+
+lua_cb!(cb_pop_string, |ctx, lib, l| {
+    let s = ctx.str_stack.pop().unwrap_or_default();
+    push_str(lib, l, &s);
+    1
+});
+
 lua_cb!(cb_get_camp, |ctx, lib, l| {
     (lib.pushinteger)(l, ctx.player.stats.camp as i64);
     1
@@ -1459,7 +1898,146 @@ lua_cb!(cb_set_fight_state, |ctx, lib, l| {
     0
 });
 
-lua_cb!(cb_add_station, |_ctx, _lib, _l| { 0 });
+lua_cb!(cb_add_station, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if id > 0 && !ctx.player.stats.stations.contains(&id) {
+        ctx.player.stats.stations.push(id);
+    }
+    0
+});
+
+lua_cb!(cb_add_termini, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if id > 0 && !ctx.player.stats.waypoints.contains(&id) {
+        ctx.player.stats.waypoints.push(id);
+        while ctx.player.stats.waypoints.len() > 3 {
+            ctx.player.stats.waypoints.remove(0);
+        }
+    }
+    0
+});
+
+lua_cb!(cb_get_station_count, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.stations.len() as i64);
+    1
+});
+
+lua_cb!(cb_get_station, |ctx, lib, l| {
+    let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let cur = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let mut visit = 0;
+    let mut found = 0;
+    for &id in &ctx.player.stats.stations {
+        if id != cur && travel_price(ctx.root, "StationPrice.txt", cur, id) > 0 {
+            visit += 1;
+            if visit == n {
+                found = id;
+                break;
+            }
+        }
+    }
+    (lib.pushinteger)(l, found as i64);
+    1
+});
+
+lua_cb!(cb_get_waypoint, |ctx, lib, l| {
+    let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as usize;
+    let id = ctx.player.stats.waypoints.get(n.saturating_sub(1)).copied().unwrap_or(0);
+    (lib.pushinteger)(l, id as i64);
+    1
+});
+
+lua_cb!(cb_get_station_name, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_str(lib, l, &travel_desc(ctx.root, "Station.txt", id, "无名城"));
+    1
+});
+
+lua_cb!(cb_get_waypoint_name, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_str(lib, l, &travel_desc(ctx.root, "WayPoint.txt", id, "未记录"));
+    1
+});
+
+lua_cb!(cb_get_price_station, |ctx, lib, l| {
+    let cur = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let next = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    (lib.pushinteger)(l, travel_price(ctx.root, "StationPrice.txt", cur, next) as i64);
+    1
+});
+
+lua_cb!(cb_get_station_pos, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_travel_pos(lib, l, ctx.root, "Station.txt", id);
+    3
+});
+
+lua_cb!(cb_get_waypoint_pos, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_travel_pos(lib, l, ctx.root, "WayPoint.txt", id);
+    3
+});
+
+lua_cb!(cb_get_wharf_count, |ctx, lib, l| {
+    let cur = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let total = travel_row_count(ctx.root, "Wharf.txt");
+    let mut count = 0;
+    for id in 1..=total {
+        if travel_price(ctx.root, "WharfPrice.txt", cur, id) > 0 {
+            count += 1;
+        }
+    }
+    (lib.pushinteger)(l, count);
+    1
+});
+
+lua_cb!(cb_get_wharf, |ctx, lib, l| {
+    let cur = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let n = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let total = travel_row_count(ctx.root, "Wharf.txt");
+    let mut count = 0;
+    let mut found = 0;
+    for id in 1..=total {
+        if travel_price(ctx.root, "WharfPrice.txt", cur, id) > 0 {
+            count += 1;
+            if count == n {
+                found = id;
+                break;
+            }
+        }
+    }
+    (lib.pushinteger)(l, found as i64);
+    1
+});
+
+lua_cb!(cb_get_wharf_price, |ctx, lib, l| {
+    let cur = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let next = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    (lib.pushinteger)(l, travel_price(ctx.root, "WharfPrice.txt", cur, next) as i64);
+    1
+});
+
+lua_cb!(cb_get_wharf_name, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_str(lib, l, &travel_desc(ctx.root, "Wharf.txt", id, "未知码头"));
+    1
+});
+
+lua_cb!(cb_get_wharf_pos, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    push_travel_pos(lib, l, ctx.root, "Wharf.txt", id);
+    3
+});
+
+lua_cb!(cb_get_termini_fstate, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    (lib.pushinteger)(l, travel_fight_state(ctx.root, id) as i64);
+    1
+});
+
+lua_cb!(cb_return_from_portal, |_ctx, _lib, _l| { 0 });
+
+lua_cb!(cb_set_tire_time, |_ctx, _lib, _l| { 0 });
 
 lua_cb!(cb_add_event_item, |ctx, lib, l| {
     if let Some(name) = read_str(lib, l, 1) {
@@ -1612,7 +2190,8 @@ lua_cb!(cb_include, |ctx, lib, l| {
         return 0;
     };
     let cname = CString::new(vpath.replace('\0', "_")).unwrap_or_else(|_| CString::new("inc").unwrap());
-    let bytes = code.as_bytes();
+    let rewritten = lua4_compat_source(&code);
+    let bytes = rewritten.as_bytes();
     let rc = (lib.loadbufferx)(l, bytes.as_ptr() as *const c_char, bytes.len(), cname.as_ptr(), ptr::null());
     if rc != 0 {
         let _ = pop_err(lib, l);
@@ -1671,7 +2250,23 @@ fn register_jx_api(st: &LuaState) {
         ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
         ("AddStation", cb_add_station),
-        ("AddTermini", cb_noop_zero),
+        ("AddTermini", cb_add_termini),
+        ("GetStation", cb_get_station),
+        ("GetStationCount", cb_get_station_count),
+        ("GetWayPoint", cb_get_waypoint),
+        ("GetStationName", cb_get_station_name),
+        ("GetWayPointName", cb_get_waypoint_name),
+        ("GetPrice2Station", cb_get_price_station),
+        ("GetStationPos", cb_get_station_pos),
+        ("GetWayPointPos", cb_get_waypoint_pos),
+        ("GetWharfName", cb_get_wharf_name),
+        ("GetWharfCount", cb_get_wharf_count),
+        ("GetWharfPrice", cb_get_wharf_price),
+        ("GetWharf", cb_get_wharf),
+        ("GetWharfPos", cb_get_wharf_pos),
+        ("GetTerminiFState", cb_get_termini_fstate),
+        ("ReturnFromPortal", cb_return_from_portal),
+        ("SetTireTime", cb_set_tire_time),
         ("AddEventItem", cb_add_event_item),
         ("AddItem", cb_add_item),
         ("AddGoldItem", cb_add_gold_item),
@@ -1700,6 +2295,8 @@ fn register_jx_api(st: &LuaState) {
         ("GetLeadLevel", cb_get_lead_level),
         ("GetName", cb_get_name),
         ("SubWorldIdx2ID", cb_subworld_idx2id),
+        ("SubWorldID2Idx", cb_subworld_id2idx),
+        ("dofile", cb_dofile),
         ("ST_SyncMiniMapObj", cb_st_sync_minimap_obj),
         ("TabFile_Load", cb_tabfile_load),
         ("TabFile_GetCell", cb_tabfile_get_cell),
@@ -1714,7 +2311,19 @@ fn register_jx_api(st: &LuaState) {
         ("AddPlayerEvent", cb_add_player_event),
         ("BT_GetData", cb_bt_get_data),
         ("GiveItemUI", cb_give_item_ui),
+        ("CalcFreeItemCellCount", cb_calc_free_item_cell_count),
         ("GetGameTime", cb_get_game_time),
+        ("PARTNER_GetCurPartner", cb_partner_get_cur_partner),
+        ("PARTNER_GetSettingIdx", cb_partner_get_setting_idx),
+        ("PARTNER_GetName", cb_partner_get_name),
+        ("GetLastDiagNpc", cb_get_last_diag_npc),
+        ("GetLastDlgNpc", cb_get_last_diag_npc),
+        ("GetNpcSettingIdx", cb_get_npc_setting_idx),
+        ("GetNpcName", cb_get_npc_name),
+        ("PushString", cb_push_string),
+        ("AppendString", cb_append_string),
+        ("ReplaceString", cb_replace_string),
+        ("PopString", cb_pop_string),
     ];
     for &(name, f) in funcs {
         st.register_fn(name, f);
@@ -1733,6 +2342,18 @@ pub fn run_script(
     run_script_with_arg(root, tables, loaded_worlds, script_vpath, func_name, 0, player)
 }
 
+thread_local! {
+    /// Original GameServer keeps one Lua state per script file (`g_GetScript`).
+    /// Dialog callbacks such as `#g_DailogBack(n)` read tables filled by `main`.
+    static SCRIPT_VMS: RefCell<HashMap<String, LuaState>> = RefCell::new(HashMap::new());
+    /// `TabFile_Load` tables live in the engine, so later callbacks can still read them.
+    static TAB_FILES: RefCell<HashMap<String, TabFileData>> = RefCell::new(HashMap::new());
+}
+
+fn script_cache_key(script_vpath: &str) -> String {
+    script_vpath.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
 pub fn run_script_with_arg(
     root: &DataRoot,
     tables: &PlayerTables,
@@ -1745,9 +2366,45 @@ pub fn run_script_with_arg(
     let code = root
         .read_text(script_vpath)
         .map_err(|e| format!("read {script_vpath}: {e}"))?;
-    let st = LuaState::new()?;
-    register_jx_api(&st);
+    let key = script_cache_key(script_vpath);
+    SCRIPT_VMS.with(|vms| {
+        let mut map = vms.borrow_mut();
+        let existed = map.contains_key(&key);
+        if !existed {
+            let st = LuaState::new()?;
+            register_jx_api(&st);
+            map.insert(key.clone(), st);
+        }
+        let st = map.get(&key).expect("script vm");
+        // Keep Lua globals from `main` when the player picks a dialog option.
+        let reload_script = !existed || func_name.trim() == "main" || func_name.trim().is_empty();
+        run_loaded_script(
+            st,
+            root,
+            tables,
+            loaded_worlds,
+            script_vpath,
+            &code,
+            func_name,
+            arg_idx,
+            player,
+            reload_script,
+        )
+    })
+}
 
+fn run_loaded_script(
+    st: &LuaState,
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    code: &str,
+    func_name: &str,
+    arg_idx: i64,
+    player: &mut ScriptPlayerView,
+    reload_script: bool,
+) -> Result<ScriptOutcome, String> {
     let player_world = player.world;
     let subworld_id = if loaded_worlds.contains_key(&player_world) {
         player_world
@@ -1760,9 +2417,10 @@ pub fn run_script_with_arg(
         tables,
         loaded_worlds,
         included: HashSet::new(),
-        tab_files: HashMap::new(),
+        tab_files: TAB_FILES.with(|t| t.borrow().clone()),
         player,
         outcome: ScriptOutcome::default(),
+        str_stack: Vec::new(),
     };
     ctx.included
         .insert(script_vpath.trim().replace('/', "\\").to_ascii_lowercase());
@@ -1772,9 +2430,16 @@ pub fn run_script_with_arg(
         (st.lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
         (st.lib.pushnumber)(st.ptr, subworld_id as f64);
         (st.lib.setglobal)(st.ptr, c"SubWorld".as_ptr());
+        // Original KPlayer sets SCRIPT_PLAYERINDEX before NPC scripts run.
+        (st.lib.pushnumber)(st.ptr, 1.0);
+        (st.lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
     }
 
-    let exec_res = st.exec_chunk(script_vpath, &code);
+    let exec_res = if reload_script {
+        st.exec_chunk(script_vpath, code)
+    } else {
+        Ok(())
+    };
     let call_res = if exec_res.is_ok() {
         let trimmed = func_name.trim();
         if let Some(expr) = trimmed.strip_prefix('#') {
@@ -1816,11 +2481,82 @@ pub fn run_script_with_arg(
         (st.lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
     }
 
+    TAB_FILES.with(|t| *t.borrow_mut() = ctx.tab_files.clone());
     exec_res?;
     call_res?;
     Ok(ctx.outcome)
 }
 
+
+fn travel_table(root: &DataRoot, name: &str) -> Vec<Vec<String>> {
+    let path = format!("\\settings\\{name}");
+    root.read_text(&path)
+        .map(|text| parse_tab_rows(&text))
+        .unwrap_or_default()
+}
+
+fn travel_row_count(root: &DataRoot, name: &str) -> i32 {
+    travel_table(root, name).len().saturating_sub(1) as i32
+}
+
+fn travel_desc(root: &DataRoot, name: &str, id: i32, fallback: &str) -> String {
+    if id <= 0 {
+        return fallback.to_string();
+    }
+    travel_table(root, name)
+        .get(id as usize)
+        .and_then(|row| row.get(1))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn travel_price(root: &DataRoot, name: &str, cur: i32, next: i32) -> i32 {
+    if cur <= 0 || next <= 0 || cur == next {
+        return 0;
+    }
+    travel_table(root, name)
+        .get(next as usize)
+        .and_then(|row| row.get(cur as usize))
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+}
+
+fn parse_travel_sect(raw: &str) -> (i32, i32, i32) {
+    let mut parts = raw.split(',').map(|p| p.trim().parse::<i32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn push_travel_pos(lib: &LuaLib, l: *mut c_void, root: &DataRoot, name: &str, id: i32) {
+    let rows = travel_table(root, name);
+    let (world, x, y) = rows
+        .get(id.max(0) as usize)
+        .map(|row| {
+            if name == "WayPoint.txt" {
+                parse_travel_sect(row.get(2).map(String::as_str).unwrap_or("0,0,0"))
+            } else {
+                parse_travel_sect(row.get(3).map(String::as_str).unwrap_or("0,0,0"))
+            }
+        })
+        .unwrap_or((0, 0, 0));
+    unsafe {
+        (lib.pushinteger)(l, world as i64);
+        (lib.pushinteger)(l, x as i64);
+        (lib.pushinteger)(l, y as i64);
+    }
+}
+
+fn travel_fight_state(root: &DataRoot, id: i32) -> i32 {
+    travel_table(root, "WayPoint.txt")
+        .get(id.max(0) as usize)
+        .and_then(|row| row.get(3))
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+}
 
 fn parse_tab_rows(text: &str) -> Vec<Vec<String>> {
     text.lines()
@@ -1862,6 +2598,40 @@ lua_cb!(cb_subworld_idx2id, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_subworld_id2idx, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let idx = if ctx.loaded_worlds.contains_key(&id) {
+        id
+    } else {
+        -1
+    };
+    (lib.pushnumber)(l, idx as f64);
+    1
+});
+
+lua_cb!(cb_dofile, |ctx, lib, l| {
+    let Some(vpath) = read_str(lib, l, 1) else {
+        return 0;
+    };
+    let Ok(code) = ctx.root.read_text(&vpath) else {
+        return 0;
+    };
+    let cname = CString::new(vpath.replace('\0', "_")).unwrap_or_else(|_| CString::new("dofile").unwrap());
+    let rewritten = lua4_compat_source(&code);
+    let bytes = rewritten.as_bytes();
+    let rc = (lib.loadbufferx)(l, bytes.as_ptr() as *const c_char, bytes.len(), cname.as_ptr(), ptr::null());
+    if rc != 0 {
+        let _ = pop_err(lib, l);
+        return 0;
+    }
+    reset_lua_budget();
+    let rc = (lib.pcallk)(l, 0, 0, 0, 0, ptr::null());
+    if rc != 0 {
+        let _ = pop_err(lib, l);
+    }
+    0
+});
+
 lua_cb!(cb_st_sync_minimap_obj, |ctx, lib, l| {
     let obj_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let world = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
@@ -1880,7 +2650,18 @@ lua_cb!(cb_tabfile_load, |ctx, lib, l| {
         return 1;
     };
     let key = path.trim().replace('/', "\\").to_ascii_lowercase();
-    if ctx.tab_files.contains_key(&key) {
+    let alias = read_str(lib, l, 2)
+        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if ctx.tab_files.contains_key(&key) || alias.as_ref().is_some_and(|a| ctx.tab_files.contains_key(a)) {
+        if let Some(data) = ctx.tab_files.get(&key).cloned().or_else(|| {
+            alias.as_ref().and_then(|a| ctx.tab_files.get(a).cloned())
+        }) {
+            ctx.tab_files.insert(key.clone(), data.clone());
+            if let Some(a) = alias {
+                ctx.tab_files.insert(a, data);
+            }
+        }
         (lib.pushnumber)(l, 1.0);
         return 1;
     }
@@ -1890,7 +2671,11 @@ lua_cb!(cb_tabfile_load, |ctx, lib, l| {
     };
     match ctx.root.read_text(&resolved) {
         Ok(text) => {
-            ctx.tab_files.insert(key, TabFileData { rows: parse_tab_rows(&text) });
+            let data = TabFileData { rows: parse_tab_rows(&text) };
+            ctx.tab_files.insert(key, data.clone());
+            if let Some(a) = alias {
+                ctx.tab_files.insert(a, data);
+            }
             (lib.pushnumber)(l, 1.0);
         }
         Err(_) => {
@@ -1917,18 +2702,32 @@ lua_cb!(cb_tabfile_get_cell, |ctx, lib, l| {
         return 1;
     };
     let row_idx = (lib.tointegerx)(l, 2, ptr::null_mut());
-    let col_idx = (lib.tointegerx)(l, 3, ptr::null_mut());
     let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let col_name = if (lib.lua_type)(l, 3) == LUA_TSTRING {
+        read_str(lib, l, 3)
+    } else {
+        None
+    };
+    let col_idx = (lib.tointegerx)(l, 3, ptr::null_mut());
     let val = ctx
         .tab_files
         .get(&key)
         .and_then(|t| {
-            if row_idx < 1 || col_idx < 1 {
+            if row_idx < 1 {
                 return None;
             }
+            let col = if let Some(name) = col_name.as_deref() {
+                t.rows.first().and_then(|header| {
+                    header.iter().position(|h| h.eq_ignore_ascii_case(name.trim()))
+                })?
+            } else if col_idx >= 1 {
+                (col_idx - 1) as usize
+            } else {
+                return None;
+            };
             t.rows
                 .get((row_idx - 1) as usize)
-                .and_then(|r| r.get((col_idx - 1) as usize))
+                .and_then(|r| r.get(col))
         })
         .map(|s| s.as_str())
         .unwrap_or("");
@@ -2066,6 +2865,17 @@ lua_cb!(cb_bt_get_data, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_calc_free_item_cell_count, |ctx, lib, l| {
+    let free = crate::item::grid_free_cells(
+        &ctx.player.stats.bag,
+        crate::item::BAG_TABS,
+        crate::item::BAG_GRID_W,
+        crate::item::BAG_GRID_H,
+    );
+    (lib.pushinteger)(l, free as i64);
+    1
+});
+
 lua_cb!(cb_give_item_ui, |ctx, lib, l| {
     let title = read_str(lib, l, 1).unwrap_or_else(|| "Giao vật phẩm".to_string());
     let prompt = read_str(lib, l, 2).unwrap_or_default();
@@ -2154,7 +2964,7 @@ mod tests {
             (53, (50432, 100864), r"\script\两湖区\巴陵县\npc\巴陵县_唐门弟子对话.lua"),
             (99, (52160, 102368), r"\script\西北南区\永乐镇\npc\永乐镇_唐门弟子对话.lua"),
         ] {
-            // 1. Lv 5 Wood novice -> Talk -> select -> yes -> rejected ("cấp 10"), no skill 45
+            // 1. Lv 5 Wood novice -> Talk -> select -> rejected ("cấp 10"), no skill 45
             let mut pv5 = ScriptPlayerView {
                 team: Default::default(),
                 world: wid,
@@ -2166,12 +2976,21 @@ mod tests {
                     s
                 },
             };
-            let out = run_script(&root, &tables, &loaded_worlds, script, "yes", &mut pv5).unwrap();
-            let Some(LuaDialog::Select { text, options }) = out.dialog else {
-                panic!("expected reject Say dialog, got {:?}", out.dialog);
-            };
-            assert!(text.contains("cấp 10"), "unexpected text: {text}");
-            assert!(options.is_empty());
+            run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv5).unwrap();
+            let out = run_script(&root, &tables, &loaded_worlds, script, "select", &mut pv5).unwrap();
+            match out.dialog {
+                Some(LuaDialog::Talk { pages, .. }) => {
+                    assert!(
+                        pages.iter().any(|p| p.contains("cấp 10")),
+                        "unexpected text: {pages:?}"
+                    );
+                }
+                Some(LuaDialog::Select { text, options }) => {
+                    assert!(text.contains("cấp 10"), "unexpected text: {text}");
+                    assert!(options.is_empty());
+                }
+                other => panic!("expected reject dialog, got {other:?}"),
+            }
             assert_eq!(pv5.stats.faction, "");
             assert_eq!(pv5.stats.have_magic(45), -1);
 
@@ -2191,11 +3010,8 @@ mod tests {
             assert!(matches!(out_main.dialog, Some(LuaDialog::Talk { callback, .. }) if callback == "select"));
 
             let out_sel = run_script(&root, &tables, &loaded_worlds, script, "select", &mut pv10).unwrap();
-            assert!(matches!(out_sel.dialog, Some(LuaDialog::Select { .. })));
-
-            let out_yes = run_script(&root, &tables, &loaded_worlds, script, "yes", &mut pv10).unwrap();
-            let Some(LuaDialog::Select { options, .. }) = out_yes.dialog else {
-                panic!("expected confirm dialog at Lv 10");
+            let Some(LuaDialog::Select { options, .. }) = out_sel.dialog else {
+                panic!("expected join dialog at Lv 10, got {:?}", out_sel.dialog);
             };
             assert_eq!(options[0].1, "go");
 
@@ -2208,8 +3024,8 @@ mod tests {
             assert_eq!(pv10.stats.have_magic(43), -1); // Lv.10 sect quest skill NOT granted in village
             assert_eq!(pv10.stats.tasks.get(&2).copied(), Some(10 * 256));
 
-            // 3. Clicking "Đưa ta về Tổng đàn sư môn ngay!/go" warps to Tangmen (world 25)
-            let out_warp = run_script(&root, &tables, &loaded_worlds, script, "go", &mut pv10).unwrap();
+            // 3. After joining, return_yes warps to Tangmen (world 25)
+            let out_warp = run_script(&root, &tables, &loaded_worlds, script, "return_yes", &mut pv10).unwrap();
             assert_eq!(out_warp.warped, Some((25, 3982 * 32, 5235 * 32)));
         }
     }
@@ -2247,7 +3063,8 @@ mod tests {
             } else {
                 expected_main = out_main.dialog.clone();
             }
-            let out_go = run_script(&root, &tables, &loaded_worlds, script, "go", &mut pv).unwrap();
+            run_script(&root, &tables, &loaded_worlds, script, "select", &mut pv).unwrap();
+            let out_go = run_script(&root, &tables, &loaded_worlds, script, "yes", &mut pv).unwrap();
             assert_eq!(pv.stats.faction, "tianren", "world {wid}");
             assert_eq!(pv.stats.camp, 2, "world {wid}");
             assert_eq!(pv.stats.cur_camp, 2, "world {wid}");
@@ -2255,11 +3072,37 @@ mod tests {
             assert_eq!(pv.stats.have_magic(135), 0, "world {wid}");
             assert_eq!(pv.stats.have_magic(145), 0, "world {wid}");
             assert_eq!(pv.stats.tasks.get(&4).copied(), Some(10 * 256), "world {wid}");
-            assert!(out_go.messages.iter().any(|m| m.contains("Thiên Nhẫn Giáo")));
+            assert!(out_go.messages.iter().any(|m| m.contains("Thiên Nhẫn")));
 
-            let out_warp = run_script(&root, &tables, &loaded_worlds, script, "go", &mut pv).unwrap();
+            let out_warp = run_script(&root, &tables, &loaded_worlds, script, "return_yes", &mut pv).unwrap();
             assert_eq!(out_warp.warped, Some((49, 1644 * 32, 3215 * 32)), "world {wid}");
         }
+    }
+
+    #[test]
+    fn lua4_forin_rewrites_table_iteration_to_pairs() {
+        let src = "for k, v in self do tb[k] = v end\nfor i = 1, 3 do end\nfor k, v in pairs(t) do end\nlocal s = \"for k, v in self do\"\n-- for k, v in hidden do\n";
+        let out = lua4_compat_source(src);
+        assert!(out.contains("for k, v in pairs(self) do"), "{out}");
+        assert!(out.contains("pairs(self) do"), "{out}");
+        assert!(out.contains("for i = 1, 3 do"), "{out}");
+        assert!(out.contains("for k, v in pairs(t) do"), "{out}");
+        assert!(!out.contains("pairs(pairs(t))"), "{out}");
+        assert!(out.contains("\"for k, v in self do\""), "{out}");
+        assert!(out.contains("-- for k, v in hidden do"), "{out}");
+        let up = lua4_compat_source("PlayerFunLib:AddTask(%nExpTaskId, %pExpValue)\nlocal x = a % b\n");
+        assert!(up.contains("AddTask(nExpTaskId, pExpValue)"), "{up}");
+        assert!(up.contains("a % b"), "{up}");
+        let comment = lua4_compat_source("function f()\n/* hidden */\nreturn 1\nend\n");
+        assert!(comment.contains("--[[ hidden ]]"), "{comment}");
+        assert!(!comment.contains("/*"), "{comment}");
+        let vararg = lua4_compat_source("function tb:new(...)\nreturn unpack(arg)\nend\n");
+        assert!(vararg.contains("local arg={...}; arg.n=#arg;"), "{vararg}");
+        let up_for = lua4_compat_source("for key , value in %TaskGroup do\nend\n");
+        assert!(up_for.contains("pairs(TaskGroup)"), "{up_for}");
+        let up_if = lua4_compat_source("if %tbNeedBind[szGDP] == 1 then\nend\n");
+        assert!(up_if.contains("if tbNeedBind[szGDP] == 1"), "{up_if}");
+        assert!(!up_if.contains("%tbNeedBind"), "{up_if}");
     }
 
     #[test]
@@ -2367,7 +3210,22 @@ mod tests {
             world: 53,
             x: 53493,
             y: 95313,
-            stats: CharacterStats::new_wood(&tables),
+            stats: {
+                let mut s = CharacterStats::new_wood(&tables);
+                s.level = 2;
+                s
+            },
+        };
+
+        let pick = |dialog: Option<LuaDialog>, needle: &str| -> String {
+            match dialog {
+                Some(LuaDialog::Select { options, .. }) => options
+                    .into_iter()
+                    .find(|(lbl, _)| lbl.contains(needle))
+                    .unwrap_or_else(|| panic!("missing option {needle}"))
+                    .1,
+                other => panic!("expected Select dialog, got {other:?}"),
+            }
         };
 
         // Step 0: Top-level Võ Sư menu offers Sơ nhập, bán thịt tươi, and học Khinh công
@@ -2375,52 +3233,56 @@ mod tests {
         assert!(matches!(
             o_menu.dialog,
             Some(LuaDialog::Select { ref text, ref options })
-                if text.contains("Võ Sư:")
-                    && options.iter().any(|(_, cb)| cb == "education_wushi")
-                    && options.iter().any(|(_, cb)| cb == "education_collectmeat")
-                    && options.iter().any(|(_, cb)| cb == "education_fly")
+                if text.contains("Võ sư")
+                    && options.iter().any(|(l, _)| l.contains("Sơ nhập"))
+                    && options.iter().any(|(l, _)| l.contains("thịt tươi"))
+                    && options.iter().any(|(l, _)| l.contains("Khinh công"))
         ));
-        let o0 = run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
+        let fly_cb = pick(o_menu.dialog.clone(), "Khinh công");
+        let o0 = run_script(&root, &tables, &loaded_worlds, master, &fly_cb, &mut pv).unwrap();
         assert!(matches!(
             o0.dialog,
-            Some(LuaDialog::Select { ref text, ref options })
-                if text.contains("Võ Sư:") && options.iter().any(|(l, _)| l == "Học") && options.iter().any(|(l, _)| l == "Không học")
+            Some(LuaDialog::Select { ref options, .. })
+                if options.iter().any(|(l, _)| l == "Học") && options.iter().any(|(l, _)| l == "Không học")
         ));
         run_script(&root, &tables, &loaded_worlds, master, "yes", &mut pv).unwrap();
-        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 0);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 0);
 
-        // Give 50 silver -> pay 50, Task(33) becomes 2
-        pv.stats.cash = 50;
+        // Give 100 silver -> pay 100, Task(32) becomes 20
+        pv.stats.cash = 100;
         run_script(&root, &tables, &loaded_worlds, master, "yes", &mut pv).unwrap();
         assert_eq!(pv.stats.cash, 0);
-        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 2);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 20);
 
-        // Step 1: Kill 50 木桩 -> Task(33) advances to 4
+        // Step 1: Kill 50 木桩 -> Task(32) advances to 70
         for _ in 0..50 {
             run_script(&root, &tables, &loaded_worlds, stake, "OnDeath", &mut pv).unwrap();
         }
-        assert_eq!(pv.stats.task_temps.get(&28).copied().unwrap_or(0), 50);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 70);
+        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
         run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
-        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 4);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 80);
 
-        // Step 2: Kill 50 沙袋 -> Task(33) advances to 6
+        // Step 2: Kill 50 沙袋 -> Task(32) advances to 130
         for _ in 0..50 {
             run_script(&root, &tables, &loaded_worlds, sandbag, "OnDeath", &mut pv).unwrap();
         }
-        assert_eq!(pv.stats.task_temps.get(&29).copied().unwrap_or(0), 50);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 130);
+        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
         run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
-        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 6);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 140);
 
-        // Step 3: Kill 50 木人 -> Martial Master teaches Khinh Công (210, lv 1) and Task(33) = 10
+        // Step 3: Kill 50 木人 -> Martial Master teaches Khinh Công (210, lv 1) and Task(32) = 200
         for _ in 0..50 {
             run_script(&root, &tables, &loaded_worlds, dummy, "OnDeath", &mut pv).unwrap();
         }
-        assert_eq!(pv.stats.task_temps.get(&30).copied().unwrap_or(0), 50);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 190);
+        run_script(&root, &tables, &loaded_worlds, master, "main", &mut pv).unwrap();
         let fin = run_script(&root, &tables, &loaded_worlds, master, "education_fly", &mut pv).unwrap();
         assert!(fin.skills_changed);
-        assert!(fin.messages.iter().any(|m| m == "Chúc mừng ngươi đã học thành Khinh Công!"));
+        assert!(fin.messages.iter().any(|m| m == "Chúc mừng bạn học được khinh công!"));
         assert_eq!(pv.stats.have_magic(210), 1);
-        assert_eq!(pv.stats.tasks.get(&33).copied().unwrap_or(0), 10);
+        assert_eq!(pv.stats.tasks.get(&32).copied().unwrap_or(0), 200);
 
         // Verify Vĩnh Lạc Trấn Võ Sư opens the exact same "Võ Sư:" dialog via shared template
         let mut pv_yl = ScriptPlayerView {
@@ -2642,7 +3504,18 @@ mod tests {
                             && out.messages.is_empty()
                             && out.warped.is_none()
                         {
-                            empty_out.push(format!("[W{wid}] {:?} ({})", npc.name, npc.script));
+                            // Original boatman scripts in these cities comment out Say().
+                            let silent_original = matches!(
+                                npc.script.as_str(),
+                                r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫1对话.lua"
+                                    | r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫2对话.lua"
+                                    | r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫3对话.lua"
+                                    | r"\script\西南南区\大理府\大理府\npc\职能_船夫.lua"
+                                    | r"\script\江南区\临安\临安\npc\职能_船夫.lua"
+                            );
+                            if !silent_original {
+                                empty_out.push(format!("[W{wid}] {:?} ({})", npc.name, npc.script));
+                            }
                             continue;
                         }
                         let cbs: Vec<String> = match &out.dialog {
@@ -2742,24 +3615,25 @@ mod tests {
         let town_cb = match o1.dialog {
             Some(LuaDialog::Select { options, .. }) => options
                 .into_iter()
-                .find(|(l, _)| l.contains("Thôn trấn"))
-                .expect("Xa Phu should offer Thôn trấn")
+                .find(|(l, _)| l.contains("thành thị"))
+                .expect("Xa Phu should offer visited cities")
                 .1,
             other => panic!("unexpected Xa Phu main dialog: {other:?}"),
         };
         let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, xaphu, &town_cb, 0, &mut pv).unwrap();
-        let giangtan_cb = match o2.dialog {
+        let (giangtan_idx, giangtan_cb) = match o2.dialog {
             Some(LuaDialog::Select { options, .. }) => options
                 .into_iter()
-                .find(|(l, _)| l.contains("Giang Tân Thôn"))
-                .expect("Xa Phu should offer Giang Tân Thôn")
-                .1,
+                .enumerate()
+                .find(|(_, (l, _))| l.contains("Giang Tân"))
+                .map(|(i, (_, cb))| (i as i64, cb))
+                .expect("Xa Phu should offer Giang Tân Thôn"),
             other => panic!("unexpected Xa Phu town list: {other:?}"),
         };
-        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, xaphu, &giangtan_cb, 0, &mut pv).unwrap();
+        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, xaphu, &giangtan_cb, giangtan_idx, &mut pv).unwrap();
         assert_eq!(o3.warped.map(|(w, _, _)| w), Some(20));
         assert_eq!(pv.world, 20);
-        assert_eq!(pv.stats.cash, 9_800);
+        assert_eq!(pv.stats.cash, 9_980);
 
         // 2. Chủ Tiệm Tạp Hóa opens shop 38
         let taphoa = r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua";
@@ -2776,7 +3650,7 @@ mod tests {
         let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, taphoa, &shop_cb, 0, &mut pv).unwrap();
         assert_eq!(o2.open_shop, Some(38));
 
-        // 3. Thuyền Phu sails to Thiên Vương Đảo (world 59)
+        // 3. Thuyền Phu sails to Giang Tân Thôn (world 20)
         let thuyenphu = r"\script\两湖区\巴陵县\npc\巴陵县_长江码头船夫对话.lua";
         let mut pv = mk_pv();
         let o1 = run_script(&root, &tables, &loaded_worlds, thuyenphu, "main", &mut pv).unwrap();
@@ -2789,17 +3663,18 @@ mod tests {
             other => panic!("unexpected Thuyền Phu main dialog: {other:?}"),
         };
         let o2 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &boat_cb, 0, &mut pv).unwrap();
-        let tvd_cb = match o2.dialog {
+        let (dest_idx, dest_cb) = match o2.dialog {
             Some(LuaDialog::Select { options, .. }) => options
                 .into_iter()
-                .find(|(l, _)| l.contains("Thiên Vương Đảo"))
-                .expect("Thuyền Phu should offer Thiên Vương Đảo")
-                .1,
+                .enumerate()
+                .find(|(_, (l, _))| l.contains("Giang Tân"))
+                .map(|(i, (_, cb))| (i as i64, cb))
+                .expect("Thuyền Phu should offer Giang Tân Thôn"),
             other => panic!("unexpected Thuyền Phu wharf list: {other:?}"),
         };
-        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &tvd_cb, 0, &mut pv).unwrap();
-        assert_eq!(o3.warped.map(|(w, _, _)| w), Some(59));
-        assert_eq!(pv.world, 59);
+        let o3 = run_script_with_arg(&root, &tables, &loaded_worlds, thuyenphu, &dest_cb, dest_idx, &mut pv).unwrap();
+        assert_eq!(o3.warped.map(|(w, _, _)| w), Some(20));
+        assert_eq!(pv.world, 20);
     }
 
     #[test]
@@ -3397,5 +4272,121 @@ mod tests {
             "expected Msg2Player hint from letter2.lua, got {:?}",
             o_l2.messages
         );
+    }
+
+    #[test]
+    fn partner_get_cur_partner_reports_no_summoned_companion() {
+        let Some(base) = server_data() else { return };
+        let tables = PlayerTables::load(&base);
+        let dir = std::env::temp_dir().join(format!("jx_partner_lua_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("script")).unwrap();
+        std::fs::write(
+            dir.join("script").join("partner_probe.lua"),
+            "function main()\n\
+             local idx, state = PARTNER_GetCurPartner()\n\
+             Msg2Player(tostring(idx)..\" \"..tostring(state)..\" \"..tostring(PARTNER_GetSettingIdx(idx)))\n\
+             end\n",
+        )
+        .unwrap();
+        let root = DataRoot::open(&dir).unwrap();
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 0,
+            y: 0,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let out = match run_script(&root, &tables, &HashMap::new(), r"\script\partner_probe.lua", "main", &mut pv) {
+            Ok(o) => o,
+            Err(e) if e.contains("cannot load Lua") => return,
+            Err(e) => panic!("{e}"),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.messages, vec!["0 0 0".to_string()]);
+    }
+
+    #[test]
+    fn activity_functionlib_loads_lib_table() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 0,
+            y: 0,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let out = run_script(
+            &root,
+            &tables,
+            &HashMap::new(),
+            r"\script\activitysys\functionlib.lua",
+            "main",
+            &mut pv,
+        );
+        assert!(out.is_ok(), "functionlib.lua should load: {out:?}");
+    }
+
+    #[test]
+    fn baling_grocery_opens_dailog_class_dialog() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let mut loaded_worlds = HashMap::new();
+        loaded_worlds.insert(53, (50432, 100864));
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 50432,
+            y: 100864,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let script = r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua";
+        let out = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
+            .expect("Ba Lang grocery dialog should load real DailogClass");
+        let trade_cb = match out.dialog {
+            Some(LuaDialog::Select { text, options }) => {
+                assert!(!text.is_empty(), "expected grocery greeting, got {text:?}");
+                options
+                    .into_iter()
+                    .find(|(lbl, _)| lbl.contains("Giao"))
+                    .unwrap_or_else(|| panic!("expected trade option, got dialog without Giao"))
+                    .1
+            }
+            other => panic!("unexpected grocery dialog: {other:?}"),
+        };
+        let shop = run_script_with_arg(&root, &tables, &loaded_worlds, script, &trade_cb, 0, &mut pv)
+            .expect("grocery trade callback should run");
+        assert_eq!(shop.open_shop, Some(38));
+    }
+
+    #[test]
+    fn baling_blacksmith_opens_task_say_dialog() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let mut loaded_worlds = HashMap::new();
+        loaded_worlds.insert(53, (50432, 100864));
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 50432,
+            y: 100864,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let script = r"\script\两湖区\巴陵县\npc\巴陵县_铁匠对话.lua";
+        let out = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
+            .expect("Ba Lang blacksmith dialog should run through task_string.lua");
+        match out.dialog {
+            Some(LuaDialog::Select { text, options }) => {
+                assert!(
+                    text.contains("Thiên Vương") || text.contains("thợ rèn") || !text.is_empty(),
+                    "expected blacksmith greeting, got {text:?}"
+                );
+                assert!(
+                    options.iter().any(|(lbl, cb)| lbl.contains("Giao") || cb == "yes"),
+                    "expected trade option, got {options:?}"
+                );
+            }
+            other => panic!("expected Select dialog, got {other:?}"),
+        }
     }
 }

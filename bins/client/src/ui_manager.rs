@@ -96,6 +96,38 @@ pub struct UiPointerState {
     pub right_consumed: bool,
 }
 
+/// Ignores the mouse click that began before a modal opened.
+///
+/// Original `KUiMsgSel` activates a dialog row on `WM_LBUTTONDOWN`, and
+/// `KWndButton` fires only when down and up land on the same control. A click
+/// that started on the world therefore cannot select a row or press a shop
+/// button on the window that appears before the button is released.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeldClickGuard {
+    wait_for_release: bool,
+}
+
+impl HeldClickGuard {
+    pub fn on_open(&mut self, mouse_pressed: bool) {
+        self.wait_for_release = mouse_pressed;
+    }
+
+    pub fn on_close(&mut self) {
+        self.wait_for_release = false;
+    }
+
+    /// Returns `false` while the opening click is still held or being released.
+    pub fn allow_click(&mut self, pressed: bool, just_released: bool) -> bool {
+        if self.wait_for_release {
+            if just_released || !pressed {
+                self.wait_for_release = false;
+            }
+            return false;
+        }
+        true
+    }
+}
+
 impl UiPointerState {
     /// Returns `true` iff `kind` is the top-most surface currently under the pointer.
     #[inline]
@@ -950,6 +982,24 @@ mod tests {
         let pos_l = place_tooltip_near_cursor(Vec2::new(100.0, 680.0), tip, win);
         assert!(pos_l.x > 100.0);
         assert!(pos_l.y + tip.y <= win.y - 72.0);
+    }
+
+    #[test]
+    fn held_click_guard_ignores_the_click_that_opened_the_modal() {
+        let mut guard = HeldClickGuard::default();
+        guard.on_open(true);
+        assert!(!guard.allow_click(true, false), "still holding the opening click");
+        assert!(!guard.allow_click(false, true), "release of the opening click");
+        assert!(guard.allow_click(false, false), "ready for a fresh click");
+        assert!(guard.allow_click(true, false));
+    }
+
+    #[test]
+    fn held_click_guard_allows_clicks_when_the_modal_opens_after_release() {
+        let mut guard = HeldClickGuard::default();
+        guard.on_open(false);
+        assert!(guard.allow_click(false, false));
+        assert!(guard.allow_click(true, false));
     }
 
     /// A world with the two systems that read Esc in game, in their order in `main.rs`.

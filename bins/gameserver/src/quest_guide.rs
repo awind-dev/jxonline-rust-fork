@@ -97,81 +97,116 @@ fn parse_newworld_target(txt: &str) -> Option<i32> {
     None
 }
 
-fn vietnamese_world_name(world_id: i32, folder: &str) -> String {
-    match world_id {
-        20 => "Giang Tân Thôn".into(),
-        53 => "Ba Lăng Huyện".into(),
-        99 => "Vĩnh Lạc Trấn".into(),
-        100 => "Chu Tiên Trấn".into(),
-        101 => "Đạo Hương Thôn".into(),
-        174 => "Long Tuyền Thôn".into(),
-        179 => "La Tiêu Sơn".into(),
-        193 => "Vũ Di Sơn".into(),
-        195 => "Nhạn Đãng Sơn".into(),
-        13 => "Nga Mi Sơn".into(),
-        14 => "Mãnh Hổ Động Huyệt".into(),
-        15 => "Giảng Kinh Đường".into(),
-        16 => "Tiền Điện (Nga Mi)".into(),
-        17 => "Chính Điện (Nga Mi)".into(),
-        18 => "Tả Thiên Điện (Nga Mi)".into(),
-        25 => "Đường Môn".into(),
-        29 => "Ám Khí Phòng".into(),
-        30 => "Hỏa Khí Phòng".into(),
-        31 => "Võ Công Phòng".into(),
-        32 => "Y Dược Phòng".into(),
-        33 => "Hội Khách Đại Sảnh".into(),
-        34 => "Nghị Sự Đại Sảnh".into(),
-        35 => "Chính Phòng (Đường Môn)".into(),
-        36 => "Tế Tổ Sảnh".into(),
-        45 => "Thiên Nhẫn Giáo (Ngoài)".into(),
-        46 => "Thiên Nhẫn Giáo (Tầng 1)".into(),
-        47 => "Thiên Nhẫn Giáo (Tầng 2 Trái)".into(),
-        48 => "Thiên Nhẫn Giáo (Tầng 2 Phải)".into(),
-        49 => "Thiên Nhẫn Giáo (Tầng 3)".into(),
-        50 => "Thất Sát Động Mê Cung".into(),
-        51 => "Thiên Nhẫn Thánh Động 1".into(),
-        52 => "Thiên Nhẫn Thánh Động 2".into(),
-        59 => "Thiên Vương Đảo".into(),
-        60 => "Tiền Điện (Thiên Vương)".into(),
-        61 => "Thiên Vương Đại Điện".into(),
-        62 => "Tẩm Cung (Thiên Vương)".into(),
-        81 => "Võ Đang Sơn".into(),
-        84 => "Tử Tiêu Đại Điện".into(),
-        85 => "Thập Phương Điện".into(),
-        86 => "Phụ Mẫu Điện".into(),
-        87 => "Long Hổ Điện".into(),
-        103 => "Thiếu Lâm Tự".into(),
-        104 => "Tàng Kinh Các".into(),
-        105 => "Đạt Ma Đường".into(),
-        106 => "Đại Hùng Bảo Điện".into(),
-        109 => "Phương Trượng Thiền Thất".into(),
-        110 => "La Hán Đường".into(),
-        111 => "Mộc Nhân Hạng".into(),
-        112 => "Thiên Phật Điện".into(),
-        114 => "La Hán Trận".into(),
-        115 => "Cái Bang".into(),
-        131 => "Côn Lôn Sơn".into(),
-        137 => "Thiên Vi Điện".into(),
-        138 => "Chính Điện (Côn Lôn)".into(),
-        139 => "Tử Vi Điện".into(),
-        154 => "Thúy Yên Môn".into(),
-        155 => "Bách Hoa Sảnh".into(),
-        156 => "Đệ Tử Phòng 1 (Thúy Yên)".into(),
-        157 => "Đệ Tử Phòng 2 (Thúy Yên)".into(),
-        183 => "Ngũ Độc Giáo".into(),
-        184 => "Xích Yết Trại (Ngũ Độc)".into(),
-        185 => "Kim Xà Trại (Ngũ Độc)".into(),
-        186 => "Mặc Thù Trại (Ngũ Độc)".into(),
-        187 => "Thanh Ngô Trại (Ngũ Độc)".into(),
-        188 => "Ngân Thiềm Trại (Ngũ Độc)".into(),
-        189 => "Tổng Trại (Ngũ Độc)".into(),
-        190 => "Nhập Môn Mê Cung (Ngũ Độc)".into(),
-        _ => folder
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(folder)
-            .to_string(),
+fn load_maplist_names(root: &DataRoot) -> HashMap<i32, String> {
+    let mut out = HashMap::new();
+    let Ok(txt) = root.read_text(r"\settings\MapList.ini") else {
+        return out;
+    };
+    for raw in txt.lines() {
+        let line = raw.trim();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        let Some(id_str) = k.strip_suffix("_name") else {
+            continue;
+        };
+        let Ok(wid) = id_str.parse::<i32>() else {
+            continue;
+        };
+        let name = v.trim();
+        if !name.is_empty() {
+            out.insert(wid, name.to_string());
+        }
     }
+    out
+}
+
+fn curated_vietnamese_world_name(world_id: i32) -> Option<&'static str> {
+    Some(match world_id {
+        20 => "Giang Tân Thôn",
+        53 => "Ba Lăng Huyện",
+        99 => "Vĩnh Lạc Trấn",
+        100 => "Chu Tiên Trấn",
+        101 => "Đạo Hương Thôn",
+        174 => "Long Tuyền Thôn",
+        179 => "La Tiêu Sơn",
+        193 => "Vũ Di Sơn",
+        195 => "Nhạn Đãng Sơn",
+        13 => "Nga Mi Sơn",
+        14 => "Mãnh Hổ Động Huyệt",
+        15 => "Giảng Kinh Đường",
+        16 => "Tiền Điện (Nga Mi)",
+        17 => "Chính Điện (Nga Mi)",
+        18 => "Tả Thiên Điện (Nga Mi)",
+        25 => "Đường Môn",
+        29 => "Ám Khí Phòng",
+        30 => "Hỏa Khí Phòng",
+        31 => "Võ Công Phòng",
+        32 => "Y Dược Phòng",
+        33 => "Hội Khách Đại Sảnh",
+        34 => "Nghị Sự Đại Sảnh",
+        35 => "Chính Phòng (Đường Môn)",
+        36 => "Tế Tổ Sảnh",
+        45 => "Thiên Nhẫn Giáo (Ngoài)",
+        46 => "Thiên Nhẫn Giáo (Tầng 1)",
+        47 => "Thiên Nhẫn Giáo (Tầng 2 Trái)",
+        48 => "Thiên Nhẫn Giáo (Tầng 2 Phải)",
+        49 => "Thiên Nhẫn Giáo (Tầng 3)",
+        50 => "Thất Sát Động Mê Cung",
+        51 => "Thiên Nhẫn Thánh Động 1",
+        52 => "Thiên Nhẫn Thánh Động 2",
+        59 => "Thiên Vương Đảo",
+        60 => "Tiền Điện (Thiên Vương)",
+        61 => "Thiên Vương Đại Điện",
+        62 => "Tẩm Cung (Thiên Vương)",
+        81 => "Võ Đang Sơn",
+        84 => "Tử Tiêu Đại Điện",
+        85 => "Thập Phương Điện",
+        86 => "Phụ Mẫu Điện",
+        87 => "Long Hổ Điện",
+        103 => "Thiếu Lâm Tự",
+        104 => "Tàng Kinh Các",
+        105 => "Đạt Ma Đường",
+        106 => "Đại Hùng Bảo Điện",
+        109 => "Phương Trượng Thiền Thất",
+        110 => "La Hán Đường",
+        111 => "Mộc Nhân Hạng",
+        112 => "Thiên Phật Điện",
+        114 => "La Hán Trận",
+        115 => "Cái Bang",
+        131 => "Côn Lôn Sơn",
+        137 => "Thiên Vi Điện",
+        138 => "Chính Điện (Côn Lôn)",
+        139 => "Tử Vi Điện",
+        154 => "Thúy Yên Môn",
+        155 => "Bách Hoa Sảnh",
+        156 => "Đệ Tử Phòng 1 (Thúy Yên)",
+        157 => "Đệ Tử Phòng 2 (Thúy Yên)",
+        183 => "Ngũ Độc Giáo",
+        184 => "Xích Yết Trại (Ngũ Độc)",
+        185 => "Kim Xà Trại (Ngũ Độc)",
+        186 => "Mặc Thù Trại (Ngũ Độc)",
+        187 => "Thanh Ngô Trại (Ngũ Độc)",
+        188 => "Ngân Thiềm Trại (Ngũ Độc)",
+        189 => "Tổng Trại (Ngũ Độc)",
+        190 => "Nhập Môn Mê Cung (Ngũ Độc)",
+        _ => return None,
+    })
+}
+
+fn vietnamese_world_name(world_id: i32, folder: &str, maplist_names: &HashMap<i32, String>) -> String {
+    if let Some(name) = curated_vietnamese_world_name(world_id) {
+        return name.to_string();
+    }
+    if let Some(name) = maplist_names.get(&world_id) {
+        return name.clone();
+    }
+    folder
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(folder)
+        .to_string()
 }
 
 struct SectQuestTier {
@@ -423,10 +458,11 @@ impl QuestGuideIndex {
         npcs: &[NpcInstance],
         trap_scripts: &HashMap<u32, String>,
     ) -> Self {
-        let mut world_names = HashMap::new();
+        let maplist_names = load_maplist_names(root);
+        let mut world_names = maplist_names.clone();
         let mut indoor_worlds = HashSet::new();
         for m in maps {
-            world_names.insert(m.id, vietnamese_world_name(m.id, &m.folder));
+            world_names.insert(m.id, vietnamese_world_name(m.id, &m.folder, &maplist_names));
             if m.indoor {
                 indoor_worlds.insert(m.id);
             }
@@ -2192,5 +2228,23 @@ mod tests {
         let entries430 = idx.build_entries(53, &stats);
         assert!(entries430.iter().all(|e| !e.title.starts_with("Hoàng Kim Tà phái")));
         assert!(entries430.iter().any(|e| e.title.contains("Thưởng Hoàng Kim")));
+    }
+
+    #[test]
+    fn quest_guide_uses_vietnamese_city_names_from_maplist() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let names = load_maplist_names(&root);
+        for (wid, expected) in [
+            (1, "Phượng Tường"),
+            (11, "Thành Đô"),
+            (37, "Biện Kinh"),
+            (78, "Tương Dương"),
+            (80, "Dương Châu"),
+            (162, "Đại Lý"),
+            (176, "Lâm An"),
+        ] {
+            assert_eq!(names.get(&wid).map(|s| s.as_str()), Some(expected), "world {wid}");
+        }
+        assert_eq!(vietnamese_world_name(37, r"中原北区\汴京\汴京", &names), "Biện Kinh");
     }
 }
