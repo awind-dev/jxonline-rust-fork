@@ -596,6 +596,7 @@ mod tests {
             quick_potions: [None; 3],
             lead_level: 1,
             lead_exp: 0,
+            skill_states: vec![],
             saved_at_unix: 0,
         }
     }

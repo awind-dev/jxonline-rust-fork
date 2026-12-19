@@ -12,7 +12,7 @@ pub use protocol::{Request, Response};
 pub use schema::{
     crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_role_data,
     AccountRecord, ItemData, MagicLineData, QuickPotionRef, RoleData, RoleSummary, SkillData,
-    EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
+    SkillStateData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -137,6 +137,7 @@ mod tests {
             ],
             lead_level: 1,
             lead_exp: 0,
+            skill_states: Vec::new(),
             saved_at_unix: 1700000000,
         }
     }
@@ -198,6 +199,23 @@ mod tests {
 
         let starter = starter_role_data("acc", "Name", 1, 0, 53);
         assert_eq!((starter.lead_level, starter.lead_exp), (1, 0));
+    }
+
+    #[test]
+    fn skill_states_round_trip_and_default_for_legacy_json() {
+        let mut role = sample_role();
+        role.skill_states = vec![SkillStateData {
+            skill_id: 441,
+            level: 1,
+            remaining_frames: 64800,
+        }];
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.skill_states, role.skill_states);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("skill_states");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert!(legacy.skill_states.is_empty());
     }
 
     #[test]

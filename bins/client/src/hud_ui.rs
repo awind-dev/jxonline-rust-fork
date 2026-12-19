@@ -688,6 +688,13 @@ pub struct SkillEntry {
     pub skill_style: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveSkillState {
+    pub skill_id: u16,
+    pub level: i32,
+    pub remaining_secs: f32,
+}
+
 #[derive(Resource)]
 pub struct PlayerStats {
     pub series: u8,
@@ -743,6 +750,8 @@ pub struct PlayerStats {
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
     pub portals: i32,
+    pub lucky: i32,
+    pub skill_states: Vec<ActiveSkillState>,
 }
 
 impl Default for PlayerStats {
@@ -801,6 +810,8 @@ impl Default for PlayerStats {
             hp_pot_frames: 0,
             mp_pot_frames: 0,
             portals: 5,
+            lucky: 0,
+            skill_states: Vec::new(),
         }
     }
 }
@@ -818,6 +829,28 @@ impl PlayerStats {
                 } else {
                     v.replace('_', " ")
                 };
+                continue;
+            }
+            if k == "sstates" {
+                self.skill_states.clear();
+                if v != "none" && !v.is_empty() {
+                    for entry in v.split(',') {
+                        let mut it = entry.split(':');
+                        if let (Some(sid_s), Some(lv_s), Some(fr_s)) = (it.next(), it.next(), it.next()) {
+                            if let (Ok(skill_id), Ok(level), Ok(frames)) =
+                                (sid_s.parse::<u16>(), lv_s.parse::<i32>(), fr_s.parse::<i32>())
+                            {
+                                if skill_id > 0 && level > 0 && frames > 0 {
+                                    self.skill_states.push(ActiveSkillState {
+                                        skill_id,
+                                        level,
+                                        remaining_secs: frames as f32 / GAME_FPS,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             if let Some(slot_idx) = match k {
@@ -903,6 +936,7 @@ impl PlayerStats {
                 "hpot" => self.hp_pot_frames = val.max(0),
                 "mpot" => self.mp_pot_frames = val.max(0),
                 "portals" => self.portals = val.max(0),
+                "lucky" => self.lucky = val.max(0),
                 _ => {}
             }
         }
@@ -1277,6 +1311,35 @@ pub struct HotbarSlotIcon(pub usize);
 #[derive(Component)]
 pub struct QuickPotionIcon(pub u8);
 
+pub const MAX_BUFF_SLOTS: usize = 6;
+
+#[derive(Component)]
+pub struct BuffSlotRoot(pub usize);
+
+#[derive(Component)]
+pub struct BuffSlotIcon(pub usize);
+
+#[derive(Component)]
+pub struct BuffSlotTimer(pub usize);
+
+/// Icon path for timed `AddSkillState` buffs (440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
+pub fn skill_state_icon(skill_id: u16) -> Option<&'static str> {
+    match skill_id {
+        440 => Some(r"\spr\item\medecine\xiancaolu.spr"),
+        441 => Some(r"\spr\item\medecine\tianshanyulu.spr"),
+        442 => Some(r"\spr\item\medecine\baiguolu.spr"),
+        _ => None,
+    }
+}
+
+/// Formats remaining buff duration as `MM:SS` (e.g. `59:59`, `04:05`).
+pub fn format_buff_timer(secs: f32) -> String {
+    let total = secs.max(0.0).ceil() as u32;
+    let mins = total / 60;
+    let rem = total % 60;
+    format!("{mins:02}:{rem:02}")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatusField {
     Name,
@@ -1574,6 +1637,60 @@ pub fn spawn_in_game_ui(
                         ));
                     });
                 }
+
+                // Active Effects Strip (Buffs & Debuffs) anchored directly below the Stamina bar
+                tb.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(87.0 * s),
+                        top: Val::Px(TOP_BAR_H + 4.0),
+                        max_width: Val::Px(120.0),
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(4.0),
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    for idx in 0..MAX_BUFF_SLOTS {
+                        row.spawn((
+                            Node {
+                                display: Display::None,
+                                width: Val::Px(36.0),
+                                height: Val::Px(40.0),
+                                flex_direction: FlexDirection::Column,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                row_gap: Val::Px(1.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.82)),
+                            BorderColor::all(BORDER_GOLD),
+                            BuffSlotRoot(idx),
+                        ))
+                        .with_children(|slot| {
+                            slot.spawn((
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(24.0),
+                                    height: Val::Px(24.0),
+                                    ..default()
+                                },
+                                Visibility::Hidden,
+                                BuffSlotIcon(idx),
+                            ));
+                            slot.spawn((
+                                Text::new(""),
+                                txt_nowrap(),
+                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
+                                TextColor(Color::srgb_u8(255, 224, 102)),
+                                BuffSlotTimer(idx),
+                            ));
+                        });
+                    }
+                });
             });
         });
 
@@ -3045,6 +3162,75 @@ pub fn sync_top_and_bars(
     }
 }
 
+/// Ticks client-side display countdowns for active `AddSkillState` buffs and updates the top-left buff HUD.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_buff_hud(
+    f: Res<Form>,
+    time: Res<Time>,
+    mut stats: ResMut<PlayerStats>,
+    catalog: Res<SkillCatalog>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut roots: Query<(&BuffSlotRoot, &mut Node)>,
+    mut icons: Query<(&BuffSlotIcon, &mut ImageNode, &mut Visibility)>,
+    mut timers: Query<(&BuffSlotTimer, &mut Text)>,
+) {
+    if !f.in_game {
+        for (_, mut node) in &mut roots {
+            node.display = Display::None;
+        }
+        return;
+    }
+    let dt = time.delta_secs();
+    if dt > 0.0 && !stats.skill_states.is_empty() {
+        for s in &mut stats.skill_states {
+            s.remaining_secs = (s.remaining_secs - dt).max(0.0);
+        }
+        stats.skill_states.retain(|s| s.remaining_secs > 0.0);
+    }
+
+    for (root, mut node) in &mut roots {
+        let want = if root.0 < stats.skill_states.len() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+
+    for (icon, mut img, mut vis) in &mut icons {
+        if let Some(st) = stats.skill_states.get(icon.0) {
+            let path = skill_state_icon(st.skill_id)
+                .map(|s| s.to_string())
+                .or_else(|| catalog.0.get(&st.skill_id).map(|m| m.icon.clone()).filter(|s| !s.is_empty()));
+            if let Some(p) = path {
+                if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &p) {
+                    if img.image != h {
+                        img.image = h;
+                    }
+                    *vis = Visibility::Inherited;
+                    continue;
+                }
+            }
+        }
+        *vis = Visibility::Hidden;
+    }
+
+    for (timer, mut txt) in &mut timers {
+        if let Some(st) = stats.skill_states.get(timer.0) {
+            let formatted = format_buff_timer(st.remaining_secs);
+            if txt.0 != formatted {
+                txt.0 = formatted;
+            }
+        } else if !txt.0.is_empty() {
+            txt.0.clear();
+        }
+    }
+}
+
 pub fn sync_skill_picker(
     f: Res<Form>,
     stats: Res<PlayerStats>,
@@ -3128,7 +3314,7 @@ pub fn sync_status_panel(
         match tag.0 {
             StatusField::Name => t.0 = f.role.clone(),
             StatusField::Title => t.0 = stats.title_name().to_string(),
-            StatusField::Lucky => t.0 = "0".into(),
+            StatusField::Lucky => t.0 = stats.lucky.to_string(),
             StatusField::Repute => t.0 = "100".into(),
             StatusField::Level => t.0 = stats.level.to_string(),
             StatusField::Rank => t.0 = if stats.level >= 100 { "1".into() } else { "99".into() },
@@ -3487,6 +3673,38 @@ mod tests {
             let res = crate::npcres::PlayerRes::load(&files);
             assert_eq!(res.attack_frame, 18);
             assert_eq!(res.cast_frame, 18);
+        }
+    }
+
+    #[test]
+    fn skill_states_stat_line_buff_timer_and_assets_work() {
+        let mut st = PlayerStats::default();
+        st.apply_stat_line("stat lucky=10 sstates=441:1:64800,440:1:900");
+        assert_eq!(st.lucky, 10);
+        assert_eq!(st.skill_states.len(), 2);
+        assert_eq!(st.skill_states[0].skill_id, 441);
+        assert!((st.skill_states[0].remaining_secs - 3600.0).abs() < 1e-3);
+        assert_eq!(st.skill_states[1].skill_id, 440);
+        assert!((st.skill_states[1].remaining_secs - 50.0).abs() < 1e-3);
+
+        assert_eq!(format_buff_timer(3600.0), "60:00");
+        assert_eq!(format_buff_timer(65.0), "01:05");
+        assert_eq!(format_buff_timer(0.2), "00:01");
+
+        st.apply_stat_line("stat lucky=0 sstates=none");
+        assert_eq!(st.lucky, 0);
+        assert!(st.skill_states.is_empty());
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if root.is_dir() {
+            let files = Files::scan(&root);
+            for sid in [440u16, 441, 442] {
+                let p = skill_state_icon(sid).expect("buff icon");
+                assert!(files.find(p).is_some(), "missing buff icon {p}");
+            }
+            let states = crate::jx_features::StateGraphicCatalog::load(&files);
+            let s67 = states.0.get(&67).expect("Status67 lucky graphic");
+            assert!(files.find(&s67.spr_path).is_some(), "missing {}", s67.spr_path);
         }
     }
 }

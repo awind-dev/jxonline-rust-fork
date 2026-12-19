@@ -10,7 +10,7 @@ use jx_data::DataRoot;
 use jx_role::net::read_line_capped;
 use jx_role::{
     ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
-    SkillData, EQUIP_SLOTS, SCHEMA_VERSION,
+    SkillData, SkillStateData, EQUIP_SLOTS, SCHEMA_VERSION,
 };
 
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
@@ -25,7 +25,7 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{
-    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, StatKind,
+    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillStateEntry, StatKind,
 };
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
@@ -254,6 +254,17 @@ impl Role {
             quick_potions: self.stats.quick_potions,
             lead_level: self.stats.lead_level,
             lead_exp: self.stats.lead_exp,
+            skill_states: self
+                .stats
+                .skill_states
+                .iter()
+                .filter(|s| s.remaining_frames > 0)
+                .map(|s| SkillStateData {
+                    skill_id: s.skill_id,
+                    level: s.level,
+                    remaining_frames: s.remaining_frames,
+                })
+                .collect(),
             saved_at_unix: 0,
         }
     }
@@ -345,6 +356,16 @@ impl Role {
         stats.equip_speed_bonus = 0;
         stats.walk_speed = tables.walk_speed;
         stats.run_speed = tables.run_speed;
+        stats.skill_states = data
+            .skill_states
+            .iter()
+            .filter(|s| s.skill_id > 0 && s.level > 0 && s.remaining_frames > 0)
+            .map(|s| SkillStateEntry {
+                skill_id: s.skill_id,
+                level: s.level,
+                remaining_frames: s.remaining_frames,
+            })
+            .collect();
         stats.recalc_equip_bonuses(tables);
 
         let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(data.x, data.y);
@@ -1014,6 +1035,9 @@ pub fn serve(
                     if role.stats.tick_potions() {
                         role.stat_dirty = true;
                     }
+                    if role.stats.tick_skill_states() {
+                        role.stat_dirty = true;
+                    }
                 }
             }
             if now % 10 == 0 {
@@ -1190,9 +1214,11 @@ fn apply_npc_death_rewards(
     // `party_exp` is the killer's share from `team::share_kill_exp` (spec R6); None = solo kill.
     let (gained, levels) = match party_exp {
         Some(share) => share,
-        None => role
-            .stats
-            .add_combat_exp(ev.exp, ev.npc_level as i32, &world.player_tables),
+        None => {
+            let exp_mult = role.stats.exp_multiplier();
+            role.stats
+                .add_combat_exp(ev.exp.saturating_mul(exp_mult), ev.npc_level as i32, &world.player_tables)
+        }
     };
     out.push_str(&format!("kill {} {gained} {levels}\n", ev.npc_id));
     if gained > 0 {
@@ -1234,7 +1260,14 @@ fn apply_npc_death_rewards(
         let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
         let rolled_item = world
             .item_catalog
-            .roll_equip_drop_for_world(ev.npc_world, df, ev.npc_level, item_uid, seed ^ 0x9933);
+            .roll_equip_drop_for_world_with_luck(
+                ev.npc_world,
+                df,
+                ev.npc_level,
+                role.stats.lucky(),
+                item_uid,
+                seed ^ 0x9933,
+            );
         if let Some(item) = rolled_item {
             let ((rx, ry), cell, dx, dy) =
                 jx_data::locate_with_offset(ev.npc_x + 28, ev.npc_y + 20);
@@ -1860,6 +1893,11 @@ fn emit_script_outcome(
         if let Some(it) = role.stats.bag.iter_mut().find(|it| it.uid == uid as u32) {
             it.durability = dur;
             inv_changed = true;
+        }
+    }
+    for &(skill_id, level, frames) in &outcome.skill_states {
+        if skill_id > 0 && skill_id <= u16::MAX as i32 {
+            role.stats.apply_skill_state(skill_id as u16, level, frames);
         }
     }
     if inv_changed {

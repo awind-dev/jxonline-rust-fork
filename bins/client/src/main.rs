@@ -637,6 +637,7 @@ fn main() {
                     ui_manager::sync_responsive_dock_layout,
                     (
                         hud_ui::sync_top_and_bars,
+                        hud_ui::sync_buff_hud,
                         hud_ui::sync_skill_picker,
                         hud_ui::sync_status_panel,
                         status_ui::sync_status_window,

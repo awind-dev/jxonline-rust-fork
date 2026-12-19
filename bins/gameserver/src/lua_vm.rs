@@ -2746,7 +2746,7 @@ lua_cb!(cb_get_pk, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_lucky, |ctx, lib, l| {
-    (lib.pushnumber)(l, ctx.player.stats.tasks.get(&9991).copied().unwrap_or(0) as f64);
+    (lib.pushnumber)(l, ctx.player.stats.lucky() as f64);
     1
 });
 
@@ -2841,9 +2841,16 @@ lua_cb!(cb_set_cur_durability, |ctx, lib, l| {
 });
 
 lua_cb!(cb_add_skill_state, |ctx, lib, l| {
+    // Authentic JX1 signature: `AddSkillState(nSkillID, nLevel, nType, nTime[, bIsNoClearOnDeath])`
+    // Some legacy scripts pass 3 args `(nSkillID, nLevel, nTime)`.
+    let top = (lib.gettop)(l);
     let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    let frames = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let frames = if top >= 4 {
+        (lib.tointegerx)(l, 4, ptr::null_mut()) as i32
+    } else {
+        (lib.tointegerx)(l, 3, ptr::null_mut()) as i32
+    };
     ctx.outcome.skill_states.push((skill_id, level, frames));
     ctx.outcome.skills_changed = true;
     (lib.pushnumber)(l, 1.0);

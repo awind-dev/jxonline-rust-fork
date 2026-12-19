@@ -2904,6 +2904,7 @@ impl StateGraphicCatalog {
 pub struct PlayerBuffEffect {
     pub skill_id: u16,
     pub is_aura: bool,
+    pub is_skill_state: bool,
     pub layer: StateLayer,
     pub spr_path: String,
     pub t: f32,
@@ -3980,10 +3981,52 @@ pub fn tick_player_buff_effects(
             PlayerBuffEffect {
                 skill_id: sid,
                 is_aura: meta.is_aura,
+                is_skill_state: false,
                 layer: st.layer,
                 spr_path: st.spr_path.clone(),
                 t: 0.0,
                 duration,
+                fps: st.fps,
+            },
+        ));
+    }
+
+    // Sync persistent server-driven `AddSkillState` visuals (e.g. skill 441 Thiên Sơn Bảo Lộ -> StateSpecialId 67 `lucky.spr`).
+    for active in &stats.skill_states {
+        if active.remaining_secs <= 0.0 {
+            continue;
+        }
+        let already = effects
+            .iter()
+            .any(|(_, _, _, _, b)| b.is_skill_state && b.skill_id == active.skill_id);
+        if already {
+            continue;
+        }
+        let Some(meta) = skills.0.get(&active.skill_id) else {
+            continue;
+        };
+        if meta.state_special_id == 0 {
+            continue;
+        }
+        let Some(st) = states.0.get(&meta.state_special_id) else {
+            continue;
+        };
+        if files.spr(&st.spr_path).is_none() {
+            continue;
+        }
+        commands.spawn((
+            Sprite::default(),
+            bevy::sprite::Anchor::TOP_LEFT,
+            Transform::from_xyz(player.pos.x, -player.pos.y * 0.5, crate::world::depth(player.pos.y * 0.5)),
+            Visibility::Hidden,
+            PlayerBuffEffect {
+                skill_id: active.skill_id,
+                is_aura: false,
+                is_skill_state: true,
+                layer: st.layer,
+                spr_path: st.spr_path.clone(),
+                t: 0.0,
+                duration: active.remaining_secs.max(1.0),
                 fps: st.fps,
             },
         ));
@@ -3994,6 +4037,14 @@ pub fn tick_player_buff_effects(
     let dead = stats.hp <= 0;
     for (e, mut tf, mut sp, mut vis, mut b) in &mut effects {
         b.t += dt;
+        if b.is_skill_state {
+            if let Some(st) = stats.skill_states.iter().find(|s| s.skill_id == b.skill_id && s.remaining_secs > 0.0) {
+                b.duration = b.t + st.remaining_secs;
+            } else {
+                commands.entity(e).despawn();
+                continue;
+            }
+        }
         if dead || b.t >= b.duration {
             commands.entity(e).despawn();
             continue;

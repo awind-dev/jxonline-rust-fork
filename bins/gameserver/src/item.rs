@@ -2433,7 +2433,7 @@ impl ItemCatalog {
         uid: u32,
         seed: u64,
     ) -> Option<ItemInstance> {
-        self.roll_equip_drop_inner(None, drop_file, npc_level, uid, seed)
+        self.roll_equip_drop_inner(None, drop_file, npc_level, 0, uid, seed)
     }
 
     pub fn roll_equip_drop_for_world(
@@ -2444,7 +2444,19 @@ impl ItemCatalog {
         uid: u32,
         seed: u64,
     ) -> Option<ItemInstance> {
-        self.roll_equip_drop_inner(Some(world_id), drop_file, npc_level, uid, seed)
+        self.roll_equip_drop_inner(Some(world_id), drop_file, npc_level, 0, uid, seed)
+    }
+
+    pub fn roll_equip_drop_for_world_with_luck(
+        &self,
+        world_id: i32,
+        drop_file: Option<&str>,
+        npc_level: i16,
+        luck: i32,
+        uid: u32,
+        seed: u64,
+    ) -> Option<ItemInstance> {
+        self.roll_equip_drop_inner(Some(world_id), drop_file, npc_level, luck.max(0), uid, seed)
     }
 
     fn roll_equip_drop_inner(
@@ -2452,6 +2464,7 @@ impl ItemCatalog {
         world_id: Option<i32>,
         drop_file: Option<&str>,
         npc_level: i16,
+        luck: i32,
         uid: u32,
         seed: u64,
     ) -> Option<ItemInstance> {
@@ -2547,7 +2560,7 @@ impl ItemCatalog {
         };
 
         let series = (splitmix(seed ^ 0x5345_5249) % 5) as u8;
-        let magic = self.roll_equip_magic(tpl, series, magic_rate, 0, seed);
+        let magic = self.roll_equip_magic(tpl, series, magic_rate, luck, seed);
         Some(Self::build_equip_instance(tpl, series, magic, uid))
     }
 }

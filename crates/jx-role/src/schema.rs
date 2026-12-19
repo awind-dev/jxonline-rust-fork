@@ -115,6 +115,13 @@ fn default_portals() -> i32 {
     5
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillStateData {
+    pub skill_id: u16,
+    pub level: i32,
+    pub remaining_frames: i32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleData {
     pub version: u32,
@@ -173,6 +180,9 @@ pub struct RoleData {
     /// Cumulative leadership EXP (`KPlayer::m_dwLeadExp`).
     #[serde(default)]
     pub lead_exp: i64,
+    /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
+    #[serde(default)]
+    pub skill_states: Vec<SkillStateData>,
     pub saved_at_unix: u64,
 }
 
@@ -297,6 +307,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         ],
         lead_level: 1,
         lead_exp: 0,
+        skill_states: Vec::new(),
         saved_at_unix: 0,
     }
 }

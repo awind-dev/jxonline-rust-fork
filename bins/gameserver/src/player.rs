@@ -917,6 +917,13 @@ impl PotionState {
 #[allow(dead_code)]
 pub const STORE_BOX_CAPACITY: usize = 60;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkillStateEntry {
+    pub skill_id: u16,
+    pub level: i32,
+    pub remaining_frames: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -974,6 +981,8 @@ pub struct CharacterStats {
     pub life_potion: PotionState,
     pub mana_potion: PotionState,
     pub stamina_potion: PotionState,
+    /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
+    pub skill_states: Vec<SkillStateEntry>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1083,6 +1092,7 @@ impl CharacterStats {
             life_potion: PotionState::default(),
             mana_potion: PotionState::default(),
             stamina_potion: PotionState::default(),
+            skill_states: Vec::new(),
         }
     }
 
@@ -1326,7 +1336,69 @@ impl CharacterStats {
         let eb = self.compute_equip_bonuses();
         let eff_dex = self.dexterity + eb.dex_b;
         let eq_def = (eb.base_defense * (100 + eb.def_pct) + 50) / 100;
-        eff_dex / 4 + eq_def
+        let baiguolu = if self.has_skill_state(442) { 15 } else { 0 };
+        eff_dex / 4 + eq_def + baiguolu
+    }
+
+    /// Authentic `KNpc::SetStateSkillEffect` semantics:
+    /// - Same `skill_id` & same `level` -> reset `remaining_frames` (no stacking of duration or potency).
+    /// - Same `skill_id` & higher `level` -> replace with higher level & new duration.
+    /// - Same `skill_id` & lower `level` -> keep existing higher-level state unchanged.
+    /// - New `skill_id` -> insert new state.
+    pub fn apply_skill_state(&mut self, skill_id: u16, level: i32, frames: i32) -> bool {
+        if skill_id == 0 || level <= 0 || frames <= 0 {
+            return false;
+        }
+        if let Some(existing) = self.skill_states.iter_mut().find(|s| s.skill_id == skill_id) {
+            if existing.level == level {
+                existing.remaining_frames = frames;
+                return true;
+            } else if existing.level < level {
+                existing.level = level;
+                existing.remaining_frames = frames;
+                return true;
+            }
+            return false;
+        }
+        self.skill_states.push(SkillStateEntry {
+            skill_id,
+            level,
+            remaining_frames: frames,
+        });
+        true
+    }
+
+    /// Tick all active timed skill states by 1 server frame (18 FPS).
+    /// Returns `true` if any state expired on this tick.
+    pub fn tick_skill_states(&mut self) -> bool {
+        if self.skill_states.is_empty() {
+            return false;
+        }
+        let before = self.skill_states.len();
+        for s in &mut self.skill_states {
+            s.remaining_frames -= 1;
+        }
+        self.skill_states.retain(|s| s.remaining_frames > 0);
+        self.skill_states.len() != before
+    }
+
+    pub fn has_skill_state(&self, skill_id: u16) -> bool {
+        self.skill_states
+            .iter()
+            .any(|s| s.skill_id == skill_id && s.remaining_frames > 0)
+    }
+
+    /// Total character Lucky (`m_CurrentLucky`, capped at 100):
+    /// base task/equipment lucky + 10 when skill 441 (Thiên Sơn Bảo Lộ) is active.
+    pub fn lucky(&self) -> i32 {
+        let base = self.tasks.get(&9991).copied().unwrap_or(0);
+        let state_bonus = if self.has_skill_state(441) { 10 } else { 0 };
+        (base + state_bonus).clamp(0, 100)
+    }
+
+    /// EXP multiplier from active skill states (2x when skill 440 Tiên Thảo Lộ is active).
+    pub fn exp_multiplier(&self) -> i32 {
+        if self.has_skill_state(440) { 2 } else { 1 }
     }
 
     pub fn resistances(&self, tables: &PlayerTables) -> (i32, i32, i32, i32, i32) {
@@ -2362,8 +2434,19 @@ impl CharacterStats {
                 None => "none".to_string(),
             }
         };
+        let sstates = if self.skill_states.is_empty() {
+            "none".to_string()
+        } else {
+            self.skill_states
+                .iter()
+                .filter(|s| s.remaining_frames > 0)
+                .map(|s| format!("{}:{}:{}", s.skill_id, s.level, s.remaining_frames))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let sstates = if sstates.is_empty() { "none".to_string() } else { sstates };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={} lucky={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2413,6 +2496,8 @@ impl CharacterStats {
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
             self.portals.max(0),
+            self.lucky(),
+            sstates,
         )
     }
 
@@ -3403,5 +3488,53 @@ mod tests {
         // Stationary / instant AoE (302 Bạo Vũ Lê Hoa: MoveKind=0, Speed=0) -> 0 frames
         let s302 = tables.skill_def(302).unwrap();
         assert_eq!(s302.projectile_flight_frames(302, 300.0), 0);
+    }
+
+    #[test]
+    fn skill_states_follow_knpc_set_state_skill_effect_no_stacking_and_bonuses() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+
+        assert_eq!(stats.lucky(), 0);
+        assert_eq!(stats.exp_multiplier(), 1);
+        let base_def = stats.defense();
+        assert!(stats.stat_line(&tables).contains("lucky=0 sstates=none"));
+
+        // Apply Thiên Sơn Bảo Lộ (441, lv 1, 64800 frames = 1 hour)
+        assert!(stats.apply_skill_state(441, 1, 64800));
+        assert_eq!(stats.lucky(), 10);
+        assert!(stats.stat_line(&tables).contains("lucky=10 sstates=441:1:64800"));
+
+        // Tick 100 frames, then re-apply same skill/level -> resets to 64800, does NOT stack time or lucky
+        for _ in 0..100 {
+            assert!(!stats.tick_skill_states());
+        }
+        assert_eq!(stats.skill_states[0].remaining_frames, 64700);
+        assert!(stats.apply_skill_state(441, 1, 64800));
+        assert_eq!(stats.skill_states.len(), 1);
+        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
+        assert_eq!(stats.lucky(), 10);
+
+        // Higher level replaces; lower level is ignored
+        assert!(stats.apply_skill_state(441, 2, 1000));
+        assert_eq!(stats.skill_states[0].level, 2);
+        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
+        assert!(!stats.apply_skill_state(441, 1, 64800));
+        assert_eq!(stats.skill_states[0].level, 2);
+        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
+
+        // Distinct skills 440 (Tiên Thảo Lộ) & 442 (Bách Quả Lộ) coexist
+        assert!(stats.apply_skill_state(440, 1, 2));
+        assert!(stats.apply_skill_state(442, 1, 2));
+        assert_eq!(stats.exp_multiplier(), 2);
+        assert_eq!(stats.defense(), base_def + 15);
+
+        // Expire 440 & 442 after 2 ticks
+        assert!(!stats.tick_skill_states());
+        assert!(stats.tick_skill_states());
+        assert_eq!(stats.exp_multiplier(), 1);
+        assert_eq!(stats.defense(), base_def);
+        assert_eq!(stats.lucky(), 10);
     }
 }
