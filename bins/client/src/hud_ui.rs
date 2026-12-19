@@ -709,6 +709,10 @@ pub struct PlayerStats {
     pub skill_pts: i32,
     pub walk_speed: i32,
     pub run_speed: i32,
+    pub attack_frame: i32,
+    pub cast_frame: i32,
+    pub attack_speed: i32,
+    pub cast_speed: i32,
     pub dmg: i32,
     pub dmg_max: i32,
     pub ar: i32,
@@ -763,6 +767,10 @@ impl Default for PlayerStats {
             skill_pts: 0,
             walk_speed: 5,
             run_speed: 10,
+            attack_frame: 18,
+            cast_frame: 18,
+            attack_speed: 0,
+            cast_speed: 0,
             dmg: 5,
             dmg_max: 5,
             ar: 112,
@@ -865,6 +873,10 @@ impl PlayerStats {
                 "spoint" => self.skill_pts = val.max(0),
                 "ws" => self.walk_speed = val.max(1),
                 "rs" => self.run_speed = val.max(1),
+                "af" => self.attack_frame = val.max(1),
+                "cf" => self.cast_frame = val.max(1),
+                "as" => self.attack_speed = val,
+                "cs" => self.cast_speed = val,
                 "dmg" => {
                     self.dmg = val;
                     self.dmg_max = val;
@@ -896,6 +908,21 @@ impl PlayerStats {
         }
         self.synced = true;
         was_synced && self.level > prev_level
+    }
+
+    /// Authentic JX1 `KNpc::DoSkill` / `KNpc::DoAttack` total frames (`base * 100 / (100 + speed)`).
+    pub fn action_total_frames(&self, is_physical: bool) -> i32 {
+        let (base, speed) = if is_physical {
+            (self.attack_frame.max(1), self.attack_speed)
+        } else {
+            (self.cast_frame.max(1), self.cast_speed)
+        };
+        (base * 100 / (100 + speed).max(10)).max(1)
+    }
+
+    /// Authentic JX1 attack/cast cycle duration in seconds (`nTotalFrame / 18.0`).
+    pub fn attack_cycle_secs(&self, is_physical: bool) -> f32 {
+        self.action_total_frames(is_physical) as f32 / GAME_FPS
     }
 
     pub fn series_name(&self) -> &'static str {
@@ -3119,7 +3146,7 @@ pub fn sync_status_panel(
             StatusField::Accuracy => t.0 = stats.ar.to_string(),
             StatusField::Defense => t.0 = stats.def.to_string(),
             StatusField::RunSpeed => t.0 = stats.run_speed.to_string(),
-            StatusField::AtkSpeed => t.0 = "100%".into(),
+            StatusField::AtkSpeed => t.0 = format!("{}%", (100 + stats.attack_speed).max(1)),
             StatusField::AttrPts => t.0 = stats.attr_pts.to_string(),
             StatusField::RPhy => t.0 = format!("{}%", stats.rphy),
             StatusField::RCold => t.0 = format!("{}%", stats.rcold),
@@ -3434,5 +3461,32 @@ mod tests {
         assert_eq!(y5.name, "Trung Ngũ Hoa Ngọc Lộ hoàn");
         assert_eq!(y5.price, 3000);
         assert_eq!(y5.effects, vec![(153, 500, 100), (154, 500, 100)]);
+    }
+
+    #[test]
+    fn attack_speed_parses_stat_line_and_matches_jx1_frame_formula() {
+        let mut st = PlayerStats::default();
+        assert_eq!(st.action_total_frames(true), 18);
+        assert_eq!(st.action_total_frames(false), 18);
+        assert!((st.attack_cycle_secs(true) - 1.0).abs() < 1e-5);
+
+        st.apply_stat_line("stat af=18 cf=18 as=30 cs=50");
+        assert_eq!(st.attack_frame, 18);
+        assert_eq!(st.cast_frame, 18);
+        assert_eq!(st.attack_speed, 30);
+        assert_eq!(st.cast_speed, 50);
+        // 18 * 100 / 130 = 13 frames; 18 * 100 / 150 = 12 frames
+        assert_eq!(st.action_total_frames(true), 13);
+        assert_eq!(st.action_total_frames(false), 12);
+        assert!((st.attack_cycle_secs(true) - 13.0 / 18.0).abs() < 1e-5);
+        assert!((st.attack_cycle_secs(false) - 12.0 / 18.0).abs() < 1e-5);
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if root.is_dir() {
+            let files = Files::scan(&root);
+            let res = crate::npcres::PlayerRes::load(&files);
+            assert_eq!(res.attack_frame, 18);
+            assert_eq!(res.cast_frame, 18);
+        }
     }
 }

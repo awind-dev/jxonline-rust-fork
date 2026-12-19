@@ -502,6 +502,8 @@ pub(crate) struct World {
     pub(crate) trades: Mutex<crate::trade::TradeManager>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
+    /// In-flight ranged/thrown projectiles awaiting impact at `impact_tick` (18 FPS).
+    pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -512,6 +514,24 @@ pub(crate) struct World {
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
     quest_guide: QuestGuideIndex,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingProjectile {
+    pub acct: String,
+    pub world_id: i32,
+    pub npc_id: u32,
+    pub skill_lv: i32,
+    pub impact_tick: u64,
+    pub player_ar: i32,
+    pub seed: u64,
+    pub aoe_radius: f64,
+    pub uses_ar: bool,
+    pub phys_base: i32,
+    pub elem_base: i32,
+    pub elem: Option<crate::player::SkillElement>,
+    pub eval_dmg: crate::player::EvaluatedSkillDamage,
+    pub prev_temps: [i32; 3],
 }
 
 fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, HashMap<i32, (i32, i32)>) {
@@ -948,6 +968,7 @@ pub fn serve(
         next_uid: AtomicU32::new(1),
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
+        projectiles: Mutex::new(Vec::new()),
     });
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -1050,6 +1071,7 @@ pub fn serve(
             for ev in &poison_deaths {
                 finalize_background_npc_death(&world, now, ev);
             }
+            tick_projectiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
             for data in autosave_batch {
@@ -1274,8 +1296,8 @@ fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &N
     )
 }
 
-/// Completes a background kill (Poison DoT tick or AOE splash kill) with NO locks held,
-/// queueing all protocol lines onto `role.pending_events` and persisting the snapshot.
+/// Completes a background kill (Poison DoT tick, AOE splash kill, or delayed projectile kill)
+/// with NO locks held, queueing all protocol lines onto `role.pending_events` and persisting the snapshot.
 fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
     let (death_msgs, death_skills_changed) = run_ondeath_script(world, ev);
     let mut buf = String::new();
@@ -1299,6 +1321,256 @@ fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
         }
     }
     save_account_snapshot(world, &ev.acct);
+}
+
+fn apply_skill_element_effect(
+    target: &mut crate::combat::NpcInstance,
+    now: u64,
+    skill_lv: i32,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    elem: Option<crate::player::SkillElement>,
+    base: i32,
+) -> i32 {
+    match elem {
+        Some(crate::player::SkillElement::Cold) => {
+            let dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
+            target.slow_until = now + dur;
+            base
+        }
+        Some(crate::player::SkillElement::Poison) => {
+            let new_ticks = if eval_dmg.poison_ticks > 0 { eval_dmg.poison_ticks } else { 4 };
+            let d2 = if eval_dmg.poison_dmg > 0 {
+                eval_dmg.poison_dmg
+            } else {
+                (15 + skill_lv * 3).max(10)
+            };
+            let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
+            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
+            if target.poison_ticks > 0 && target.poison_dmg > 0 {
+                let d1 = target.poison_dmg as u64;
+                let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
+                let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
+                let d2u = d2 as u64;
+                let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2u / c2)) / 2;
+                let denom = (d1 * c2 + d2u * c1).max(1);
+                let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
+                let mixed_c = ((c1 + c2) / 2).max(1);
+                target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
+                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
+                target.poison_interval = mixed_c;
+                target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
+            } else {
+                target.poison_ticks = new_ticks;
+                target.poison_dmg = d2;
+                target.poison_interval = c2;
+                target.next_poison_tick = now + c2;
+            }
+            base
+        }
+        Some(crate::player::SkillElement::Light) => {
+            let dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
+            target.stun_until = now + dur;
+            base
+        }
+        Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
+        None => base,
+    }
+}
+
+/// Resolves in-flight ranged/thrown projectiles whose `impact_tick <= now`.
+fn tick_projectiles(world: &World, now: u64) {
+    let due: Vec<PendingProjectile> = {
+        let mut projs = world.projectiles.lock().expect("projectiles");
+        if projs.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < projs.len() {
+            if projs[i].impact_tick <= now {
+                ready.push(projs.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        ready
+    };
+
+    for proj in due {
+        let mut deaths: Vec<NpcDeathEvent> = Vec::new();
+        {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&proj.acct).and_then(|a| a.role.as_mut()) else {
+                continue;
+            };
+            let mut npcs = world.npcs.lock().expect("npcs");
+            let Some(primary_idx) = npcs
+                .iter()
+                .position(|n| n.id == proj.npc_id && n.world == proj.world_id)
+            else {
+                continue;
+            };
+            if npcs[primary_idx].kind != 0 || npcs[primary_idx].state.is_dead() {
+                continue;
+            }
+            let (tx, ty, tworld) = (
+                npcs[primary_idx].x,
+                npcs[primary_idx].y,
+                npcs[primary_idx].world,
+            );
+            let mut primary_dmg: Option<i32> = None;
+            {
+                let npc = &mut npcs[primary_idx];
+                let was_unaggroed = npc.aggro.is_none();
+                if !proj.uses_ar || check_hit_target(proj.player_ar, npc.def, proj.seed) {
+                    let mitigated = npc.apply_split_resist(proj.phys_base, proj.elem_base, proj.elem);
+                    let dmg = apply_skill_element_effect(
+                        npc,
+                        now,
+                        proj.skill_lv,
+                        &proj.eval_dmg,
+                        proj.elem,
+                        mitigated,
+                    )
+                    .max(1);
+                    primary_dmg = Some(dmg);
+                    npc.hp = (npc.hp - dmg).max(0);
+                    if npc.hp <= 0 {
+                        npc.state = NpcState::Dead {
+                            death_tick: now,
+                            revive_at: now + npc.revive_ticks,
+                        };
+                        npc.aggro = None;
+                        let hp_max = npc.hp_max;
+                        deaths.push(NpcDeathEvent {
+                            acct: proj.acct.clone(),
+                            npc_id: npc.id,
+                            exp: npc.exp,
+                            npc_level: npc.level,
+                            npc_elite: npc.elite,
+                            npc_name: npc.name.clone(),
+                            npc_world: npc.world,
+                            npc_x: npc.x,
+                            npc_y: npc.y,
+                            has_drops: npc.has_drops,
+                            drop_rate_file: npc.drop_rate_file.clone(),
+                            script: npc.script.clone(),
+                            prev_temps: proj.prev_temps,
+                        });
+                        npc.recover_gold_data();
+                        role.pending_events
+                            .push(format!("hit {} {} 0 {}", proj.npc_id, dmg, hp_max));
+                    } else {
+                        if !matches!(npc.state, NpcState::Attack { .. }) {
+                            npc.state = NpcState::Hurt { until: now + 4 };
+                        }
+                        if was_unaggroed {
+                            npc.next_attack_tick = now + 8;
+                        }
+                        npc.aggro = Some(proj.acct.clone());
+                        role.pending_events.push(format!(
+                            "hit {} {} {} {}",
+                            proj.npc_id, dmg, npc.hp, npc.hp_max
+                        ));
+                    }
+                } else {
+                    if was_unaggroed {
+                        npc.next_attack_tick = now + 8;
+                    }
+                    npc.aggro = Some(proj.acct.clone());
+                    role.pending_events.push(format!("miss {}", proj.npc_id));
+                }
+            }
+
+            if let Some(dmg) = primary_dmg {
+                let eb = role.stats.compute_equip_bonuses();
+                if eb.steal_life_pct > 0 && role.stats.life > 0 {
+                    let leech = (dmg * eb.steal_life_pct / 100).max(1);
+                    role.stats.life = (role.stats.life + leech).min(role.stats.life_max);
+                    role.stat_dirty = true;
+                }
+                if eb.steal_mana_pct > 0 {
+                    let leech = (dmg * eb.steal_mana_pct / 100).max(1);
+                    role.stats.mana = (role.stats.mana + leech).min(role.stats.mana_max);
+                    role.stat_dirty = true;
+                }
+            }
+
+            if proj.aoe_radius > 0.0 {
+                let mut splash_count = 0usize;
+                let splash_phys = ((proj.phys_base * 75) / 100).max(0);
+                let splash_elem = ((proj.elem_base * 75) / 100).max(0);
+                for (idx, other) in npcs.iter_mut().enumerate() {
+                    if idx == primary_idx
+                        || other.world != tworld
+                        || other.kind != 0
+                        || other.state.is_dead()
+                    {
+                        continue;
+                    }
+                    if scene_dist(other.x, other.y, tx, ty) > proj.aoe_radius {
+                        continue;
+                    }
+                    let smitigated = other.apply_split_resist(splash_phys, splash_elem, proj.elem);
+                    let sdmg = apply_skill_element_effect(
+                        other,
+                        now,
+                        proj.skill_lv,
+                        &proj.eval_dmg,
+                        proj.elem,
+                        smitigated,
+                    )
+                    .max(1);
+                    other.hp = (other.hp - sdmg).max(0);
+                    if other.hp <= 0 {
+                        other.state = NpcState::Dead {
+                            death_tick: now,
+                            revive_at: now + other.revive_ticks,
+                        };
+                        other.aggro = None;
+                        let hp_max = other.hp_max;
+                        deaths.push(NpcDeathEvent {
+                            acct: proj.acct.clone(),
+                            npc_id: other.id,
+                            exp: other.exp,
+                            npc_level: other.level,
+                            npc_elite: other.elite,
+                            npc_name: other.name.clone(),
+                            npc_world: other.world,
+                            npc_x: other.x,
+                            npc_y: other.y,
+                            has_drops: other.has_drops,
+                            drop_rate_file: other.drop_rate_file.clone(),
+                            script: other.script.clone(),
+                            prev_temps: proj.prev_temps,
+                        });
+                        other.recover_gold_data();
+                        role.pending_events
+                            .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
+                    } else {
+                        if !matches!(other.state, NpcState::Attack { .. }) {
+                            other.state = NpcState::Hurt { until: now + 4 };
+                        }
+                        if other.aggro.is_none() {
+                            other.next_attack_tick = now + 10;
+                        }
+                        other.aggro = Some(proj.acct.clone());
+                        role.pending_events.push(format!(
+                            "hit {} {} {} {}",
+                            other.id, sdmg, other.hp, other.hp_max
+                        ));
+                    }
+                    splash_count += 1;
+                    if splash_count >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+        for ev in &deaths {
+            finalize_background_npc_death(world, now, ev);
+        }
+    }
 }
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
@@ -2379,8 +2651,14 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
         return "fail no_npc\n".to_string();
     }
     let now_instant = Instant::now();
+    let min_interval_ms = (attacker
+        .stats
+        .attack_interval_ms(&world.player_tables, skill_id)
+        * 85
+        / 100)
+        .max(150);
     if let Some(last) = attacker.last_attack_at {
-        if now_instant.duration_since(last).as_millis() < 450 {
+        if now_instant.duration_since(last).as_millis() < min_interval_ms {
             return "fail too_fast\n".to_string();
         }
     }
@@ -3285,10 +3563,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
-                // Anti-cheat: limit attack command rate (legit client cadence >= 0.56s).
+                // Anti-cheat: enforce JX1 AttackFrame/CastFrame cadence with 15% network jitter margin.
                 let now_instant = Instant::now();
+                let min_interval_ms = (role
+                    .stats
+                    .attack_interval_ms(&world.player_tables, skill_id)
+                    * 85
+                    / 100)
+                    .max(150);
                 if let Some(last) = role.last_attack_at {
-                    if now_instant.duration_since(last).as_millis() < 450 {
+                    if now_instant.duration_since(last).as_millis() < min_interval_ms {
                         return "fail too_fast\n".to_string();
                     }
                 }
@@ -3372,7 +3656,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return "fail dead\n".to_string();
                 }
                 let (tx, ty, tworld) = (npcs[primary_idx].x, npcs[primary_idx].y, npcs[primary_idx].world);
-                if scene_dist(tx, ty, role.x, role.y) > max_range {
+                let dist = scene_dist(tx, ty, role.x, role.y);
+                if dist > max_range {
                     return "fail too_far\n".to_string();
                 }
 
@@ -3382,59 +3667,51 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 role.last_combat_tick = now;
 
-                let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
-                    match elem {
-                        Some(crate::player::SkillElement::Cold) => {
-                            let dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
-                            target.slow_until = now + dur;
-                            base
-                        }
-                        Some(crate::player::SkillElement::Poison) => {
-                            let new_ticks = if eval_dmg.poison_ticks > 0 { eval_dmg.poison_ticks } else { 4 };
-                            let d2 = if eval_dmg.poison_dmg > 0 {
-                                eval_dmg.poison_dmg
-                            } else {
-                                (15 + skill_lv * 3).max(10)
-                            };
-                            let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
-                            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
-                            if target.poison_ticks > 0 && target.poison_dmg > 0 {
-                                let d1 = target.poison_dmg as u64;
-                                let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
-                                let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
-                                let d2u = d2 as u64;
-                                // Mix/stack poison intensity & duration modeled after KNpc::ReceivePoisonDamage
-                                let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2u / c2)) / 2;
-                                let denom = (d1 * c2 + d2u * c1).max(1);
-                                let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
-                                let mixed_c = ((c1 + c2) / 2).max(1);
-                                target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-                                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
-                                target.poison_interval = mixed_c;
-                                target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
-                            } else {
-                                target.poison_ticks = new_ticks;
-                                target.poison_dmg = d2;
-                                target.poison_interval = c2;
-                                target.next_poison_tick = now + c2;
-                            }
-                            base
-                        }
-                        Some(crate::player::SkillElement::Light) => {
-                            let dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
-                            target.stun_until = now + dur;
-                            base
-                        }
-                        Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
-                        None => base,
-                    }
-                };
-
                 // Check hit via `AttackRating` (`player_ar` vs `npc.def`) when basic attack,
                 // `IsUseAR` is enabled on `SkillDef`, or outer physical attack (`eval_dmg.is_outer`).
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
                     || sdef.is_some_and(|d| d.is_use_ar)
                     || eval_dmg.is_outer;
+
+                let flight_frames = sdef
+                    .map(|d| d.projectile_flight_frames(skill_id, dist))
+                    .unwrap_or(0);
+                if flight_frames > 0 {
+                    drop(npcs);
+                    let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
+                    let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                    if abraded {
+                        role.inv_dirty = true;
+                        role.pending_msgs.extend(notices);
+                    }
+                    role.stat_dirty = true;
+                    let mut out = String::new();
+                    flush_pending(role, &world.player_tables, &mut out);
+                    out.push_str(&format!("ok attack {npc_id}\n"));
+                    drop(accounts);
+                    world.projectiles.lock().expect("projectiles").push(PendingProjectile {
+                        acct: name,
+                        world_id: tworld,
+                        npc_id,
+                        skill_lv,
+                        impact_tick: now + flight_frames,
+                        player_ar,
+                        seed,
+                        aoe_radius,
+                        uses_ar,
+                        phys_base,
+                        elem_base,
+                        elem,
+                        eval_dmg,
+                        prev_temps,
+                    });
+                    return out;
+                }
+
+                let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
+                    apply_skill_element_effect(target, now, skill_lv, &eval_dmg, elem, base)
+                };
+
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();

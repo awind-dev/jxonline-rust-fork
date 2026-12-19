@@ -448,6 +448,8 @@ pub struct PlayerRes {
     pub stand_secs: f32,
     pub walk_secs: f32,
     pub run_secs: f32,
+    pub attack_frame: i32,
+    pub cast_frame: i32,
 }
 
 impl Default for PlayerRes {
@@ -466,6 +468,8 @@ impl Default for PlayerRes {
             stand_secs: 25.0 / 18.0,
             walk_secs: 12.0 / 18.0,
             run_secs: 14.0 / 18.0,
+            attack_frame: 18,
+            cast_frame: 18,
         }
     }
 }
@@ -530,6 +534,10 @@ impl PlayerRes {
 
         if let Some(bv) = files.text("settings/npc/player/BaseValue.ini") {
             let sections = crate::ui::parse_ini(&bv);
+            if let Some(common) = sections.iter().find(|s| s.name.eq_ignore_ascii_case("Common")) {
+                out.attack_frame = (common.num("AttackFrame").unwrap_or(18.0).round() as i32).max(1);
+                out.cast_frame = (common.num("CastFrame").unwrap_or(18.0).round() as i32).max(1);
+            }
             if let Some(male) = sections.iter().find(|s| s.name.eq_ignore_ascii_case("Male")) {
                 out.stand_secs = male.num("StandFrame").unwrap_or(25.0).max(1.0) / 18.0;
                 out.walk_secs = male.num("WalkFrame").unwrap_or(12.0).max(1.0) / 18.0;

@@ -1528,6 +1528,7 @@ fn network(
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
             dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
             dialog.hovered = None;
+            dialog.page_serial = dialog.page_serial.wrapping_add(1);
             continue;
         }
         if msg == "dlg_close" {
@@ -2036,7 +2037,7 @@ fn enter_game(
                 attack_cd: 0.0,
                 skill_cds: HashMap::new(),
                 attack_anim_t: 0.0,
-                attack_anim_dur: 12.0 / 18.0,
+                attack_anim_dur: 1.0,
                 attack_anim_init: false,
                 attack_anim_action: None,
                 attack_swing_seq: 0,
@@ -2866,9 +2867,10 @@ fn walk(
                         .map(|m| m.cast_action(stats.ranged_weapon, p.attack_swing_seq))
                         .unwrap_or(PlayerAction::Magic);
                     p.attack_anim_action = Some(act);
-                    p.attack_anim_t = 0.48;
-                    p.attack_anim_dur = 0.48;
-                    p.attack_anim_init = true;
+                    let cast_dur = stats.attack_cycle_secs(false);
+                    p.attack_anim_t = cast_dur;
+                    p.attack_anim_dur = cast_dur;
+                    p.attack_anim_init = false;
                     p.anim_t = 0.0;
                 }
             } else {
@@ -3315,17 +3317,22 @@ fn walk(
                                 } else {
                                     1
                                 };
-                                let combo_step = meta_opt
+                                let is_phys = meta_opt.map(|m| m.is_physical).unwrap_or(true);
+                                let cycle_secs = stats.attack_cycle_secs(is_phys);
+                                let base_combo_step = meta_opt
                                     .map(|m| m.melee_combo_interval_secs())
                                     .unwrap_or(0.20);
-                                // Authentic cadence: multi-hit melee finishes its combo before next cast;
-                                // standard melee (~0.56s) vs spell (~0.62s).
+                                let combo_step = (base_combo_step * 100.0
+                                    / (100 + stats.attack_speed).max(10) as f32)
+                                    .clamp(0.10, 0.45);
+                                // Authentic JX1 cadence: nTotalFrame = base * 100 / (100 + speed) at 18 FPS;
+                                // multi-hit melee finishes its combo before next cast.
                                 p.attack_cd = if combo_hits > 1 {
-                                    (combo_hits as f32 * combo_step + 0.16).clamp(0.65, 1.35)
-                                } else if meta_opt.is_some_and(|m| m.is_physical) {
-                                    0.56
+                                    (combo_hits as f32 * combo_step + 0.16)
+                                        .max(cycle_secs)
+                                        .clamp(0.50, 1.80)
                                 } else {
-                                    0.62
+                                    cycle_secs
                                 };
                                 // Đoạn Hồn Thích (40, Melee_RunAndAttack): dash straight into melee range on strike!
                                 if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
@@ -3357,7 +3364,7 @@ fn walk(
                                 p.last_attack_skill = use_skill;
                                 p.attack_anim_action = Some(act);
                                 if combo_hits > 1 {
-                                    let first_dur = (combo_step * 1.15).clamp(0.20, 0.42);
+                                    let first_dur = (combo_step * 1.15).clamp(0.16, 0.42);
                                     p.attack_anim_t = first_dur;
                                     p.attack_anim_dur = first_dur;
                                     p.attack_anim_init = false;
@@ -3365,9 +3372,9 @@ fn walk(
                                     p.melee_combo_interval = combo_step;
                                     p.melee_combo_timer = combo_step;
                                 } else {
-                                    p.attack_anim_t = 12.0 / 18.0;
-                                    p.attack_anim_dur = 12.0 / 18.0;
-                                    p.attack_anim_init = true;
+                                    p.attack_anim_t = cycle_secs;
+                                    p.attack_anim_dur = cycle_secs;
+                                    p.attack_anim_init = false;
                                     p.melee_combo_left = 0;
                                 }
                                 p.anim_t = 0.0;
@@ -3476,7 +3483,13 @@ fn walk(
                     }
                     p.pvp_target = None;
                 } else if p.attack_cd <= 0.0 {
-                    p.attack_cd = 0.56;
+                    let cycle_secs = stats.attack_cycle_secs(true);
+                    p.attack_cd = cycle_secs;
+                    p.attack_anim_action = Some(PlayerAction::Attack);
+                    p.attack_anim_t = cycle_secs;
+                    p.attack_anim_dur = cycle_secs;
+                    p.attack_anim_init = false;
+                    p.anim_t = 0.0;
                     p.pvp_target = Some((pid, goal));
                     let _ = net.tx.send(format!("attack {pid} 53"));
                 }

@@ -71,6 +71,8 @@ pub struct SkillDef {
     pub missle_dmg_range: i32,
     pub missle_is_range_dmg: bool,
     pub missle_col_vanish: bool,
+    pub missle_move_kind: i32,
+    pub missle_speed: i32,
     pub is_physical: bool,
     pub is_melee: bool,
     pub is_use_ar: bool,
@@ -174,6 +176,22 @@ impl SkillDef {
             0.0
         };
         cell_radius.max(form_radius) + multi_bolt_bonus
+    }
+
+    /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
+    /// `spawn_skill_visuals` (`(dist / (speed.max(12) * 18)).clamp(min_dur, 0.85)`).
+    /// Returns `0` for melee or stationary/instant skills.
+    pub fn projectile_flight_frames(&self, skill_id: u16, dist: f64) -> u64 {
+        if self.missle_move_kind == 0 || self.missle_speed <= 0 {
+            return 0;
+        }
+        if self.is_melee && skill_id != 2 && self.attack_radius <= 120 {
+            return 0;
+        }
+        let speed_per_sec = (self.missle_speed.max(12) as f64) * 18.0;
+        let min_dur = if self.missle_move_kind == 7 { 0.34 } else { 0.14 };
+        let secs = (dist.max(1.0) / speed_per_sec).clamp(min_dur, 0.85);
+        (secs * 18.0).round().max(1.0) as u64
     }
 
     pub fn mana_cost(&self, level: i32) -> i32 {
@@ -459,6 +477,8 @@ impl SkillDef {
 pub struct PlayerTables {
     pub walk_speed: i32,
     pub run_speed: i32,
+    pub attack_frame: i32,
+    pub cast_frame: i32,
     pub level_exp: Vec<i32>,
     pub series: [SeriesGrowth; 5],
     pub skills: HashMap<u16, SkillDef>,
@@ -472,18 +492,29 @@ pub struct PlayerTables {
 /// `MAX_LEAD_LEVEL` in `KPlayerSet.h`.
 pub const MAX_LEAD_LEVEL: i32 = 100;
 
+/// Authentic JX1 `KNpc::DoSkill` / `KNpc::DoAttack` frame duration formula:
+/// `nTotalFrame = base_frame * 100 / (100 + speed)` at 18 FPS.
+pub fn action_total_frames(base_frame: i32, speed: i32) -> i32 {
+    let base = base_frame.max(1);
+    let denom = (100 + speed).max(10);
+    (base * 100 / denom).max(1)
+}
+
 impl PlayerTables {
     pub fn load(root: &DataRoot) -> Self {
-        let (walk_speed, run_speed) = match root.read_text(r"\settings\npc\player\BaseValue.ini") {
-            Ok(txt) => {
-                let ini = IniFile::parse(&txt);
-                (
-                    ini.get_int("Common", "WalkSpeed", 5).max(1),
-                    ini.get_int("Common", "RunSpeed", 10).max(1),
-                )
-            }
-            Err(_) => (5, 10),
-        };
+        let (walk_speed, run_speed, attack_frame, cast_frame) =
+            match root.read_text(r"\settings\npc\player\BaseValue.ini") {
+                Ok(txt) => {
+                    let ini = IniFile::parse(&txt);
+                    (
+                        ini.get_int("Common", "WalkSpeed", 5).max(1),
+                        ini.get_int("Common", "RunSpeed", 10).max(1),
+                        ini.get_int("Common", "AttackFrame", 18).max(1),
+                        ini.get_int("Common", "CastFrame", 18).max(1),
+                    )
+                }
+                Err(_) => (5, 10, 18, 18),
+            };
 
         let mut level_exp = Vec::new();
         if let Ok(txt) = root.read_text(r"\settings\npc\player\level_exp.txt") {
@@ -546,7 +577,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, bool, bool)> = HashMap::new();
+        let mut missle_meta: HashMap<i32, (i32, bool, bool, i32, i32)> = HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
             for row in 2..=tab.height() {
@@ -557,7 +588,9 @@ impl PlayerTables {
                 let dmg_range = tab.get_int(row, "DmgRange", 1).max(0);
                 let is_range_dmg = tab.get_int(row, "IsRangeDmg", 0) != 0;
                 let col_vanish = tab.get_int(row, "ColVanish", 1) != 0;
-                missle_meta.insert(mid, (dmg_range, is_range_dmg, col_vanish));
+                let move_kind = tab.get_int(row, "MoveKind", 0);
+                let speed = tab.get_int(row, "Speed", 0).max(0);
+                missle_meta.insert(mid, (dmg_range, is_range_dmg, col_vanish, move_kind, speed));
             }
         }
         if let Ok(txt) = root.read_text(r"\settings\Skills.txt") {
@@ -578,10 +611,16 @@ impl PlayerTables {
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
-                let (missle_dmg_range, missle_is_range_dmg, missle_col_vanish) = missle_meta
+                let (
+                    missle_dmg_range,
+                    missle_is_range_dmg,
+                    missle_col_vanish,
+                    missle_move_kind,
+                    missle_speed,
+                ) = missle_meta
                     .get(&child_skill_id)
                     .copied()
-                    .unwrap_or((1, false, true));
+                    .unwrap_or((1, false, true, 0, 0));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -621,6 +660,8 @@ impl PlayerTables {
                         missle_dmg_range,
                         missle_is_range_dmg,
                         missle_col_vanish,
+                        missle_move_kind,
+                        missle_speed,
                         is_physical,
                         is_melee,
                         is_use_ar,
@@ -640,6 +681,8 @@ impl PlayerTables {
         Self {
             walk_speed,
             run_speed,
+            attack_frame,
+            cast_frame,
             level_exp,
             series,
             skills,
@@ -913,6 +956,10 @@ pub struct CharacterStats {
     pub store_box: Vec<ItemInstance>,
     pub store_cash: i32,
     pub portals: i32,
+    /// Visited coach stations (`AddStation` / `GetStation`).
+    pub stations: Vec<i32>,
+    /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
+    pub waypoints: Vec<i32>,
     /// Leadership level (统率等级); see `PlayerTables::lead_member_count`.
     pub lead_level: i32,
     /// Cumulative leadership EXP.
@@ -959,6 +1006,8 @@ pub struct EquipBonuses {
     pub eng_b: i32,
     pub ar: i32,
     pub speed_pct: i32,
+    pub attack_speed: i32,
+    pub cast_speed: i32,
     pub dmg_pct: i32,
     pub flat_dmg: i32,
     pub def_pct: i32,
@@ -1016,6 +1065,8 @@ impl CharacterStats {
             store_box: Vec::new(),
             store_cash: 0,
             portals: 5,
+            stations: Vec::new(),
+            waypoints: Vec::new(),
             lead_level: 1,
             lead_exp: 0,
             equip_hp_bonus: 0,
@@ -1192,6 +1243,8 @@ impl CharacterStats {
                         b.rlight += line.val;
                         b.rpois += line.val;
                     }
+                    115 => b.attack_speed += line.val,
+                    116 => b.cast_speed += line.val,
                     121..=125 => b.flat_dmg += line.val,
                     126 => b.dmg_pct += line.val,
                     136 => b.steal_life_pct += line.val,
@@ -2275,6 +2328,19 @@ impl CharacterStats {
         Ok(entry.level)
     }
 
+    /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
+    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
+        let is_phys = Self::is_basic_attack(skill_id)
+            || tables.skill_def(skill_id).map(|d| d.is_physical).unwrap_or(true);
+        let eb = self.compute_equip_bonuses();
+        let frames = if is_phys {
+            action_total_frames(tables.attack_frame, eb.attack_speed)
+        } else {
+            action_total_frames(tables.cast_frame, eb.cast_speed)
+        };
+        (frames as u128 * 1000) / 18
+    }
+
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
         let eb = self.compute_equip_bonuses();
         let (rphy, rcold, rlight, rfire, rpois) = self.resistances(tables);
@@ -2297,7 +2363,7 @@ impl CharacterStats {
             }
         };
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2316,6 +2382,10 @@ impl CharacterStats {
             self.skill_points,
             self.walk_speed,
             self.run_speed + if self.horse { 6 } else { 0 },
+            tables.attack_frame,
+            tables.cast_frame,
+            eb.attack_speed,
+            eb.cast_speed,
             self.damage_min(),
             self.damage_max(),
             self.attack_rating(),
@@ -3250,5 +3320,88 @@ mod tests {
         assert_eq!(stats.equip_from_store_box(201, None, &tables), Err("not_equip"));
         assert_eq!(stats.equip_from_store_box(201, Some(2), &tables), Err("not_equip"));
         assert!(stats.equipped[2].is_none());
+    }
+
+    #[test]
+    fn attack_and_cast_speed_follow_base_value_and_equip_attrs() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+        assert_eq!(tables.attack_frame, 18);
+        assert_eq!(tables.cast_frame, 18);
+
+        // Authentic JX1 formula: nTotalFrame = base * 100 / (100 + speed)
+        assert_eq!(action_total_frames(18, 0), 18);
+        assert_eq!(action_total_frames(18, 20), 15);
+        assert_eq!(action_total_frames(18, 30), 13);
+        assert_eq!(action_total_frames(18, 50), 12);
+        assert_eq!(action_total_frames(18, 100), 9);
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        // Basic attack (53) with 0% attack speed -> 18 frames = 1000 ms
+        assert_eq!(stats.attack_interval_ms(&tables, 53), 1000);
+        assert!(stats.stat_line(&tables).contains("af=18 cf=18 as=0 cs=0 "));
+
+        // Equip weapon with +30% attack speed (attr 115, dòng hiện) and +20% cast speed (attr 116, dòng hiện at idx 2)
+        stats.equipped[2] = Some(ItemInstance {
+            uid: 9001,
+            name: "Fast Blade".into(),
+            genre: 0,
+            detail: 0,
+            particular: 1,
+            series: 1,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 5,
+            max_dmg: 10,
+            defense: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 3,
+            grid_tab: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![
+                crate::item::MagicLine { attr_id: 115, val: 30 },
+                crate::item::MagicLine { attr_id: 115, val: 10 }, // hidden idx 1, inactive (same series Wood does not accrue Wood)
+                crate::item::MagicLine { attr_id: 116, val: 20 },
+            ],
+            magic_times: Vec::new(),
+        });
+        let eb = stats.compute_equip_bonuses();
+        assert_eq!(eb.attack_speed, 30);
+        assert_eq!(eb.cast_speed, 20);
+        // 18 * 100 / 130 = 13 frames -> 13 * 1000 / 18 = 722 ms
+        assert_eq!(stats.attack_interval_ms(&tables, 53), 722);
+        assert!(stats.stat_line(&tables).contains("af=18 cf=18 as=30 cs=20 "));
+    }
+
+    #[test]
+    fn projectile_flight_frames_delays_ranged_but_not_melee_or_stationary() {
+        let root = DataRoot::open("../../data/server").unwrap();
+        let tables = PlayerTables::load(&root);
+
+        // Melee basic attacks (53 short, 1 long) -> instant (0 frames)
+        assert_eq!(tables.skill_def(53).unwrap().projectile_flight_frames(53, 60.0), 0);
+        assert_eq!(tables.skill_def(1).unwrap().projectile_flight_frames(1, 90.0), 0);
+
+        // Ranged basic throw / phi tiêu (2 -> Missle 65: MoveKind=1, Speed=16 -> 288 px/s)
+        let s2 = tables.skill_def(2).unwrap();
+        assert_eq!(s2.missle_move_kind, 1);
+        assert_eq!(s2.missle_speed, 16);
+        let f_near = s2.projectile_flight_frames(2, 100.0);
+        let f_far = s2.projectile_flight_frames(2, 320.0);
+        assert!(f_near >= 3 && f_near < f_far, "near={f_near}, far={f_far}");
+        assert_eq!(f_far, 15, "320px at 288px/s clamps to 0.85s -> 15 frames");
+
+        // Stationary / instant AoE (302 Bạo Vũ Lê Hoa: MoveKind=0, Speed=0) -> 0 frames
+        let s302 = tables.skill_def(302).unwrap();
+        assert_eq!(s302.projectile_flight_frames(302, 300.0), 0);
     }
 }

@@ -1196,12 +1196,12 @@ pub fn sync_inventory_ui(
     res: InvSyncRes,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
-    mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>)>,
+    mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>, Without<InvEquipIcon>)>,
     mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InventoryPanel>)>,
     mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
     mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>)>,
-    mut eq_icons: Query<(&InvEquipIcon, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>, Without<InvEquipIcon>)>,
+    mut eq_icons: Query<(&InvEquipIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut texts: Query<(&InvTextTag, &mut Text, &mut TextColor), (Without<InvEquipIcon>, Without<InvBagIcon>)>,
 ) {
@@ -1356,9 +1356,14 @@ pub fn sync_inventory_ui(
         });
     }
 
-    for (icon, mut img, mut vis) in &mut eq_icons {
+    for (icon, mut node, mut img, mut vis) in &mut eq_icons {
         let item = inv.equipped.get(icon.0).and_then(Option::as_ref);
         if let Some(h) = item.and_then(|it| load_icon(&files, &mut images, &mut icon_cache, &it.icon)) {
+            if let Some(tex) = images.get(&h) {
+                let (w, h_px) = equip_icon_size(icon.0, tex.size_f32());
+                node.width = Val::Px(w);
+                node.height = Val::Px(h_px);
+            }
             if img.image != h {
                 img.image = h;
             }
@@ -1407,6 +1412,20 @@ pub fn sync_inventory_ui(
         }
     }
 
+}
+
+/// Computes the display `(width, height)` in UI pixels for an equipped item's sprite inside
+/// `status_ui::slot_rect(slot)`: renders at native SPR size × `SCALE` and only scales down
+/// uniformly if the sprite exceeds the slot's inner box (never stretches small icons like darts
+/// or narrow swords to fill the whole slot).
+pub(crate) fn equip_icon_size(slot: usize, img_size: Vec2) -> (f32, f32) {
+    let (_, _, slot_w, slot_h) = crate::status_ui::slot_rect(slot);
+    let max_w = (slot_w * SCALE - 2.0).max(1.0);
+    let max_h = (slot_h * SCALE - 2.0).max(1.0);
+    let want_w = img_size.x.max(1.0) * SCALE;
+    let want_h = img_size.y.max(1.0) * SCALE;
+    let fit = (max_w / want_w).min(max_h / want_h).min(1.0);
+    (want_w * fit, want_h * fit)
 }
 
 pub(crate) fn hoang_kim_border_glow() -> BorderGradient {
@@ -1915,5 +1934,25 @@ mod tests {
         assert!(bag_or_status_has_pointer(&on(UiSurfaceKind::StatusPanel)));
         assert!(!bag_or_status_has_pointer(&on(UiSurfaceKind::SkillsPanel)));
         assert!(!bag_or_status_has_pointer(&UiPointerState::default()), "pointer on the world");
+    }
+
+    #[test]
+    fn equip_icon_size_preserves_native_aspect_without_stretching_small_weapons() {
+        // Weapon slot 2 is 50x102 ini px (62x126.48 scaled, 60x124.48 inner).
+        // Phi tiêu (24x24) stays square at native * SCALE instead of stretching to 62x126.48.
+        let (dw, dh) = equip_icon_size(2, Vec2::new(24.0, 24.0));
+        assert!((dw - 24.0 * SCALE).abs() < 1e-3);
+        assert!((dh - 24.0 * SCALE).abs() < 1e-3);
+        assert!((dw - dh).abs() < 1e-3);
+
+        // Thiết Trủy thủ (24x76) keeps narrow 24:76 aspect ratio inside the 50x102 weapon slot.
+        let (sw, sh) = equip_icon_size(2, Vec2::new(24.0, 76.0));
+        assert!((sw - 24.0 * SCALE).abs() < 1e-3);
+        assert!((sh - 76.0 * SCALE).abs() < 1e-3);
+
+        // Oversized sprite scales down uniformly to fit inside the inner box while preserving ratio.
+        let (bw, bh) = equip_icon_size(2, Vec2::new(100.0, 100.0));
+        assert!((bw - (50.0 * SCALE - 2.0)).abs() < 1e-3);
+        assert!((bw - bh).abs() < 1e-3);
     }
 }

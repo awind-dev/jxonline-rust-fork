@@ -3,20 +3,12 @@
 
 use crate::region::{LoadedMap, NpcSpawn};
 
-/// Safe zone radius for towns/cities populated dynamically (no `Region_S.dat` trap gates).
+/// Safe zone radius for towns/cities without `Region_S.dat` trap gates.
 pub fn dynamic_town_safe_zone(world_id: i32) -> Option<(i32, i32, i32)> {
     Some(match world_id {
-        // 5 Đại Thành Thị
-        1 => (51104, 102592, 3600),   // Phượng Tường
-        11 => (100608, 162336, 3600), // Thành Đô
-        37 => (55232, 99200, 4000),   // Biện Kinh
-        162 => (50528, 100320, 3400), // Đại Lý
-        176 => (44640, 106176, 4000), // Lâm An
-        // 2 Trấn lớn
+        // Long Môn Trấn & Côn Lôn Phái (chưa có Region_S.dat)
         121 => (64000, 143200, 2600), // Long Môn Trấn
-        153 => (52256, 103520, 2600), // Thạch Cổ Trấn
-        // Côn Lôn Phái
-        131 => (50624, 101600, 2200),
+        131 => (50624, 101600, 2200), // Côn Lôn Phái
         _ => return None,
     })
 }
@@ -106,12 +98,6 @@ const HOANG_KIM_AUTOEXEC_NPCS: &[AutoExecNpc] = &[
     AutoExecNpc { world: 92, template: 717, level: 55, kind: 0, cell_x: 1944, cell_y: 3214, name: "Tiêu Vô Thường", script: r"\script\task\newtask\master\xiepai\战斗_肖无常.lua" },
     AutoExecNpc { world: 40, template: 721, level: 65, kind: 0, cell_x: 1688, cell_y: 3032, name: "Đồ Đại nhân", script: r"\script\task\newtask\master\xiepai\战斗_徒单大人.lua" },
     AutoExecNpc { world: 94, template: 694, level: 80, kind: 0, cell_x: 1551, cell_y: 3149, name: "Liêu Định", script: r"\script\task\newtask\master\xiepai\战斗_廖定.lua" },
-    // Chuỗi Sơ nhập Long Ngũ thành thị (Uworld1000 = 340..420) tại Biện Kinh & Lâm An (Phượng Tường đã có sẵn trong Region_S)
-    AutoExecNpc { world: 37, template: 308, level: 80, kind: 3, cell_x: 1754, cell_y: 3042, name: "Truyền Nhân Võ Lâm Minh", script: r"\script\global\路人_武林盟传人.lua" },
-    AutoExecNpc { world: 37, template: 199, level: 80, kind: 3, cell_x: 1713, cell_y: 3103, name: "Thợ Rèn", script: r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua" },
-    AutoExecNpc { world: 176, template: 308, level: 80, kind: 3, cell_x: 1535, cell_y: 3012, name: "Truyền Nhân Võ Lâm Minh", script: r"\script\global\路人_武林盟传人.lua" },
-    AutoExecNpc { world: 176, template: 391, level: 80, kind: 3, cell_x: 1444, cell_y: 3063, name: "Chủ Tiền Trang", script: r"\script\江南区\临安\临安\npc\职能_钱庄老板.lua" },
-    AutoExecNpc { world: 176, template: 199, level: 80, kind: 3, cell_x: 1683, cell_y: 3222, name: "Thợ Rèn", script: r"\script\江南区\临安\临安\npc\职能_铁匠.lua" },
 ];
 
 /// Attach authentic `autoexec_npc.lua` Hoàng Kim (`task/newtask`) NPCs & bosses to loaded maps.

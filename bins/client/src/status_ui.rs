@@ -249,7 +249,13 @@ pub fn spawn_status_window(
         for slot in 0..SLOT_COUNT {
             let r = slot_rect(slot);
             w.spawn((
-                Node { border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..abs_node(r) },
+                Node {
+                    border: UiRect::all(Val::Px(1.0)),
+                    overflow: Overflow::clip(),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..abs_node(r)
+                },
                 BackgroundColor(Color::NONE),
                 BorderColor::all(Color::NONE),
                 BorderGradient::default(),
@@ -258,7 +264,7 @@ pub fn spawn_status_window(
             .with_children(|cell| {
                 cell.spawn((
                     ImageNode::default(),
-                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                    Node::default(),
                     Visibility::Hidden,
                     InvEquipIcon(slot),
                 ));
