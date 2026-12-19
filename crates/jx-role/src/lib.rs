@@ -209,6 +209,18 @@ mod tests {
     }
 
     #[test]
+    fn a_role_saved_before_the_horse_slot_keeps_its_gear() {
+        let mut role = sample_role();
+        role.equipped[9] = Some(role.bag[0].clone());
+        let mut json = serde_json::to_value(&role).unwrap();
+        json["equipped"].as_array_mut().unwrap().truncate(10);
+        assert_eq!(serde_json::from_value::<RoleData>(json.clone()).unwrap(), role);
+
+        json["equipped"] = serde_json::json!(vec![(); EQUIP_SLOTS + 1]);
+        assert!(serde_json::from_value::<RoleData>(json).is_err());
+    }
+
+    #[test]
     fn leadership_fields_round_trip_and_default_for_legacy_json() {
         let mut role = sample_role();
         role.lead_level = 6;

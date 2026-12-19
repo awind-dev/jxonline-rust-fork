@@ -180,6 +180,7 @@ pub struct RoleData {
     pub event_items: BTreeMap<String, i32>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(deserialize_with = "read_slots")]
     pub equipped: [Option<ItemData>; EQUIP_SLOTS],
     pub bag: Vec<ItemData>,
     #[serde(default)]
@@ -188,7 +189,7 @@ pub struct RoleData {
     pub store_cash: i32,
     #[serde(default = "default_portals")]
     pub portals: i32,
-    #[serde(default, deserialize_with = "read_quick_potions")]
+    #[serde(default, deserialize_with = "read_slots")]
     pub quick_potions: QuickPotions,
     /// Leadership (统率) level; sets how many party members the role can lead.
     #[serde(default = "default_lead_level")]
@@ -237,15 +238,19 @@ pub fn starter_quick_potions() -> QuickPotions {
     std::array::from_fn(|i| (i < 3).then_some(QuickPotionRef { genre: 1, detail: i as u8, level: 1 }))
 }
 
-/// Records saved before the bar had nine slots hold a shorter list; the missing slots are empty.
-fn read_quick_potions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<QuickPotions, D::Error> {
-    let saved = Vec::<Option<QuickPotionRef>>::deserialize(d)?;
-    if saved.len() > QUICK_SLOTS {
-        return Err(serde::de::Error::invalid_length(saved.len(), &"at most 9 quick slots"));
+/// Reads a fixed list of slots. Records saved when the list was shorter lack the last slots,
+/// and those are empty. Without this, such a record is refused and the character is lost.
+fn read_slots<'de, D, T, const N: usize>(d: D) -> Result<[Option<T>; N], D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let saved = Vec::<Option<T>>::deserialize(d)?;
+    if saved.len() > N {
+        return Err(serde::de::Error::invalid_length(saved.len(), &format!("at most {N} slots").as_str()));
     }
-    let mut slots = [None; QUICK_SLOTS];
-    slots[..saved.len()].copy_from_slice(&saved);
-    Ok(slots)
+    let mut saved = saved.into_iter();
+    Ok(std::array::from_fn(|_| saved.next().flatten()))
 }
 
 /// Standard IEEE 802.3 CRC32 (matches Goddess `TRoleData` corruption guard).
