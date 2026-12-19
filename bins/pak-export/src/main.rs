@@ -19,6 +19,11 @@ const SERVER: u8 = 1;
 const CLIENT: u8 = 2;
 const BOTH: u8 = SERVER | CLIENT;
 
+/// Output tree that holds `client/` and `server/`; `JX_OUT_ROOT` overrides it.
+fn out_root() -> PathBuf {
+    env::var_os("JX_OUT_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OUT_ROOT))
+}
+
 struct Job {
     path: String,
     sides: u8,
@@ -71,6 +76,7 @@ fn main() -> ExitCode {
         "minimap" => export_minimap(),
         "login" => export_login(),
         "map" => export_map(),
+        "ui" => export_ui(),
         _ => run(),
     };
     match result {
@@ -84,7 +90,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut catalog = Catalog::open()?;
-    let out_root = PathBuf::from(OUT_ROOT);
+    let out_root = out_root();
     fs::create_dir_all(out_root.join("client")).map_err(|e| e.to_string())?;
     fs::create_dir_all(out_root.join("server")).map_err(|e| e.to_string())?;
 
@@ -239,7 +245,7 @@ fn run() -> Result<(), String> {
 /// A path both sides open is copied from the server tree. A path only the
 /// client opens is unpacked from the 2003 client paks.
 fn fill_client() -> Result<(), String> {
-    let out_root = PathBuf::from(OUT_ROOT);
+    let out_root = out_root();
     let server_root = out_root.join("server");
     let client_root = out_root.join("client");
     fs::create_dir_all(&client_root).map_err(|e| e.to_string())?;
@@ -982,7 +988,7 @@ fn default_list(root: &Path) -> Result<PathBuf, String> {
 /// Extract every `.spr` / `.wav`-free sprite path named by a client text file.
 /// The paks are hash-indexed, so names must come from ini/txt/lua references.
 fn export_spr() -> Result<(), String> {
-    let client_root = PathBuf::from(OUT_ROOT).join("client");
+    let client_root = out_root().join("client");
     let mut catalog = Catalog::open()?;
     let mut seen: HashSet<String> = HashSet::new();
     let (mut ok, mut miss) = (0u32, Vec::new());
@@ -1014,7 +1020,7 @@ fn export_spr() -> Result<(), String> {
                             Some(h) if h.eq_ignore_ascii_case("\\spr\\") => format!("\\Spr\\{}", &found[5..]),
                             _ => found.clone(),
                         };
-                        write_side(&PathBuf::from(OUT_ROOT), "client", &canon, &b)?;
+                        write_side(&out_root(), "client", &canon, &b)?;
                         ok += 1;
                     }
                     Ok(None) => miss.push(found),
@@ -1027,7 +1033,7 @@ fn export_spr() -> Result<(), String> {
         }
     }
     eprintln!("spr exported {ok}, missing {}", miss.len());
-    write_report(&PathBuf::from(OUT_ROOT).join("missing-spr.txt"), &miss)
+    write_report(&out_root().join("missing-spr.txt"), &miss)
 }
 
 fn spr_paths(text: &str) -> Vec<String> {
@@ -1074,7 +1080,7 @@ fn ext_paths(text: &str, ext: &str, allow_short: bool) -> Vec<String> {
 
 /// Pull every sprite named by Ground.dat in the client region files.
 fn export_ground() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let mut catalog = Catalog::open()?;
     let mut names: HashSet<String> = HashSet::new();
     let mut stack = vec![root.join("client/maps")];
@@ -1160,7 +1166,7 @@ fn ground_names(d: &[u8], out: &mut HashSet<String>) {
 
 /// Stand/walk sprites of every ordinary NPC type (`人物类型.txt` + `普通npc资源.txt`).
 fn export_npc() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let cs = root.join("client/settings");
     let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
     let res = decode(&fs::read(cs.join("npcres/普通npc资源.txt")).map_err(|e| e.to_string())?);
@@ -1229,7 +1235,7 @@ fn default_equip_idx(path: &Path) -> usize {
 
 /// Export special-NPC (player) resource tables and starter-village sprites + shadows.
 fn export_player() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let cs = root.join("client/settings");
     let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
     let shadows = decode(&fs::read(cs.join("npcres/主角动作阴影对应表.txt")).map_err(|e| e.to_string())?);
@@ -1412,7 +1418,7 @@ fn normalize_wav_vpath(raw: &str) -> String {
 /// Export background MP3s (`GAME_ROOT/Music`) and every `.wav`/`.mp3` referenced by
 /// `data/client/settings` and `data/client/Ui` (from `Sound.pak` / paks).
 fn export_audio() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let client_root = root.join("client");
     let music_src = Path::new(GAME_ROOT).join("Music");
     let music_dst = client_root.join("Music");
@@ -1520,7 +1526,7 @@ fn export_audio() -> Result<(), String> {
 
 /// Export `*24.jpg` minimap images for every map listed in `settings/MapList.ini`.
 fn export_minimap() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let maplist_path = root.join("client/settings/MapList.ini");
     let maplist = decode(&fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?);
     let mut catalog = Catalog::open()?;
@@ -1550,7 +1556,7 @@ fn export_minimap() -> Result<(), String> {
 
 /// Export login/char-select/starter-village backgrounds, portraits, and voices.
 fn export_login() -> Result<(), String> {
-    let root = PathBuf::from(OUT_ROOT);
+    let root = out_root();
     let mut catalog = Catalog::open()?;
     let mut paths: Vec<String> = vec![
         r"\Spr\Ui3\登入界面\登入-底图.jpg".into(),
@@ -1603,6 +1609,157 @@ fn export_login() -> Result<(), String> {
     Ok(())
 }
 
+/// Loose files of an installed client, which the original engine opens before
+/// the paks. Keys are lower-case, `/`-separated, relative to the client root.
+struct LooseFiles(HashMap<String, PathBuf>);
+
+impl LooseFiles {
+    fn scan(root: &Path, top_dirs: &[&str]) -> Self {
+        let mut files = HashMap::new();
+        let top = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            p.is_dir() && top_dirs.iter().any(|d| d.eq_ignore_ascii_case(name))
+        });
+        let mut stack: Vec<PathBuf> = top.collect();
+        while let Some(dir) = stack.pop() {
+            for path in fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    stack.push(path);
+                } else if let Ok(rel) = path.strip_prefix(root) {
+                    files.insert(loose_key(&rel.to_string_lossy()), path);
+                }
+            }
+        }
+        Self(files)
+    }
+
+    /// Tries the real name, then the name an unzip tool leaves behind when it
+    /// reads the GBK bytes as Latin-1.
+    fn find(&self, virtual_path: &str) -> Option<&PathBuf> {
+        self.0
+            .get(&loose_key(virtual_path))
+            .or_else(|| self.0.get(&loose_key(&mojibake_path(virtual_path))))
+    }
+}
+
+fn loose_key(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches('/').to_lowercase()
+}
+
+fn mojibake_path(path: &str) -> String {
+    GBK.encode(path).0.iter().map(|&b| b as char).collect()
+}
+
+const UI_INIS: &[&str] = &[
+    "UiInit",
+    "UiLoginBg",
+    "UiLogin",
+    "UiSelServer",
+    "UiSelPlayer",
+    "UiConnectInfo",
+    "UiPlayerBar",
+    "UiHeaderControlBar",
+    "UiToolsControlBar",
+    "UiSkillTree",
+    "弹出说明文字",
+    "UiPubLicSetting",
+];
+
+const UI_FONTS: &[&str] = &[
+    r"\Font\gbk_fs12.fnt",
+    r"\Font\gbk_fs14.fnt",
+    r"\Font\gbk_fs16.fnt",
+    r"\Font\vt_readable17.fnt",
+    r"\Font\vt_readable18.fnt",
+];
+
+/// Sprite paths a UI ini names: every active `Image=`, plus the portrait set
+/// behind `PlayerImgPrefix`. A value ending in `\` is an empty slot.
+fn ui_ini_images(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else { continue };
+        let value = value.trim();
+        if value.is_empty() || value.ends_with('\\') {
+            continue;
+        }
+        if key.trim().eq_ignore_ascii_case("Image") {
+            out.push(value.to_string());
+        } else if key.trim().eq_ignore_ascii_case("PlayerImgPrefix") {
+            for body in ["金_男", "木_男", "木_女", "水_女", "火_男", "火_女", "土_男", "土_女"] {
+                out.extend((0..=2).map(|i| format!("{value}_{body}_{i}.spr")));
+            }
+        }
+    }
+    out
+}
+
+/// Export the pre-game and HUD ini files, the art they name, and the fonts.
+/// Existing files are never overwritten; differing ones are listed instead.
+fn export_ui() -> Result<(), String> {
+    let root = out_root();
+    let game_root = PathBuf::from(env::var("JX_GAME_ROOT").unwrap_or_else(|_| GAME_ROOT.to_string()));
+    let loose = LooseFiles::scan(&game_root, &["ui", "spr", "font"]);
+    let existing = LooseFiles::scan(&root.join("client"), &["ui", "spr", "font"]);
+    let mut catalog = Catalog::open()?;
+
+    let mut queue: VecDeque<String> = UI_INIS.iter().map(|n| format!(r"\Ui\ui3\{n}.ini")).collect();
+    queue.extend(UI_FONTS.iter().map(|f| f.to_string()));
+    let mut seen = HashSet::new();
+    let (mut wrote, mut same) = (0u32, 0u32);
+    let (mut missing, mut differs) = (Vec::new(), Vec::new());
+    while let Some(vpath) = queue.pop_front() {
+        if !seen.insert(loose_key(&vpath)) {
+            continue;
+        }
+        let bytes = match loose.find(&vpath) {
+            Some(path) => Some(fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?),
+            None => catalog.read(&vpath)?,
+        };
+        let Some(bytes) = bytes else {
+            missing.push(vpath);
+            continue;
+        };
+        let is_ini = vpath.ends_with(".ini");
+        if is_ini {
+            queue.extend(ui_ini_images(&decode(&bytes)));
+        }
+        match existing.find(&vpath) {
+            None => {
+                // The asset tree spells these folders one way; ini files do not.
+                let canon = match vpath.get(..9) {
+                    Some(h) if h.eq_ignore_ascii_case(r"\Spr\Ui3\") => format!(r"\Spr\Ui3\{}", &vpath[9..]),
+                    _ => vpath.clone(),
+                };
+                write_client_canon(&root, &canon, &bytes)?;
+                wrote += 1;
+            }
+            Some(path) => {
+                let old = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+                // Text already converted to UTF-8 cannot be compared byte for byte.
+                let converted = is_ini && old.starts_with(b"\xef\xbb\xbf");
+                if old == bytes || converted {
+                    same += 1;
+                } else {
+                    differs.push(format!("{vpath} ({} -> {} bytes)", old.len(), bytes.len()));
+                }
+            }
+        }
+    }
+    eprintln!("ui assets written {wrote}, already present {same}");
+    for path in &differs {
+        eprintln!("  kept existing, content differs: {path}");
+    }
+    for path in &missing {
+        eprintln!("  missing: {path}");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} ui assets missing", missing.len()))
+    }
+}
+
 /// Export one or more maps by world ID from `MapList.ini`:
 /// writes `.wor` + `*_Region_C.dat` to both `data/client` and `data/server`,
 /// ensures `*24.jpg` exists in `data/client`, and unpacks missing terrain/building sprites.
@@ -1612,7 +1769,7 @@ fn export_map() -> Result<(), String> {
         return Err("usage: pak-export map <world_id> [...]".into());
     }
     let mut catalog = Catalog::open()?;
-    let out_root = PathBuf::from(OUT_ROOT);
+    let out_root = out_root();
     let maplist_path = out_root.join("server/settings/MapList.ini");
     let maplist_bytes =
         fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?;
@@ -1714,4 +1871,24 @@ fn export_map() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_images_skip_comments_and_empty_slots() {
+        let ini = "[A]\r\nImage=\\Spr\\a.spr\r\n;Image=\\Spr\\b.spr\r\nImage=\\Spr\\Ui3\\\r\nImage=\r\n";
+        assert_eq!(ui_ini_images(ini), vec![r"\Spr\a.spr".to_string()]);
+        assert_eq!(ui_ini_images(r"PlayerImgPrefix=\Spr\角色").len(), 24);
+    }
+
+    #[test]
+    fn loose_lookup_accepts_latin1_mangled_names() {
+        let mangled = loose_key("Spr/Ui3/Ö÷½çÃæ/a.spr");
+        let files = LooseFiles(HashMap::from([(mangled, PathBuf::from("hit"))]));
+        assert!(files.find(r"\Spr\Ui3\主界面\A.spr").is_some());
+        assert!(files.find(r"\Spr\Ui3\登入界面\a.spr").is_none());
+    }
 }
