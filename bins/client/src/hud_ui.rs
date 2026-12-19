@@ -1946,7 +1946,7 @@ pub fn spawn_in_game_ui(
             });
         });
 
-    // 5. Status Window (F3)
+    // 5. Status Window (C)
     spawn_status_panel(commands, files, images, role_name, open_panels);
 
     // 6. Skills Window (F5)
