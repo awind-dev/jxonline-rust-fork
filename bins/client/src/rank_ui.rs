@@ -1,5 +1,7 @@
-//! The ranking window (original `KUiStrengthRank`, `Ui/Ui3/排名.ini`). "Hạng" in the top bar opens
-//! it with the boards of `Ui/排名ID.ini`; each board shows the ten best characters.
+//! The ranking window (original `KUiStrengthRank`, `Ui/Ui3/UiStrengthRank.ini`). "Hạng" in the top
+//! bar opens it with the boards of `Ui/排名ID.ini`; each board shows the ten best characters.
+//! The layout and the Vietnamese art are those of the VLOFFLINE client. The art lives in `vltk_vi`,
+//! because Chinese art has the original paths.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -88,7 +90,7 @@ impl RankState {
     }
 }
 
-/// `排名.ini` and `排名ID.ini`.
+/// `UiStrengthRank.ini` and `排名ID.ini`.
 #[derive(Resource)]
 pub struct RankLayout {
     panel: Rect4,
@@ -106,7 +108,7 @@ pub struct RankLayout {
 
 impl RankLayout {
     fn load(files: &Files) -> Self {
-        let ini = Ini::load(files, "排名");
+        let ini = Ini::load(files, "UiStrengthRank");
         let slider = |name: &str| {
             let thumb = ini.rect(&format!("{name}_Btn"));
             Slider {
@@ -213,7 +215,7 @@ fn at(r: Rect4) -> Node {
 
 pub fn spawn_rank_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let layout = RankLayout::load(files);
-    let ini = Ini::load(files, "排名");
+    let ini = Ini::load(files, "UiStrengthRank");
     let image = |name: &str| ini.find(name).and_then(|s| s.str("Image")).unwrap_or_default();
 
     let mut root = commands.spawn((
@@ -484,15 +486,28 @@ mod tests {
         assert_eq!(l.origin(None, small), Vec2::new(182.0, 100.0));
         assert_eq!(l.origin(None, Vec2::new(1920.0, 1080.0)), Vec2::new(742.0, 340.0));
         assert_eq!(l.origin(Some(Vec2::new(-50.0, 900.0)), small), Vec2::new(0.0, 300.0));
+        assert_eq!((l.panel.w, l.panel.h), (480.0, 300.0));
+    }
+
+    #[test]
+    fn the_art_fits_the_layout() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan_with_pak(&root, None);
+        let ini = Ini::load(&files, "UiStrengthRank");
+        for (name, frames) in [("Main", 1), ("BtnClose", 3), ("IndexScroll_Btn", 1), ("MessageScroll_Btn", 1)] {
+            let spr = files.spr(ini.find(name).and_then(|s| s.str("Image")).unwrap()).expect(name);
+            let r = ini.rect(name);
+            assert_eq!((spr.width as f32, spr.height as f32, spr.frames.len()), (r.w, r.h, frames), "{name}");
+        }
     }
 
     #[test]
     fn every_board_can_be_reached() {
         let l = layout();
-        assert_eq!((l.lines(l.index), l.max_top()), (17, 8));
+        assert_eq!((l.lines(l.index), l.max_top()), (19, 6));
         assert_eq!(l.board_at(Vec2::new(21.0, 25.0), 0), Some(0));
-        assert_eq!(l.board_at(Vec2::new(21.0, 24.0 + 16.5 * l.line_h), l.max_top()), Some(24));
-        assert_eq!(l.board_at(Vec2::new(21.0, 274.0), 0), None, "below the last whole line");
+        assert_eq!(l.board_at(Vec2::new(21.0, 24.0 + 18.5 * l.line_h), l.max_top()), Some(24));
+        assert_eq!(l.board_at(Vec2::new(21.0, 273.0), 0), None, "below the last whole line");
         assert_eq!(l.board_at(Vec2::new(200.0, 25.0), 0), None);
     }
 
