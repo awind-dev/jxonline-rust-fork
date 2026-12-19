@@ -2507,7 +2507,7 @@ fn walk(
                     .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
                 {
                     nav.chat.push_sys(format!(
-                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
                     ));
                 } else {
                     if sid == 713 {
@@ -2972,7 +2972,7 @@ fn walk(
                                 p.attack_cd = 0.9;
                                 p.attack_target = None;
                                 nav.chat.push_sys(format!(
-                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
                                 ));
                             } else {
                                 p.stealth_t = 0.0;

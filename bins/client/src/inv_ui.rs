@@ -1,4 +1,4 @@
-//! Client equipment (10 worn slots) and personal bag (30 slots) window (`F4`).
+//! Client equipment (10 worn slots) and personal bag (30 slots) window (`I`).
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
