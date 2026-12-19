@@ -12,9 +12,11 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use jx_role::net::constant_time_eq;
 use jx_role::{
-    role_crc32, AccountRecord, Request, Response, RoleData, RoleSummary, MAX_ROLES_PER_ACCOUNT,
+    role_crc32, AccountRecord, LadderEntry, Request, Response, RoleData, RoleSummary, MAX_ROLES_PER_ACCOUNT,
 };
 use serde::Serialize;
+
+use crate::ladder;
 
 const LOCK_TTL: Duration = Duration::from_secs(300);
 const MAX_BACKUPS: usize = 5;
@@ -99,6 +101,7 @@ pub struct RoleStore {
     roles: HashMap<String, RoleData>,
     locks: HashMap<String, LockEntry>,
     dirty_since_backup: bool,
+    ladder: Vec<Vec<LadderEntry>>,
 }
 
 impl RoleStore {
@@ -170,6 +173,7 @@ impl RoleStore {
             roles,
             locks: HashMap::new(),
             dirty_since_backup: false,
+            ladder: Vec::new(),
         })
     }
 
@@ -274,10 +278,15 @@ impl RoleStore {
     /// character outside the ranking keeps the place it had.
     pub fn update_world_ranking(&mut self) {
         let mut order: Vec<&mut RoleData> = self.roles.values_mut().collect();
-        order.sort_by(|a, b| (b.level, b.exp).cmp(&(a.level, a.exp)).then_with(|| a.name.cmp(&b.name)));
+        order.sort_by(|a, b| ladder::by_level(a, b));
         for (i, role) in order.into_iter().take(LEVEL_STAT_NUM).enumerate() {
             role.world_stat = i as i32 + 1;
         }
+    }
+
+    /// Rebuilds the ranking boards from all saved characters, online or not.
+    pub fn update_ladder(&mut self) {
+        self.ladder = ladder::boards(self.roles.values());
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -503,6 +512,7 @@ impl RoleStore {
                 }
                 Response::Ok
             }
+            Request::GetLadder => Response::Ladder { boards: self.ladder.clone() },
             Request::UnlockAll { lock_owner } => {
                 self.locks.retain(|_, lock| lock.owner != lock_owner);
                 Response::Ok
@@ -766,6 +776,24 @@ mod tests {
             let Response::Role { role } = store.handle(req) else { panic!("load {name}") };
             assert_eq!(role.world_stat, place, "{name}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ladder_is_the_one_of_the_last_update() {
+        let dir = temp_db("ladder");
+        let mut store = RoleStore::open(&dir).unwrap();
+        store.handle(Request::AuthAccount { account: "a".into(), password: "p".into() });
+        let role = make_role("a", "Solo");
+        let crc32 = role_crc32(&role);
+        assert!(matches!(store.handle(Request::CreateRole { role: Box::new(role), crc32 }), Response::Ok));
+        let first = |store: &mut RoleStore| -> Vec<String> {
+            let Response::Ladder { boards } = store.handle(Request::GetLadder) else { panic!("ladder") };
+            boards.first().into_iter().flatten().map(|e| e.name.clone()).collect()
+        };
+        assert!(first(&mut store).is_empty());
+        store.update_ladder();
+        assert_eq!(first(&mut store), ["Solo"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

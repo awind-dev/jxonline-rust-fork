@@ -8,9 +8,9 @@ pub use bishop::{
     BishopToGs, GsToBishop, DEFAULT_BISHOP_CLIENT_PORT, DEFAULT_BISHOP_GS_PORT,
 };
 pub use client::{ClientError, GoddessClient};
-pub use protocol::{Request, Response};
+pub use protocol::{LadderEntry, Request, Response, LADDER_COUNT};
 pub use schema::{
-    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
+    crc32, faction_id_from_str, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
     starter_role_data, AccountRecord, ItemData, MagicLineData, QuickPotionRef, QuickPotions, RoleData,
     RoleSummary, SkillData, SkillStateData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS, SCHEMA_VERSION,
 };

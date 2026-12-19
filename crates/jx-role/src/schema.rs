@@ -131,6 +131,23 @@ fn default_portals() -> i32 {
     5
 }
 
+/// Map normalized or Chinese faction name to `magic_requiremenpai` (39) ID (`0..=9`).
+pub fn faction_id_from_str(faction: &str) -> Option<u8> {
+    match faction {
+        "少林派" | "shaolin" | "thieulam" => Some(0),
+        "天王帮" | "tianwang" | "thienvuong" => Some(1),
+        "唐门" | "tangmen" | "duongmon" => Some(2),
+        "五毒教" | "wudu" | "ngudoc" => Some(3),
+        "峨嵋派" | "emei" | "ngami" => Some(4),
+        "翠烟门" | "cuiyan" | "thuyyen" => Some(5),
+        "丐帮" | "gaibang" | "caibang" => Some(6),
+        "天忍教" | "tianren" | "thiennhan" => Some(7),
+        "武当派" | "wudang" | "vodang" => Some(8),
+        "昆仑派" | "kunlun" | "conlon" => Some(9),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillStateData {
     pub skill_id: u16,
