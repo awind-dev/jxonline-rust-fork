@@ -21,6 +21,7 @@ symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav
 libloading = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bevy = { version = "0.20", default-features = false, features = ["wayland"] }
+bevy = { version = "0.20", default-features = false, features = ["wayland", "x11"] }
+# X11 and Wayland backends are both loaded at runtime; winit picks the active session.
 # load libwayland at runtime (no pkg-config / dev headers on this machine)
 wayland-sys = { version = "0.31", features = ["dlopen"] }
