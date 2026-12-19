@@ -1403,7 +1403,7 @@ mod tests {
     use super::*;
 
     fn tip_has(item: &ClientItem, text: &str) -> bool {
-        crate::item_hover::item_lines(item, None, &PlayerStats::default(), false).iter().any(|l| l.text == text)
+        crate::item_hover::item_lines(item, None, None, &PlayerStats::default(), false).iter().any(|l| l.text == text)
     }
 
     #[test]

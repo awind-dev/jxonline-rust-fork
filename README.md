@@ -14,7 +14,7 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 - **`goddess`** — Standalone RoleDB server (default TCP port `5001`) storing accounts and characters as atomic JSON files under `data/roledb/` (max 3 roles/account, CRC32 check, TTL session locking, periodic snapshots).
 - **`bishop`** — Standalone Login Gateway & GameServer router (default TCP port `5622` for clients, `5632` for GameServer links). Authenticates accounts and manages up to 3 characters per account (create/select/delete) via `goddess`, routes players by map ID and load to a registered `gameserver`, and issues single-use login handoff tokens.
 - **`gameserver`** — 18 Hz tick TCP game server loading world/region data, obstacle grids, town safe zones, player tables, NPC patrol & combat, death/revive, ground loot drops with Five-Elements visible/hidden affixes, NPC dialog/quest/formula scripts via Lua 5.4 (with a Lua 4 compatibility prelude), `bishop` registration + token handoff, and `goddess` persistence (autosave + save-on-disconnect, falling back gracefully to RAM if offline).
-- **`client`** — Bevy 0.20 client connecting through `bishop` by default with the original INI-driven screens (start, server list, login, character select), character create / delete, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered Male (`MA_*`) & Female (`FM_*`) player & 3-layer mounted horse sprite animations, animated **Vòng sáng Hoàng Kim** foot halo, authentic Vietnamese VLTK 1 UI3 panels (`[C]` Status & Silhouette Equipment, `[I]` Bag with Five-Elements & Hoàng Kim styling, `[S]` Skills, `[G]` 29-node World Map, `KTC` button for the Kỳ Trân Các Shop, `[H]` Mount/Dismount, `[1..9]` Quick items, `[Tab]` Minimap, `[Enter]` Chat, `[F2..F8]` Skill hotkeys, `[M]` Mute), and BGM/SFX audio playback (CoreAudio on macOS, PulseAudio/ALSA on Linux).
+- **`client`** — Bevy 0.20 client connecting through `bishop` by default with the original INI-driven screens (start, server list, login, character select), character create / delete, seamless handoff to `gameserver`, multithreaded region streaming, click/hold movement with A* pathfinding on main map and minimap, Khinh Công leap, interpolated monsters, ground loot pickup, layered Male (`MA_*`) & Female (`FM_*`) player & 3-layer mounted horse sprite animations, animated **Vòng sáng Hoàng Kim** foot halo, authentic Vietnamese VLTK 1 UI3 panels (`[C]` Status & Silhouette Equipment, `[I]` Bag with Five-Elements & Hoàng Kim styling, `[S]` Skills, `[G]` 29-node World Map, Kỳ Trân Các button for its shop, `[H]` Mount/Dismount, `[1..9]` Quick items, `[Tab]` Minimap, `[Enter]` Chat, `[F2..F8]` Skill hotkeys, `[M]` Mute), and BGM/SFX audio playback (CoreAudio on macOS, PulseAudio/ALSA on Linux).
 - **`pak-unpack`** — Extracts a single virtual path from JX `.pak` archives.
 - **`pak-export`** — Bulk-exports required server/client tables, maps, sprites, ground tiles, NPC/player assets, and audio into `data/`.
 
@@ -25,7 +25,7 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
 - **56 Loaded World Maps**: Iconic cities, sects, and legendary zones (Ba Lăng Huyện, Biện Kinh, Lâm An, Thành Đô, Phượng Tường, Đại Lý, Thiếu Lâm, Nga Mi, Cái Bang, Côn Lôn, Thúy Yên, Hoa Sơn, Tần Lăng, Vĩnh Lạc, Long Môn, Thạch Cổ, etc.) with interactive 29-node World Map (`[G]`).
 - **Male & Female Characters (`MA_*` & `FM_*`)**: Full multi-part layered animations, gender-specific equipment silhouettes, and gender/mounted combat & hoofbeat SFX.
 - **3-Layer Horse Riding**: Authentic `MA_HH/HB/HT` horse sprites with per-direction Z-ordering and speed boost (`[H]`).
-- **Trang bị Hoàng Kim + Vòng sáng Hoàng Kim**: Iconic An Bang / Định Quốc / Hoàng Kim weapons (`quality = 2`) with golden inventory borders, Kỳ Trân Các (`KTC` button) Hoàng Kim chest (`10,000 lượng`), and animated foot-level golden halo (`sl_07_罗汉阵.spr`) synced across multiplayer.
+- **Trang bị Hoàng Kim + Vòng sáng Hoàng Kim**: Iconic An Bang / Định Quốc / Hoàng Kim weapons (`quality = 2`) with golden inventory borders, Kỳ Trân Các (bottom bar button) Hoàng Kim chest (`10,000 lượng`), and animated foot-level golden halo (`sl_07_罗汉阵.spr`) synced across multiplayer.
 - **Persistent Accounts & Multiplayer**: Full `goddess` RoleDB + `bishop` Gateway + `gameserver` cluster with live multiplayer rendering, equipment/gender/halo sync, and chat (`[Enter]`).
 
 ## Prerequisites
@@ -85,7 +85,7 @@ The client opens on the start screen: **Bắt đầu trò chơi** → pick a ser
 | `G` | World Map & Fast Travel (Bản đồ thế giới) |
 | `P` | Party (Tổ đội) |
 | `F12` | Quests (Nhiệm vụ) |
-| `KTC` button | Kỳ Trân Các Shop (Thuốc, Chiến Mã, Rương Hoàng Kim) |
+| Kỳ Trân Các button (bottom bar) | Kỳ Trân Các Shop (Thuốc, Chiến Mã, Rương Hoàng Kim) |
 | `H` | Mount / Dismount Horse (Lên / Xuống ngựa) |
 | `1`–`9` | Use the item in quick slot 1–9. Drop a bag item on a slot to bind it; right-click a slot to use it |
 | `Shift` + left-click | Split a stack in the bag or chest |

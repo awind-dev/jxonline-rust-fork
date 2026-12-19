@@ -10,7 +10,7 @@ use crate::dialog_ui::DialogState;
 use crate::files::{full_frame_image, Files};
 use crate::ui::{Rect4, Section};
 use crate::ui_manager::{
-    UiLayer, UiSurface, UiSurfaceKind, BOTTOM_HUD_H, KTC_RIGHT, KTC_TOP,
+    UiLayer, UiSurface, UiSurfaceKind, BOTTOM_HUD_H,
 };
 use crate::Form;
 use jx_role::QUICK_SLOTS;
@@ -1157,9 +1157,6 @@ pub struct UiBlocker;
 pub struct TargetPanel;
 
 #[derive(Component)]
-pub struct KtcButtonRoot;
-
-#[derive(Component)]
 pub struct StatusPanel;
 
 #[derive(Component)]
@@ -1189,7 +1186,6 @@ pub struct SkillPickerTitle;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PanelKind {
     Always,
-    KtcButton,
     Status,
     Inventory,
     Skills,
@@ -2095,41 +2091,6 @@ fn spawn_status_panel(
     role_name: &str,
     open: bool,
 ) {
-    // Authentic VLTK 1 "Kỳ Trân Các" medallion button tucked cleanly beneath the Minimap
-    let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
-        .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
-    if let Some(ktc_img) = ktc_img {
-        commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(KTC_RIGHT),
-                    top: Val::Px(KTC_TOP),
-                    width: Val::Px(45.0),
-                    height: Val::Px(43.0),
-                    ..default()
-                },
-                GlobalZIndex(UiLayer::HUD_MINIMAP),
-                UiSurface::new(UiSurfaceKind::KtcButton, UiLayer::HUD_MINIMAP),
-                KtcButtonRoot,
-            ))
-            .with_children(|wrap| {
-                wrap.spawn((
-                    ImageNode::new(ktc_img),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    BorderColor::all(Color::NONE),
-                    HudBtn::new(PanelKind::KtcButton, HudBtnAction::OpenShop),
-                ));
-            });
-    }
-
     crate::status_ui::spawn_status_window(commands, files, images, font, role_name, open);
 }
 
@@ -2542,7 +2503,6 @@ pub fn update_ui_input(
     for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => ui_pointer.allows(UiSurfaceKind::BottomHud),
-            PanelKind::KtcButton => !ui_state.inventory_open && !ui_state.skills_open,
             PanelKind::Status => ui_state.status_open,
             PanelKind::Inventory => ui_state.inventory_open,
             PanelKind::Skills => ui_state.skills_open,

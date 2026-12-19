@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::esc_menu::EscMenuState;
-use crate::hud_ui::{InGameUiState, KtcButtonRoot, SkillsPanel, StatusPanel};
+use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel};
 use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
 use crate::jx_features::{ChatState, ShopState, WorldMapState};
 use crate::minimap::MinimapState;
@@ -50,7 +50,6 @@ impl UiLayer {
 pub enum UiSurfaceKind {
     TopHud,
     Minimap,
-    KtcButton,
     Chat,
     BottomHud,
     AutoBar,
@@ -171,8 +170,6 @@ pub const PANEL_GAP: f32 = 8.0;
 pub const LEFT_DOCK_LEFT: f32 = 8.0;
 pub const LEFT_DOCK_TOP: f32 = 54.0;
 pub const RIGHT_DOCK_TOP: f32 = 46.0;
-pub const KTC_RIGHT: f32 = 6.0;
-pub const KTC_TOP: f32 = 218.0;
 /// Height of the painted bottom bar, up to the top of the skill boxes.
 pub const BOTTOM_HUD_H: f32 = 92.0;
 
@@ -189,9 +186,6 @@ pub struct UiLayoutMetrics {
     pub right_dock_top: f32,
     pub storebox_right: f32,
     pub minimap_auto_collapsed: bool,
-    pub ktc_visible: bool,
-    pub ktc_right: f32,
-    pub ktc_top: f32,
 }
 
 impl Default for UiLayoutMetrics {
@@ -229,10 +223,10 @@ pub fn compute_layout(
     let min_left_clear = 332.0;
     let fits_beside_minimap = !right_open || (win_w >= minimap_reserved + right_content_w + min_left_clear);
 
-    let (right_dock_right, minimap_auto_collapsed, ktc_visible) = if fits_beside_minimap {
-        (minimap_reserved, false, true)
+    let (right_dock_right, minimap_auto_collapsed) = if fits_beside_minimap {
+        (minimap_reserved, false)
     } else {
-        (8.0, true, false)
+        (8.0, true)
     };
 
     let storebox_right = if inv_open {
@@ -266,9 +260,6 @@ pub fn compute_layout(
         right_dock_top: RIGHT_DOCK_TOP,
         storebox_right,
         minimap_auto_collapsed,
-        ktc_visible,
-        ktc_right: KTC_RIGHT,
-        ktc_top: KTC_TOP,
     }
 }
 
@@ -690,7 +681,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -705,7 +695,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -720,7 +709,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<SkillsPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -735,22 +723,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<SkillsPanel>,
             Without<StatusPanel>,
-            Without<KtcButtonRoot>,
-            Without<StoreBoxPanelRoot>,
-            Without<AutoSettingsPanelRoot>,
-            Without<DaTauPanelRoot>,
-        ),
-    >,
-    ktc_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<KtcButtonRoot>,
-            Without<InventoryPanel>,
-            Without<SkillsPanel>,
-            Without<StatusPanel>,
-            Without<QuestPanel>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -766,7 +738,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -781,7 +752,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -796,14 +766,13 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
         ),
     >,
 }
 
-/// Applies [`UiLayoutMetrics`] dynamically to all docked panels & the KTC button on every frame.
+/// Applies [`UiLayoutMetrics`] dynamically to all docked panels on every frame.
 pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
     if !p.f.in_game {
         return;
@@ -827,11 +796,6 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
         n.top = Val::Px(m.left_dock_top);
         n.width = Val::Px(m.quest_width);
         n.max_height = Val::Px(m.left_dock_max_h);
-    }
-    for mut n in &mut p.ktc_q {
-        n.right = Val::Px(m.ktc_right);
-        n.top = Val::Px(m.ktc_top);
-        n.display = if m.ktc_visible { Display::Flex } else { Display::None };
     }
     for mut n in &mut p.box_q {
         n.right = Val::Px(m.storebox_right);
@@ -926,14 +890,6 @@ mod tests {
                     "auto_bar overlapped quest at {w}x{h} (inv={inv}, box={box_open})"
                 );
 
-                if m.ktc_visible {
-                    let ktc = Rect { x: w - m.ktc_right - 45.0, y: m.ktc_top, w: 45.0, h: 43.0 };
-                    assert!(
-                        !minimap.intersects(ktc),
-                        "minimap overlapped KTC at {w}x{h}"
-                    );
-                }
-
                 if inv {
                     let inv_rect = Rect {
                         x: w - m.right_dock_right - INV_PANEL_W,
@@ -946,13 +902,6 @@ mod tests {
                         "inventory overlapped minimap at {w}x{h} (collapsed={})",
                         m.minimap_auto_collapsed
                     );
-                    if m.ktc_visible {
-                        let ktc = Rect { x: w - m.ktc_right - 45.0, y: m.ktc_top, w: 45.0, h: 43.0 };
-                        assert!(
-                            !inv_rect.intersects(ktc),
-                            "inventory overlapped KTC at {w}x{h}"
-                        );
-                    }
                     if box_open {
                         let box_rect = Rect {
                             x: w - m.storebox_right - STOREBOX_PANEL_W,

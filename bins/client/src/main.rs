@@ -729,6 +729,7 @@ fn setup(
     let potion_catalog = hud_ui::PotionCatalog::load(&files);
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
+    commands.insert_resource(item_hover::ItemStories::load(&files));
     commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));

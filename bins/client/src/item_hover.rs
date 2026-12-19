@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::bag_layout::{item_rect, SCALE};
-use crate::bitmap_font::{to_tcvn3, Align, BitmapText};
+use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{load_icon, HudBtn, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog};
@@ -30,6 +30,13 @@ const INDENT: f32 = 6.0;
 const BACKGROUND: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.7);
 /// `INFO_MIN_LEN`, in half-width characters.
 const MIN_CHARS: usize = 26;
+/// Longer lines, such as the item story, wrap.
+const MAX_CHARS: usize = 40;
+/// `弹出说明文字.ini`: the strip along the top and the bottom, one tile wide.
+const BORDER_IMAGE: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+const BORDER: Vec2 = Vec2::new(12.0, 9.0);
+const ICON_FRAME: Color = Color::srgb(0.0, 168.0 / 255.0, 120.0 / 255.0);
+const ICON_BACK: Color = Color::srgba(0.0, 70.0 / 255.0, 52.0 / 255.0, 0.8);
 const CURSOR_H: f32 = 32.0;
 
 /// `[ObjContColor]` of `UiPubLicSetting.ini`.
@@ -64,9 +71,101 @@ fn line(text: impl Into<String>, color: Color) -> TipLine {
     TipLine { text: text.into(), color }
 }
 
-/// `KItem::GetDesc`: name, price while trading, element, base values, requirements, magic.
-/// What the server does not send (the item story) has no line.
-pub fn item_lines(item: &ClientItem, worn: Option<usize>, stats: &PlayerStats, trading: bool) -> Vec<TipLine> {
+/// The item stories (`m_szIntro`) from the tables of the client; the server does not send them.
+#[derive(Resource, Default)]
+pub struct ItemStories {
+    /// Plain equipment by `(detail, particular, level)`.
+    equips: HashMap<(u16, u16, i32), String>,
+    /// Everything else by name, with the level when the table has one.
+    named: HashMap<(String, Option<i32>), String>,
+}
+
+impl ItemStories {
+    pub fn load(files: &Files) -> Self {
+        let mut out = Self::default();
+        for name in [
+            "meleeweapon", "rangeweapon", "armor", "ring", "amulet", "boot", "belt", "helm", "cuff", "pendant", "horse",
+            "004/goldequip", "potion", "TownPortal", "questkey", "magicscript",
+        ] {
+            let path = format!("settings/item/{name}.txt");
+            let Some(text) = files.text(&path) else {
+                warn!("missing {path}; its items have no story");
+                continue;
+            };
+            let mut rows = text.lines().map(|l| l.split('\t').map(str::trim).collect::<Vec<_>>());
+            let Some(head) = rows.next() else { continue };
+            let col = |n: &str| head.iter().position(|h| *h == n);
+            let (c_name, c_story, c_level) = (col("名称"), col("说明文字"), col("等级"));
+            let (c_detail, c_particular) = (col("具体类别"), col("详细类别"));
+            let equip = !matches!(name, "004/goldequip" | "potion" | "TownPortal" | "questkey" | "magicscript");
+            for row in rows {
+                let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).copied().unwrap_or("");
+                let story = story_text(cell(c_story));
+                if story.is_empty() {
+                    continue;
+                }
+                let level = cell(c_level).parse::<i32>().ok();
+                if equip {
+                    if let (Ok(d), Ok(p), Some(l)) = (cell(c_detail).parse(), cell(c_particular).parse(), level) {
+                        out.equips.entry((d, p, l)).or_insert(story);
+                    }
+                    continue;
+                }
+                let name = crate::vi::item_name(cell(c_name));
+                out.named.entry((name.clone(), level)).or_insert_with(|| story.clone());
+                out.named.entry((name, None)).or_insert(story);
+            }
+        }
+        out
+    }
+
+    pub fn of(&self, item: &ClientItem) -> Option<&str> {
+        let plain = || (item.genre == 0).then(|| self.equips.get(&(item.detail, item.particular, item.level))).flatten();
+        let named = || {
+            let key = |level| (item.name.clone(), level);
+            self.named.get(&key(Some(item.level))).or_else(|| self.named.get(&key(None)))
+        };
+        // A golden item shares its numbers with a plain one.
+        let story = if item.genre == 0 && item.quality < 2 { plain() } else { named() };
+        story.map(String::as_str)
+    }
+}
+
+/// Keeps the text and the line breaks. Untranslated stories are left out.
+fn story_text(raw: &str) -> String {
+    if crate::vi::has_cjk(raw) {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // Skill names also stand between these brackets, and stay.
+        let tag = rest.find('>').map(|end| &rest[1..end]);
+        match tag.map(str::to_ascii_lowercase) {
+            Some(t) if t == "enter" => out.push('\n'),
+            Some(t) if t.starts_with("color") || t.starts_with("bclr") => {}
+            _ => {
+                out.push('<');
+                rest = &rest[1..];
+                continue;
+            }
+        }
+        rest = &rest[tag.map_or(0, str::len) + 2..];
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// `KItem::GetDesc`: name, price while trading, element, story, base values, requirements, magic.
+pub fn item_lines(
+    item: &ClientItem,
+    story: Option<&str>,
+    worn: Option<usize>,
+    stats: &PlayerStats,
+    trading: bool,
+) -> Vec<TipLine> {
     let name_color = match item.quality {
         _ if item.genre != 0 => WHITE,
         0 => WHITE,
@@ -77,7 +176,9 @@ pub fn item_lines(item: &ClientItem, worn: Option<usize>, stats: &PlayerStats, t
     if trading && item.is_sellable() {
         out.push(line(format!("Giá: {}", item.sell_price()), WHITE));
     }
+    let story = story.map(|s| line(s, WHITE));
     if item.genre != 0 {
+        out.extend(story);
         if item.genre == 1 {
             out.push(line(format!("Cấp: {}", item.level), WHITE));
         }
@@ -91,6 +192,7 @@ pub fn item_lines(item: &ClientItem, worn: Option<usize>, stats: &PlayerStats, t
     }
 
     out.push(line(format!("Ngũ hành: {}", series_name(item.series)), series_text_color(item.series)));
+    out.extend(story);
     out.push(line(format!("Cấp: {}", item.level), WHITE));
     if item.max_dmg > 0 {
         out.push(line(format!("Sát thương: {} - {}", item.min_dmg, item.max_dmg), WHITE));
@@ -153,11 +255,36 @@ pub fn item_lines(item: &ClientItem, worn: Option<usize>, stats: &PlayerStats, t
     out
 }
 
+/// Splits the lines that are too wide for the popup.
+fn wrap_lines(lines: Vec<TipLine>) -> Vec<TipLine> {
+    lines.into_iter().flat_map(|l| wrap_words(&l.text, MAX_CHARS).into_iter().map(move |t| line(t, l.color))).collect()
+}
+
+/// Where the parts of the popup go: the picture on the left, the text centred beside it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PopupLayout {
+    pub size: Vec2,
+    pub icon: Rect,
+    pub text: Rect,
+}
+
 /// `KMouseOver::Update`: font 12 is 6 px per character and 13 px per line.
-pub fn popup_size(lines: &[TipLine]) -> Vec2 {
-    let chars = |t: &TipLine| to_tcvn3(&t.text).map_or_else(|| t.text.chars().count(), |b| b.len());
-    let widest = lines.iter().map(chars).max().unwrap_or(0).max(MIN_CHARS);
-    Vec2::new(widest as f32 * FONT / 2.0 + INDENT * 2.0, lines.len() as f32 * LINE_H)
+pub fn popup_layout(lines: &[TipLine], icon: Vec2) -> PopupLayout {
+    let widest = lines.iter().map(|l| text_columns(&l.text)).max().unwrap_or(0).max(MIN_CHARS);
+    let text = Vec2::new(widest as f32 * FONT / 2.0, lines.len() as f32 * LINE_H);
+    // The picture has a frame of 1 px.
+    let frame = if icon == Vec2::ZERO { Vec2::ZERO } else { icon + Vec2::splat(2.0) };
+    let icon_column = if icon == Vec2::ZERO { 0.0 } else { frame.x + INDENT };
+    let inside = text.y.max(frame.y);
+    // Whole tiles, so that the pattern of the border is not cut.
+    let width = ((INDENT * 2.0 + icon_column + text.x) / BORDER.x).ceil() * BORDER.x;
+    let text_left = INDENT + icon_column;
+    let middle = |h: f32| BORDER.y + ((inside - h) / 2.0).floor();
+    PopupLayout {
+        size: Vec2::new(width, inside + BORDER.y * 2.0),
+        icon: Rect::from_corners(Vec2::new(INDENT, BORDER.y), Vec2::new(INDENT, BORDER.y) + frame),
+        text: Rect::new(text_left, middle(text.y), width - INDENT, middle(text.y) + text.y),
+    }
 }
 
 /// `ALW_GetWndPosition`: centred on the cursor, above it in the lower half of the screen and
@@ -264,7 +391,7 @@ pub fn spawn_item_hover(commands: &mut Commands) {
     let hidden = || Node { position_type: PositionType::Absolute, display: Display::None, ..default() };
     // Neither has a `UiSurface`, so the mouse goes through both.
     commands.spawn((hidden(), ImageNode::default(), GlobalZIndex(UiLayer::CARRIED_ITEM), CarriedItemIcon));
-    commands.spawn((hidden(), BackgroundColor(Color::NONE), GlobalZIndex(UiLayer::TOOLTIP), ItemHoverPanel));
+    commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), ItemHoverPanel));
 }
 
 pub fn sync_carried_item(
@@ -285,11 +412,9 @@ pub fn sync_carried_item(
             }
             continue;
         };
-        let (w, h) = item.dims();
-        let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
         node.display = Display::Flex;
         // `CoreDrawGameObj`: the cursor is hidden, so the middle of the item is what the player aims with.
-        let size = Vec2::new(px_w - 2.0, px_h - 2.0) * SCALE;
+        let size = icon_size(item.dims());
         node.left = Val::Px((at.x - size.x / 2.0).floor());
         node.top = Val::Px((at.y - size.y / 2.0).floor());
         node.width = Val::Px(size.x);
@@ -300,6 +425,12 @@ pub fn sync_carried_item(
             }
         }
     }
+}
+
+/// Size of an item picture on the screen.
+fn icon_size((w, h): (usize, usize)) -> Vec2 {
+    let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
+    (Vec2::new(px_w - 2.0, px_h - 2.0) * SCALE).floor()
 }
 
 /// What the popup describes. A new one takes a new place; the same one stays where it is.
@@ -314,6 +445,13 @@ pub enum HoverTarget {
 pub struct ShownPopup {
     target: Option<HoverTarget>,
     cursor: Vec2,
+    tip: ItemTip,
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ItemTip {
+    icon: String,
+    cells: (usize, usize),
     lines: Vec<TipLine>,
 }
 
@@ -327,15 +465,18 @@ pub struct HoverSources<'w, 's> {
     shop: Res<'w, ShopState>,
     pointer: Res<'w, UiPointerState>,
     potions: Res<'w, PotionCatalog>,
+    stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
 }
 
 impl HoverSources<'_, '_> {
-    fn describe(&self, item: &ClientItem, worn: Option<usize>) -> Vec<TipLine> {
-        item_lines(item, worn, &self.stats, self.shop.open && worn.is_none())
+    fn describe(&self, item: &ClientItem, worn: Option<usize>) -> ItemTip {
+        let trading = self.shop.open && worn.is_none();
+        let lines = item_lines(item, self.stories.of(item), worn, &self.stats, trading);
+        ItemTip { icon: item.icon.clone(), cells: item.dims(), lines: wrap_lines(lines) }
     }
 
-    fn current(&self) -> Option<(HoverTarget, Vec<TipLine>)> {
+    fn current(&self) -> Option<(HoverTarget, ItemTip)> {
         if !self.f.in_game {
             return None;
         }
@@ -361,17 +502,17 @@ impl HoverSources<'_, '_> {
                 .bag
                 .iter()
                 .find(|it| it.genre == genre && (genre == 5 || (it.detail == detail as u16 && it.level == level)));
-            let lines = match in_bag {
+            let tip = match in_bag {
                 Some(it) => self.describe(it, None),
                 None => {
-                    let name = match genre {
-                        5 => "Thổ Địa Phù",
-                        _ => self.potions.0.get(&(detail, level))?.name.as_str(),
+                    let (name, icon) = match genre {
+                        5 => ("Thổ Địa Phù", ""),
+                        _ => self.potions.0.get(&(detail, level)).map(|p| (p.name.as_str(), p.icon.as_str()))?,
                     };
-                    vec![line(name, WHITE)]
+                    ItemTip { icon: icon.into(), cells: (1, 1), lines: vec![line(name, WHITE)] }
                 }
             };
-            return Some((HoverTarget::QuickSlot(slot), lines));
+            return Some((HoverTarget::QuickSlot(slot), tip));
         }
         if std::env::var_os("JX_SHOW_TIP").is_some() && self.ui_state.inventory_open {
             let worn = self.inv.equipped.iter().enumerate().find_map(|(s, it)| Some((s, it.as_ref()?)));
@@ -395,59 +536,84 @@ pub fn sync_item_hover(
     mut commands: Commands,
     sources: HoverSources,
     layout: Res<UiLayoutMetrics>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut cache: Local<HashMap<String, Handle<Image>>>,
     mut shown: Local<ShownPopup>,
-    mut panel: Query<(Entity, &mut Node, &mut BackgroundColor), With<ItemHoverPanel>>,
+    mut panel: Query<(Entity, &mut Node, &mut Visibility), With<ItemHoverPanel>>,
 ) {
-    let Ok((entity, mut node, mut back)) = panel.single_mut() else { return };
-    let Some((target, lines)) = sources.current() else {
+    let Ok((entity, mut node, mut visibility)) = panel.single_mut() else { return };
+    let Some((target, tip)) = sources.current() else {
         if node.display != Display::None {
             node.display = Display::None;
-            back.0 = Color::NONE;
+            *visibility = Visibility::Hidden;
         }
         shown.target = None;
         return;
     };
     // New text reaches the screen one frame after it is made; the box waits for it.
-    if shown.target.is_some() && back.0 != BACKGROUND {
-        back.0 = BACKGROUND;
+    if shown.target.is_some() && *visibility == Visibility::Hidden {
+        *visibility = Visibility::Inherited;
     }
     let screen = Vec2::new(layout.win_w, layout.win_h);
     let moved = shown.target != Some(target);
     if moved {
         shown.cursor = sources.pointer.cursor_logical.unwrap_or(screen / 2.0);
     }
-    if !moved && shown.lines == lines {
+    if !moved && shown.tip == tip {
         return;
     }
-    let size = popup_size(&lines);
-    let at = popup_position(shown.cursor, size, screen);
+    let icon = load_icon(&files, &mut images, &mut cache, &tip.icon);
+    let border = load_icon(&files, &mut images, &mut cache, BORDER_IMAGE);
+    let parts = popup_layout(&tip.lines, icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(tip.cells)));
+    let at = popup_position(shown.cursor, parts.size, screen);
     node.display = Display::Flex;
     node.left = Val::Px(at.x);
     node.top = Val::Px(at.y);
-    node.width = Val::Px(size.x);
-    node.height = Val::Px(size.y);
+    node.width = Val::Px(parts.size.x);
+    node.height = Val::Px(parts.size.y);
+    let place = |r: Rect| Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(r.min.x),
+        top: Val::Px(r.min.y),
+        width: Val::Px(r.width()),
+        height: Val::Px(r.height()),
+        ..default()
+    };
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
-        for (i, l) in lines.iter().enumerate() {
+        if let Some(border) = border {
+            for y in [0.0, parts.size.y - BORDER.y] {
+                p.spawn((
+                    place(Rect::new(0.0, y, parts.size.x, y + BORDER.y)),
+                    ImageNode {
+                        image: border.clone(),
+                        image_mode: NodeImageMode::Tiled { tile_x: true, tile_y: false, stretch_value: 1.0 },
+                        ..default()
+                    },
+                ));
+            }
+        }
+        if let Some(icon) = icon {
             p.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(INDENT),
-                    top: Val::Px(i as f32 * LINE_H),
-                    width: Val::Px(size.x - INDENT * 2.0),
-                    height: Val::Px(FONT),
-                    ..default()
-                },
-                BitmapText {
-                    text: l.text.clone(),
-                    color: l.color,
-                    align: if i == 0 { Align::Center } else { Align::Left },
-                    ..default()
-                },
+                Node { border: UiRect::all(Val::Px(1.0)), ..place(parts.icon) },
+                BorderColor::all(ICON_FRAME),
+                BackgroundColor(ICON_BACK),
+            ))
+            .with_child((
+                Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                ImageNode::new(icon),
+            ));
+        }
+        for (i, l) in tip.lines.iter().enumerate() {
+            let top = parts.text.min.y + i as f32 * LINE_H;
+            p.spawn((
+                place(Rect::new(parts.text.min.x, top, parts.text.max.x, top + FONT)),
+                BitmapText { text: l.text.clone(), color: l.color, align: Align::Center, ..default() },
             ));
         }
     });
     shown.target = Some(target);
-    shown.lines = lines;
+    shown.tip = tip;
 }
 
 #[cfg(test)]
@@ -483,16 +649,54 @@ mod tests {
     }
 
     #[test]
-    fn the_popup_has_room_for_26_characters_at_least() {
-        assert_eq!(popup_size(&[line("Kiếm", WHITE)]), Vec2::new(168.0, 13.0));
-        let long = "a".repeat(40);
-        assert_eq!(popup_size(&[line(long, WHITE), line("b", WHITE)]), Vec2::new(252.0, 26.0));
+    fn the_popup_has_room_for_26_characters_and_the_picture() {
+        let one = popup_layout(&[line("Kiếm", WHITE)], Vec2::ZERO);
+        assert_eq!(one.size, Vec2::new(168.0, 13.0 + 18.0));
+        assert_eq!(one.text, Rect::new(6.0, 9.0, 162.0, 22.0));
+        // A tall picture makes room for itself and the text stays in the middle.
+        let sword = popup_layout(&[line("Kiếm", WHITE), line("b", WHITE)], Vec2::new(32.0, 100.0));
+        assert_eq!(sword.size, Vec2::new(216.0, 102.0 + 18.0));
+        assert_eq!(sword.icon, Rect::new(6.0, 9.0, 40.0, 111.0));
+        assert_eq!((sword.text.min, sword.text.max.x), (Vec2::new(46.0, 47.0), 210.0));
+        for n in 1..60 {
+            let p = popup_layout(&[line("a".repeat(n), WHITE)], Vec2::new(32.0, 32.0));
+            assert_eq!(p.size.x % BORDER.x, 0.0);
+            assert!(p.text.width() >= n as f32 * 6.0 && p.text.min.x > p.icon.max.x);
+        }
+    }
+
+    #[test]
+    fn a_long_story_wraps_and_keeps_its_colour() {
+        let lines = wrap_lines(vec![line("Sắc nhọn khó bì, chém sắt đá cũng giống như chém vào bùn.", BLUE)]);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| text_columns(&l.text) <= MAX_CHARS && l.color == BLUE));
+    }
+
+    #[test]
+    fn stories_come_from_the_tables_of_the_client() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let stories = ItemStories::load(&Files::scan_with_pak(&root, None));
+        let iron = item("7 0 0 0 1 1 -1 0 0 5 10 0 80 none a.spr g0:1:25:25:1:3:0:0 Kiem");
+        assert!(stories.of(&iron).unwrap().starts_with("Loại kiếm nhỏ bằng sắt"));
+        // Same numbers, but a golden item has a story of its own.
+        let golden = item("7 0 0 0 10 1 -1 2 0 5 10 0 80 none a.spr g0:1:25:25:1:3:0:0 Vô_Gian_ỷ_Thiên_Kiếm");
+        assert_eq!(stories.of(&golden), Some("Trang bị Hoàng Kim"));
+        let lines = item_lines(&iron, stories.of(&iron), None, &PlayerStats::default(), false);
+        assert!(lines[1].text.starts_with("Ngũ hành") && lines[2].text.starts_with("Loại kiếm"));
+    }
+
+    #[test]
+    fn a_story_loses_its_tags_but_keeps_skill_names() {
+        assert_eq!(story_text("<color=yellow>Một<enter>hai<color>"), "Một\nhai");
+        assert_eq!(story_text("luyện tập <Phi Long Tại Thiên>."), "luyện tập <Phi Long Tại Thiên>.");
+        assert_eq!(story_text("a < b"), "a < b");
+        assert_eq!(story_text("天山冰蚕"), "");
     }
 
     #[test]
     fn the_name_colour_tells_white_magic_and_golden_items() {
         let stats = PlayerStats::default();
-        let name = |it: &ClientItem| item_lines(it, None, &stats, false)[0].color;
+        let name = |it: &ClientItem| item_lines(it, None, None, &stats, false)[0].color;
         assert_eq!(name(&sword(0, 0, 25, "none")), WHITE);
         assert_eq!(name(&sword(1, 0, 25, "85:10")), BLUE);
         assert_eq!(name(&sword(2, 0, 25, "85:10")), YELLOW);
@@ -502,7 +706,7 @@ mod tests {
     fn the_lines_follow_the_original_order_and_mark_what_the_player_lacks() {
         let mut stats = PlayerStats { level: 10, sex: 1, ..Default::default() };
         let it = sword(1, 0, 0, "85:10");
-        let lines = item_lines(&it, None, &stats, true);
+        let lines = item_lines(&it, None, None, &stats, true);
         let order: Vec<usize> = ["Giá:", "Ngũ hành", "Sát thương", "Độ bền", "Yêu cầu cấp", "Yêu cầu giới tính", "Sinh lực"]
             .iter()
             .map(|t| lines.iter().position(|l| l.text.contains(t)).unwrap_or_else(|| panic!("{t}")))
@@ -513,7 +717,7 @@ mod tests {
         assert_eq!(find(&lines, "Yêu cầu giới tính").color, WHITE);
 
         (stats.level, stats.sex) = (20, 0);
-        let lines = item_lines(&it, None, &stats, false);
+        let lines = item_lines(&it, None, None, &stats, false);
         assert!(!lines.iter().any(|l| l.text.contains("Giá:")), "no price outside a trade");
         assert_eq!(find(&lines, "Yêu cầu cấp").color, WHITE);
         assert_eq!(find(&lines, "Yêu cầu giới tính").color, RED);
@@ -523,14 +727,14 @@ mod tests {
     fn a_golden_item_shows_its_accuracy_and_what_the_player_must_have() {
         let it = item("7 0 1 0 3 20 -1 2 0 5 10 0 80 139:2:53 a.spr g0:1:25:25:1:3:0:0:0:40:30:1:-15:0:0 Kiem");
         let mut stats = PlayerStats { strength: 40, dexterity: 29, faction: "shaolin".into(), ..Default::default() };
-        let lines = item_lines(&it, None, &stats, false);
+        let lines = item_lines(&it, None, None, &stats, false);
         assert_eq!(find(&lines, "Độ chính xác: -15%").color, WHITE);
         assert_eq!(find(&lines, "Yêu cầu sức mạnh: 40").color, WHITE);
         assert_eq!(find(&lines, "Yêu cầu thân pháp: 30").color, RED);
         assert_eq!(find(&lines, "Yêu cầu môn phái: Thiên Vương").color, RED);
         assert!(find(&lines, "Kỹ năng").text.ends_with("+2"));
         stats.faction = "tianwang".into();
-        assert_eq!(find(&item_lines(&it, None, &stats, false), "môn phái").color, WHITE);
+        assert_eq!(find(&item_lines(&it, None, None, &stats, false), "môn phái").color, WHITE);
     }
 
     #[test]
@@ -538,7 +742,7 @@ mod tests {
         let stats = PlayerStats::default();
         let it = sword(1, 1, 25, "85:10,89:20,97:3,98:4");
         let colors = |worn| {
-            let lines = item_lines(&it, worn, &stats, false);
+            let lines = item_lines(&it, None, worn, &stats, false);
             ["Sinh lực", "Nội lực", "Sức mạnh", "Thân pháp"].map(|t| find(&lines, t).color)
         };
         assert_eq!(colors(Some(2)), [BLUE, BLUE, BLUE, DARK_BLUE]);
@@ -548,7 +752,7 @@ mod tests {
     #[test]
     fn a_medicine_lists_its_effects_and_no_element() {
         let it = item("9 0 0 0 1 0 -1 0 0 0 0 0 40 153:10:100 p.spr g1:5 Kim_Sang");
-        let lines = item_lines(&it, None, &PlayerStats::default(), false);
+        let lines = item_lines(&it, None, None, &PlayerStats::default(), false);
         assert_eq!(find(&lines, "Hồi sinh lực").color, BLUE);
         assert_eq!(find(&lines, "Số lượng: 5").color, WHITE);
         assert!(!lines.iter().any(|l| l.text.contains("Ngũ hành") || l.text.contains("Yêu cầu")));

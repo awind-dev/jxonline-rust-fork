@@ -19,6 +19,9 @@ pub struct AsfFont {
     pub height: usize,
     /// One level per pixel, `None` for a blank slot.
     glyphs: Vec<Option<Vec<u8>>>,
+    /// The capitals with a tone mark, in `TONED_CAPITALS` order. They start `rise` rows above the cell.
+    capitals: Vec<Option<Vec<u8>>>,
+    rise: usize,
 }
 
 impl AsfFont {
@@ -58,11 +61,106 @@ impl AsfFont {
             px.truncate(width * height);
             glyphs.push(Some(px));
         }
-        Ok(Self { width, height, glyphs })
+        let mut font = Self { width, height, glyphs, capitals: Vec::new(), rise: 0 };
+        font.build_capitals();
+        Ok(font)
     }
 
     fn glyph(&self, byte: u8) -> Option<&[u8]> {
         self.glyphs.get(byte as usize)?.as_deref()
+    }
+
+    /// Where the letter body is: `(x, y)` of every pixel.
+    fn body(&self, letter: char) -> Option<Vec<(i32, i32)>> {
+        let px = self.glyph(tcvn3_byte(letter)?)?;
+        let at = |i: usize| ((i % self.width) as i32, (i / self.width) as i32);
+        Some(px.iter().enumerate().filter(|(_, &l)| l == BODY).map(|(i, _)| at(i)).collect())
+    }
+
+    /// The code page has no capital with a tone mark. Each one is the capital with the mark
+    /// of the small letter, at the same distance above it.
+    fn build_capitals(&mut self) {
+        let marks: Vec<Option<Vec<(i32, i32)>>> = TONED_CAPITALS.chars().map(|c| self.capital_mark(c)).collect();
+        let top = marks.iter().flatten().flatten().map(|p| p.1).min().unwrap_or(0);
+        // One more row for the outline.
+        self.rise = (1 - top).max(0) as usize;
+        let (w, rows) = (self.width as i32, (self.height + self.rise) as i32);
+        self.capitals = TONED_CAPITALS
+            .chars()
+            .zip(marks)
+            .map(|(c, mark)| {
+                let mark = mark?;
+                let mut px = vec![0u8; (w * rows) as usize];
+                px[self.rise * self.width..].copy_from_slice(self.glyph(tcvn3_byte(unmarked(c)?)?)?);
+                let around = |r: i32| mark.iter().flat_map(move |&(x, y)| {
+                    (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (x + dx, y + dy)))
+                });
+                let cell = |(x, y): (i32, i32)| {
+                    let y = y + self.rise as i32;
+                    ((0..w).contains(&x) && (0..rows).contains(&y)).then_some((y * w + x) as usize)
+                };
+                for i in around(1).filter_map(cell) {
+                    px[i] = px[i].max(1);
+                }
+                for i in around(0).filter_map(cell) {
+                    px[i] = BODY;
+                }
+                Some(px)
+            })
+            .collect();
+    }
+
+    /// The tone mark of a capital, in the pixels of its cell.
+    fn capital_mark(&self, capital: char) -> Option<Vec<(i32, i32)>> {
+        let base = unmarked(capital)?;
+        let small_base = lower(base);
+        let (big, small, toned) = (self.body(base)?, self.body(small_base)?, self.body(lower(capital))?);
+        let rows = |px: &[(i32, i32)]| {
+            let ys = || px.iter().map(|p| p.1);
+            Some((ys().min()?, ys().max()?))
+        };
+        let middle = |px: &[(i32, i32)]| {
+            let xs = || px.iter().map(|p| p.0);
+            Some(xs().min()? + xs().max()?)
+        };
+        if "ẠẶẬẸỆỊỌỘỢỤỰỴ".contains(capital) {
+            // The dot of `ạ` serves every letter: that of `ỵ` stands beside the tail.
+            let (a, dotted) = (self.body('a')?, self.body('ạ')?);
+            let dot: Vec<_> = dotted.into_iter().filter(|p| p.1 > rows(&a).map_or(0, |r| r.1)).collect();
+            let dx = (middle(&big)? - middle(&dot)?).div_euclid(2);
+            let dy = (rows(&big)?.1 + 2 - rows(&dot)?.0).max(0);
+            return Some(dot.into_iter().map(|(x, y)| (x + dx, y + dy)).collect());
+        }
+        // Rows of the letter alone: `a` for `ấ`, and the stem of the `i` without its dot.
+        let plain = self.body(match small_base {
+            'ă' | 'â' => 'a',
+            'ê' => 'e',
+            'ô' | 'ơ' => 'o',
+            'ư' => 'u',
+            c => c,
+        })?;
+        let (mut letter_top, letter_foot) = rows(&plain)?;
+        if small_base == 'i' {
+            letter_top = letter_foot;
+            while plain.iter().any(|p| p.1 == letter_top - 1) {
+                letter_top -= 1;
+            }
+        }
+        // The letter may stand a little elsewhere in the two glyphs.
+        let shifts = (-2..=2).flat_map(|y| (-2..=2).map(move |x| (x, y)));
+        let (sx, sy) = shifts.max_by_key(|&(x, y): &(i32, i32)| {
+            let same = small.iter().filter(|p| toned.contains(&(p.0 + x, p.1 + y))).count() as i32;
+            same * 8 - x.abs() - y.abs()
+        })?;
+        let mark: Vec<(i32, i32)> = toned
+            .into_iter()
+            .map(|(x, y)| (x - sx, y - sy))
+            .filter(|p| !small.contains(p) && p.1 < letter_top)
+            .collect();
+        let dx = (middle(&big)? - middle(&small)?).div_euclid(2);
+        let small_top = if small_base == 'i' { letter_top } else { rows(&small)?.0 };
+        let dy = rows(&big)?.0 - small_top;
+        Some(mark.into_iter().map(|(x, y)| (x + dx, y + dy)).collect())
     }
 
     /// Pen position after `n` characters: the halves of the cell width alternate,
@@ -71,27 +169,38 @@ impl AsfFont {
         n * self.width / 2
     }
 
+    /// Rows that the marks of `bytes` need above the line.
+    fn rise_of(&self, bytes: &[u8]) -> usize {
+        if bytes.iter().any(|&b| capital_index(b).is_some()) { self.rise } else { 0 }
+    }
+
     /// Draw one line. The canvas is one cell wider than the text so the last
     /// outline is not cut.
     fn render(&self, bytes: &[u8], color_of: impl Fn(usize) -> ([u8; 4], [u8; 4])) -> Image {
         let w = self.advance(bytes.len()) + self.width;
-        let mut rgba = vec![0u8; w * self.height * 4];
+        let rise = self.rise_of(bytes);
+        let rows = self.height + rise;
+        let mut rgba = vec![0u8; w * rows * 4];
         // Outlines first: a neighbour's outline must not cover a letter body.
         for body_pass in [false, true] {
             for (n, &b) in bytes.iter().enumerate() {
-                let Some(px) = self.glyph(b) else { continue };
+                let (px, skip) = match capital_index(b) {
+                    Some(i) => (self.capitals.get(i).and_then(Option::as_deref), 0),
+                    None => (self.glyph(b), rise),
+                };
+                let Some(px) = px else { continue };
                 let (body, border) = color_of(n);
                 let color = if body_pass { body } else { border };
                 let x0 = self.advance(n);
                 for (i, &level) in px.iter().enumerate() {
                     if level != 0 && (level == BODY) == body_pass {
-                        let o = (i / self.width * w + x0 + i % self.width) * 4;
+                        let o = ((i / self.width + skip) * w + x0 + i % self.width) * 4;
                         rgba[o..o + 4].copy_from_slice(&color);
                     }
                 }
             }
         }
-        let mut img = rgba_image(w as u32, self.height as u32, rgba);
+        let mut img = rgba_image(w as u32, rows as u32, rgba);
         img.sampler = ImageSampler::nearest();
         img
     }
@@ -117,8 +226,52 @@ const TCVN3: &[(char, u8)] = &[
     ('ỳ', 0xFA), ('ỷ', 0xFB), ('ỹ', 0xFC), ('ý', 0xFD), ('ỵ', 0xFE),
 ];
 
+/// Capitals the code page lacks. The unused control codes stand for them in encoded text.
+const TONED_CAPITALS: &str = "ÀẢÃÁẠẰẲẴẮẶẦẨẪẤẬÈẺẼÉẸỀỂỄẾỆÌỈĨÍỊÒỎÕÓỌỒỔỖỐỘỜỞỠỚỢÙỦŨÚỤỪỬỮỨỰỲỶỸÝỴ";
+const TONES: [char; 5] = ['\u{300}', '\u{309}', '\u{303}', '\u{301}', '\u{323}'];
+/// First codes of the two free ranges, and the size of the first one.
+const CAPITAL_CODES: (u8, u8, u8) = (0x01, 0x80, 0x1F);
+
+fn capital_code(index: usize) -> u8 {
+    let (low, high, split) = CAPITAL_CODES;
+    let i = index as u8;
+    if i < split { low + i } else { high + i - split }
+}
+
+fn capital_index(byte: u8) -> Option<usize> {
+    let (low, high, split) = CAPITAL_CODES;
+    let last = capital_code(TONED_CAPITALS.chars().count() - 1);
+    match byte {
+        b if (low..low + split).contains(&b) => Some((b - low) as usize),
+        b if (high..=last).contains(&b) => Some((b - high + split) as usize),
+        _ => None,
+    }
+}
+
+/// The capital that carries the mark: `Â` for `Ấ`.
+fn unmarked(capital: char) -> Option<char> {
+    let i = TONED_CAPITALS.chars().position(|c| c == capital)?;
+    "AĂÂEÊIOÔƠUƯY".chars().nth(i / 5)
+}
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+fn tcvn3_byte(c: char) -> Option<u8> {
+    match c {
+        ' '..='~' => Some(c as u8),
+        _ => TCVN3.iter().find(|(ch, _)| *ch == c).map(|(_, b)| *b),
+    }
+}
+
 /// Join a letter and a combining mark into the single code point, if it exists.
 fn compose(base: char, mark: char) -> Option<char> {
+    if let Some(i) = TONES.iter().position(|&t| t == mark) {
+        if let Some(row) = "AĂÂEÊIOÔƠUƯY".chars().position(|c| c == base) {
+            return TONED_CAPITALS.chars().nth(row * 5 + i);
+        }
+    }
     const PLAIN: [char; 12] = ['a', 'ă', 'â', 'e', 'ê', 'i', 'o', 'ô', 'ơ', 'u', 'ư', 'y'];
     let toned = match mark {
         '\u{300}' => "àằầèềìòồờùừỳ",
@@ -131,11 +284,10 @@ fn compose(base: char, mark: char) -> Option<char> {
         '\u{31b}' => return "oơuưOƠUƯ".chars().collect::<Vec<_>>().chunks(2).find(|p| p[0] == base).map(|p| p[1]),
         _ => return None,
     };
-    // A dot below typed before the circumflex or breve: ạ + ^ = ậ.
     PLAIN.iter().position(|&c| c == base).and_then(|i| toned.chars().nth(i))
 }
 
-/// `None` when a character has no glyph, such as `Ậ` or a Chinese character.
+/// `None` when a character has no glyph, such as a Chinese character.
 pub fn to_tcvn3(text: &str) -> Option<Vec<u8>> {
     let mut chars: Vec<char> = Vec::with_capacity(text.len());
     for c in text.chars() {
@@ -144,14 +296,59 @@ pub fn to_tcvn3(text: &str) -> Option<Vec<u8>> {
             None => chars.push(c),
         }
     }
-    chars
-        .into_iter()
-        .map(|c| match c {
-            ' '..='~' => Some(c as u8),
-            '\u{a0}' => Some(b' '),
-            _ => TCVN3.iter().find(|(ch, _)| *ch == c).map(|(_, b)| *b),
-        })
-        .collect()
+    let mut out = Vec::with_capacity(chars.len());
+    for c in chars {
+        // Signs of later text tools that have a plain form.
+        let plain = match c {
+            '\u{a0}' => " ",
+            '“' | '”' | '„' => "\"",
+            '‘' | '’' => "'",
+            '–' | '—' | '\u{96}' | '\u{97}' | '·' | '•' => "-",
+            '…' => "...",
+            '×' => "x",
+            '「' | '【' => "[",
+            '」' | '】' => "]",
+            _ => "",
+        };
+        if plain.is_empty() {
+            let capital = || TONED_CAPITALS.chars().position(|t| t == c).map(capital_code);
+            out.push(tcvn3_byte(c).or_else(capital)?);
+        } else {
+            out.extend_from_slice(plain.as_bytes());
+        }
+    }
+    Some(out)
+}
+
+/// Width of a line in half-width characters, as every glyph of these fonts takes one.
+pub fn text_columns(text: &str) -> usize {
+    to_tcvn3(text).map_or_else(|| text.chars().map(|c| if c >= '\u{2e80}' { 2 } else { 1 }).sum(), |b| b.len())
+}
+
+/// Breaks at spaces so that no line is wider than `columns`; a longer word is cut.
+pub fn wrap_words(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(2);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && text_columns(&line) + 1 + text_columns(word) > columns {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            for c in word.chars() {
+                line.push(c);
+                if text_columns(&line) > columns {
+                    line.pop();
+                    lines.push(std::mem::replace(&mut line, c.to_string()));
+                }
+            }
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// Fonts by the size the ini files ask for (`UiPubLicSetting.ini` `[FontList]`).
@@ -280,7 +477,12 @@ pub fn sync_bitmap_texts(
             width: Val::Px(image.width() as f32),
             height: Val::Px(image.height() as f32),
             // The spare cell on the right must not shift centred or right-aligned text.
-            margin: UiRect::right(Val::Px(-(font.width as f32))),
+            margin: UiRect {
+                right: Val::Px(-(font.width as f32)),
+                // Marks above the line must not push it down.
+                top: Val::Px(-(font.rise_of(&bytes) as f32)),
+                ..default()
+            },
             flex_shrink: 0.0,
             ..default()
         };
@@ -344,8 +546,78 @@ mod tests {
         assert_eq!(to_tcvn3("Đá ự"), Some(vec![0xA7, 0xB8, b' ', 0xF9]));
         // "ế" as e + circumflex + acute.
         assert_eq!(to_tcvn3("e\u{302}\u{301}"), Some(vec![0xD5]));
-        assert_eq!(to_tcvn3("ĐẤU"), None);
         assert_eq!(to_tcvn3("金"), None);
+        assert_eq!(to_tcvn3("“Ca” – 1…"), Some(b"\"Ca\" - 1...".to_vec()));
+        assert_eq!(to_tcvn3("A\u{302}\u{301}"), to_tcvn3("Ấ"));
+    }
+
+    #[test]
+    fn a_capital_with_a_tone_mark_is_the_capital_and_a_mark() {
+        let codes: Vec<u8> = TONED_CAPITALS.chars().map(|c| to_tcvn3(&c.to_string()).unwrap()[0]).collect();
+        for (i, &code) in codes.iter().enumerate() {
+            assert_eq!(capital_index(code), Some(i));
+            assert!(!TCVN3.iter().any(|t| t.1 == code));
+        }
+        for name in FILES {
+            let font = AsfFont::parse(&bytes(name)).unwrap();
+            assert!(font.rise <= 8, "{name}: {}", font.rise);
+            for (c, px) in TONED_CAPITALS.chars().zip(&font.capitals) {
+                let count = |px: &[u8]| px.iter().filter(|&&l| l == BODY).count();
+                let plain = font.glyph(tcvn3_byte(unmarked(c).unwrap()).unwrap()).unwrap();
+                let px = px.as_deref().unwrap_or_else(|| panic!("{name}: no {c}"));
+                assert!(count(px) > count(plain), "{name}: {c} has no mark");
+            }
+        }
+    }
+
+    #[test]
+    fn text_wraps_at_spaces_and_keeps_its_breaks() {
+        assert_eq!(wrap_words("Sắc nhọn khó bì", 9), ["Sắc nhọn", "khó bì"]);
+        assert_eq!(wrap_words("a\n\nabcdef", 4), ["a", "", "abcd", "ef"]);
+        assert!(wrap_words("Một thanh kiếm “cổ”", 7).iter().all(|l| text_columns(l) <= 7));
+    }
+
+    /// Names the player reads must not switch to the other font in the middle of a window.
+    #[test]
+    fn every_vietnamese_name_in_the_data_has_its_glyphs() {
+        let files = client_files();
+        let mut names: Vec<String> = Vec::new();
+        for (path, columns) in [
+            ("settings/skill_names_vi.txt", &[][..]),
+            ("settings/vi_dict.tsv", &[][..]),
+            ("settings/item/meleeweapon.txt", &["名称", "说明文字"][..]),
+            ("settings/item/rangeweapon.txt", &["名称", "说明文字"]),
+            ("settings/item/armor.txt", &["名称", "说明文字"]),
+            ("settings/item/goldequip.txt", &["名称", "说明文字"]),
+            ("settings/item/potion.txt", &["名称", "说明文字"]),
+            ("settings/item/questkey.txt", &["名称", "说明文字"]),
+            ("settings/item/magicscript.txt", &["名称", "说明文字"]),
+        ] {
+            let Some(text) = files.text(path) else { panic!("{path}") };
+            let head: Vec<&str> = text.lines().next().unwrap().split('\t').map(str::trim).collect();
+            for row in text.lines().skip(1) {
+                let cells = row.split('\t').enumerate();
+                let wanted = cells.filter(|(i, _)| columns.is_empty() || head.get(*i).is_some_and(|h| columns.contains(h)));
+                names.extend(wanted.map(|(_, c)| c.trim().to_string()));
+            }
+        }
+        assert!(names.len() > 2000, "{}", names.len());
+        let bad: Vec<&String> = names.iter().filter(|n| !crate::vi::has_cjk(n) && to_tcvn3(n).is_none()).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// Writes a sheet to look at: `JX_FONT_SHEET=dir cargo test font_sheet`.
+    #[test]
+    fn font_sheet() {
+        let Some(dir) = std::env::var_os("JX_FONT_SHEET") else { return };
+        for name in FILES {
+            let font = AsfFont::parse(&bytes(name)).unwrap();
+            let line = to_tcvn3(&format!("{TONED_CAPITALS} NHIỆM VỤ Ấn Ảnh")).unwrap();
+            let img = font.render(&line, |_| ([255, 255, 255, 255], [0, 0, 0, 255]));
+            let mut out = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+            out.extend(img.data.unwrap().chunks(4).flat_map(|p| if p[3] == 0 { [90, 110, 90] } else { [p[0], p[1], p[2]] }));
+            std::fs::write(Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
+        }
     }
 
     #[test]
