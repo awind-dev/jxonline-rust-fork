@@ -1664,6 +1664,8 @@ const UI_INIS: &[&str] = &[
     "弹出说明文字",
     "UiPubLicSetting",
     "UiOptions",
+    "UiStoreBox",
+    "UiGetMoney",
 ];
 
 const UI_FONTS: &[&str] = &[

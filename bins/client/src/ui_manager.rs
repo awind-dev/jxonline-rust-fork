@@ -13,12 +13,12 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::esc_menu::EscMenuState;
-use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel, HUD_FRAME_W, TOP_BAR_H, TOP_BAR_RIGHT};
-use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
+use crate::hud_ui::{InGameUiState, SkillsPanel, HUD_FRAME_W, TOP_BAR_H, TOP_BAR_RIGHT};
+use crate::inv_ui::{HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::jx_features::{ShopState, WorldMapState};
 use crate::minimap::MinimapState;
-use crate::p0_ui::{AutoSettingsPanelRoot, DaTauPanelRoot, P0State, StoreBoxPanelRoot};
+use crate::p0_ui::{AutoSettingsPanelRoot, DaTauPanelRoot, P0State};
 use crate::quest_ui::{QuestJournalState, QuestPanel};
 use crate::{Form, Net};
 
@@ -38,6 +38,7 @@ impl UiLayer {
     pub const POPUP: i32 = 35;
     pub const MODAL_MAP: i32 = 50;
     pub const MODAL_SHOP: i32 = 52;
+    pub const MONEY_BOX: i32 = 58;
     pub const MODAL_DIALOG: i32 = 60;
     pub const MODAL_DEATH: i32 = 70;
     pub const MODAL_ESC: i32 = 80;
@@ -66,6 +67,8 @@ pub enum UiSurfaceKind {
     WorldMapModal,
     ShopModal,
     SplitModal,
+    /// The "Số tiền" box of the chest and the bag.
+    MoneyModal,
     DialogModal,
     DeathModal,
     EscMenu,
@@ -174,7 +177,8 @@ pub const MINIMAP_TOP: f32 = 4.0;
 pub const INV_PANEL_W: f32 = crate::bag_layout::MAIN_W * crate::bag_layout::SCALE;
 pub const INV_PANEL_H: f32 = crate::bag_layout::MAIN_H * crate::bag_layout::SCALE;
 pub const SKILLS_PANEL_W: f32 = 244.0;
-pub const STOREBOX_PANEL_W: f32 = 224.0;
+pub const STOREBOX_PANEL_W: f32 = crate::store_box_layout::BOX_W * crate::bag_layout::SCALE;
+pub const STOREBOX_PANEL_H: f32 = crate::store_box_layout::BOX_H * crate::bag_layout::SCALE;
 pub const PANEL_GAP: f32 = 8.0;
 pub const LEFT_DOCK_LEFT: f32 = 8.0;
 pub const LEFT_DOCK_TOP: f32 = 54.0;
@@ -393,6 +397,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::DialogModal)
     } else if p.p0.split.is_some() {
         Some(UiSurfaceKind::SplitModal)
+    } else if p.p0.box_open && p.p0.money_box.is_some() {
+        Some(UiSurfaceKind::MoneyModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else if p.minimap.expanded {
@@ -502,15 +508,10 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.ui_state.inventory_open = false;
         if p.p0.box_open {
             let _ = p.net.tx.send("box_close".into());
-            p.p0.box_open = false;
-            p.p0.cash_focused = false;
-            p.p0.cash_input.clear();
-            p.p0.hovered_box_cell = None;
-            p.p0.hovered_box_uid = None;
+            p.p0.close_box();
             if p.inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
                 p.inv.held = None;
             }
-            p.p0.ui_dirty = true;
         }
     } else if inv_opened {
         p.ui_state.skills_open = false;
@@ -533,12 +534,7 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.p0.datau.open = false;
         if p.p0.box_open {
             let _ = p.net.tx.send("box_close".into());
-            p.p0.box_open = false;
-            p.p0.cash_focused = false;
-            p.p0.cash_input.clear();
-            p.p0.hovered_box_cell = None;
-            p.p0.hovered_box_uid = None;
-            p.p0.ui_dirty = true;
+            p.p0.close_box();
         }
     } else if wm_opened {
         if p.shop.open {
@@ -618,9 +614,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     }
     if p.p0.box_open {
         let _ = p.net.tx.send("box_close".into());
-        p.p0.cash_input.clear();
-        p.p0.hovered_box_cell = None;
-        p.p0.hovered_box_uid = None;
+        p.p0.close_box();
     }
     // A held item is only marked on the client: it is still in the bag or the chest.
     p.inv.held = None;
@@ -628,7 +622,6 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.ui_state.inventory_open = false;
     p.ui_state.skills_open = false;
     p.ui_state.skill_picker = None;
-    p.p0.box_open = false;
     p.p0.auto.settings_open = false;
     p.p0.datau.open = false;
     p.p0.ui_dirty = true;
@@ -660,9 +653,9 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
-    if p.p0.box_open && p.p0.cash_focused {
-        p.p0.cash_focused = false;
-        p.p0.ui_dirty = true;
+    if p.p0.box_open && p.p0.money_box.is_some() {
+        p.p0.money_box = None;
+        p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
     // Only the focus goes; the draft stays for the next Enter (original `KUiPlayerBar`).
@@ -693,44 +686,13 @@ pub fn handle_escape_key(mut p: EscapeParams) {
 pub struct DockLayoutParams<'w, 's> {
     f: Res<'w, Form>,
     layout: Res<'w, UiLayoutMetrics>,
-    inv_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<InventoryPanel>,
-            Without<SkillsPanel>,
-            Without<StatusPanel>,
-            Without<QuestPanel>,
-            Without<StoreBoxPanelRoot>,
-            Without<AutoSettingsPanelRoot>,
-            Without<DaTauPanelRoot>,
-        ),
-    >,
     skills_q: Query<
         'w,
         's,
         &'static mut Node,
         (
             With<SkillsPanel>,
-            Without<InventoryPanel>,
-            Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<StoreBoxPanelRoot>,
-            Without<AutoSettingsPanelRoot>,
-            Without<DaTauPanelRoot>,
-        ),
-    >,
-    status_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<StatusPanel>,
-            Without<InventoryPanel>,
-            Without<SkillsPanel>,
-            Without<QuestPanel>,
-            Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -741,24 +703,7 @@ pub struct DockLayoutParams<'w, 's> {
         &'static mut Node,
         (
             With<QuestPanel>,
-            Without<InventoryPanel>,
             Without<SkillsPanel>,
-            Without<StatusPanel>,
-            Without<StoreBoxPanelRoot>,
-            Without<AutoSettingsPanelRoot>,
-            Without<DaTauPanelRoot>,
-        ),
-    >,
-    box_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<StoreBoxPanelRoot>,
-            Without<InventoryPanel>,
-            Without<SkillsPanel>,
-            Without<StatusPanel>,
-            Without<QuestPanel>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -769,11 +714,8 @@ pub struct DockLayoutParams<'w, 's> {
         &'static mut Node,
         (
             With<AutoSettingsPanelRoot>,
-            Without<InventoryPanel>,
             Without<SkillsPanel>,
-            Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<StoreBoxPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
     >,
@@ -783,44 +725,30 @@ pub struct DockLayoutParams<'w, 's> {
         &'static mut Node,
         (
             With<DaTauPanelRoot>,
-            Without<InventoryPanel>,
             Without<SkillsPanel>,
-            Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
         ),
     >,
 }
 
-/// Applies [`UiLayoutMetrics`] dynamically to all docked panels on every frame.
+/// Applies [`UiLayoutMetrics`] to the docked panels on every frame. The bag, the chest and
+/// the equipment window can be moved: `window_drag::place_windows` places them.
 pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
     if !p.f.in_game {
         return;
     }
     let m = *p.layout;
 
-    for mut n in &mut p.inv_q {
-        n.right = Val::Px(m.right_dock_right);
-        n.top = Val::Px(m.right_dock_top);
-    }
     for mut n in &mut p.skills_q {
         n.right = Val::Px(m.right_dock_right);
         n.top = Val::Px(m.right_dock_top);
-    }
-    for mut n in &mut p.status_q {
-        n.left = Val::Px(m.left_dock_left);
-        n.top = Val::Px(m.left_dock_top);
     }
     for mut n in &mut p.quest_q {
         n.left = Val::Px(m.left_dock_left);
         n.top = Val::Px(m.left_dock_top);
         n.width = Val::Px(m.quest_width);
         n.max_height = Val::Px(m.left_dock_max_h);
-    }
-    for mut n in &mut p.box_q {
-        n.right = Val::Px(m.storebox_right);
-        n.top = Val::Px(m.right_dock_top);
     }
     for mut n in &mut p.auto_q {
         n.left = Val::Px(m.left_dock_left);
@@ -936,7 +864,7 @@ mod tests {
                             x: w - m.storebox_right - STOREBOX_PANEL_W,
                             y: m.right_dock_top,
                             w: STOREBOX_PANEL_W,
-                            h: 400.0,
+                            h: STOREBOX_PANEL_H,
                         };
                         assert!(!inv_rect.intersects(box_rect), "inventory overlapped storebox at {w}x{h}");
                         assert!(!box_rect.intersects(minimap), "storebox overlapped minimap at {w}x{h}");
@@ -1100,13 +1028,13 @@ mod tests {
     }
 
     #[test]
-    fn esc_cancels_the_split_popup_and_the_chest_input_before_the_windows_behind() {
+    fn esc_cancels_the_split_popup_and_the_money_box_before_the_windows_behind() {
         let (mut world, mut schedule, sent) = esc_world();
         world.resource_mut::<InGameUiState>().inventory_open = true;
         {
             let mut p0 = world.resource_mut::<P0State>();
             p0.box_open = true;
-            p0.cash_focused = true;
+            p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(crate::store_box_layout::MoneyMove::Deposit, 9));
             p0.split = Some(crate::p0_ui::SplitPrompt {
                 origin: HeldOrigin::Bag,
                 uid: 1,
@@ -1118,11 +1046,11 @@ mod tests {
 
         press_esc(&mut world, &mut schedule);
         let p0 = world.resource::<P0State>();
-        assert!(p0.split.is_none() && p0.cash_focused && p0.box_open, "1st Esc: the split popup");
+        assert!(p0.split.is_none() && p0.money_box.is_some() && p0.box_open, "1st Esc: the split popup");
 
         press_esc(&mut world, &mut schedule);
         let p0 = world.resource::<P0State>();
-        assert!(!p0.cash_focused && p0.box_open, "2nd Esc: the money input");
+        assert!(p0.money_box.is_none() && p0.box_open, "2nd Esc: the money box");
         assert!(sent.try_recv().is_err(), "the chest is still open on the server");
 
         press_esc(&mut world, &mut schedule);

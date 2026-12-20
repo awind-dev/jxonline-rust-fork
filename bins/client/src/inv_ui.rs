@@ -508,16 +508,6 @@ pub fn world_click_drop(held: Option<HeldItem>, pressed: bool, over_ui: bool) ->
     held.filter(|h| pressed && !over_ui && h.origin == HeldOrigin::Bag).map(|h| h.uid)
 }
 
-pub fn grid_used_cells(items: &[ClientItem]) -> usize {
-    items
-        .iter()
-        .map(|it| {
-            let (w, h) = it.dims();
-            w * h
-        })
-        .sum()
-}
-
 pub fn grid_can_place_items(
     items: &[ClientItem],
     tab: u8,
@@ -670,12 +660,12 @@ pub enum InvTextKind {
 #[derive(Component)]
 pub struct InvTextTag(pub InvTextKind);
 
-fn rgb((r, g, b): (u8, u8, u8)) -> Color {
+pub(crate) fn rgb((r, g, b): (u8, u8, u8)) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
 /// A sprite at its own size, placed at ini pixels (`left`, `top`) of the window.
-fn spawn_spr_at(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, path: &str, left: f32, top: f32) {
+pub(crate) fn spawn_spr_at(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets<Image>, path: &str, left: f32, top: f32) {
     let Some(spr) = files.spr(path) else { return };
     let Some(h) = crate::ui::load_spr_frame(files, images, path, 0) else { return };
     w.spawn((
@@ -692,7 +682,7 @@ fn spawn_spr_at(w: &mut ChildSpawnerCommands, files: &Files, images: &mut Assets
 }
 
 /// A text line centred in an ini rect.
-fn spawn_ini_text(
+pub(crate) fn spawn_ini_text(
     w: &mut ChildSpawnerCommands,
     r: (f32, f32, f32, f32),
     size: f32,
@@ -718,6 +708,132 @@ fn spawn_ini_text(
             tag,
         ));
     });
+}
+
+/// `[ItemBox]` of the bag and the chest, which have the same place and size. The art draws
+/// the cells; the nodes take the hover, the held-item preview and a pool of item tiles.
+pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
+    w: &mut ChildSpawnerCommands,
+    cell: impl Fn(u8, u8) -> C,
+    tile: impl Fn(usize) -> T,
+    icon: impl Fn(usize) -> I,
+    count: impl Fn(usize) -> N,
+) {
+    w.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(GRID_LEFT * SCALE),
+        top: Val::Px(GRID_TOP * SCALE),
+        width: Val::Px(GRID_W * SCALE),
+        height: Val::Px(GRID_ROWS as f32 * CELL * SCALE),
+        ..default()
+    })
+    .with_children(|grid| {
+        for gy in 0..BAG_GRID_H {
+            for gx in 0..BAG_GRID_W {
+                let (l, t, cw, ch) = cell_rect(gx, gy);
+                grid.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px((l - GRID_LEFT) * SCALE),
+                        top: Val::Px((t - GRID_TOP) * SCALE),
+                        width: Val::Px(cw * SCALE),
+                        height: Val::Px(ch * SCALE),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                    cell(gx as u8, gy as u8),
+                ));
+            }
+        }
+        for idx in 0..BAG_CAPACITY {
+            grid.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Px(CELL * SCALE),
+                    height: Val::Px(CELL * SCALE),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.5)),
+                    overflow: Overflow::clip(),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(BORDER_DIM),
+                BorderGradient::default(),
+                tile(idx),
+            ))
+            .with_children(|c| {
+                c.spawn((
+                    ImageNode::default(),
+                    Node { width: Val::Px(CELL * SCALE), height: Val::Px(CELL * SCALE), ..default() },
+                    Visibility::Hidden,
+                    icon(idx),
+                ));
+                c.spawn((
+                    BitmapText::label("", 9.0 * SCALE, Color::WHITE),
+                    Node { position_type: PositionType::Absolute, right: Val::Px(1.0), bottom: Val::Px(0.0), ..default() },
+                    count(idx),
+                ));
+            });
+        }
+    });
+}
+
+/// Puts the tile of `it` on its grid cells. Returns its `(x, y, w, h)` in cells.
+pub(crate) fn place_item_tile(node: &mut Node, it: &ClientItem, idx: usize) -> (usize, usize, usize, usize) {
+    let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
+    let (w, h) = it.dims();
+    let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
+    node.display = Display::Flex;
+    node.left = Val::Px(l * SCALE);
+    node.top = Val::Px(t * SCALE);
+    node.width = Val::Px(px_w * SCALE);
+    node.height = Val::Px(px_h * SCALE);
+    (gx, gy, w, h)
+}
+
+pub(crate) fn item_border(it: &ClientItem) -> Color {
+    if it.is_broken() {
+        BORDER_BROKEN
+    } else if it.quality >= 2 {
+        BORDER_HOANG_KIM
+    } else if it.quality > 0 {
+        BORDER_BLUE
+    } else {
+        BORDER_WHITE
+    }
+}
+
+/// Draws the item picture inside the 2 px grid lines (`UnitBorder=2`).
+pub(crate) fn sync_item_icon(
+    item: Option<&ClientItem>,
+    files: &Files,
+    images: &mut Assets<Image>,
+    cache: &mut HashMap<String, Handle<Image>>,
+    node: &mut Node,
+    img: &mut Mut<ImageNode>,
+    vis: &mut Visibility,
+) {
+    *vis = Visibility::Hidden;
+    let Some(it) = item else { return };
+    let (w, h) = it.dims();
+    let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
+    node.width = Val::Px((px_w - 2.0) * SCALE);
+    node.height = Val::Px((px_h - 2.0) * SCALE);
+    if let Some(handle) = load_icon(files, images, cache, &it.icon) {
+        if img.image != handle {
+            img.image = handle;
+        }
+        *vis = Visibility::Inherited;
+    }
+}
+
+/// "x5" of a stack; empty for an item that does not stack.
+pub(crate) fn stack_text(it: &ClientItem) -> String {
+    if it.genre == 1 || it.genre == 5 || it.count > 1 { format!("x{}", it.count) } else { String::new() }
 }
 
 /// The VLOFFLINE bag window (`UiItem.ini`, spec R2 to R4) in the Right Dock.
@@ -777,70 +893,7 @@ pub fn spawn_inventory_panel(
             });
         }
 
-        // The 6x10 grid: the art draws the cells; the nodes take the hover, the held-item
-        // preview and the item tiles.
-        w.spawn(Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(GRID_LEFT * SCALE),
-            top: Val::Px(GRID_TOP * SCALE),
-            width: Val::Px(GRID_W * SCALE),
-            height: Val::Px(GRID_ROWS as f32 * CELL * SCALE),
-            ..default()
-        })
-        .with_children(|grid| {
-            for gy in 0..BAG_GRID_H {
-                for gx in 0..BAG_GRID_W {
-                    let (l, t, cw, ch) = cell_rect(gx, gy);
-                    grid.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px((l - GRID_LEFT) * SCALE),
-                            top: Val::Px((t - GRID_TOP) * SCALE),
-                            width: Val::Px(cw * SCALE),
-                            height: Val::Px(ch * SCALE),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::NONE),
-                        BorderColor::all(Color::NONE),
-                        InvBagCell(gx as u8, gy as u8),
-                    ));
-                }
-            }
-            // Pool of item tiles, placed by `sync_inventory_ui` from (grid_x, grid_y, w, h).
-            for idx in 0..BAG_CAPACITY {
-                grid.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Px(CELL * SCALE),
-                        height: Val::Px(CELL * SCALE),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.5)),
-                        overflow: Overflow::clip(),
-                        display: Display::None,
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    BorderColor::all(BORDER_DIM),
-                    BorderGradient::default(),
-                    InvBagSlotBtn(idx),
-                ))
-                .with_children(|cell| {
-                    cell.spawn((
-                        ImageNode::default(),
-                        Node { width: Val::Px(CELL * SCALE), height: Val::Px(CELL * SCALE), ..default() },
-                        Visibility::Hidden,
-                        InvBagIcon(idx),
-                    ));
-                    cell.spawn((
-                        BitmapText::label("", 9.0 * SCALE, Color::WHITE),
-                        Node { position_type: PositionType::Absolute, right: Val::Px(1.0), bottom: Val::Px(0.0), ..default() },
-                        InvTextTag(InvTextKind::BagCount(idx)),
-                    ));
-                });
-            }
-        });
+        spawn_item_grid(w, InvBagCell, InvBagSlotBtn, InvBagIcon, |idx| InvTextTag(InvTextKind::BagCount(idx)));
 
         // Tiền and Xu lines (R2, R2a).
         spawn_spr_at(w, files, images, MONEY_ICON.0, MONEY_ICON.1, MONEY_ICON.2);
@@ -1210,15 +1263,7 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(if hot {
             BORDER_GOLD_HI
         } else if let Some(it) = item {
-            if it.is_broken() {
-                BORDER_BROKEN
-            } else if it.quality >= 2 {
-                BORDER_HOANG_KIM
-            } else if it.quality > 0 {
-                BORDER_BLUE
-            } else {
-                BORDER_WHITE
-            }
+            item_border(it)
         } else {
             Color::srgba(0.45, 0.42, 0.35, 0.45)
         });
@@ -1226,7 +1271,7 @@ pub fn sync_inventory_ui(
 
     let held_preview = inv.find_held_item(&p0.box_items).zip(inv.hovered_bag_cell).map(|(it, cell)| {
         let in_chest = inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox);
-        let from = in_chest.then_some((p0.box_items.as_slice(), crate::p0_ui::BOX_TABS));
+        let from = in_chest.then_some((p0.box_items.as_slice(), crate::store_box_layout::PAGE_COUNT));
         DropPreview::new(it, (&inv.bag, BAG_TABS), inv.active_tab, cell, from)
     });
     for (cell, mut bg, mut border) in &mut bag_cells {
@@ -1247,14 +1292,7 @@ pub fn sync_inventory_ui(
             continue;
         };
         sync_item_border_glow(glow, it.has_border_glow());
-        let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
-        let (w, h) = it.dims();
-        let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
-        node.display = Display::Flex;
-        node.left = Val::Px(l * SCALE);
-        node.top = Val::Px(t * SCALE);
-        node.width = Val::Px(px_w * SCALE);
-        node.height = Val::Px(px_h * SCALE);
+        let (gx, gy, w, h) = place_item_tile(&mut node, it, idx);
 
         let hot = inv.hovered == Some(InvSlotRef::Bag(idx));
         let selected = Some(it.uid) == inv.selected_bag_uid;
@@ -1267,15 +1305,7 @@ pub fn sync_inventory_ui(
         } else {
             Color::NONE
         };
-        *border = BorderColor::all(if it.is_broken() {
-            BORDER_BROKEN
-        } else if it.quality >= 2 {
-            BORDER_HOANG_KIM
-        } else if it.quality > 0 {
-            BORDER_BLUE
-        } else {
-            BORDER_WHITE
-        });
+        *border = BorderColor::all(item_border(it));
     }
 
     for (icon, mut node, mut img, mut vis) in &mut eq_icons {
@@ -1297,21 +1327,7 @@ pub fn sync_inventory_ui(
 
     for (icon, mut node, mut img, mut vis) in &mut bag_icons {
         let item = page.get(icon.0).map(|&i| &inv.bag[i]);
-        if let Some(it) = item {
-            let (w, h) = it.dims();
-            // Inside the 2 px grid lines (`UnitBorder=2`).
-            let (_, _, px_w, px_h) = item_rect(0, 0, w, h);
-            node.width = Val::Px((px_w - 2.0) * SCALE);
-            node.height = Val::Px((px_h - 2.0) * SCALE);
-            if let Some(handle) = load_icon(&files, &mut images, &mut icon_cache, &it.icon) {
-                if img.image != handle {
-                    img.image = handle;
-                }
-                *vis = Visibility::Inherited;
-                continue;
-            }
-        }
-        *vis = Visibility::Hidden;
+        sync_item_icon(item, files, &mut images, &mut icon_cache, &mut node, &mut img, &mut vis);
     }
 
     for (tag, mut t) in &mut texts {
@@ -1320,20 +1336,10 @@ pub fn sync_inventory_ui(
             // The game has no Xu currency yet (spec R2).
             InvTextKind::Xu => t.text = xu_text(0),
             InvTextKind::BagCount(idx) => {
-                if let Some(it) = page.get(idx).map(|&i| &inv.bag[i]) {
-                    if it.genre == 1 || it.genre == 5 || it.count > 1 {
-                        t.text = format!("x{}", it.count);
-                        t.color = Color::WHITE;
-                    } else {
-                        t.text.clear();
-                    }
-                } else {
-                    t.text.clear();
-                }
+                t.text = page.get(idx).map(|&i| stack_text(&inv.bag[i])).unwrap_or_default();
             }
         }
     }
-
 }
 
 /// Computes the display `(width, height)` in UI pixels for an equipped item's sprite inside
@@ -1367,7 +1373,7 @@ pub(crate) fn hoang_kim_border_glow() -> BorderGradient {
     .into()
 }
 
-fn sync_item_border_glow(mut glow: Mut<BorderGradient>, enabled: bool) {
+pub(crate) fn sync_item_border_glow(mut glow: Mut<BorderGradient>, enabled: bool) {
     if enabled && glow.0.is_empty() {
         *glow = hoang_kim_border_glow();
     } else if !enabled && !glow.0.is_empty() {
@@ -1379,7 +1385,7 @@ pub(crate) fn animate_item_border_glows(
     time: Res<Time>,
     mut glows: Query<
         (&InheritedVisibility, &mut BorderGradient),
-        Or<(With<InvBagSlotBtn>, With<InvEquipSlotBtn>, With<crate::p0_ui::P0Btn>)>,
+        Or<(With<InvBagSlotBtn>, With<InvEquipSlotBtn>, With<crate::store_box_ui::BoxTile>)>,
     >,
 ) {
     let angle = (time.elapsed_secs() / ITEM_GLOW_PERIOD).fract() * TAU;
@@ -1483,7 +1489,6 @@ mod tests {
         assert_eq!((sword.width, sword.height, sword.grid_x, sword.grid_y), (1, 3, 2, 4));
         assert!(tip_has(&sword, "Độ bền: 18 / 25"));
         assert!(!sword.is_broken());
-        assert_eq!(grid_used_cells(&[sword.clone()]), 3);
         assert!(!grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 2, 5, 1, 1, None));
         assert!(grid_can_place_items(&[sword.clone()], 0, BAG_GRID_W, BAG_GRID_H, 3, 4, 2, 2, None));
         let mut sword_t1 = sword;
