@@ -19,7 +19,7 @@ use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
-use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::store_box_layout::{BoxBtn, MoneyMove, MoneyPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
@@ -178,7 +178,12 @@ pub struct P0State {
 
 impl P0State {
     pub fn blocks_keyboard(&self) -> bool {
-        (self.box_open && self.money_box.is_some()) || self.split.is_some()
+        self.money_prompt().is_some() || self.split.is_some()
+    }
+
+    /// The shown "Số tiền" box. The ones for money need the open chest.
+    pub fn money_prompt(&self) -> Option<MoneyPrompt> {
+        self.money_box.filter(|m| self.box_open || m.kind == MoneyMove::Ask)
     }
 
     pub fn any_modal_open(&self) -> bool {

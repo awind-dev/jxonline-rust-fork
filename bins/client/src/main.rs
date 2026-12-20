@@ -52,6 +52,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use files::Files;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
+use store_box_layout::{MoneyMove, MoneyPrompt};
 use ui::{H, W};
 
 #[derive(Resource)]
@@ -898,6 +899,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("dlg_opt ")
                         || l == "dlg_end"
                         || l == "dlg_close"
+                        || l.starts_with("num_input ")
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
                         || l == "box_open"
@@ -1248,7 +1250,13 @@ fn network(
             }
             continue;
         }
+        if let Some(max) = msg.strip_prefix("num_input ").and_then(|n| n.parse().ok()) {
+            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Ask, max));
+            continue;
+        }
         if msg == "dlg_end" {
+            // The server has forgotten the number it asked for before this page.
+            p0.money_box = p0.money_box.filter(|m| m.kind != MoneyMove::Ask);
             dialog.open = true;
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
             dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
@@ -1459,6 +1467,7 @@ fn network(
                     | ["ok", "box_withdraw"]
                     | ["ok", "shop_close"]
                     | ["ok", "dialog_close"]
+                    | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
                     | ["ok", "buy_portal"]

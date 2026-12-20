@@ -72,6 +72,8 @@ pub enum MoneyMove {
     Deposit,
     /// "Rút tiền" of the chest.
     Withdraw,
+    /// The server asks for a number (`Input` of the scripts). It needs no open chest.
+    Ask,
 }
 
 /// The open "Số tiền" box (`KUiGetMoney`): it starts at 0 and never holds more than `max`.
@@ -102,8 +104,14 @@ impl MoneyPrompt {
         let verb = match self.kind {
             MoneyMove::Deposit => "box_deposit",
             MoneyMove::Withdraw => "box_withdraw",
+            MoneyMove::Ask => "dlg_number",
         };
-        (self.amount > 0).then(|| format!("{verb} {}", self.amount))
+        (self.amount > 0).then(|| format!("{verb} {}", self.amount)).or_else(|| self.cancel_command())
+    }
+
+    /// The server waits for an answer only when it asked for the number.
+    pub fn cancel_command(&self) -> Option<String> {
+        (self.kind == MoneyMove::Ask).then(|| "dialog_close".into())
     }
 }
 
@@ -186,6 +194,11 @@ mod tests {
             m.push_digit(9);
         }
         assert_eq!(m.amount, 1234);
+
+        let mut ask = MoneyPrompt::new(MoneyMove::Ask, 100);
+        assert_eq!(ask.command().as_deref(), Some("dialog_close"));
+        ask.push_digit(7);
+        assert_eq!(ask.command().as_deref(), Some("dlg_number 7"));
 
         let mut none = MoneyPrompt::new(MoneyMove::Deposit, 0);
         none.push_digit(7);

@@ -140,6 +140,12 @@ pub fn spawn_store_box(commands: &mut Commands, files: &Files, images: &mut Asse
         });
 }
 
+fn cancel_money(p0: &mut P0State, net: &Net) {
+    if let Some(cmd) = p0.money_box.take().and_then(|m| m.cancel_command()) {
+        let _ = net.tx.send(cmd);
+    }
+}
+
 fn confirm_money(p0: &mut P0State, net: &Net) {
     if let Some(cmd) = p0.money_box.take().and_then(|m| m.command()) {
         let _ = net.tx.send(cmd);
@@ -163,7 +169,7 @@ pub fn update_store_box(
 ) {
     p0.hovered_box_cell = None;
     p0.hovered_box_uid = None;
-    if !f.in_game || !p0.box_open {
+    if !f.in_game || !(p0.box_open || p0.money_prompt().is_some()) {
         p0.hovered_box_btn = None;
         p0.money_box = None;
         kb.clear();
@@ -241,7 +247,7 @@ pub fn update_store_box(
             }
             BoxBtn::PrevPage | BoxBtn::NextPage => p0.box_active_tab = turn_page(page, btn == BoxBtn::NextPage),
             BoxBtn::MoneyOk => confirm_money(&mut p0, &net),
-            BoxBtn::MoneyCancel => p0.money_box = None,
+            BoxBtn::MoneyCancel => cancel_money(&mut p0, &net),
         }
         return;
     }
@@ -293,14 +299,16 @@ pub fn update_store_box(
 }
 
 /// Place of the "Số tiền" box (`KUiGetMoney::Show`): at the money line of the window whose
-/// button opened it.
+/// button opened it. The box of a question of the server is in the middle of the screen.
 fn money_box_place(kind: MoneyMove, windows: &MovedWindows, m: &UiLayoutMetrics) -> Vec2 {
+    let size = Vec2::new(MONEY_W, MONEY_H) * SCALE;
     let (window, (l, t, w, _)): (MovableWindow, Rect4) = match kind {
+        MoneyMove::Ask => return ((Vec2::new(m.win_w, m.win_h) - size) / 2.0).max(Vec2::ZERO).floor(),
         MoneyMove::Deposit => (MovableWindow::Bag, bag_layout::MONEY_RECT),
         MoneyMove::Withdraw => (MovableWindow::Chest, MONEY_RECT),
     };
     let line = windows.place(window, m) + Vec2::new(l + w / 2.0, t) * SCALE;
-    popup_position(line, Vec2::new(MONEY_W, MONEY_H) * SCALE, Vec2::new(m.win_w, m.win_h))
+    popup_position(line, size, Vec2::new(m.win_w, m.win_h))
 }
 
 fn show(node: &mut Mut<Node>, on: bool) {
@@ -333,7 +341,7 @@ pub fn sync_store_box(
     for mut node in &mut roots.p0() {
         show(&mut node, p0.box_open);
     }
-    let money = p0.money_box.filter(|_| p0.box_open);
+    let money = p0.money_prompt();
     for mut node in &mut roots.p1() {
         show(&mut node, money.is_some());
         if let Some(m) = money {
@@ -342,7 +350,7 @@ pub fn sync_store_box(
             node.top = Val::Px(at.y);
         }
     }
-    if !p0.box_open {
+    if !p0.box_open && money.is_none() {
         return;
     }
 
@@ -491,6 +499,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_number_for_the_server_needs_no_chest() {
+        let prompt = Some(MoneyPrompt::new(MoneyMove::Ask, 100_000));
+        let mut c = client(UiSurfaceKind::MoneyModal, BoxBtnArea(BoxBtn::MoneyCancel));
+        c.p0().box_open = false;
+        c.p0().money_box = prompt;
+        assert!(c.p0().blocks_keyboard());
+        c.key(Key::Character("7".into()), Some("7"));
+        assert_eq!(c.key(Key::Enter, None), ["dlg_number 7"]);
+        assert!(c.p0().money_box.is_none());
+
+        c.p0().money_box = prompt;
+        assert_eq!(c.release(MouseButton::Left), ["dialog_close"]);
+        assert!(c.p0().money_box.is_none());
+
+        c.p0().money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, 5));
+        assert!(!c.p0().blocks_keyboard(), "money needs the open chest");
+    }
+
     /// `Wnd_SetExclusive`: the chest behind the money box does not take the mouse.
     #[test]
     fn the_chest_is_dead_behind_the_money_box() {
@@ -587,5 +614,10 @@ mod tests {
         world.resource_mut::<P0State>().close_box();
         sync.run(&mut world);
         assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 0));
+
+        world.resource_mut::<P0State>().money_box = Some(MoneyPrompt { kind: MoneyMove::Ask, amount: 8, max: 9 });
+        sync.run(&mut world);
+        assert_eq!((shown::<StoreBoxPanelRoot>(&mut world), shown::<MoneyBoxRoot>(&mut world)), (0, 1));
+        assert_eq!(text(&mut world, |k| matches!(k, BoxText::Amount)), "8|");
     }
 }

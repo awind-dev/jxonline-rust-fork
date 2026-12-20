@@ -725,6 +725,7 @@ pub struct PlayerStats {
     pub mp_pot_frames: i32,
     pub portals: i32,
     pub lucky: i32,
+    pub repute: i32,
     pub skill_states: Vec<ActiveSkillState>,
 }
 
@@ -786,6 +787,7 @@ impl Default for PlayerStats {
             mp_pot_frames: 0,
             portals: 5,
             lucky: 0,
+            repute: 0,
             skill_states: Vec::new(),
         }
     }
@@ -933,6 +935,7 @@ impl PlayerStats {
                 "mpot" => self.mp_pot_frames = val.max(0),
                 "portals" => self.portals = val.max(0),
                 "lucky" => self.lucky = val.max(0),
+                "repute" => self.repute = val,
                 _ => {}
             }
         }
@@ -2991,7 +2994,7 @@ pub fn sync_status_panel(
             StatusField::Name => t.text = f.role.clone(),
             StatusField::Title => t.text = stats.title_name().to_string(),
             StatusField::Lucky => t.text = stats.lucky.to_string(),
-            StatusField::Repute => t.text = "100".into(),
+            StatusField::Repute => t.text = stats.repute.to_string(),
             StatusField::Level => t.text = stats.level.to_string(),
             StatusField::Rank => t.text = stats.world_rank.to_string(),
             StatusField::Life => t.text = format!("{}/{}", stats.hp, stats.hp_max),
@@ -3367,8 +3370,8 @@ mod tests {
     #[test]
     fn skill_states_stat_line_buff_timer_and_assets_work() {
         let mut st = PlayerStats::default();
-        st.apply_stat_line("stat lucky=10 sstates=441:1:64800,440:1:900");
-        assert_eq!(st.lucky, 10);
+        st.apply_stat_line("stat lucky=10 repute=455 sstates=441:1:64800,440:1:900");
+        assert_eq!((st.lucky, st.repute), (10, 455));
         assert_eq!(st.skill_states.len(), 2);
         assert_eq!(st.skill_states[0].skill_id, 441);
         assert!((st.skill_states[0].remaining_secs - 3600.0).abs() < 1e-3);
