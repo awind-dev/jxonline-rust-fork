@@ -84,7 +84,7 @@ echo     - The Admin  : %JX_ADMIN_CARD_ACCOUNTS%
 echo ==========================================================
 echo   Moi server chay trong mot cua so rieng dang thu nho duoi thanh taskbar.
 echo   De dung server: dong 3 cua so "JX GameServer", "JX Bishop", "JX Goddess".
-echo   Chay client  : cargo run -p client
+echo   Chay client  : start-client.cmd
 echo.
 pause
 exit /b 0

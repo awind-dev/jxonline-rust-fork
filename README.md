@@ -42,7 +42,10 @@ A Rust reimplementation of **JX Online (Sword Heroes Fate / Võ Lâm Truyền K�
   - **Windows** (MSVC toolchain):
     - `gameserver` and `client` (skill tooltips): `lua54.dll` (Lua 5.4, x64) next to the executable, on `PATH`, or at `JX_LUA_LIB`. To build it, open the *x64 Native Tools Command Prompt* in the `src` directory of the [lua.org](https://www.lua.org/ftp/) source and run `cl /O2 /MD /DLUA_BUILD_AS_DLL /c *.c`, `del lua.obj luac.obj`, `link /DLL /OUT:lua54.dll *.obj`.
     - `client`: plays sound through WinMM (`winmm.dll`, part of Windows) — no extra libraries required. `gameserver` has no admin socket.
-    - `start.sh` needs Bash. Double-click `build.cmd` to build everything, then `start-server.cmd` to start `goddess`, `bishop` and `gameserver`, each in its own window. Close the three windows to stop the servers. Both files read the same `JX_*` environment variables as `start.sh`.
+    - `start.sh` needs Bash. Double-click these files instead; they read the same `JX_*` environment variables as `start.sh`:
+      - `build.cmd` builds everything, `build-client.cmd` only the client.
+      - `start-server.cmd` starts `goddess`, `bishop` and `gameserver`, each in its own window. Close the three windows to stop the servers.
+      - `start-client.cmd` opens the game.
 
 > Note: The root `Cargo.toml` sets `[profile.dev.package."*"] opt-level = 2` so Bevy dependencies run at playable speeds during development while keeping workspace crates debuggable.
 

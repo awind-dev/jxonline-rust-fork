@@ -1,5 +1,6 @@
 @echo off
 rem Build goddess, bishop, gameserver and client. Double-click to run.
+rem Pass package names to build only those, for example: build.cmd client
 rem   JX_RELEASE=1      build with --release
 rem   JX_BUILD_JOBS=4   number of parallel compiler jobs
 setlocal EnableExtensions
@@ -18,10 +19,15 @@ set "CARGO_FLAGS="
 if "%JX_RELEASE%"=="1" set "PROFILE=release"
 if "%JX_RELEASE%"=="1" set "CARGO_FLAGS=--release"
 
-echo ==^> Dang build ban %PROFILE% bang %JX_BUILD_JOBS% luong: goddess, bishop, gameserver, client
+set "PKG_LIST=%*"
+if not defined PKG_LIST set "PKG_LIST=goddess bishop gameserver client"
+set "PKG_ARGS="
+for %%p in (%PKG_LIST%) do call set "PKG_ARGS=%%PKG_ARGS%% -p %%p"
+
+echo ==^> Dang build ban %PROFILE% bang %JX_BUILD_JOBS% luong: %PKG_LIST%
 echo     Lan dau mat khoang 10 phut. Cac lan sau nhanh hon nhieu.
 echo.
-cargo build %CARGO_FLAGS% -j %JX_BUILD_JOBS% -p goddess -p bishop -p gameserver -p client
+cargo build %CARGO_FLAGS% -j %JX_BUILD_JOBS%%PKG_ARGS%
 if errorlevel 1 goto fail
 
 rem gameserver and client load lua54.dll from the directory of the executable.
@@ -42,7 +48,7 @@ echo.
 echo ==========================================================
 echo   Build xong: target\%PROFILE%
 echo   Chay server : start-server.cmd
-echo   Chay client : cargo run -p client
+echo   Chay client : start-client.cmd
 echo ==========================================================
 pause
 exit /b 0

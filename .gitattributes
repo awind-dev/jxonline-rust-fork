@@ -1,2 +1,1 @@
-/build.cmd text eol=crlf
-/start-server.cmd text eol=crlf
+/*.cmd text eol=crlf
