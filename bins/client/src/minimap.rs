@@ -323,7 +323,10 @@ pub fn display_map_name_str(raw: &str) -> String {
         "罗霄山" => "La Tiêu Sơn".to_string(),
         "雁荡山" => "Nhạn Đãng Sơn".to_string(),
         "武夷山" => "Vũ Di Sơn".to_string(),
+        "玉华洞迷宫" => "Ngọc Hoa Động".to_string(),
+        "孽龙洞迷宫" => "Nghiệt Long Động".to_string(),
         "青城山" => "Thanh Thành Sơn".to_string(),
+        "梦境" => "Tẩy Tủy Đảo".to_string(),
         "扬州" => "Dương Châu".to_string(),
         "襄阳" => "Tương Dương".to_string(),
         // 10 sect outdoor maps

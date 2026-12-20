@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use jx_data::DataRoot;
 use libloading::{Library, Symbol};
 
-use crate::player::{CharacterStats, PlayerTables};
+use crate::player::{CharacterStats, PlayerTables, StatKind};
 
 const LUA_TNUMBER: c_int = 3;
 const LUA_TSTRING: c_int = 4;
@@ -1770,15 +1770,16 @@ lua_cb!(cb_add_magic_point, |ctx, lib, l| {
 });
 
 lua_cb!(cb_rollback_skill, |ctx, lib, l| {
+    // Mirrors `KSkillList::ClearSkillLevel(true)` (`KSkillList.cpp:574`):
+    // reset non-physical skill levels to 0 while keeping every learned skill entry
+    // so the player can re-allocate points without re-learning from the sect master.
     let mut refunded: i32 = 0;
-    ctx.player.stats.skills.retain(|s| {
-        if matches!(s.id, 1 | 2 | 53) {
-            true
-        } else {
+    for s in &mut ctx.player.stats.skills {
+        if !matches!(s.id, 1 | 2 | 53) {
             refunded = refunded.saturating_add(s.level.max(0));
-            false
+            s.level = 0;
         }
-    });
+    }
     ctx.outcome.skills_changed = true;
     (lib.pushinteger)(l, refunded as i64);
     1
@@ -1786,16 +1787,270 @@ lua_cb!(cb_rollback_skill, |ctx, lib, l| {
 
 lua_cb!(cb_clear_magic_point, |ctx, _lib, _l| {
     let mut refunded: i32 = 0;
-    ctx.player.stats.skills.retain(|s| {
-        if matches!(s.id, 1 | 2 | 53 | 210 | 400) {
-            true
-        } else {
+    for s in &mut ctx.player.stats.skills {
+        if !matches!(s.id, 1 | 2 | 53 | 210 | 400) {
             refunded = refunded.saturating_add(s.level.max(0));
-            false
+            s.level = 0;
         }
-    });
+    }
     ctx.player.stats.skill_points = ctx.player.stats.skill_points.saturating_add(refunded).max(0);
     ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_kick_out_self, |ctx, _lib, _l| {
+    // Original JX1 `KickOutSelf()` forced a relog to re-sync skill/stat tables after Tẩy Tủy;
+    // our server syncs skills live via `skills_changed`, so avoid dropping the connection.
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_update_skill, |ctx, _lib, _l| {
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+fn read_stat_for_lua(stats: &CharacterStats, kind: StatKind, mode: i32) -> Option<i32> {
+    let base = match kind {
+        StatKind::Strength => stats.strength,
+        StatKind::Dexterity => stats.dexterity,
+        StatKind::Vitality => stats.vitality,
+        StatKind::Energy => stats.energy,
+    };
+    match mode {
+        0 => {
+            let b = stats.compute_equip_bonuses();
+            let bonus = match kind {
+                StatKind::Strength => b.str_b,
+                StatKind::Dexterity => b.dex_b,
+                StatKind::Vitality => b.vit_b,
+                StatKind::Energy => b.eng_b,
+            };
+            Some(base + bonus)
+        }
+        1 | 2 => Some(base),
+        _ => None,
+    }
+}
+
+lua_cb!(cb_get_strg, |ctx, lib, l| {
+    let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Strength, mode) {
+        (lib.pushinteger)(l, v as i64);
+    } else {
+        (lib.pushnil)(l);
+    }
+    1
+});
+
+lua_cb!(cb_get_dex, |ctx, lib, l| {
+    let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Dexterity, mode) {
+        (lib.pushinteger)(l, v as i64);
+    } else {
+        (lib.pushnil)(l);
+    }
+    1
+});
+
+lua_cb!(cb_get_vit, |ctx, lib, l| {
+    let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Vitality, mode) {
+        (lib.pushinteger)(l, v as i64);
+    } else {
+        (lib.pushnil)(l);
+    }
+    1
+});
+
+lua_cb!(cb_get_eng, |ctx, lib, l| {
+    let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Energy, mode) {
+        (lib.pushinteger)(l, v as i64);
+    } else {
+        (lib.pushnil)(l);
+    }
+    1
+});
+
+lua_cb!(cb_get_prop, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.attr_points as i64);
+    1
+});
+
+lua_cb!(cb_add_strg, |ctx, lib, l| {
+    let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.adjust_stat_delta(StatKind::Strength, delta, ctx.tables);
+    0
+});
+
+lua_cb!(cb_add_dex, |ctx, lib, l| {
+    let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.adjust_stat_delta(StatKind::Dexterity, delta, ctx.tables);
+    0
+});
+
+lua_cb!(cb_add_vit, |ctx, lib, l| {
+    let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.adjust_stat_delta(StatKind::Vitality, delta, ctx.tables);
+    0
+});
+
+lua_cb!(cb_add_eng, |ctx, lib, l| {
+    let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.adjust_stat_delta(StatKind::Energy, delta, ctx.tables);
+    0
+});
+
+lua_cb!(cb_disabled_use_town_p, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.disabled_use_town_p = flag != 0;
+    0
+});
+
+lua_cb!(cb_is_disabled_use_town_p, |ctx, lib, l| {
+    (lib.pushinteger)(l, if ctx.player.stats.disabled_use_town_p { 1 } else { 0 });
+    1
+});
+
+lua_cb!(cb_get_player_rev, |ctx, lib, l| {
+    let (wid, rev_id) = ctx.player.stats.rev_pos;
+    (lib.pushinteger)(l, wid as i64);
+    (lib.pushinteger)(l, rev_id as i64);
+    2
+});
+
+lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
+    // `GetItemCountEx(questkey_id)` counts `questkey.txt` (`genre == 4`, `detail == id`) in bag
+    // (e.g. Thủy Tinh 238/239/240, Tinh Hồng Bảo Thạch 353), with `event_items` fallback.
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let bag_cnt: i32 = ctx
+        .player
+        .stats
+        .bag
+        .iter()
+        .filter(|it| it.genre == 4 && it.detail as i32 == id)
+        .map(|it| (it.count as i32).max(1))
+        .sum();
+    let total = if bag_cnt > 0 {
+        bag_cnt
+    } else {
+        ctx.player
+            .stats
+            .event_items
+            .get(&id.to_string())
+            .copied()
+            .unwrap_or(0)
+    };
+    (lib.pushinteger)(l, total as i64);
+    1
+});
+
+lua_cb!(cb_del_item_ex, |ctx, lib, l| {
+    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(pos) = ctx
+        .player
+        .stats
+        .bag
+        .iter()
+        .position(|it| it.genre == 4 && it.detail as i32 == id)
+    {
+        if ctx.player.stats.bag[pos].count > 1 {
+            ctx.player.stats.bag[pos].count -= 1;
+        } else {
+            ctx.player.stats.bag.remove(pos);
+        }
+        (lib.pushinteger)(l, 1);
+        return 1;
+    }
+    let key = id.to_string();
+    if let Some(v) = ctx.player.stats.event_items.get_mut(&key) {
+        if *v > 0 {
+            *v -= 1;
+            (lib.pushinteger)(l, 1);
+            return 1;
+        }
+    }
+    (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_calc_item_count, |ctx, lib, l| {
+    // `CalcItemCount(room, genre, detail, particular, level)`
+    let genre = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let detail = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let particular = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
+    let count: i32 = ctx
+        .player
+        .stats
+        .bag
+        .iter()
+        .filter(|it| {
+            (genre < 0 || it.genre as i32 == genre)
+                && (detail < 0 || it.detail as i32 == detail)
+                && (particular < 0 || it.particular as i32 == particular)
+                && (level < 0 || it.level == level)
+        })
+        .map(|it| (it.count as i32).max(1))
+        .sum();
+    (lib.pushinteger)(l, count as i64);
+    1
+});
+
+lua_cb!(cb_consume_item, |ctx, lib, l| {
+    // `ConsumeItem(room, count, genre, detail, particular, level)` -> 1 on success, 0 otherwise
+    let need = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let genre = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let detail = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    let particular = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 6, ptr::null_mut()) as i32;
+    if need <= 0 {
+        (lib.pushinteger)(l, 1);
+        return 1;
+    }
+    let matches = |it: &crate::item::ItemInstance| -> bool {
+        (genre < 0 || it.genre as i32 == genre)
+            && (detail < 0 || it.detail as i32 == detail)
+            && (particular < 0 || it.particular as i32 == particular)
+            && (level < 0 || it.level == level)
+    };
+    let avail: i32 = ctx
+        .player
+        .stats
+        .bag
+        .iter()
+        .filter(|it| matches(it))
+        .map(|it| (it.count as i32).max(1))
+        .sum();
+    if avail < need {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let mut rem = need;
+    let mut i = 0;
+    while i < ctx.player.stats.bag.len() && rem > 0 {
+        if matches(&ctx.player.stats.bag[i]) {
+            let stack = (ctx.player.stats.bag[i].count as i32).max(1);
+            if stack <= rem {
+                rem -= stack;
+                ctx.player.stats.bag.remove(i);
+                continue;
+            } else {
+                ctx.player.stats.bag[i].count = (stack - rem) as u16;
+                rem = 0;
+            }
+        }
+        i += 1;
+    }
+    (lib.pushinteger)(l, 1);
+    1
+});
+
+lua_cb!(cb_ask_client_for_number, |ctx, _lib, _l| {
+    ctx.outcome
+        .messages
+        .push("Hãy mở bảng Nhân Vật (phím F3) để trực tiếp cộng điểm tiềm năng.".to_string());
     0
 });
 
@@ -2238,6 +2493,31 @@ fn register_jx_api(st: &LuaState) {
         ("AddMagicPoint", cb_add_magic_point),
         ("RollbackSkill", cb_rollback_skill),
         ("ClearMagicPoint", cb_clear_magic_point),
+        ("KickOutSelf", cb_kick_out_self),
+        ("UpdateSkill", cb_update_skill),
+        ("GetStrg", cb_get_strg),
+        ("GetDex", cb_get_dex),
+        ("GetVit", cb_get_vit),
+        ("GetEng", cb_get_eng),
+        ("GetProp", cb_get_prop),
+        ("AddStrg", cb_add_strg),
+        ("AddDex", cb_add_dex),
+        ("AddVit", cb_add_vit),
+        ("AddEng", cb_add_eng),
+        ("DisabledUseTownP", cb_disabled_use_town_p),
+        ("IsDisabledUseTownP", cb_is_disabled_use_town_p),
+        ("DisabledUseHeart", cb_noop_zero),
+        ("DisabledStall", cb_noop_zero),
+        ("SetPunish", cb_noop_zero),
+        ("SetLogoutRV", cb_noop_zero),
+        ("SetPKFlag", cb_noop_zero),
+        ("ForbidChangePK", cb_noop_zero),
+        ("AskClientForNumber", cb_ask_client_for_number),
+        ("GetPlayerRev", cb_get_player_rev),
+        ("GetItemCountEx", cb_get_item_count_ex),
+        ("DelItemEx", cb_del_item_ex),
+        ("CalcItemCount", cb_calc_item_count),
+        ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
         ("Msg2SubWorld", cb_msg2player),
         ("AddGlobalNews", cb_msg2player),
@@ -3756,7 +4036,7 @@ mod tests {
         .expect("newtaskprize.prize clear should run");
         assert!(o_clear.skills_changed);
         assert_eq!(pv.stats.have_magic(210), 5);
-        assert_eq!(pv.stats.have_magic(63), -1);
+        assert_eq!(pv.stats.have_magic(63), 0);
         assert_eq!(pv.stats.skill_points, 12);
     }
 #[test]
@@ -4394,6 +4674,204 @@ mod tests {
                 );
             }
             other => panic!("expected Select dialog, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clear_skill_island_full_flow() {
+        let Some(root) = server_data() else { return };
+        if !root.exists(r"\script\global\特殊用地\梦境\npc\路人_叛僧.lua") {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let mut loaded_worlds = HashMap::new();
+        loaded_worlds.insert(1, (1557 * 32, 3112 * 32));
+        loaded_worlds.insert(242, (1615 * 32, 3200 * 32));
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 60;
+        stats.faction = "wudu".into();
+        stats.camp = 2;
+        stats.cur_camp = 2;
+        stats.rev_pos = (1, 1);
+        // Simulate allocated stats on top of Wood base (20, 35, 20, 25)
+        stats.attr_points = 100;
+        stats.add_stat(StatKind::Strength, 30, &tables).unwrap();
+        stats.add_stat(StatKind::Dexterity, 20, &tables).unwrap();
+        stats.add_stat(StatKind::Vitality, 40, &tables).unwrap();
+        stats.add_stat(StatKind::Energy, 10, &tables).unwrap();
+        assert_eq!(stats.attr_points, 0);
+        let life_before_clear = stats.life_max;
+        let mana_before_clear = stats.mana_max;
+
+        // Learned skills: Khinh Công (210) lv5 + Độc Sa Chưởng (63) lv15 + Ngũ Độc Chưởng Pháp (64) lv10
+        stats.learn_magic(210, 5);
+        stats.learn_magic(63, 15);
+        stats.learn_magic(64, 10);
+        stats.skill_points = 3;
+
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 1,
+            x: 1557 * 32,
+            y: 3112 * 32,
+            stats,
+        };
+
+        // 1. Enter Đảo Tẩy Tủy from Phượng Tường (city index 1) via free pass
+        let clearhole = r"\script\missions\clearskill\clearhole.lua";
+        pv.stats.task_temps.insert(101, 1);
+        let o_enter = run_script(
+            &root,
+            &tables,
+            &loaded_worlds,
+            clearhole,
+            "CSP_FreeEnterClearMap",
+            &mut pv,
+        )
+        .expect("CSP_FreeEnterClearMap should run");
+        assert_eq!(pv.world, 242);
+        assert!(pv.stats.disabled_use_town_p);
+        assert_eq!(pv.stats.rev_pos, (242, 1));
+        assert_eq!(pv.stats.tasks.get(&204).copied(), Some(1));
+        assert_eq!(pv.stats.tasks.get(&205).copied(), Some(1));
+        assert_eq!(o_enter.warped, Some((242, 1615 * 32, 3200 * 32)));
+
+        // 2. Talk to Thích Minh (路人_叛僧.lua) — must pass CSP_CheckValid()
+        let monk = r"\script\global\特殊用地\梦境\npc\路人_叛僧.lua";
+        let o_monk = run_script(&root, &tables, &loaded_worlds, monk, "main", &mut pv)
+            .expect("monk main should run");
+        match o_monk.dialog {
+            Some(LuaDialog::Select { options, .. }) => {
+                assert!(
+                    options.iter().any(|(_, cb)| cb == "DoClearSkill"),
+                    "expected DoClearSkill option, got {options:?}"
+                );
+                assert!(
+                    options.iter().any(|(_, cb)| cb == "DoClearProp"),
+                    "expected DoClearProp option, got {options:?}"
+                );
+            }
+            other => panic!("expected Select dialog from Thích Minh, got {other:?}"),
+        }
+
+        // 3. Clear skills: refunds 15 + 10 = 25 points, preserves Khinh Công (210) lv5,
+        // keeps 63 & 64 learned at level 0 so player can immediately add_skill again.
+        let o_skill = run_script(&root, &tables, &loaded_worlds, monk, "DoClearSkillCore", &mut pv)
+            .expect("DoClearSkillCore should run");
+        assert!(o_skill.skills_changed);
+        assert_eq!(pv.stats.skill_points, 3 + 25);
+        assert_eq!(pv.stats.have_magic(210), 5);
+        assert_eq!(pv.stats.have_magic(63), 0);
+        assert_eq!(pv.stats.have_magic(64), 0);
+        assert_eq!(pv.stats.add_skill(63, &tables), Ok(1));
+
+        // 4. Clear attributes: resets Wood stats back to (20, 35, 20, 25), refunds 100 attr_points,
+        // and lowers life_max / mana_max accordingly.
+        run_script(&root, &tables, &loaded_worlds, monk, "DoClearPropCore", &mut pv)
+            .expect("DoClearPropCore should run");
+        assert_eq!(pv.stats.strength, 20);
+        assert_eq!(pv.stats.dexterity, 35);
+        assert_eq!(pv.stats.vitality, 20);
+        assert_eq!(pv.stats.energy, 25);
+        assert_eq!(pv.stats.attr_points, 100);
+        assert!(pv.stats.life_max < life_before_clear);
+        assert!(pv.stats.mana_max < mana_before_clear);
+
+        // 5. Leave Đảo Tẩy Tủy: warps back to Phượng Tường (1), re-enables Town Portal,
+        // restores rev_pos (1, 1), and increments free clear count Task(144).
+        let o_leave = run_script(&root, &tables, &loaded_worlds, monk, "LeaveHere_yes", &mut pv)
+            .expect("LeaveHere_yes should run");
+        assert_eq!(pv.world, 1);
+        assert!(!pv.stats.disabled_use_town_p);
+        assert_eq!(pv.stats.rev_pos, (1, 1));
+        assert_eq!(pv.stats.tasks.get(&144).copied(), Some(1));
+        assert_eq!(o_leave.warped, Some((1, 1557 * 32, 3112 * 32)));
+    }
+
+    #[test]
+    fn all_seven_city_stations_offer_clear_skill_island() {
+        let Some(root) = server_data() else { return };
+        let tables = PlayerTables::load(&root);
+        let cities: &[(i32, i32, &str)] = &[
+            (1, 242, r"\script\西北南区\凤翔\职能npc\西北南区-凤翔府-驿站车夫对话.lua"),
+            (11, 243, r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--驿站车夫对话.lua"),
+            (162, 244, r"\script\西南南区\大理府\大理府\npc\职能_车夫.lua"),
+            (37, 245, r"\script\中原北区\汴京\汴京\npc\汴京_驿站车夫对话.lua"),
+            (78, 246, r"\script\中原南区\襄阳\襄阳\npc\襄阳_驿站车夫对话.lua"),
+            (80, 247, r"\script\中原南区\扬州\npc\扬州_驿站车夫对话.lua"),
+            (176, 248, r"\script\江南区\临安\临安\npc\职能_车夫.lua"),
+        ];
+        let mut loaded_worlds = HashMap::new();
+        for &(city_w, island_w, _) in cities {
+            loaded_worlds.insert(city_w, (1600 * 32, 3200 * 32));
+            loaded_worlds.insert(island_w, (1615 * 32, 3200 * 32));
+        }
+
+        for &(city_w, expected_island_w, script) in cities {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.level = 55;
+            stats.faction = "wudu".into();
+            stats.camp = 2;
+            stats.cur_camp = 2;
+            let mut pv = ScriptPlayerView {
+                team: Default::default(),
+                world: city_w,
+                x: 1600 * 32,
+                y: 3200 * 32,
+                stats,
+            };
+
+            let o_main = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
+                .unwrap_or_else(|e| panic!("city {city_w} ({script}) main failed: {e}"));
+            match o_main.dialog {
+                Some(LuaDialog::Select { options, .. }) => {
+                    assert!(
+                        options.iter().any(|(_, cb)| cb == "GotoClearSkillMap"),
+                        "city {city_w} ({script}) missing GotoClearSkillMap in {options:?}"
+                    );
+                    assert!(
+                        !options.iter().any(|(lbl, _)| lbl.contains("Chiến Long Động") || lbl.contains("ác Lang Cốc")),
+                        "city {city_w} ({script}) still exposes unported options: {options:?}"
+                    );
+                }
+                other => panic!("city {city_w} ({script}) expected Select dialog, got {other:?}"),
+            }
+
+            let o_goto = run_script(
+                &root,
+                &tables,
+                &loaded_worlds,
+                script,
+                "GotoClearSkillMap",
+                &mut pv,
+            )
+            .unwrap_or_else(|e| panic!("city {city_w} GotoClearSkillMap failed: {e}"));
+            match o_goto.dialog {
+                Some(LuaDialog::Select { options, .. }) => {
+                    assert!(
+                        options.iter().any(|(_, cb)| cb == "CSP_FreeEnterClearMap"),
+                        "city {city_w} GotoClearSkillMap did not offer CSP_FreeEnterClearMap: {options:?}"
+                    );
+                }
+                other => panic!("city {city_w} GotoClearSkillMap expected Select, got {other:?}"),
+            }
+
+            let o_enter = run_script(
+                &root,
+                &tables,
+                &loaded_worlds,
+                script,
+                "CSP_FreeEnterClearMap",
+                &mut pv,
+            )
+            .unwrap_or_else(|e| panic!("city {city_w} CSP_FreeEnterClearMap failed: {e}"));
+            assert_eq!(
+                pv.world, expected_island_w,
+                "city {city_w} should warp to island {expected_island_w}, got {}",
+                pv.world
+            );
+            assert_eq!(o_enter.warped, Some((expected_island_w, 1615 * 32, 3200 * 32)));
         }
     }
 }

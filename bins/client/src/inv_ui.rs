@@ -152,7 +152,7 @@ pub fn format_magic_line(attr_id: u16, val: i32) -> String {
         125 => format!("Độc sát ngoại công +{val}"),
         126 => format!("Sát thương vật lý +{val}%"),
         134 => format!("Chuyển hóa sát thương thành nội lực +{val}%"),
-        135 => format!("May mắn +{val}%"),
+        135 => format!("May mắn +{val}"),
         136 => format!("Hút sinh lực {val}%"),
         137 => format!("Hút nội lực {val}%"),
         139 => format!("Kỹ năng vốn có +{val}"),

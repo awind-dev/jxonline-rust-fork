@@ -134,6 +134,7 @@ fn curated_vietnamese_world_name(world_id: i32) -> Option<&'static str> {
         193 => "Vũ Di Sơn",
         195 => "Nhạn Đãng Sơn",
         21 => "Thanh Thành Sơn",
+        242..=248 => "Tẩy Tủy Đảo",
         13 => "Nga Mi Sơn",
         14 => "Mãnh Hổ Động Huyệt",
         15 => "Giảng Kinh Đường",
@@ -829,10 +830,43 @@ impl QuestGuideIndex {
                     "Mang theo Xạ Hương vào Kim Xà Huyết Trạch (khu Ngũ Độc) đánh Nhãn Kính Vương Mãng Xà bắt rắn (0/1).".to_string(),
                 )
             }
+            ("wudu", 50) => {
+                let utask = stats.tasks.get(&10).copied().unwrap_or(0);
+                let coral = stats.event_items.get("88").copied().unwrap_or(0);
+                if utask >= 50 * 256 + 20 {
+                    if coral >= 1 {
+                        return (
+                            return_loc.to_string(),
+                            format!("Quay về gặp {npc_vn} giao Ngọc San Hô."),
+                        );
+                    }
+                    let bandit_loc = self
+                        .format_script_targets(
+                            r"\script\江南区\罗霄山\孽龙洞迷宫\npc\战斗_wul50_强盗.lua",
+                            6,
+                        )
+                        .unwrap_or_else(|| "Nghiệt Long Động (182)".into());
+                    (
+                        format!("Cường Đạo: {bandit_loc}"),
+                        "Vào Nghiệt Long Động (La Tiêu Sơn) đánh Cường Đạo lấy lại Ngọc San Hô (0/1).".to_string(),
+                    )
+                } else {
+                    let outlaw_loc = self
+                        .format_script_targets(
+                            r"\script\江南区\武夷山\玉华洞迷宫\npc\战斗_wul50_流寇.lua",
+                            6,
+                        )
+                        .unwrap_or_else(|| "Ngọc Hoa Động (194)".into());
+                    (
+                        format!("Lưu Khấu: {outlaw_loc}"),
+                        "Đến Ngọc Hoa Động trên Vũ Di Sơn đánh Lưu Khấu để tìm tung tích Ngọc San Hô.".to_string(),
+                    )
+                }
+            }
             _ => (
                 return_loc.to_string(),
                 format!(
-                    "Đang thực hiện nhiệm vụ cấp {tier_lv}. Xem Nhật ký bên dưới rồi quay về gặp {npc_vn} trả nhiệm vụ."
+                    "Đang thực hiện nhiệm vụ cấp {tier_lv}. Quay về gặp {npc_vn} trả nhiệm vụ."
                 ),
             ),
         }

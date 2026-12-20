@@ -2699,7 +2699,6 @@ pub fn update_ui_input(
                 }
             } else if let Some(sid) = stats.quick_keys[idx] {
                 if stats.skills.iter().any(|s| s.id == sid && s.level >= 1 && s.skill_style != 3) {
-                    stats.right_skill = Some(sid);
                     actions.cast_skill = Some(sid);
                     ui_state.skill_picker = None;
                 }
