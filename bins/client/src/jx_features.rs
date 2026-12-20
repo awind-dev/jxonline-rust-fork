@@ -2143,6 +2143,8 @@ pub struct MissleDef {
     #[allow(dead_code)]
     pub id: u16,
     pub move_kind: i32,
+    pub param1: i32,
+    pub param2: i32,
     pub height: i32,
     pub speed: i32,
     pub z_speed: i32,
@@ -2183,6 +2185,8 @@ impl MissleCatalog {
             return Self(map);
         };
         let c_mk = col("MoveKind");
+        let c_p1 = col("Param1");
+        let c_p2 = col("Param2");
         let c_h = col("MissleHeight");
         let c_spd = col("Speed");
         let c_zspd = col("Zspeed");
@@ -2223,6 +2227,8 @@ impl MissleCatalog {
                 MissleDef {
                     id,
                     move_kind: cell_i32(&cells, c_mk),
+                    param1: cell_i32(&cells, c_p1),
+                    param2: cell_i32(&cells, c_p2),
                     height: cell_i32(&cells, c_h),
                     speed: cell_i32(&cells, c_spd),
                     z_speed: cell_i32(&cells, c_zspd),
@@ -2362,8 +2368,9 @@ pub enum MissileMotion {
     /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
     /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
     CubicBezier { c1: Vec2, c2: Vec2 },
-    /// Orbiting circle around `target_scene` (`MoveKind == 3`, e.g. Bách Độc Xuyên Tâm `384`).
-    Orbit { radius: f32, start_angle: f32 },
+    /// Circular arc / orbit (`MoveKind == 3`, `MISSLE_MMK_Circle`, e.g. Bách Độc Xuyên Tâm `384`).
+    /// Mirrors `KMissle.cpp:642-688`: sweeps `sweep` radians from `start_angle` around `center`.
+    Orbit { center: Vec2, radius: f32, start_angle: f32, sweep: f32 },
 }
 
 #[derive(Component)]
@@ -2809,18 +2816,46 @@ fn spawn_skill_visuals(
     // Build authentic VLTK 1 missile trajectories: (start, target, delay, motion, duration_override).
     let mut trajectories: Vec<(Vec2, Vec2, f32, MissileMotion, Option<f32>)> = Vec::with_capacity(count);
     if def.move_kind == 3 {
-        // Orbiting missile around target (e.g. 384 Bách Độc Xuyên Tâm)
+        // `MISSLE_MMK_Circle` (`KMissle.cpp:642-688`, e.g. 384 Bách Độc Xuyên Tâm / M190):
+        // - `Param1 != 0`: clockwise (`m_nAngle++`), `0`: counter-clockwise (`m_nAngle--`).
+        // - `Param2 == 0`: sweeps out from the caster (`from_scene`) in a wide circular arc
+        //   through the target (`to_scene`); `Param2 != 0`: orbits in place around `to_scene`.
+        // - Angular sweep follows `LifeTime / 64` full turns (`MaxMissleDir = 64`) over `LifeTime / 18` seconds.
         let orbit_n = count.max(1);
+        let dir_sign = if def.param1 != 0 { 1.0f32 } else { -1.0f32 };
+        let sweep_mag = (def.life_time.max(16) as f32 / 64.0) * std::f32::consts::TAU;
+        let sweep = dir_sign * sweep_mag;
+        let dur = (def.life_time.max(12) as f32 / GAME_FPS).clamp(0.45, 4.0);
+        let aim_angle = (aim.y * 0.5).atan2(aim.x);
         for i in 0..orbit_n {
-            let start_angle = std::f32::consts::TAU * (i as f32 / orbit_n as f32);
-            let start_pt = to_scene + rotate_iso(Vec2::new(66.0, 0.0), start_angle);
-            trajectories.push((
-                start_pt,
-                to_scene,
-                0.0,
-                MissileMotion::Orbit { radius: 66.0, start_angle },
-                Some(1.05),
-            ));
+            let phase = std::f32::consts::TAU * (i as f32 / orbit_n as f32);
+            if def.param2 == 0 {
+                let radius = ((def.speed.max(20) + 50) as f32 * 1.15)
+                    .max(aim_dist * 0.58)
+                    .clamp(72.0, 155.0);
+                // Align the chord at u≈0.60 with `aim_angle` so the blade spawns at `from_scene`
+                // and carves a wide sweeping crescent through `to_scene`.
+                let start_angle = aim_angle - dir_sign * (std::f32::consts::FRAC_PI_2 + 0.30 * sweep_mag) + phase;
+                let center = from_scene - rotate_iso(Vec2::new(radius, 0.0), start_angle);
+                trajectories.push((
+                    from_scene,
+                    to_scene,
+                    0.0,
+                    MissileMotion::Orbit { center, radius, start_angle, sweep },
+                    Some(dur),
+                ));
+            } else {
+                let radius = ((def.speed.max(20) + 50) as f32).clamp(64.0, 140.0);
+                let start_angle = aim_angle + phase;
+                let start_pt = to_scene + rotate_iso(Vec2::new(radius, 0.0), start_angle);
+                trajectories.push((
+                    start_pt,
+                    to_scene,
+                    0.0,
+                    MissileMotion::Orbit { center: to_scene, radius, start_angle, sweep },
+                    Some(dur),
+                ));
+            }
         }
     } else {
         match meta.missles_form {
@@ -3224,10 +3259,11 @@ pub fn tick_skill_missiles(
                 let dir = if tan.length_squared() > 0.01 { tan } else { m.dir_vec };
                 (pos, dir)
             }
-            MissileMotion::Orbit { radius, start_angle } => {
-                let ang = start_angle + u * std::f32::consts::TAU * 1.5;
-                let pos = m.target_scene + rotate_iso(Vec2::new(radius, 0.0), ang);
-                let tan = rotate_iso(Vec2::new(0.0, 1.0), ang);
+            MissileMotion::Orbit { center, radius, start_angle, sweep } => {
+                let ang = start_angle + u * sweep;
+                let pos = center + rotate_iso(Vec2::new(radius, 0.0), ang);
+                let tan_sign = if sweep >= 0.0 { 1.0 } else { -1.0 };
+                let tan = rotate_iso(Vec2::new(0.0, tan_sign), ang);
                 (pos, tan)
             }
         };

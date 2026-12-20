@@ -299,28 +299,5 @@ pub fn sync_quest_ui(
                 });
             }
         }
-
-        if !state.notes.is_empty() {
-            // Divider
-            body.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(1.0),
-                    margin: UiRect::vertical(Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(BORDER_DIM),
-            ));
-
-            body.spawn((
-                BitmapText::label("NHẬT KÝ NHIỆM VỤ ĐANG LÀM", 12.0, TEXT_GOLD),
-            ));
-
-            for note in state.notes.iter().take(10) {
-                body.spawn((
-                    BitmapText::label(format!("• {note}"), 12.0, TEXT_MAIN).wrapped(480.0),
-                ));
-            }
-        }
     });
 }

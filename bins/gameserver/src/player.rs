@@ -546,6 +546,7 @@ impl SkillDef {
                 + attrs.get("deadlystrikeenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             ..Default::default()
         }
     }
@@ -1087,6 +1088,8 @@ pub struct CharacterStats {
     pub stamina_potion: PotionState,
     /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
     pub skill_states: Vec<SkillStateEntry>,
+    /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
+    pub disabled_use_town_p: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1154,6 +1157,10 @@ pub struct EquipBonuses {
     pub exp_pct: i32,
     pub range_ret: i32,
     pub deadly_strike: i32,
+    /// `58` (`magic_ignoredefense_p`): ignore target defense `+%`.
+    pub ignore_def: i32,
+    /// `135` (`magic_lucky_v`): flat lucky points (`m_CurrentLucky`, capped at 100).
+    pub lucky: i32,
     pub all_skill: i32,
     /// `140..=144`: Kim, Mộc, Thủy, Hỏa, Thổ.
     pub series_skill: [i32; 5],
@@ -1232,6 +1239,7 @@ impl CharacterStats {
             mana_potion: PotionState::default(),
             stamina_potion: PotionState::default(),
             skill_states: Vec::new(),
+            disabled_use_town_p: false,
         }
     }
 
@@ -1497,6 +1505,8 @@ impl CharacterStats {
                     142 => b.series_skill[2] += line.val,
                     143 => b.series_skill[3] += line.val,
                     144 => b.series_skill[4] += line.val,
+                    58 => b.ignore_def += line.val,
+                    135 => b.lucky += line.val,
                     146 => b.deadly_strike += line.val,
                     150 => b.def_flat += line.val,
                     166 => b.ar += line.val,
@@ -1568,9 +1578,12 @@ impl CharacterStats {
     /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
     /// is snapshotted into the missile at cast time, and only for physical (outer) skills.
     pub fn snapshot_equip_elem_damage(&self, eval: &mut EvaluatedSkillDamage) {
-        // `magic_poisonenhance_p` (164): the poison interval becomes `interval * (100 - enhance) / 100`
-        // while the total poison time stays, so poison ticks more often (applies to every skill).
-        let enh = self.compute_equip_bonuses().poison_enhance.clamp(0, 99);
+        let eb = self.compute_equip_bonuses();
+        // `magic_ignoredefense_p` (58): equipment stacks with skill ignore-defense %, clamped 0..=100.
+        eval.ignore_def = (eval.ignore_def + eb.ignore_def).clamp(0, 100);
+        // `magic_poisonenhance_p` (164 + passive Ngũ Độc Kỳ Kinh): the poison interval becomes
+        // `interval * (100 - enhance) / 100` while the total poison time stays, so poison ticks more often.
+        let enh = (eval.poison_enh + eb.poison_enhance).clamp(0, 99);
         eval.poison_enh = enh;
         if enh > 0 && eval.poison_dmg > 0 {
             let c_old = eval.poison_interval.max(1);
@@ -1633,11 +1646,12 @@ impl CharacterStats {
         frames * (100 - pct.clamp(0, 100)) as u64 / 100
     }
 
-    /// `KNpc::DoHurt`: at `m_CurrentHitRecover >= 100` the hit never staggers; otherwise the chance
-    /// is `50 + recover * 50 / 100` percent and the stagger lasts `hurt_frame * (100 - recover) / 100`.
-    pub fn hurt_chance_pct(&self) -> i32 {
+    /// `KNpc::DoHurt`: at `m_CurrentHitRecover >= 100` the hit never staggers; otherwise
+    /// `50 + recover * 50 / 100` is the percent chance to *skip* stagger (`return;` in C++),
+    /// and if staggered it lasts `hurt_frame * (100 - recover) / 100`.
+    pub fn no_hurt_chance_pct(&self) -> i32 {
         let r = self.compute_equip_bonuses().hit_recover;
-        if r >= 100 { 0 } else { 50 + r.max(0) * 50 / 100 }
+        if r >= 100 { 100 } else { 50 + r.max(0) * 50 / 100 }
     }
 
     pub fn hurt_frames(&self, base_hurt_frame: i32) -> i32 {
@@ -1713,11 +1727,12 @@ impl CharacterStats {
     }
 
     /// Total character Lucky (`m_CurrentLucky`, capped at 100):
-    /// base task/equipment lucky + 10 when skill 441 (Thiên Sơn Bảo Lộ) is active.
+    /// base task lucky + equipment `magic_lucky_v` (135) + 10 when skill 441 (Thiên Sơn Bảo Lộ) is active.
     pub fn lucky(&self) -> i32 {
         let base = self.tasks.get(&9991).copied().unwrap_or(0);
+        let equip_bonus = self.compute_equip_bonuses().lucky;
         let state_bonus = if self.has_skill_state(441) { 10 } else { 0 };
-        (base + state_bonus).clamp(0, 100)
+        (base + equip_bonus + state_bonus).clamp(0, 100)
     }
 
     /// EXP multiplier from active skill states (2x when skill 440 Tiên Thảo Lộ is active).
@@ -2652,9 +2667,8 @@ impl CharacterStats {
     }
 
     /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s):
-    /// Running outside safe zones (`fight_state != 0`) drains 3 stamina (forcing Walk at 0);
-    /// inside safe zones / towns (`fight_state == 0`), running does NOT drain stamina and recovers +1.
-    /// Walking recovers +1, standing/sitting recover +2.
+    /// Matches original `KNpc::DoRun()` where stamina loss is commented out (`PLAYER_STAMINA_LOSS` unused),
+    /// so running does not drain stamina. Walking/running recover +1, standing/sitting recover +2.
     /// When sitting (`do_sit` in `KNpc::ProcessState`), recovers 0.3% max HP & MP (min 1) per tick.
     pub fn tick_update(&mut self) {
         if self.is_dead() {
@@ -2662,17 +2676,7 @@ impl CharacterStats {
             return;
         }
         match self.move_state {
-            MoveState::Run => {
-                if self.fight_state == 0 {
-                    self.stamina = (self.stamina + 1).min(self.stamina_max);
-                } else {
-                    self.stamina = (self.stamina - 3).max(0);
-                    if self.stamina == 0 {
-                        self.move_state = MoveState::Walk;
-                    }
-                }
-            }
-            MoveState::Walk => {
+            MoveState::Run | MoveState::Walk => {
                 self.stamina = (self.stamina + 1).min(self.stamina_max);
             }
             MoveState::Stand => {
@@ -2692,7 +2696,8 @@ impl CharacterStats {
         }
     }
 
-    /// Runs every 20 ticks (~1.11s): recovers mana naturally, and recovers HP only when out of combat.
+    /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s): recovers mana naturally, HP when out of combat,
+    /// and equipment stamina regen (`sp_regen / 4` while running, `STAMINA_RECOVER_SCALE = 4` in `KNpc.cpp:651-654`).
     pub fn tick_regen(&mut self, in_combat: bool) -> bool {
         if self.is_dead() {
             return false;
@@ -2707,9 +2712,16 @@ impl CharacterStats {
             self.mana = (self.mana + 1 + eb.mp_regen.max(0)).min(self.mana_max);
             changed = true;
         }
-        if eb.sp_regen > 0 && self.stamina < self.stamina_max && self.move_state != MoveState::Run {
-            self.stamina = (self.stamina + eb.sp_regen).min(self.stamina_max);
-            changed = true;
+        if eb.sp_regen > 0 && self.stamina < self.stamina_max {
+            let gain = if self.move_state == MoveState::Run {
+                eb.sp_regen / 4
+            } else {
+                eb.sp_regen
+            };
+            if gain > 0 {
+                self.stamina = (self.stamina + gain).min(self.stamina_max);
+                changed = true;
+            }
         }
         changed
     }
@@ -2779,6 +2791,48 @@ impl CharacterStats {
         }
         self.attr_points -= amount;
         Ok(())
+    }
+
+    /// Lua `AddStrg`/`AddDex`/`AddVit`/`AddEng` signed stat adjustment (used by Đảo Tẩy Tủy `DoClearPropCore`
+    /// with negative deltas to refund `attr_points`, and positive deltas to allocate free `attr_points`).
+    pub fn adjust_stat_delta(&mut self, kind: StatKind, delta: i32, tables: &PlayerTables) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        let actual = if delta > 0 {
+            delta.min(self.attr_points.max(0))
+        } else {
+            let cur = match kind {
+                StatKind::Strength => self.strength,
+                StatKind::Dexterity => self.dexterity,
+                StatKind::Vitality => self.vitality,
+                StatKind::Energy => self.energy,
+            };
+            // Never drop a base stat below 1.
+            delta.max(-(cur - 1).max(0))
+        };
+        if actual == 0 {
+            return 0;
+        }
+        let growth = &tables.series[(self.series as usize).min(4)];
+        match kind {
+            StatKind::Strength => self.strength += actual,
+            StatKind::Dexterity => self.dexterity += actual,
+            StatKind::Vitality => {
+                self.vitality += actual;
+                self.life_max = (self.life_max + growth.life_per_vitality * actual).max(1);
+                self.stamina_max = (self.stamina_max + growth.stamina_per_vitality * actual).max(1);
+                self.life = self.life.min(self.life_max);
+                self.stamina = self.stamina.min(self.stamina_max);
+            }
+            StatKind::Energy => {
+                self.energy += actual;
+                self.mana_max = (self.mana_max + growth.mana_per_energy * actual).max(1);
+                self.mana = self.mana.min(self.mana_max);
+            }
+        }
+        self.attr_points = (self.attr_points - actual).max(0);
+        actual
     }
 
     pub fn add_skill(&mut self, skill_id: u16, tables: &PlayerTables) -> Result<i32, &'static str> {
@@ -3062,24 +3116,21 @@ mod tests {
         assert_eq!(stats.stamina, 1);
         assert_eq!(stats.move_state, MoveState::Run);
 
-        // Outside town / combat zone (fight_state == 1): running drains -3 and forces Walk at 0.
+        // Outside town / combat zone (fight_state == 1): matches KNpc::DoRun() — running does NOT drain stamina, recovers +1.
         stats.fight_state = 1;
         stats.stamina = 5;
         stats.move_state = MoveState::Run;
         stats.tick_update();
-        assert_eq!(stats.stamina, 2);
+        assert_eq!(stats.stamina, 6);
         assert_eq!(stats.move_state, MoveState::Run);
 
+        stats.move_state = MoveState::Walk;
         stats.tick_update();
-        assert_eq!(stats.stamina, 0);
-        assert_eq!(stats.move_state, MoveState::Walk);
-
-        stats.tick_update();
-        assert_eq!(stats.stamina, 1);
+        assert_eq!(stats.stamina, 7);
 
         stats.move_state = MoveState::Stand;
         stats.tick_update();
-        assert_eq!(stats.stamina, 3);
+        assert_eq!(stats.stamina, 9);
 
         // Meditation (do_sit): recovers HP & MP by max(max*3/1000, 1) and stamina +2
         stats.life = 10;
@@ -3088,7 +3139,7 @@ mod tests {
         stats.tick_update();
         assert_eq!(stats.life, 11);
         assert_eq!(stats.mana, 6);
-        assert_eq!(stats.stamina, 5);
+        assert_eq!(stats.stamina, 11);
 
         stats.life_max = 1000;
         stats.mana_max = 1000;
@@ -3751,6 +3802,7 @@ mod tests {
             min_dmg: 0,
             max_dmg: 0,
             walk_speed: 0,
+            attack_frame: 20,
             ai_mode: 4,
             vision_radius: 400,
             active_radius: 700,
@@ -3781,6 +3833,7 @@ mod tests {
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            poison_caster: None,
             curses: Vec::new(),
         };
 
@@ -4206,7 +4259,7 @@ mod tests {
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
         assert_eq!(stats.freeze_frames_after_reduce(60), 60);
-        assert_eq!(stats.hurt_chance_pct(), 50);
+        assert_eq!(stats.no_hurt_chance_pct(), 50);
         let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
         stats.equipped[2] = Some(ItemInstance {
@@ -4247,7 +4300,7 @@ mod tests {
         assert_eq!(stats.freeze_frames_after_reduce(60), 45);
         assert_eq!(stats.poison_frames_after_reduce(60), 30);
         assert_eq!(stats.stun_frames_after_reduce(60), 54);
-        assert_eq!(stats.hurt_chance_pct(), 70);
+        assert_eq!(stats.no_hurt_chance_pct(), 70);
         assert_eq!(stats.hurt_frames(10), 6);
     }
 

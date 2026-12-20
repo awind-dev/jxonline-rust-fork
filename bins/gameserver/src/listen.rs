@@ -330,6 +330,7 @@ impl Role {
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
         stats.fight_state = data.fight_state;
+        stats.disabled_use_town_p = (242..=248).contains(&data.world);
         stats.skills = data
             .skills
             .iter()
@@ -1109,7 +1110,7 @@ pub fn serve(
                     }
                 }
             }
-            if now % 20 == 0 {
+            if now % 10 == 0 {
                 for acc in accounts.values_mut() {
                     if let Some(role) = acc.role.as_mut() {
                         let in_combat = now < role.last_combat_tick.saturating_add(54);
@@ -1145,6 +1146,7 @@ pub fn serve(
                     &mut accounts,
                     &mut npcs,
                     &world.gold_templates,
+                    &world.player_tables,
                     &mut ground,
                     &world.next_uid,
                     &world.obstacles,
@@ -1426,13 +1428,14 @@ fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
 fn apply_skill_element_effect(
     target: &mut crate::combat::NpcInstance,
     now: u64,
+    caster_acct: &str,
     skill_lv: i32,
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     elem: Option<crate::player::SkillElement>,
     base: i32,
 ) -> i32 {
-    let skill_dmg = apply_skill_element_effect_inner(target, now, skill_lv, eval_dmg, elem, base);
-    skill_dmg + apply_equip_elem_effect(target, now, eval_dmg)
+    let skill_dmg = apply_skill_element_effect_inner(target, now, caster_acct, skill_lv, eval_dmg, elem, base);
+    skill_dmg + apply_equip_elem_effect(target, now, caster_acct, eval_dmg)
 }
 
 /// Each equipment channel is resisted separately (`KNpc::CalcDamage` per `DAMAGE_TYPE`).
@@ -1442,6 +1445,7 @@ fn apply_skill_element_effect(
 fn apply_equip_elem_effect(
     target: &mut crate::combat::NpcInstance,
     now: u64,
+    caster_acct: &str,
     eval_dmg: &crate::player::EvaluatedSkillDamage,
 ) -> i32 {
     use crate::player::SkillElement;
@@ -1463,24 +1467,31 @@ fn apply_equip_elem_effect(
     if eval_dmg.eq_poison > 0 {
         let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison)) as u64;
         let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
-        let t2 = target.scale_poison_time(POISON_TIME, now);
-        if target.poison_ticks > 0 && target.poison_dmg > 0 {
+        let t2 = POISON_TIME;
+        // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
+        // THEN apply `(100 - m_CurrentPoisonTimeReducePercent) / 100` to the combined `nTime`
+        // on every hit (authentic VLTK 1 Vạn Độc Thực Tâm exponential duration stacking).
+        let (final_d, raw_t, final_c) = if target.poison_ticks > 0 && target.poison_dmg > 0 {
             let d1 = target.poison_dmg as u64;
             let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
             let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
             let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
             let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1).max(1);
             let mixed_c = ((c1 + c2) / 2).max(1);
-            target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-            target.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 2000) as u16;
-            target.poison_interval = mixed_c;
-            target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
+            (mixed_d, mixed_t, mixed_c)
         } else {
-            target.poison_dmg = d2.max(1) as i32;
-            target.poison_ticks = t2.div_ceil(c2).clamp(1, 2000) as u16;
-            target.poison_interval = c2;
-            target.next_poison_tick = now + c2;
-        }
+            (d2.max(1), t2, c2)
+        };
+        let scaled_t = target.scale_poison_time(raw_t, now);
+        target.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
+        target.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
+        target.poison_interval = final_c;
+        target.next_poison_tick = if target.next_poison_tick > now {
+            target.next_poison_tick.min(now + final_c)
+        } else {
+            now + final_c
+        };
+        target.poison_caster = Some(caster_acct.to_string());
     }
     extra
 }
@@ -1492,6 +1503,7 @@ fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::EvaluatedSkillDa
 fn apply_skill_element_effect_inner(
     target: &mut crate::combat::NpcInstance,
     now: u64,
+    caster_acct: &str,
     skill_lv: i32,
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     elem: Option<crate::player::SkillElement>,
@@ -1512,9 +1524,11 @@ fn apply_skill_element_effect_inner(
                 (15 + skill_lv * 3).max(10)
             };
             let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
-            let raw_t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
-            let t2 = target.scale_poison_time(raw_t2, now);
-            if target.poison_ticks > 0 && target.poison_dmg > 0 {
+            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
+            // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
+            // THEN multiply the combined `nTime` by `(100 - m_CurrentPoisonTimeReducePercent) / 100`
+            // on every hit so Vạn Độc Thực Tâm stacks duration exponentially across consecutive hits.
+            let (final_d, raw_t, final_c) = if target.poison_ticks > 0 && target.poison_dmg > 0 {
                 let d1 = target.poison_dmg as u64;
                 let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
                 let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
@@ -1523,16 +1537,20 @@ fn apply_skill_element_effect_inner(
                 let denom = (d1 * c2 + d2u * c1).max(1);
                 let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
                 let mixed_c = ((c1 + c2) / 2).max(1);
-                target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 2000) as u16;
-                target.poison_interval = mixed_c;
-                target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
+                (mixed_d, mixed_t, mixed_c)
             } else {
-                target.poison_ticks = t2.div_ceil(c2).clamp(1, 2000) as u16;
-                target.poison_dmg = d2;
-                target.poison_interval = c2;
-                target.next_poison_tick = now + c2;
-            }
+                (d2.max(1) as u64, t2, c2)
+            };
+            let scaled_t = target.scale_poison_time(raw_t, now);
+            target.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
+            target.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
+            target.poison_interval = final_c;
+            target.next_poison_tick = if target.next_poison_tick > now {
+                target.next_poison_tick.min(now + final_c)
+            } else {
+                now + final_c
+            };
+            target.poison_caster = Some(caster_acct.to_string());
             base
         }
         Some(crate::player::SkillElement::Light) => {
@@ -1597,6 +1615,7 @@ fn tick_projectiles(world: &World, now: u64) {
                         apply_skill_element_effect(
                             npc,
                             now,
+                            &proj.acct,
                             proj.skill_lv,
                             &proj.eval_dmg,
                             proj.elem,
@@ -1681,6 +1700,7 @@ fn tick_projectiles(world: &World, now: u64) {
                         apply_skill_element_effect(
                             other,
                             now,
+                            &proj.acct,
                             proj.skill_lv,
                             &proj.eval_dmg,
                             proj.elem,
@@ -4088,7 +4108,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
 
                 let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
-                    apply_skill_element_effect(target, now, skill_lv, &eval_dmg, elem, base)
+                    apply_skill_element_effect(target, now, &name, skill_lv, &eval_dmg, elem, base)
                 };
 
                 let primary_step = {
@@ -5224,6 +5244,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 };
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
+                }
+                if role.stats.disabled_use_town_p {
+                    return "msg Tại khu vực này không thể sử dụng Thổ Địa Phù!\nfail town_portal_disabled\n".to_string();
                 }
                 if role.stats.portals <= 0 {
                     if role.stats.cash >= 500 {

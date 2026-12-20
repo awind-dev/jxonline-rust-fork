@@ -80,6 +80,8 @@ pub struct NpcTemplate {
     pub level_script: String,
     pub params: NpcFormulaParams,
     pub walk_speed: i32,
+    /// `NpcS.txt` `AttackSpeed` (frames per attack at 18 FPS; default 20 per `KNpcTemplate.cpp:90`).
+    pub attack_frame: u64,
     pub vision_radius: i32,
     pub active_radius: i32,
     pub ai_mode: i32,
@@ -111,6 +113,12 @@ impl NpcTemplateTable {
             let series = tab.get_int(row, "Series", 0);
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
+            let raw_attack_frame = tab.get_int(row, "AttackSpeed", 20);
+            let attack_frame = if raw_attack_frame > 0 {
+                raw_attack_frame as u64
+            } else {
+                20
+            };
             let vision_radius = tab.get_int(row, "VisionRadius", 400);
             let active_radius = tab.get_int(row, "ActiveRadius", 700);
             let ai_mode = tab.get_int(row, "AIMode", 4);
@@ -157,6 +165,7 @@ impl NpcTemplateTable {
                 level_script,
                 params,
                 walk_speed,
+                attack_frame,
                 vision_radius,
                 active_radius,
                 ai_mode,
@@ -227,6 +236,8 @@ pub struct NpcInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub walk_speed: i32,
+    /// `NpcS.txt` `AttackSpeed` (frames between attacks at 18 FPS).
+    pub attack_frame: u64,
     /// Authentic `NpcS.txt` `AIMode`: `1..=3` = aggressive (auto-aggro in `vision_radius`), `4..=6` = passive.
     pub ai_mode: i32,
     pub vision_radius: i32,
@@ -258,6 +269,7 @@ pub struct NpcInstance {
     pub poison_dmg: i32,
     pub next_poison_tick: u64,
     pub poison_interval: u64,
+    pub poison_caster: Option<String>,
     pub curses: Vec<NpcCurseState>,
 }
 
@@ -303,8 +315,12 @@ impl NpcInstance {
     }
 
     /// Apply or refresh a curse/debuff on this NPC (replaces any existing instance of the same `skill_id`).
+    /// When a curse strengthens poison duration (e.g. Vạn Độc Thực Tâm `poisontimereduce_p = -100..-200`),
+    /// any currently running `poison_ticks` is also extended proportionally so the player sees the effect
+    /// immediately regardless of whether they poisoned before or after casting the curse.
     pub fn apply_curse(&mut self, now: u64, curse: &crate::player::EvaluatedCurse) {
         self.prune_curses(now);
+        let old_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
         self.curses.retain(|c| c.skill_id != curse.skill_id);
         self.curses.push(NpcCurseState {
             skill_id: curse.skill_id,
@@ -322,6 +338,15 @@ impl NpcInstance {
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
         });
+        if self.poison_ticks > 0 {
+            let new_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+            if new_reduce < old_reduce {
+                let old_mult = (100 - old_reduce).max(1) as u64;
+                let new_mult = (100 - new_reduce).max(1) as u64;
+                let scaled = ((self.poison_ticks as u64).saturating_mul(new_mult) + old_mult - 1) / old_mult;
+                self.poison_ticks = scaled.clamp(self.poison_ticks as u64, 2000) as u16;
+            }
+        }
     }
 
     pub fn prune_curses(&mut self, now: u64) {
@@ -569,6 +594,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             };
             let resolved_name = vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone());
             let walk_speed = tpl.map(|t| t.walk_speed).unwrap_or(4);
+            let attack_frame = tpl.map(|t| t.attack_frame).unwrap_or(20);
             let ai_mode = tpl.map(|t| t.ai_mode).unwrap_or(4);
             let vision_radius = tpl.map(|t| t.vision_radius).unwrap_or(400);
             let active_radius = tpl.map(|t| t.active_radius).unwrap_or(700);
@@ -601,6 +627,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 min_dmg: stats.min_dmg,
                 max_dmg: stats.max_dmg,
                 walk_speed,
+                attack_frame,
                 ai_mode,
                 vision_radius,
                 active_radius,
@@ -631,6 +658,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_dmg: 0,
                 next_poison_tick: 0,
                 poison_interval: 0,
+                poison_caster: None,
                 curses: Vec::new(),
             });
             next_id += 1;
@@ -750,6 +778,7 @@ pub fn tick_npcs(
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
     gold_templates: &NpcGoldTemplateTable,
+    player_tables: &crate::player::PlayerTables,
     ground_items: &mut Vec<GroundItem>,
     next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
@@ -778,7 +807,7 @@ pub fn tick_npcs(
             .push((acct.clone(), role.x, role.y));
     }
     for npc in npcs.iter_mut() {
-        match npc.state {
+        let action_busy = match npc.state {
             NpcState::Dead { revive_at, .. } => {
                 if now >= revive_at {
                     // Ensure gold/elite data is reverted before rolling fresh KNpcGold::RandChangeGold()
@@ -794,6 +823,7 @@ pub fn tick_npcs(
                     npc.poison_ticks = 0;
                     npc.poison_dmg = 0;
                     npc.poison_interval = 0;
+                    npc.poison_caster = None;
                     npc.curses.clear();
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -804,12 +834,13 @@ pub fn tick_npcs(
             NpcState::Hurt { until } | NpcState::Attack { until } => {
                 if now >= until {
                     npc.state = NpcState::Stand;
+                    false
                 } else {
-                    continue;
+                    true
                 }
             }
-            NpcState::Stand | NpcState::Walk => {}
-        }
+            NpcState::Stand | NpcState::Walk => false,
+        };
 
         if npc.kind != 0 {
             continue;
@@ -817,18 +848,21 @@ pub fn tick_npcs(
 
         npc.prune_curses(now);
 
-        // Five-Elements Poison DoT (Độc sát)
+        // Five-Elements Poison DoT (Độc sát) — runs every tick regardless of Hurt/Attack animation
+        // so continuous hits or mob swings never pause poison damage.
         if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
             let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
             npc.poison_ticks -= 1;
             let iv = if npc.poison_interval > 0 { npc.poison_interval } else { 18 };
             npc.next_poison_tick = now + iv;
+            let credit_acct = npc.aggro.clone().or_else(|| npc.poison_caster.clone());
             if npc.poison_ticks == 0 {
                 npc.poison_dmg = 0;
                 npc.poison_interval = 0;
+                npc.poison_caster = None;
             }
             npc.hp = (npc.hp - pdmg).max(0);
-            if let Some(ref acct) = npc.aggro.clone() {
+            if let Some(ref acct) = credit_acct {
                 if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
                     role.pending_events
                         .push(format!("hit {} {} {} {}", npc.id, pdmg, npc.hp, npc.hp_max));
@@ -839,7 +873,9 @@ pub fn tick_npcs(
                     death_tick: now,
                     revive_at: now + npc.revive_ticks,
                 };
-                if let Some(acct) = npc.aggro.take() {
+                npc.aggro = None;
+                npc.poison_caster = None;
+                if let Some(acct) = credit_acct {
                     let prev_temps = accounts
                         .get(&acct)
                         .and_then(|a| a.role.as_ref())
@@ -870,6 +906,9 @@ pub fn tick_npcs(
                 npc.recover_gold_data();
                 continue;
             }
+        }
+        if action_busy {
+            continue;
         }
         // Five-Elements Lightning Stun (Lôi sát choáng)
         if now < npc.stun_until {
@@ -933,12 +972,15 @@ pub fn tick_npcs(
             let dist = scene_dist(npc.x, npc.y, role.x, role.y);
             if dist <= 112.0 {
                 if now >= npc.next_attack_tick {
-                    npc.next_attack_tick = now + 22;
+                    npc.next_attack_tick = now + npc.attack_frame.max(1);
                     npc.state = NpcState::Attack { until: now + 10 };
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
                     if check_hit_target(npc.ar, role.stats.defense(), 0, seed) {
-                        let dmg = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
+                        let (rphy, _, _, _, _) = role.stats.resistances(player_tables);
+                        let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
+                        // Mirrors KNpc::CalcDamage: nDamage = nDamage * (100 - nRes) / 100.
+                        let dmg = (raw * (100 - rphy) / 100).max(1);
                         role.stats.life = (role.stats.life - dmg).max(0);
                         if role.stats.move_state == crate::player::MoveState::Sit {
                             role.stats.move_state = crate::player::MoveState::Stand;
@@ -1134,6 +1176,7 @@ pub fn tick_npcs(
 
 #[cfg(test)]
 mod tests {
+    use crate::player::PlayerTables;
     use super::*;
     use std::path::Path;
 
@@ -1245,6 +1288,7 @@ mod tests {
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 6,
+            attack_frame: 20,
             ai_mode,
             vision_radius: 400,
             active_radius: 700,
@@ -1278,6 +1322,7 @@ mod tests {
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            poison_caster: None,
             curses: Vec::new(),
         };
 
@@ -1317,6 +1362,7 @@ mod tests {
             },
         );
         let gold_templates = NpcGoldTemplateTable::default();
+        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
         let mut ground = Vec::new();
         let next_uid = AtomicU32::new(1);
         let obstacles = HashMap::new();
@@ -1333,6 +1379,7 @@ mod tests {
             &mut accounts,
             &mut npcs,
             &gold_templates,
+            &player_tables,
             &mut ground,
             &next_uid,
             &obstacles,
@@ -1353,6 +1400,7 @@ mod tests {
             &mut accounts,
             &mut npcs_safe,
             &gold_templates,
+            &player_tables,
             &mut ground,
             &next_uid,
             &obstacles,
@@ -1367,6 +1415,7 @@ mod tests {
             &mut accounts,
             &mut npcs_safe,
             &gold_templates,
+            &player_tables,
             &mut ground,
             &next_uid,
             &obstacles,
@@ -1400,6 +1449,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 6,
+            attack_frame: 20,
             ai_mode: 3,
             vision_radius: 400,
             active_radius: 700,
@@ -1433,10 +1483,12 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_dmg: 25,
             next_poison_tick: 100,
             poison_interval: 18,
+            poison_caster: Some("matansat".into()),
             curses: Vec::new(),
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
+        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
         let mut ground = Vec::new();
         let next_uid = AtomicU32::new(1);
         let obstacles = HashMap::new();
@@ -1447,6 +1499,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             &mut accounts,
             std::slice::from_mut(&mut npc),
             &gold_templates,
+            &player_tables,
             &mut ground,
             &next_uid,
             &obstacles,
@@ -1515,6 +1568,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 4,
+            attack_frame: 20,
             ai_mode: 4,
             vision_radius: 400,
             active_radius: 700,
@@ -1545,6 +1599,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            poison_caster: None,
             curses: Vec::new(),
         };
 
@@ -1570,5 +1625,55 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(npc.active_curse_state_ids(100 + 18 * 120).is_empty());
         assert_eq!(npc.scale_poison_time(60, 100 + 18 * 120), 60);
         assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Poison)), 80);
+
+        // Casting Vạn Độc Thực Tâm on an ALREADY poisoned mob immediately extends remaining poison_ticks,
+        // and Poison DoT must tick even while the NPC is in Hurt or Attack state.
+        npc.hp = 500;
+        npc.poison_ticks = 6;
+        npc.poison_dmg = 40;
+        npc.poison_interval = 10;
+        npc.next_poison_tick = 200;
+        npc.poison_caster = Some("wudu".into());
+        npc.apply_curse(200, &c73_lv1); // -100% -> 2x remaining ticks (6 -> 12)
+        assert_eq!(npc.poison_ticks, 12, "apply_curse must extend active poison_ticks");
+
+        npc.state = NpcState::Hurt { until: 220 };
+        let mut accounts = HashMap::new();
+        let gold_templates = NpcGoldTemplateTable::default();
+        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let obstacles = HashMap::new();
+        let safe_zones = HashMap::new();
+
+        tick_npcs(
+            200,
+            &mut accounts,
+            std::slice::from_mut(&mut npc),
+            &gold_templates,
+            &player_tables,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert!(npc.hp < 500, "poison DoT must deal damage during Hurt state");
+        assert_eq!(npc.poison_ticks, 11);
+
+        let hp_after_hurt = npc.hp;
+        npc.state = NpcState::Attack { until: 230 };
+        tick_npcs(
+            210,
+            &mut accounts,
+            std::slice::from_mut(&mut npc),
+            &gold_templates,
+            &player_tables,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+        );
+        assert!(npc.hp < hp_after_hurt, "poison DoT must deal damage during Attack state");
+        assert_eq!(npc.poison_ticks, 10);
     }
 }
