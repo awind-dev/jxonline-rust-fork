@@ -2663,7 +2663,12 @@ fn spawn_skill_visuals(
         if base_delay <= 0.0 {
             audio.play_skill_sfx(&def.fly_snd);
         }
-        // Target curse/debuff skills (e.g. Ngũ Độc/Thiên Nhẫn/Côn Lôn bùa chú) use StateSpecialId with empty M20 fly_spr!
+        // Target curse/debuff skills (`MisslesForm == 6`, e.g. Vạn Độc Thực Tâm, Xuyên Tâm Độc Thích,
+        // Xích Diệm Thực Thiên) are rendered persistently on cursed NPCs by `tick_npc_curse_effects`
+        // driven by server `StateSpecialId` sync; skip spawning a short-lived stationary missile here.
+        if meta.state_special_id > 0 && meta.skill_style == 0 && meta.missles_form == 6 && !meta.is_aura {
+            return;
+        }
         if meta.state_special_id > 0 && meta.skill_style != 2 && !meta.is_aura && from_scene.distance_squared(to_scene) > 4.0 {
             if let Some(st) = states.0.get(&meta.state_special_id) {
                 if files.spr(&st.spr_path).is_some() {
@@ -3522,6 +3527,104 @@ pub fn tick_player_buff_effects(
                 &mut vis,
             );
             sp.color = Color::WHITE;
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct NpcCurseEffect {
+    pub npc_id: u32,
+    pub state_id: u16,
+    pub layer: StateLayer,
+    pub spr_path: String,
+    pub t: f32,
+    pub fps: f32,
+}
+
+/// Render persistent server-driven curse/debuff overlays (`StateSpecialId` from `状态图形对照表.txt`)
+/// following each cursed NPC for the full curse duration (e.g. Vạn Độc Thực Tâm 45s-120s, Xuyên Tâm Độc Thích).
+#[allow(clippy::too_many_arguments)]
+pub fn tick_npc_curse_effects(
+    mut commands: Commands,
+    time: Res<Time>,
+    files: Res<Files>,
+    states: Res<StateGraphicCatalog>,
+    mut cache: ResMut<crate::AnimCache>,
+    mut images: ResMut<Assets<Image>>,
+    npcs_q: Query<&crate::NpcMark>,
+    mut effects: Query<(Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut NpcCurseEffect)>,
+) {
+    let mut alive_npcs: HashMap<u32, (Vec2, &[u16])> = HashMap::new();
+    for npc in &npcs_q {
+        if npc.action != crate::npcres::NpcAction::Dead && !npc.curse_state_ids.is_empty() {
+            alive_npcs.insert(npc.id, (npc.render_pos, npc.curse_state_ids.as_slice()));
+        }
+    }
+
+    let dt = time.delta_secs();
+    let mut active_pairs: std::collections::HashSet<(u32, u16)> = std::collections::HashSet::new();
+    for (e, mut tf, mut sp, mut vis, mut c) in &mut effects {
+        let Some(&(pos, ids)) = alive_npcs.get(&c.npc_id) else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        if !ids.contains(&c.state_id) {
+            commands.entity(e).despawn();
+            continue;
+        }
+        active_pairs.insert((c.npc_id, c.state_id));
+        c.t += dt;
+        if let Some(spr) = files.spr(&c.spr_path) {
+            let dirs = (spr.directions as usize).max(1);
+            let fpd = (spr.frames.len() / dirs).max(1);
+            let frame_idx = ((c.t * c.fps) as usize) % fpd;
+            let (h, z_bias) = match c.layer {
+                StateLayer::Foot => (0, -0.015),
+                StateLayer::Body => (22, 0.04),
+                StateLayer::Head => (60, 0.06),
+            };
+            position_spr_effect(
+                &files,
+                &mut cache,
+                &mut images,
+                &c.spr_path,
+                frame_idx,
+                pos,
+                h,
+                z_bias,
+                &mut tf,
+                &mut sp,
+                &mut vis,
+            );
+            sp.color = Color::WHITE;
+        }
+    }
+
+    for (&npc_id, &(pos, ids)) in &alive_npcs {
+        for &state_id in ids {
+            if active_pairs.contains(&(npc_id, state_id)) {
+                continue;
+            }
+            let Some(st) = states.0.get(&state_id) else {
+                continue;
+            };
+            if files.spr(&st.spr_path).is_none() {
+                continue;
+            }
+            commands.spawn((
+                Sprite::default(),
+                bevy::sprite::Anchor::TOP_LEFT,
+                Transform::from_xyz(pos.x, -pos.y * 0.5, crate::world::depth(pos.y * 0.5)),
+                Visibility::Hidden,
+                NpcCurseEffect {
+                    npc_id,
+                    state_id,
+                    layer: st.layer,
+                    spr_path: st.spr_path.clone(),
+                    t: 0.0,
+                    fps: st.fps,
+                },
+            ));
         }
     }
 }

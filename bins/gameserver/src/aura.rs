@@ -151,23 +151,24 @@ fn apply_aura_poison(
         return;
     }
     let iv = interval.max(1);
+    let raw_t2 = (ticks as u64).saturating_mul(iv).max(iv);
+    let t2 = npc.scale_poison_time(raw_t2, now);
     if npc.poison_ticks > 0 && npc.poison_dmg > 0 {
         let d1 = npc.poison_dmg as u64;
         let c1 = (if npc.poison_interval > 0 { npc.poison_interval } else { iv }).clamp(1, 120);
         let t1 = (npc.poison_ticks as u64).saturating_mul(c1).max(c1);
         let d2 = dmg as u64;
         let c2 = iv;
-        let t2 = (ticks as u64).saturating_mul(c2).max(c2);
         let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
         let denom = (d1 * c2 + d2 * c1).max(1);
         let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / denom;
         let mixed_c = ((c1 + c2) / 2).max(1);
         npc.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-        npc.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 255) as u8;
+        npc.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 2000) as u16;
         npc.poison_interval = mixed_c;
         npc.next_poison_tick = npc.next_poison_tick.min(now + mixed_c);
     } else {
-        npc.poison_ticks = ticks;
+        npc.poison_ticks = t2.div_ceil(iv).clamp(1, 2000) as u16;
         npc.poison_dmg = dmg;
         npc.poison_interval = iv;
         npc.next_poison_tick = now + iv;
@@ -428,6 +429,7 @@ mod tests {
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            curses: Vec::new(),
         }
     }
 

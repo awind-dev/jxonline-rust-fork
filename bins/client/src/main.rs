@@ -199,6 +199,7 @@ pub(crate) struct NpcMark {
     x: i32,
     y: i32,
     pub(crate) render_pos: Vec2,
+    pub(crate) curse_state_ids: Vec<u16>,
     name: String,
 }
 
@@ -437,6 +438,7 @@ struct NetNpc {
     hp_max: i32,
     action: NpcAction,
     status_flags: u8,
+    curse_state_ids: Vec<u16>,
     name: String,
 }
 
@@ -738,6 +740,7 @@ fn main() {
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
                     jx_features::tick_player_buff_effects,
+                    jx_features::tick_npc_curse_effects,
                 )
                     .chain(),
                 animate_player,
@@ -1353,14 +1356,26 @@ fn network(
         }
         if parts.first() == Some(&"npc") && parts.len() >= 11 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            let (status_flags, name_start) = if parts.len() >= 12 {
-                if let Ok(flags) = parts[11].parse::<u8>() {
-                    (flags, 12)
+            let (status_flags, curse_state_ids, name_start) = if parts.len() >= 12 {
+                let raw = parts[11];
+                if let Some((f_str, ids_str)) = raw.split_once(':') {
+                    if let Ok(flags) = f_str.parse::<u8>() {
+                        let ids = ids_str
+                            .split(',')
+                            .filter_map(|s| s.parse::<u16>().ok())
+                            .filter(|&id| id > 0)
+                            .collect();
+                        (flags, ids, 12)
+                    } else {
+                        (0, Vec::new(), 11)
+                    }
+                } else if let Ok(flags) = raw.parse::<u8>() {
+                    (flags, Vec::new(), 12)
                 } else {
-                    (0, 11)
+                    (0, Vec::new(), 11)
                 }
             } else {
-                (0, 11)
+                (0, Vec::new(), 11)
             };
             sync.incoming.push(NetNpc {
                 id: n(1) as u32,
@@ -1374,6 +1389,7 @@ fn network(
                 hp_max: n(9).max(1),
                 action: NpcAction::parse(parts[10]),
                 status_flags,
+                curse_state_ids,
                 name: vi::npc_name(&parts[name_start..].join(" ").replace('_', " ")),
             });
         } else if parts.len() == 3 && parts[..2] == ["ok", "npcs"] {
@@ -3651,6 +3667,7 @@ fn show_npcs(
                 mark.hp = n.hp;
                 mark.hp_max = n.hp_max;
                 mark.action = n.action;
+                mark.curse_state_ids = n.curse_state_ids.clone();
             }
         }
         for mut anim in &mut anim_q {
@@ -3730,6 +3747,7 @@ fn show_npcs(
                         x: n.x,
                         y: n.y,
                         render_pos: Vec2::new(n.x as f32, n.y as f32),
+                        curse_state_ids: n.curse_state_ids.clone(),
                         name: n.name.clone(),
                     },
                 ))
