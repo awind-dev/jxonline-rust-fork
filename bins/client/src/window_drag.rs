@@ -1,4 +1,4 @@
-//! Moving the bag, the chest and the equipment window with the mouse (`Moveable=1`, `KWndWindow::OnLBtnDown` and
+//! Moving the bag, the chest, the skill window and the equipment window with the mouse (`Moveable=1`, `KWndWindow::OnLBtnDown` and
 //! `OnMoveWnd`). A press on a bare part of the window holds it, the last pressed window is on
 //! top, and a closed window goes back to its own place (`KWndShowAnimate::Hide`).
 
@@ -9,11 +9,13 @@ use crate::hud_ui::{InGameUiState, StatusPanel};
 use crate::inv_ui::{InventoryPanel, InventoryState};
 use crate::p0_ui::P0State;
 use crate::status_ui::{field_spec, slot_rect, StatusBtn, FACE_RECT, FIELDS, SLOT_COUNT, STATUS_H, STATUS_W};
+use crate::skill_layout::{self, SkillBtn};
+use crate::skill_ui::SkillsPanel;
 use crate::store_box_layout::{self, BoxBtn, Rect4};
 use crate::store_box_ui::StoreBoxPanelRoot;
 use crate::ui_manager::{
-    UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind, INV_PANEL_H, INV_PANEL_W, STOREBOX_PANEL_H,
-    STOREBOX_PANEL_W,
+    UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind, INV_PANEL_H, INV_PANEL_W, SKILLS_PANEL_H,
+    SKILLS_PANEL_W, STOREBOX_PANEL_H, STOREBOX_PANEL_W,
 };
 use crate::Form;
 
@@ -25,16 +27,18 @@ pub enum MovableWindow {
     Status,
     Bag,
     Chest,
+    Skills,
 }
 
 impl MovableWindow {
-    const ALL: [Self; 3] = [Self::Status, Self::Bag, Self::Chest];
+    const ALL: [Self; 4] = [Self::Status, Self::Bag, Self::Chest, Self::Skills];
 
     fn surface(self) -> UiSurfaceKind {
         match self {
             Self::Status => UiSurfaceKind::StatusPanel,
             Self::Bag => UiSurfaceKind::InventoryPanel,
             Self::Chest => UiSurfaceKind::StoreBoxPanel,
+            Self::Skills => UiSurfaceKind::SkillsPanel,
         }
     }
 
@@ -43,6 +47,7 @@ impl MovableWindow {
             Self::Status => Vec2::new(STATUS_W, STATUS_H) * SCALE,
             Self::Bag => Vec2::new(INV_PANEL_W, INV_PANEL_H),
             Self::Chest => Vec2::new(STOREBOX_PANEL_W, STOREBOX_PANEL_H),
+            Self::Skills => Vec2::new(SKILLS_PANEL_W, SKILLS_PANEL_H),
         }
     }
 
@@ -50,7 +55,7 @@ impl MovableWindow {
     fn docked(self, m: &UiLayoutMetrics) -> Vec2 {
         let right = match self {
             Self::Status => return Vec2::new(m.left_dock_left, m.left_dock_top),
-            Self::Bag => m.right_dock_right,
+            Self::Bag | Self::Skills => m.right_dock_right,
             Self::Chest => m.storebox_right,
         };
         Vec2::new(m.win_w - right - self.size().x, m.right_dock_top)
@@ -83,6 +88,11 @@ impl MovableWindow {
                     || inside(store_box_layout::PAGE_RECT)
                     || BoxBtn::CHEST.into_iter().any(|b| on_btn(b.spec()))
             }
+            Self::Skills => {
+                inside(skill_layout::POINTS_RECT)
+                    || SkillBtn::ALL.into_iter().any(|b| on_btn(b.spec()))
+                    || (0..skill_layout::CELLS).any(|i| inside(skill_layout::cell_rect(i)) || inside(skill_layout::plus_rect(i)))
+            }
         };
         !on_child
     }
@@ -91,17 +101,17 @@ impl MovableWindow {
 #[derive(Resource)]
 pub struct MovedWindows {
     /// Top left corner of each window that the player moved, by `MovableWindow`.
-    moved: [Option<Vec2>; 3],
-    open: [bool; 3],
+    moved: [Option<Vec2>; 4],
+    open: [bool; 4],
     /// The held window and the point of it under the mouse.
     held: Option<(MovableWindow, Vec2)>,
     /// The windows from the back to the front.
-    order: [MovableWindow; 3],
+    order: [MovableWindow; 4],
 }
 
 impl Default for MovedWindows {
     fn default() -> Self {
-        Self { moved: [None; 3], open: [false; 3], held: None, order: MovableWindow::ALL }
+        Self { moved: [None; 4], open: [false; 4], held: None, order: MovableWindow::ALL }
     }
 }
 
@@ -132,7 +142,8 @@ impl MovedWindows {
     }
 
     fn layer(&self, w: MovableWindow) -> i32 {
-        const LAYERS: [i32; 3] = [UiLayer::DOCK_LEFT, UiLayer::DOCK_RIGHT, UiLayer::DOCK_RIGHT_AUX];
+        const LAYERS: [i32; 4] =
+            [UiLayer::DOCK_LEFT, UiLayer::DOCK_RIGHT, UiLayer::DOCK_RIGHT_AUX, UiLayer::DOCK_FRONT];
         self.order.iter().zip(LAYERS).find(|(o, _)| **o == w).map_or(UiLayer::DOCK_LEFT, |(_, layer)| layer)
     }
 }
@@ -154,6 +165,7 @@ pub fn drag_windows(
             MovableWindow::Status => ui_state.status_open,
             MovableWindow::Bag => ui_state.inventory_open,
             MovableWindow::Chest => p0.box_open,
+            MovableWindow::Skills => ui_state.skills_open,
         };
         // The chest comes after the bag that it opens, so it is over it.
         windows.set_open(w, f.in_game && open);
@@ -191,7 +203,7 @@ pub fn place_windows(
     layout: Res<UiLayoutMetrics>,
     mut roots: Query<
         (&mut Node, &mut GlobalZIndex, &mut UiSurface),
-        Or<(With<StatusPanel>, With<InventoryPanel>, With<StoreBoxPanelRoot>)>,
+        Or<(With<StatusPanel>, With<InventoryPanel>, With<StoreBoxPanelRoot>, With<SkillsPanel>)>,
     >,
 ) {
     for (mut node, mut z, mut surface) in &mut roots {
@@ -218,12 +230,12 @@ mod tests {
     }
 
     impl Client {
-        /// The three windows are open in a 1280x720 window.
+        /// All the windows are open in a 1280x720 window.
         fn new() -> Self {
             let mut world = World::new();
             world.insert_resource(Form { in_game: true, ..Default::default() });
             world.init_resource::<ButtonInput<MouseButton>>();
-            world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
+            world.insert_resource(InGameUiState { inventory_open: true, status_open: true, skills_open: true, ..Default::default() });
             world.insert_resource(P0State { box_open: true, ..Default::default() });
             world.init_resource::<InventoryState>();
             world.insert_resource(crate::ui_manager::compute_layout(1280.0, 720.0, true, false, true));
@@ -285,7 +297,19 @@ mod tests {
         let chest = [cell, btn(BoxBtn::NextPage.spec()), btn(BoxBtn::Close.spec()), mid(store_box_layout::PAGE_RECT)];
         let name = mid(field_spec(FIELDS[0]).rect);
         let status = [mid(slot_rect(2)), btn(StatusBtn::Close.spec()), name, mid(FACE_RECT)];
-        for (w, points) in [(MovableWindow::Status, status), (MovableWindow::Bag, bag), (MovableWindow::Chest, chest)] {
+        let skills = [
+            mid(skill_layout::cell_rect(24)),
+            mid(skill_layout::plus_rect(0)),
+            btn(SkillBtn::Page(1).spec()),
+            btn(SkillBtn::Close.spec()),
+        ];
+        let windows = [
+            (MovableWindow::Status, status),
+            (MovableWindow::Bag, bag),
+            (MovableWindow::Chest, chest),
+            (MovableWindow::Skills, skills),
+        ];
+        for (w, points) in windows {
             for p in points {
                 let mut c = Client::new();
                 let start = c.place(w);
@@ -298,12 +322,18 @@ mod tests {
     #[test]
     fn a_closed_window_goes_back_to_its_place() {
         let mut c = Client::new();
-        let start = c.place(MovableWindow::Chest);
-        c.drag(MovableWindow::Chest, TITLE, Vec2::new(-90.0, 20.0));
+        let closed = [MovableWindow::Chest, MovableWindow::Skills];
+        let start = closed.map(|w| c.place(w));
+        for w in closed {
+            c.drag(w, TITLE, Vec2::new(-90.0, 20.0));
+        }
+        assert!(closed.map(|w| c.place(w)) != start);
         c.world.resource_mut::<P0State>().box_open = false;
+        c.world.resource_mut::<InGameUiState>().skills_open = false;
         c.frame(Vec2::ZERO, MovableWindow::Bag);
         c.world.resource_mut::<P0State>().box_open = true;
-        assert_eq!(c.place(MovableWindow::Chest), start);
+        c.world.resource_mut::<InGameUiState>().skills_open = true;
+        assert_eq!(closed.map(|w| c.place(w)), start);
     }
 
     #[test]
@@ -311,12 +341,12 @@ mod tests {
         let mut c = Client::new();
         let layers = |c: &Client| MovableWindow::ALL.map(|w| c.world.resource::<MovedWindows>().layer(w));
         c.frame(Vec2::ZERO, MovableWindow::Bag);
-        assert_eq!(layers(&c), [25, 26, 27], "the chest is over the bag that it opens");
+        assert_eq!(layers(&c), [25, 26, 27, 28], "the chest is over the bag that it opens");
         c.world.resource_mut::<InGameUiState>().status_open = false;
         c.frame(Vec2::ZERO, MovableWindow::Bag);
         c.world.resource_mut::<InGameUiState>().status_open = true;
         c.frame(Vec2::ZERO, MovableWindow::Bag);
-        assert_eq!(layers(&c), [27, 25, 26]);
+        assert_eq!(layers(&c), [28, 25, 26, 27]);
     }
 
     #[test]

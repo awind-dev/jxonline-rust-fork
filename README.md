@@ -91,7 +91,7 @@ Thẻ cấp kỹ năng 90 và 120 của môn phái hiện tại ở cấp 1 ho�
 |---|---|
 | `C` | Character Attributes (Thuộc tính nhân vật) |
 | `I` | Inventory (Hành trang) |
-| `S` | Martial Arts & Skills (Võ công kỹ năng) |
+| `S` / `F5` | Martial Arts & Skills (Võ công kỹ năng); `F5` only while it has no skill bound to it |
 | `G` | World Map & Fast Travel (Bản đồ thế giới) |
 | `P` | Party (Tổ đội) |
 | `F12` | Quests (Nhiệm vụ) |
@@ -178,7 +178,7 @@ cargo run -p pak-export -- [client|spr|ground|npc|player|audio|ui]
 
 Running `pak-export` without a subcommand performs the default server/client export.
 
-- `ui` exports the start, login, character select and HUD layouts with their sprites and bitmap fonts. It reads the installed client in `JX_GAME_ROOT` (loose files first, then `.pak`) and never overwrites: files that differ are listed and kept.
+- `ui` exports the start, login, character select, HUD, chest and skill window layouts with their sprites and bitmap fonts. It reads the installed client in `JX_GAME_ROOT` (loose files first, then `.pak`) and never overwrites: files that differ are listed and kept.
 - `JX_OUT_ROOT=/some/dir` writes to another directory instead of `data/`, so you can compare before copying.
 
 ## Testing

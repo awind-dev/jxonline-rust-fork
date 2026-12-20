@@ -13,8 +13,7 @@ use crate::bitmap_font::BitmapText;
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    InGameUiState, PlayerStats, SkillCatalog, SkillMeta, SkillRow, BORDER_DIM, BORDER_GOLD,
-    BORDER_GOLD_HI, TEXT_GOLD, TEXT_JADE, TEXT_MAIN, TEXT_MUTED,
+    InGameUiState, PlayerStats, SkillCatalog, SkillMeta, BORDER_GOLD, TEXT_GOLD, TEXT_JADE, TEXT_MAIN, TEXT_MUTED,
 };
 use crate::ui_manager::{
     place_tooltip_near_cursor, UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind,
@@ -862,11 +861,10 @@ pub fn sync_skill_tooltip(
     layout: Res<UiLayoutMetrics>,
     mut cache: ResMut<SkillLevelCache>,
     mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32, bool)>>,
-    mut rows: Query<(&SkillRow, &ComputedNode, &UiGlobalTransform, &mut BorderColor), Without<SkillTooltipPanel>>,
     mut tip_panel_q: Query<&mut Node, With<SkillTooltipPanel>>,
     mut lines_q: Query<
         (&SkillTipLine, &mut Node, &mut BitmapText),
-        (Without<SkillTooltipPanel>, Without<SkillRow>),
+        Without<SkillTooltipPanel>,
     >,
 ) {
     let active = f.in_game
@@ -874,25 +872,8 @@ pub fn sync_skill_tooltip(
         && !dialog.open
         && !dialog.dead
         && ui_pointer.allows(UiSurfaceKind::SkillsPanel);
-    let visible = stats.visible_skills();
-    let phys_cursor = if active { ui_pointer.cursor_phys } else { None };
-
-    let mut hovered_row: Option<usize> = None;
-    for (row, cn, tf, mut border) in &mut rows {
-        let hot = active
-            && row.0 < visible.len()
-            && cn.size.x > 0.0
-            && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
-        if hot {
-            hovered_row = Some(row.0);
-        }
-        let want_border = if hot { BORDER_GOLD_HI } else { BORDER_DIM };
-        if *border != BorderColor::all(want_border) {
-            *border = BorderColor::all(want_border);
-        }
-    }
-
-    let hovered_entry = hovered_row.and_then(|idx| visible.get(idx));
+    let hovered = ui_state.hovered_skill.filter(|_| active);
+    let hovered_entry = hovered.and_then(|id| stats.skills.iter().find(|s| s.id == id));
     let show_panel = hovered_entry.is_some();
     for mut node in &mut tip_panel_q {
         let want = if show_panel {

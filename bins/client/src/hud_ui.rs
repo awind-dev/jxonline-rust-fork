@@ -17,7 +17,6 @@ use jx_role::QUICK_SLOTS;
 use crate::Player;
 
 pub const GAME_FPS: f32 = 18.0;
-const SKILL_ROWS: usize = 25;
 pub const QUICK_KEY_COUNT: usize = 7;
 
 pub const QUICK_KEY_CODES: [KeyCode; QUICK_KEY_COUNT] = [
@@ -95,7 +94,7 @@ pub fn scene_step(scene_dir: Vec2, speed_per_tick: i32, dt: f32) -> Vec2 {
     scene_dir.normalize() * (speed_per_tick as f32 * GAME_FPS * dt)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct SkillMeta {
     pub id: u16,
     pub name: String,
@@ -1015,7 +1014,12 @@ impl PlayerStats {
             .unwrap_or(1)
     }
 
-    /// Skills shown in the Võ công window: shows only the basic attack matching the equipped weapon (`1`, `2`, or `53`).
+    /// Skills of the skill window (`KUiSkills`), which has no basic attack.
+    pub fn window_skills(&self) -> Vec<SkillEntry> {
+        self.skills.iter().filter(|s| !is_basic_attack(s.id)).cloned().collect()
+    }
+
+    /// Skills the character can see in a list: only the basic attack matching the equipped weapon (`1`, `2`, or `53`).
     pub fn visible_skills(&self) -> Vec<SkillEntry> {
         let active_basic = self.basic_skill_id();
         self.skills
@@ -1060,12 +1064,13 @@ impl PlayerStats {
             .collect()
     }
 
-    /// Skills allowed in the Left or Right hotbar picker (`IsAura` skills are Right-slot only, matching `LRSkill = 2`).
+    /// Skills allowed in the Left or Right hotbar picker, the basic attack first (`IsAura` skills are Right-slot only, matching `LRSkill = 2`).
     pub fn usable_skills_for_side(&self, side: Option<SkillSlotSide>, catalog: &SkillCatalog) -> Vec<SkillEntry> {
         let mut list = self.usable_skills();
         if side == Some(SkillSlotSide::Left) {
             list.retain(|s| !catalog.0.get(&s.id).is_some_and(|m| m.is_aura));
         }
+        list.sort_by_key(|s| !is_basic_attack(s.id));
         list
     }
 
@@ -1116,6 +1121,10 @@ impl PlayerStats {
     }
 }
 
+pub fn is_basic_attack(skill_id: u16) -> bool {
+    matches!(skill_id, 1 | 2 | 53)
+}
+
 #[derive(Clone, Debug)]
 pub struct TargetInfo {
     pub name: String,
@@ -1130,10 +1139,25 @@ pub struct InGameUiState {
     pub skills_open: bool,
     pub inventory_open: bool,
     pub skill_picker: Option<SkillSlotSide>,
+    /// Page of the skill window.
+    pub skill_page: u8,
+    /// The part of the skill window or the skill list under the mouse, and its skill.
+    pub skill_hot: Option<crate::skill_ui::SkillHit>,
+    pub hovered_skill: Option<u16>,
     pub pointer_over_ui: bool,
     pub target: Option<TargetInfo>,
     pub map_name: String,
     pub player_coords: (i32, i32),
+}
+
+impl InGameUiState {
+    /// The skill window and the bag have the same place.
+    pub fn toggle_skills(&mut self) {
+        self.skills_open = !self.skills_open;
+        if self.skills_open {
+            self.inventory_open = false;
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -1147,7 +1171,6 @@ pub struct HudActions {
     pub open_system_menu: bool,
     pub open_shop: bool,
     pub use_potion: Option<u8>,
-    pub pending_aura_skill: Option<u16>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
     pub pending_hit_impacts: Vec<(u16, Vec2)>,
     pub pending_buffs: Vec<u16>,
@@ -1172,37 +1195,16 @@ pub struct StatusPortrait {
     pub female: Handle<Image>,
 }
 
-#[derive(Component)]
-pub struct SkillsPanel;
-
-#[derive(Component)]
-pub struct SkillPickerPanel;
-
-#[derive(Component)]
-pub struct SkillPickerTile(pub usize);
-
-#[derive(Component)]
-pub struct SkillPickerIcon(pub usize);
-
-#[derive(Component)]
-pub struct SkillPickerHotkey(pub usize);
-
-#[derive(Component)]
-pub struct SkillPickerTitle;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PanelKind {
     Always,
     Status,
     Inventory,
-    Skills,
-    SkillPicker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HudBtnAction {
     OpenSkillPicker(SkillSlotSide),
-    PickSkillTile(usize),
     ToggleRun,
     ToggleSit,
     ToggleStatus,
@@ -1214,14 +1216,12 @@ pub enum HudBtnAction {
     OpenInventory,
     /// A button of the bag window (`UiItem.ini`).
     Bag(crate::bag_layout::BagBtn),
-    CloseSkills,
     ToggleHorse,
     ToggleTeam,
     OpenSystemMenu,
     OpenShop,
     UsePotion(u8),
     AddStat(&'static str),
-    SkillRowAction(usize),
 }
 
 #[derive(Component)]
@@ -1367,31 +1367,6 @@ pub enum StatusField {
 
 #[derive(Component)]
 pub struct StatusTextTag(pub StatusField);
-
-#[derive(Component)]
-pub struct SkillRow(pub usize);
-
-#[derive(Component)]
-pub struct SkillRowIcon(pub usize);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SkillRowField {
-    Title,
-    Sub,
-    BtnLabel,
-}
-
-#[derive(Component)]
-pub struct SkillRowText(pub usize, pub SkillRowField);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SkillPanelField {
-    Points,
-    FooterTip,
-}
-
-#[derive(Component)]
-pub struct SkillPanelText(pub SkillPanelField);
 
 pub(crate) fn load_icon(
     files: &Files,
@@ -1689,29 +1664,6 @@ fn spawn_bar_row(
         });
 }
 
-fn spawn_close_btn(parent: &mut ChildSpawnerCommands, panel: PanelKind, action: HudBtnAction) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(34.0),
-                height: Val::Px(30.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(7.0)),
-                ..default()
-            },
-            BackgroundColor(BG_CLOSE),
-            BorderColor::all(BORDER_GOLD),
-            HudBtn::new(panel, action),
-        ))
-        .with_children(|b| {
-            b.spawn((
-                BitmapText::label("×", 18.0, TEXT_MAIN),
-            ));
-        });
-}
-
 pub fn spawn_in_game_ui(
     commands: &mut Commands,
     files: &Files,
@@ -1970,102 +1922,8 @@ pub fn spawn_in_game_ui(
     // 5. Status Window (C)
     spawn_status_panel(commands, files, images, role_name, open_panels);
 
-    // 6. Skills Window (F5)
-    spawn_skills_panel(commands, files, images, open_panels);
-
-    // 7. Floating Skill Picker Popup (above Left/Right hotbar slots)
-    spawn_skill_picker_panel(commands);
-}
-
-fn spawn_skill_picker_panel(commands: &mut Commands) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                bottom: Val::Px(BOTTOM_HUD_H + 4.0),
-                width: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::End,
-                ..default()
-            },
-            GlobalZIndex(UiLayer::POPUP),
-        ))
-        .with_children(|wrap| {
-            wrap.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
-                    padding: UiRect::all(Val::Px(9.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(10.0)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(BG_PANEL),
-                BorderColor::all(BORDER_GOLD),
-                UiSurface::new(UiSurfaceKind::SkillPicker, UiLayer::POPUP),
-                SkillPickerPanel,
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    BitmapText::label("Chọn chiêu · Di chuột + F2–F8 để gán phím", 12.0, TEXT_GOLD),
-                    SkillPickerTitle,
-                ));
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        max_width: Val::Px(460.0),
-                        column_gap: Val::Px(6.0),
-                        row_gap: Val::Px(6.0),
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        for i in 0..SKILL_ROWS {
-                            row.spawn((
-                                Node {
-                                    width: Val::Px(46.0),
-                                    height: Val::Px(46.0),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(7.0)),
-                                    overflow: Overflow::clip(),
-                                    display: Display::None,
-                                    ..default()
-                                },
-                                BackgroundColor(BG_CARD),
-                                BorderColor::all(BORDER_DIM),
-                                HudBtn::new(PanelKind::SkillPicker, HudBtnAction::PickSkillTile(i)),
-                                SkillPickerTile(i),
-                            ))
-                            .with_children(|tile| {
-                                tile.spawn((
-                                    ImageNode::default(),
-                                    Node {
-                                        width: Val::Px(38.0),
-                                        height: Val::Px(38.0),
-                                        ..default()
-                                    },
-                                    SkillPickerIcon(i),
-                                ));
-                                tile.spawn((
-                                    BitmapText::label("", 10.5, TEXT_JADE),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        right: Val::Px(2.0),
-                                        bottom: Val::Px(1.0),
-                                        ..default()
-                                    },
-                                    SkillPickerHotkey(i),
-                                ));
-                            });
-                        }
-                    });
-            });
-        });
+    // 6. Skill window and the skill list over the Left/Right slots
+    crate::skill_ui::spawn_skill_ui(commands, files, images);
 }
 
 fn spawn_status_panel(
@@ -2076,185 +1934,6 @@ fn spawn_status_panel(
     open: bool,
 ) {
     crate::status_ui::spawn_status_window(commands, files, images, role_name, open);
-}
-
-fn spawn_skills_panel(
-    commands: &mut Commands,
-    files: &Files,
-    images: &mut Assets<Image>,
-    open: bool,
-) {
-    let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
-    // Crop out the bottom baked-in "trang 1 trang 2" strip (y >= 242) so it never bleeds behind Row 5
-    let skill_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\skills_fight_opaque.spr", 0, 0, 0, 191, 240);
-    let mut panel_ent = commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(12.0),
-            top: Val::Px(54.0),
-            width: Val::Px(244.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            padding: UiRect::all(Val::Px(8.0)),
-            border: UiRect::all(Val::Px(2.0)),
-            display: if open { Display::Flex } else { Display::None },
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.97)),
-        BorderColor::all(Color::srgb(0.46, 0.38, 0.24)),
-        GlobalZIndex(20),
-        UiBlocker,
-        UiSurface::new(UiSurfaceKind::SkillsPanel, UiLayer::DOCK_RIGHT),
-        SkillsPanel,
-    ));
-    if let Some(h) = skill_bg {
-        panel_ent.insert(ImageNode::new(h).with_color(Color::srgba(0.28, 0.28, 0.26, 0.24)));
-    }
-    panel_ent.with_children(|panel| {
-            if let Some(h) = top_scroll {
-                panel.spawn((
-                    ImageNode::new(h),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(16.0),
-                        ..default()
-                    },
-                ));
-            }
-            // Authentic VLTK 1 Skills Header (UiSkillsSheet.ini)
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_HEADER),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|hdr| {
-                    hdr.spawn((
-                        BitmapText::label("Võ công [F5]", 13.5, TEXT_GOLD),
-                    ));
-                    hdr.spawn((
-                        BitmapText::label("Điểm: 0", 11.5, Color::srgb_u8(218, 255, 165)),
-                        SkillPanelText(SkillPanelField::Points),
-                    ));
-                    spawn_close_btn(hdr, PanelKind::Skills, HudBtnAction::CloseSkills);
-                });
-
-            // Authentic VLTK 1 5x5 Skill Icon Grid (UiSkillsFightSub.ini: 36x36 icons + green level under)
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        min_height: Val::Px(232.0),
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        align_content: AlignContent::FlexStart,
-                        column_gap: Val::Px(6.0),
-                        row_gap: Val::Px(6.0),
-                        padding: UiRect::all(Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.05, 0.04, 0.65)),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|grid| {
-                    for i in 0..SKILL_ROWS {
-                        grid.spawn((
-                            Node {
-                                width: Val::Px(38.0),
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                row_gap: Val::Px(1.0),
-                                display: Display::None,
-                                ..default()
-                            },
-                            SkillRow(i),
-                        ))
-                        .with_children(|cell| {
-                            // 38x38 clickable skill icon tile
-                            cell.spawn((
-                                Node {
-                                    width: Val::Px(38.0),
-                                    height: Val::Px(38.0),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                                    overflow: Overflow::clip(),
-                                    ..default()
-                                },
-                                BackgroundColor(BG_TRACK),
-                                BorderColor::all(BORDER_DIM),
-                                HudBtn::new(PanelKind::Skills, HudBtnAction::SkillRowAction(i)),
-                            ))
-                            .with_children(|ic| {
-                                ic.spawn((
-                                    ImageNode::default(),
-                                    Node {
-                                        width: Val::Px(34.0),
-                                        height: Val::Px(34.0),
-                                        ..default()
-                                    },
-                                    SkillRowIcon(i),
-                                ));
-                                // Top-left L / R / L+R active slot indicator
-                                ic.spawn((
-                                    BitmapText::label("", 9.0, TEXT_GOLD),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        left: Val::Px(2.0),
-                                        top: Val::Px(0.0),
-                                        ..default()
-                                    },
-                                    SkillRowText(i, SkillRowField::Sub),
-                                ));
-                                // Bottom-right hotkey (F2-F8) or '+' upgrade indicator
-                                ic.spawn((
-                                    BitmapText::label("", 9.5, TEXT_JADE),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        right: Val::Px(2.0),
-                                        bottom: Val::Px(0.0),
-                                        ..default()
-                                    },
-                                    SkillRowText(i, SkillRowField::BtnLabel),
-                                ));
-                            });
-                            // Green skill level number directly beneath icon (UiSkillsFightSub.ini: Color=218,255,165)
-                            cell.spawn((
-                                BitmapText::label("", 11.0, Color::srgb_u8(218, 255, 165)),
-                                SkillRowText(i, SkillRowField::Title),
-                            ));
-                        });
-                    }
-                });
-
-            // Compact footer tip
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_CARD),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|ft| {
-                    ft.spawn((
-                        BitmapText::label("Trái/Phải: Đặt L/R · Di chuột: Xem & F2–F8", 10.5, TEXT_JADE).wrapped(220.0),
-                        SkillPanelText(SkillPanelField::FooterTip),
-                    ));
-                });
-        });
 }
 
 /// Sync button enabled/active/highlight flags from latest stats & player state.
@@ -2276,7 +1955,6 @@ pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState,
 pub fn sync_button_states(
     f: Res<Form>,
     stats: Res<PlayerStats>,
-    catalog: Option<Res<SkillCatalog>>,
     ui_state: Res<InGameUiState>,
     p0: Res<crate::p0_ui::P0State>,
     player: Query<&Player>,
@@ -2286,11 +1964,6 @@ pub fn sync_button_states(
         return;
     }
     let (is_running, is_sitting) = player.single().map(|p| (p.running, p.sitting)).unwrap_or((true, false));
-    let visible = stats.visible_skills();
-    let usable = match catalog.as_deref() {
-        Some(cat) => stats.usable_skills_for_side(ui_state.skill_picker, cat),
-        None => stats.usable_skills(),
-    };
 
     for mut b in &mut btns {
         match b.action {
@@ -2298,22 +1971,6 @@ pub fn sync_button_states(
                 b.disabled = false;
                 b.active = ui_state.skill_picker == Some(side);
                 b.highlight = b.active || (side == SkillSlotSide::Right && stats.right_skill.is_some());
-            }
-            HudBtnAction::PickSkillTile(idx) => {
-                if let Some(entry) = usable.get(idx) {
-                    b.disabled = false;
-                    let is_current = match ui_state.skill_picker {
-                        Some(SkillSlotSide::Left) => stats.left_skill == entry.id,
-                        Some(SkillSlotSide::Right) => stats.right_skill == Some(entry.id),
-                        None => false,
-                    };
-                    b.active = is_current;
-                    b.highlight = is_current;
-                } else {
-                    b.disabled = true;
-                    b.active = false;
-                    b.highlight = false;
-                }
             }
             HudBtnAction::ToggleRun => {
                 b.disabled = !is_running && (stats.sp <= 0 || stats.sp_smooth < 1.0);
@@ -2349,32 +2006,6 @@ pub fn sync_button_states(
                 b.disabled = stats.attr_pts <= 0;
                 b.active = false;
                 b.highlight = stats.attr_pts > 0;
-            }
-            HudBtnAction::SkillRowAction(idx) => {
-                if let Some(entry) = visible.get(idx) {
-                    let is_basic = matches!(entry.id, 1 | 2 | 53);
-                    let in_slot = stats.left_skill == entry.id || stats.right_skill == Some(entry.id);
-                    if is_basic {
-                        b.disabled = false;
-                        b.active = in_slot;
-                        b.highlight = in_slot;
-                    } else if entry.id == 210 {
-                        b.disabled = false;
-                        b.active = in_slot;
-                        b.highlight = in_slot || entry.level >= 1;
-                    } else {
-                        let can_up = stats.skill_pts > 0
-                            && entry.level < entry.max_level
-                            && stats.level >= entry.req_level + entry.level;
-                        b.disabled = !can_up && entry.level <= 0;
-                        b.active = entry.level >= 1 && in_slot;
-                        b.highlight = can_up || b.active;
-                    }
-                } else {
-                    b.disabled = true;
-                    b.active = false;
-                    b.highlight = false;
-                }
             }
             _ => {
                 b.disabled = false;
@@ -2441,10 +2072,7 @@ pub fn update_ui_input(
             audio.play_ui(UiSound::WndOpenClose);
         }
         if keys.just_pressed(KeyCode::KeyS) {
-            ui_state.skills_open = !ui_state.skills_open;
-            if ui_state.skills_open {
-                ui_state.inventory_open = false;
-            }
+            ui_state.toggle_skills();
             audio.play_ui(UiSound::WndOpenClose);
         }
         if keys.just_pressed(KeyCode::F9) {
@@ -2461,58 +2089,22 @@ pub fn update_ui_input(
 
     let pressed = mouse.pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
-    let right_released = mouse.just_released(MouseButton::Right);
-    let visible = stats.visible_skills();
-    let usable = stats.usable_skills_for_side(ui_state.skill_picker, &catalog);
-    let mut hovered_skill_id: Option<u16> = None;
-    let under_money_box = ui_pointer.active_modal == Some(UiSurfaceKind::MoneyModal);
 
     for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => ui_pointer.allows(UiSurfaceKind::BottomHud),
             PanelKind::Status => ui_state.status_open && ui_pointer.allows(UiSurfaceKind::StatusPanel),
             PanelKind::Inventory => ui_state.inventory_open && ui_pointer.allows(UiSurfaceKind::InventoryPanel),
-            PanelKind::Skills => ui_state.skills_open && !under_money_box,
-            PanelKind::SkillPicker => ui_state.skill_picker.is_some() && !under_money_box,
         };
         let hot = panel_visible
             && !btn.disabled
             && cn.size.x > 0.0
             && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
 
-        if hot {
-            match btn.action {
-                HudBtnAction::PickSkillTile(idx) => {
-                    hovered_skill_id = usable.get(idx).map(|s| s.id);
-                }
-                HudBtnAction::SkillRowAction(idx) => {
-                    hovered_skill_id = visible.get(idx).filter(|s| s.level >= 1).map(|s| s.id);
-                }
-                _ => {}
-            }
-        }
-
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
         btn.was_hot = hot;
-
-        if hot && right_released {
-            if let HudBtnAction::SkillRowAction(idx) = btn.action {
-                if let Some(entry) = visible.get(idx) {
-                    let is_passive = entry.skill_style == 3
-                        || catalog.0.get(&entry.id).is_some_and(|m| m.skill_style == 3);
-                    if entry.level >= 1 && !is_passive {
-                        stats.right_skill = Some(entry.id);
-                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
-                        if is_aura {
-                            actions.pending_aura_skill = Some(entry.id);
-                        }
-                        audio.play_ui(UiSound::WndOpenClose);
-                    }
-                }
-            }
-        }
 
         // The right button uses the item. With a held item it only lets go of that one.
         if hot && mouse.just_pressed(MouseButton::Right) && inv.held.is_none() {
@@ -2533,21 +2125,6 @@ pub fn update_ui_input(
                         Some(side)
                     };
                 }
-                HudBtnAction::PickSkillTile(idx) => {
-                    if let Some(entry) = usable.get(idx) {
-                        let is_aura = catalog.0.get(&entry.id).is_some_and(|m| m.is_aura);
-                        match ui_state.skill_picker {
-                            Some(SkillSlotSide::Left) if !is_aura => {
-                                stats.left_skill = entry.id;
-                            }
-                            Some(SkillSlotSide::Right) => {
-                                stats.right_skill = Some(entry.id);
-                            }
-                            _ => {}
-                        }
-                        ui_state.skill_picker = None;
-                    }
-                }
                 HudBtnAction::ToggleRun => actions.toggle_run = true,
                 HudBtnAction::ToggleSit => actions.toggle_sit = true,
                 HudBtnAction::ToggleStatus => ui_state.status_open = !ui_state.status_open,
@@ -2557,12 +2134,7 @@ pub fn update_ui_input(
                         ui_state.skills_open = false;
                     }
                 }
-                HudBtnAction::ToggleSkills => {
-                    ui_state.skills_open = !ui_state.skills_open;
-                    if ui_state.skills_open {
-                        ui_state.inventory_open = false;
-                    }
-                }
+                HudBtnAction::ToggleSkills => ui_state.toggle_skills(),
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
                 HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0, stats.cash),
@@ -2570,7 +2142,6 @@ pub fn update_ui_input(
                     ui_state.inventory_open = true;
                     ui_state.skills_open = false;
                 }
-                HudBtnAction::CloseSkills => ui_state.skills_open = false,
                 HudBtnAction::ToggleTeam => actions.toggle_team = true,
                 HudBtnAction::OpenSystemMenu => actions.open_system_menu = true,
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
@@ -2592,27 +2163,6 @@ pub fn update_ui_input(
                     }
                 }
                 HudBtnAction::AddStat(stat) => actions.add_stat = Some(stat),
-                HudBtnAction::SkillRowAction(idx) => {
-                    if let Some(entry) = visible.get(idx) {
-                        let is_basic = matches!(entry.id, 1 | 2 | 53);
-                        if is_basic {
-                            stats.left_skill = entry.id;
-                        } else if entry.id == 210 {
-                            stats.right_skill = Some(210);
-                        } else if stats.skill_pts > 0
-                            && entry.level < entry.max_level
-                            && stats.level >= entry.req_level + entry.level
-                        {
-                            actions.add_skill = Some(entry.id);
-                        } else if entry.level >= 1 {
-                            if catalog.0.get(&entry.id).is_some_and(|m| m.is_aura) {
-                                stats.right_skill = Some(entry.id);
-                            } else {
-                                stats.left_skill = entry.id;
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -2641,7 +2191,7 @@ pub fn update_ui_input(
         let (fill, edge) = match btn.action {
             // The bar art already paints these boxes.
             HudBtnAction::UsePotion(_) | HudBtnAction::OpenSkillPicker(_) => (Color::NONE, Color::NONE),
-            HudBtnAction::CloseStatus | HudBtnAction::CloseSkills => (
+            HudBtnAction::CloseStatus => (
                 if hot { BG_CLOSE_HI } else { BG_CLOSE },
                 if hot { BORDER_GOLD_HI } else { BORDER_GOLD },
             ),
@@ -2656,7 +2206,7 @@ pub fn update_ui_input(
                 }
             }
             _ if btn.disabled => (BG_BTN_DIS, BORDER_DIM),
-            _ if btn.highlight && !btn.active && matches!(btn.action, HudBtnAction::AddStat(_) | HudBtnAction::SkillRowAction(_)) => (
+            _ if btn.highlight && !btn.active && matches!(btn.action, HudBtnAction::AddStat(_)) => (
                 if hot { BG_BTN_GOLD_HI } else { BG_BTN_GOLD },
                 if hot { BORDER_GOLD_HI } else { BORDER_GOLD },
             ),
@@ -2679,13 +2229,15 @@ pub fn update_ui_input(
         *border = BorderColor::all(edge);
     }
 
-    // F2..F8: hover a learned skill in Skill Picker or Võ công panel to bind; press in-game to quick-cast
+    // F2..F8: with the mouse on a learned skill of the skill list or the skill window the key is
+    // bound to it, else it casts its skill. F5 without a skill opens the skill window.
+    let hovered_skill = ui_state.hovered_skill.filter(|id| stats.skills.iter().any(|s| s.id == *id && s.level >= 1));
     if !chat.typing && !minimap.blocks_keyboard() {
         for (idx, &kc) in QUICK_KEY_CODES.iter().enumerate() {
             if !keys.just_pressed(kc) {
                 continue;
             }
-            if let Some(sid) = hovered_skill_id {
+            if let Some(sid) = hovered_skill {
                 let is_passive = catalog.0.get(&sid).is_some_and(|m| m.skill_style == 3);
                 if is_passive {
                     chat.push_sys("Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể gán phím hoặc đặt vào ô skill!".to_string());
@@ -2706,6 +2258,9 @@ pub fn update_ui_input(
                     actions.cast_skill = Some(sid);
                     ui_state.skill_picker = None;
                 }
+            } else if kc == KeyCode::F5 && !p0.blocks_keyboard() {
+                ui_state.toggle_skills();
+                audio.play_ui(UiSound::WndOpenClose);
             }
         }
     }
@@ -2722,12 +2277,12 @@ pub fn sync_top_and_bars(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut bars: Query<
         (&BarFill, &mut Node),
-        (Without<TargetPanel>, Without<StatusPanel>, Without<SkillsPanel>, Without<HudTextTag>),
+        (Without<TargetPanel>, Without<StatusPanel>, Without<HudTextTag>),
     >,
     mut labels: Query<(&HudTextTag, &mut BitmapText)>,
     mut panels: Query<
-        (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>, Option<&SkillsPanel>),
-        (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>, With<SkillsPanel>)>),
+        (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>),
+        (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>)>),
     >,
     mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
     mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
@@ -2736,13 +2291,11 @@ pub fn sync_top_and_bars(
         return;
     }
 
-    for (mut node, tp, sp, sk) in &mut panels {
+    for (mut node, tp, sp) in &mut panels {
         node.display = if tp.is_some() {
             if ui_state.target.is_some() { Display::Flex } else { Display::None }
         } else if sp.is_some() {
             if ui_state.status_open { Display::Flex } else { Display::None }
-        } else if sk.is_some() {
-            if ui_state.skills_open { Display::Flex } else { Display::None }
         } else {
             node.display
         };
@@ -2910,69 +2463,6 @@ pub fn sync_buff_hud(
     }
 }
 
-pub fn sync_skill_picker(
-    f: Res<Form>,
-    stats: Res<PlayerStats>,
-    ui_state: Res<InGameUiState>,
-    catalog: Res<SkillCatalog>,
-    files: Res<Files>,
-    mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
-    mut panel_q: Query<&mut Node, With<SkillPickerPanel>>,
-    mut title_q: Query<&mut BitmapText, (With<SkillPickerTitle>, Without<SkillPickerHotkey>)>,
-    mut tiles_q: Query<(&SkillPickerTile, &mut Node), Without<SkillPickerPanel>>,
-    mut icons_q: Query<(&SkillPickerIcon, &mut ImageNode)>,
-    mut hotkeys_q: Query<(&SkillPickerHotkey, &mut BitmapText), Without<SkillPickerTitle>>,
-) {
-    if !f.in_game {
-        return;
-    }
-    let want_disp = if ui_state.skill_picker.is_some() {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    for mut node in &mut panel_q {
-        if node.display != want_disp {
-            node.display = want_disp;
-        }
-    }
-    let Some(side) = ui_state.skill_picker else {
-        return;
-    };
-    let side_txt = match side {
-        SkillSlotSide::Left => "Ô Trái (L)",
-        SkillSlotSide::Right => "Ô Phải (R)",
-    };
-    for mut t in &mut title_q {
-        t.text = format!("Đặt chiêu {side_txt} · Di chuột + F2–F8 để gán phím");
-    }
-    let usable = stats.usable_skills_for_side(Some(side), &catalog);
-    for (tile, mut node) in &mut tiles_q {
-        node.display = if tile.0 < usable.len() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    for (icon, mut img) in &mut icons_q {
-        let Some(entry) = usable.get(icon.0) else { continue };
-        let Some(meta) = catalog.0.get(&entry.id) else { continue };
-        if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
-            if img.image != h {
-                img.image = h;
-            }
-        }
-    }
-    for (hk, mut t) in &mut hotkeys_q {
-        t.text = usable
-            .get(hk.0)
-            .and_then(|e| stats.hotkey_label(e.id))
-            .unwrap_or("")
-            .to_string();
-    }
-}
-
 pub fn sync_status_panel(
     f: Res<Form>,
     stats: Res<PlayerStats>,
@@ -3018,117 +2508,6 @@ pub fn sync_status_panel(
             StatusField::RLight => t.text = format!("{}%", stats.rlight),
             StatusField::RFire => t.text = format!("{}%", stats.rfire),
             StatusField::RPois => t.text = format!("{}%", stats.rpois),
-        }
-    }
-}
-
-pub fn sync_skills_panel(
-    f: Res<Form>,
-    stats: Res<PlayerStats>,
-    ui_state: Res<InGameUiState>,
-    catalog: Res<SkillCatalog>,
-    files: Res<Files>,
-    mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
-    mut rows: Query<(&SkillRow, &mut Node)>,
-    mut row_icons: Query<(&SkillRowIcon, &mut ImageNode), Without<SkillRow>>,
-    mut row_texts: Query<(&SkillRowText, &mut BitmapText), Without<SkillRow>>,
-    mut panel_texts: Query<(&SkillPanelText, &mut BitmapText), (Without<SkillRow>, Without<SkillRowText>)>,
-) {
-    if !f.in_game || !ui_state.skills_open {
-        return;
-    }
-
-    let visible = stats.visible_skills();
-
-    for (row, mut node) in &mut rows {
-        node.display = if row.0 < visible.len() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-
-    for (icon, mut img) in &mut row_icons {
-        let Some(entry) = visible.get(icon.0) else { continue };
-        let Some(meta) = catalog.0.get(&entry.id) else { continue };
-        let h = load_icon(&files, &mut images, &mut icon_cache, &meta.icon)
-            .or_else(|| load_icon(&files, &mut images, &mut icon_cache, r"\spr\Ui\技能图标\icon_sk_ty_ap.spr"));
-        if let Some(h) = h {
-            if img.image != h {
-                img.image = h;
-            }
-        }
-        img.color = if entry.level <= 0 {
-            Color::srgba(0.55, 0.55, 0.55, 0.9)
-        } else {
-            Color::WHITE
-        };
-    }
-
-    for (rt, mut t) in &mut row_texts {
-        let Some(entry) = visible.get(rt.0) else { continue };
-        let is_basic = matches!(entry.id, 1 | 2 | 53);
-        let is_left = stats.left_skill == entry.id;
-        let is_right = stats.right_skill == Some(entry.id);
-        let is_selected = is_left || is_right;
-        let can_up = !is_basic
-            && stats.skill_pts > 0
-            && entry.level < entry.max_level
-            && stats.level >= entry.req_level + entry.level;
-        let hk_badge = stats
-            .hotkey_label(entry.id)
-            .map(|k| format!(" [{k}]"))
-            .unwrap_or_default();
-
-        match rt.1 {
-            SkillRowField::Title => {
-                // Authentic VLTK 1 green level number beneath the 36x36 skill icon
-                t.text = format!("{}", entry.level);
-                t.color = if is_selected {
-                    TEXT_GOLD
-                } else if entry.level > 0 {
-                    Color::srgb_u8(218, 255, 165)
-                } else {
-                    TEXT_MUTED
-                };
-            }
-            SkillRowField::Sub => {
-                // Top-left L / R active slot badge
-                t.text = match (is_left, is_right) {
-                    (true, true) => "L/R".into(),
-                    (true, false) => "L".into(),
-                    (false, true) => "R".into(),
-                    (false, false) => String::new(),
-                };
-                t.color = TEXT_GOLD;
-            }
-            SkillRowField::BtnLabel => {
-                // Bottom-right '+' upgrade indicator or bound hotkey (F2..F8)
-                if can_up {
-                    t.text = "+".into();
-                    t.color = Color::srgb_u8(255, 224, 64);
-                } else if !hk_badge.is_empty() {
-                    t.text = stats.hotkey_label(entry.id).unwrap_or("").to_string();
-                    t.color = TEXT_JADE;
-                } else {
-                    t.text.clear();
-                }
-            }
-        }
-    }
-
-    let has_faction = stats.skills.iter().any(|s| !matches!(s.id, 1 | 2 | 53 | 210));
-    for (pt, mut t) in &mut panel_texts {
-        match pt.0 {
-            SkillPanelField::Points => t.text = format!("Điểm: {}", stats.skill_pts),
-            SkillPanelField::FooterTip => {
-                t.text = if !has_faction {
-                    "Lv.10 tìm Sứ giả môn phái để nhập phái học võ công.".into()
-                } else {
-                    "Trái/Phải: Đặt ô L/R · Di chuột: Xem & F2–F8".into()
-                };
-            }
         }
     }
 }
