@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::esc_menu::EscMenuState;
-use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel};
+use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel, HUD_FRAME_W, TOP_BAR_H, TOP_BAR_RIGHT};
 use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::jx_features::{ShopState, WorldMapState};
@@ -34,6 +34,7 @@ impl UiLayer {
     pub const DOCK_LEFT: i32 = 25;
     pub const DOCK_RIGHT: i32 = 26;
     pub const DOCK_RIGHT_AUX: i32 = 27;
+    pub const RANK: i32 = 30;
     pub const POPUP: i32 = 35;
     pub const MODAL_MAP: i32 = 50;
     pub const MODAL_SHOP: i32 = 52;
@@ -71,6 +72,7 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    RankPanel,
 }
 
 /// Marker component placed on every interactive / pointer-blocking UI root panel.
@@ -168,6 +170,7 @@ impl UiPointerState {
 /// Standard panel widths used by responsive layout math.
 pub const MINIMAP_STRIP_W: f32 = 190.0; // 4px margin + 182px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
+pub const MINIMAP_TOP: f32 = 4.0;
 pub const INV_PANEL_W: f32 = crate::bag_layout::MAIN_W * crate::bag_layout::SCALE;
 pub const INV_PANEL_H: f32 = crate::bag_layout::MAIN_H * crate::bag_layout::SCALE;
 pub const SKILLS_PANEL_W: f32 = 244.0;
@@ -192,6 +195,7 @@ pub struct UiLayoutMetrics {
     pub right_dock_top: f32,
     pub storebox_right: f32,
     pub minimap_auto_collapsed: bool,
+    pub minimap_top: f32,
 }
 
 impl Default for UiLayoutMetrics {
@@ -235,6 +239,13 @@ pub fn compute_layout(
         (8.0, true)
     };
 
+    // In a narrow window the minimap would cover the end of the vitals bar, where "Hạng" opens
+    // the ranking boards, so it goes below the bar. The collapsed header stays at the top: below
+    // it the bag has no room to go down.
+    let top_bar_right = win_w / 2.0 + TOP_BAR_RIGHT - HUD_FRAME_W / 2.0;
+    let covers_top_bar = win_w - MINIMAP_STRIP_W < top_bar_right;
+    let minimap_top = if covers_top_bar && !minimap_auto_collapsed { TOP_BAR_H + 2.0 } else { MINIMAP_TOP };
+
     let storebox_right = if inv_open {
         right_dock_right + INV_PANEL_W + PANEL_GAP
     } else {
@@ -266,6 +277,7 @@ pub fn compute_layout(
         right_dock_top: RIGHT_DOCK_TOP,
         storebox_right,
         minimap_auto_collapsed,
+        minimap_top,
     }
 }
 
@@ -579,6 +591,7 @@ pub struct EscapeParams<'w> {
     p0: ResMut<'w, P0State>,
     quest: ResMut<'w, QuestJournalState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
+    rank: ResMut<'w, crate::rank_ui::RankState>,
 }
 
 /// Closes every open in-game window, like the original `UiCloseWndsInGame(false)`.
@@ -595,7 +608,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.wm.open
         || p.minimap.expanded
         || p.quest.open
-        || p.team.panel_open;
+        || p.team.panel_open
+        || p.rank.open;
     if !any_open {
         return false;
     }
@@ -623,6 +637,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.minimap.expanded = false;
     p.quest.open = false;
     p.team.panel_open = false;
+    p.rank.open = false;
     true
 }
 
@@ -888,7 +903,15 @@ mod tests {
                 let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
                 let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
                 let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
-                let minimap = Rect { x: w - 4.0 - 182.0, y: 4.0, w: 182.0, h: minimap_h };
+                let minimap = Rect { x: w - 4.0 - 182.0, y: m.minimap_top, w: 182.0, h: minimap_h };
+                let top_bar = Rect { x: w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
+
+                if !m.minimap_auto_collapsed {
+                    assert!(!top_bar.intersects(minimap), "minimap covered the vitals bar at {w}x{h}");
+                }
+                if w > 800.0 {
+                    assert_eq!(m.minimap_top, MINIMAP_TOP, "minimap moved at {w}x{h}");
+                }
 
                 // AutoBar never overlaps Quest / Left Dock
                 assert!(
@@ -987,6 +1010,7 @@ mod tests {
         world.init_resource::<P0State>();
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
+        world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
         (world, schedule, sent)
@@ -1025,6 +1049,7 @@ mod tests {
         world.resource_mut::<MinimapState>().expanded = true;
         world.resource_mut::<QuestJournalState>().open = true;
         world.resource_mut::<crate::team_ui::TeamState>().panel_open = true;
+        world.resource_mut::<crate::rank_ui::RankState>().open = true;
 
         press_esc(&mut world, &mut schedule);
         let ui = world.resource::<InGameUiState>();
@@ -1035,6 +1060,7 @@ mod tests {
         assert!(!world.resource::<WorldMapState>().open && !world.resource::<MinimapState>().expanded);
         assert!(!world.resource::<QuestJournalState>().open);
         assert!(!world.resource::<crate::team_ui::TeamState>().panel_open);
+        assert!(!world.resource::<crate::rank_ui::RankState>().open);
         let mut cmds: Vec<String> = sent.try_iter().collect();
         cmds.sort();
         assert_eq!(cmds, ["box_close", "shop_close"], "the server knows that both are closed");
@@ -1049,7 +1075,7 @@ mod tests {
     /// Each window alone keeps the menu closed, so none is missing from the list.
     #[test]
     fn esc_with_any_single_window_open_does_not_open_the_menu() {
-        let open: [(&str, fn(&mut World)); 11] = [
+        let open: [(&str, fn(&mut World)); 12] = [
             ("bag", |w| w.resource_mut::<InGameUiState>().inventory_open = true),
             ("status", |w| w.resource_mut::<InGameUiState>().status_open = true),
             ("skills", |w| w.resource_mut::<InGameUiState>().skills_open = true),
@@ -1060,6 +1086,7 @@ mod tests {
             ("world map", |w| w.resource_mut::<WorldMapState>().open = true),
             ("minimap", |w| w.resource_mut::<MinimapState>().expanded = true),
             ("quests", |w| w.resource_mut::<QuestJournalState>().open = true),
+            ("ranking", |w| w.resource_mut::<crate::rank_ui::RankState>().open = true),
             ("party", |w| w.resource_mut::<crate::team_ui::TeamState>().panel_open = true),
         ];
         for (name, open) in open {

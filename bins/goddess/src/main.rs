@@ -1,5 +1,6 @@
 //! Standalone JX RoleDB server (`goddess`), defaulting to TCP `127.0.0.1:5001` and `data/roledb/`.
 
+mod ladder;
 mod store;
 
 use std::env;
@@ -17,6 +18,8 @@ use jx_role::{Request, Response};
 use crate::store::RoleStore;
 
 const BACKUP_INTERVAL: Duration = Duration::from_secs(600);
+/// The original ranks the characters once a day, with its backup.
+const LADDER_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const MAX_LINE: usize = 64 * 1024;
 
 fn write_reply(writer: &mut TcpStream, resp: &Response) -> std::io::Result<()> {
@@ -117,6 +120,7 @@ fn main() -> ExitCode {
         eprintln!("goddess: JX_DEV_VIP=1 -> seeded dev VIP accounts (do NOT use in production)");
     }
     store.update_world_ranking();
+    store.update_ladder();
     let (accts, roles) = store.counts();
     println!("goddess: opened {db_dir} ({accts} accounts, {roles} roles)");
     if internal_token.is_empty() {
@@ -132,6 +136,12 @@ fn main() -> ExitCode {
             Ok(None) => {}
             Err(err) => eprintln!("goddess: snapshot error: {err}"),
         }
+    });
+
+    let ladder_store = Arc::clone(&shared);
+    thread::spawn(move || loop {
+        thread::sleep(LADDER_INTERVAL);
+        ladder_store.lock().expect("roledb store").update_ladder();
     });
 
     let listener = match TcpListener::bind((bind_host.as_str(), port)) {

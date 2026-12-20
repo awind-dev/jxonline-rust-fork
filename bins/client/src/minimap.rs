@@ -397,7 +397,7 @@ pub fn spawn_minimap_ui(
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(4.0),
-                top: Val::Px(4.0),
+                top: Val::Px(crate::ui_manager::MINIMAP_TOP),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -1124,7 +1124,7 @@ pub fn sync_minimap_ui(
         } else {
             node.left = Val::Auto;
             node.right = Val::Px(4.0);
-            node.top = Val::Px(4.0);
+            node.top = Val::Px(layout.minimap_top);
             node.bottom = Val::Auto;
             node.width = Val::Auto;
             node.height = Val::Auto;

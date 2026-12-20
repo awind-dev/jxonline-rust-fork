@@ -6,7 +6,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::protocol::{Request, Response};
+use crate::protocol::{LadderEntry, Request, Response};
 use crate::schema::{role_crc32, RoleData, RoleSummary};
 
 #[derive(Debug, Clone)]
@@ -233,6 +233,14 @@ impl GoddessClient {
         })? {
             Response::Ok => Ok(()),
             other => Err(ClientError::Transport(format!("unexpected unlock reply: {other:?}"))),
+        }
+    }
+
+    /// All ranking boards; the board with ID `n` is at `n - 1`.
+    pub fn get_ladder(&self) -> Result<Vec<Vec<LadderEntry>>, ClientError> {
+        match self.request(&Request::GetLadder)? {
+            Response::Ladder { boards } => Ok(boards),
+            other => Err(ClientError::Transport(format!("unexpected ladder reply: {other:?}"))),
         }
     }
 

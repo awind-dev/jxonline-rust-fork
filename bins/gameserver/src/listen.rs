@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use jx_data::DataRoot;
 use jx_role::net::read_line_capped;
 use jx_role::{
-    ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
-    SkillData, SkillStateData, EQUIP_SLOTS, SCHEMA_VERSION,
+    ClientError, GoddessClient, GsToBishop, ItemData, LadderEntry, MagicLineData, QuickPotionRef, RoleData,
+    SkillData, SkillStateData, EQUIP_SLOTS, LADDER_COUNT, SCHEMA_VERSION,
 };
 
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
@@ -509,6 +509,38 @@ fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
     out
 }
 
+type Ladder = Arc<Mutex<Vec<Vec<LadderEntry>>>>;
+
+/// Time between two reads of the ranking boards (`defMAX_STAT_QUERY_TIME`).
+const LADDER_INTERVAL: Duration = Duration::from_secs(5 * 3600);
+const LADDER_RETRY: Duration = Duration::from_secs(60);
+
+/// Keeps the copy of the ranking boards fresh, outside of the game loop. The old copy stays when
+/// Goddess does not answer.
+fn spawn_ladder_updates(goddess: Arc<GoddessClient>, ladder: Ladder) {
+    thread::spawn(move || loop {
+        let wait = match goddess.get_ladder() {
+            Ok(boards) => {
+                *ladder.lock().expect("ladder") = boards;
+                LADDER_INTERVAL
+            }
+            Err(err) => {
+                eprintln!("goddess ladder: {err}");
+                LADDER_RETRY
+            }
+        };
+        thread::sleep(wait);
+    });
+}
+
+/// Reply to a query of one ranking board (`KProtocolProcess::LadderQuery`). The name is last,
+/// because it can hold any character.
+fn ladder_lines(boards: &[Vec<LadderEntry>], id: usize) -> String {
+    let board = id.checked_sub(1).and_then(|i| boards.get(i)).map_or(&[][..], Vec::as_slice);
+    let lines: String = board.iter().map(|e| format!("ladder {id}|{}|{}\n", e.value, e.name)).collect();
+    format!("{lines}ladder_end {id}\n")
+}
+
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
     pub(crate) admin_card_accounts: HashSet<String>,
@@ -518,6 +550,8 @@ pub(crate) struct World {
     pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     goddess: Option<Arc<GoddessClient>>,
+    /// Copy of the ranking boards of Goddess (`KLadder`); the board with ID `n` is at `n - 1`.
+    ladder: Ladder,
     save_tx: Option<mpsc::Sender<SaveJob>>,
     tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
     online_count: Arc<AtomicU32>,
@@ -954,6 +988,11 @@ pub fn serve(
         (None, None)
     };
 
+    let ladder = Ladder::default();
+    if let Some(client) = &goddess {
+        spawn_ladder_updates(Arc::clone(client), Arc::clone(&ladder));
+    }
+
     let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
     let online_count = Arc::new(AtomicU32::new(0));
     let bishop_tx = bishop_addr.map(|addr| {
@@ -983,6 +1022,7 @@ pub fn serve(
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         goddess,
+        ladder,
         save_tx,
         tickets,
         online_count,
@@ -3326,6 +3366,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 "{}ok quests\n",
                 world.quest_guide.protocol_lines(role.world, &role.stats)
             )
+        }
+        "ladder" => {
+            if account.is_none() {
+                return "fail login first\n".to_string();
+            }
+            let Some(id) = parts.next().and_then(|v| v.parse().ok()).filter(|id| (1..=LADDER_COUNT).contains(id)) else {
+                return "fail ladder <id>\n".to_string();
+            };
+            format!("{}ok ladder\n", ladder_lines(&world.ladder.lock().expect("ladder"), id))
         }
         "addstat" => {
             let Some(name) = account.clone() else {
@@ -6185,6 +6234,7 @@ mod tests {
             frames: Default::default(),
             next_session: Default::default(),
             goddess: None,
+            ladder: Default::default(),
             save_tx: None,
             tickets: Default::default(),
             online_count: Default::default(),
@@ -6791,6 +6841,7 @@ fail admin_card_denied
             projectiles: Mutex::new(Vec::new()),
             next_session: AtomicU64::new(2),
             goddess: None,
+            ladder: Default::default(),
             save_tx: None,
             tickets: Default::default(),
             online_count: Default::default(),
@@ -7040,5 +7091,23 @@ fail admin_card_denied
         let _ = sync_world_transition_fight_state(&safe_zones, prev_world, prev_fight, &mut role);
         assert_eq!(role.stats.fight_state, 1);
         assert!(role.stat_dirty);
+    }
+
+    #[test]
+    fn a_ladder_query_returns_the_lines_of_one_board() {
+        let Some(world) = world_with_role("acc") else { return };
+        let ask = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+        assert_eq!(ask("ladder 2"), "ladder_end 2\nok ladder\n", "no boards yet");
+
+        let entry = |name: &str, value| LadderEntry { name: name.into(), value };
+        let mut boards = vec![Vec::new(); LADDER_COUNT];
+        boards[1] = vec![entry("Đại Hiệp", 5_000_000_000), entry("a|b", 7)];
+        *world.ladder.lock().unwrap() = boards;
+        assert_eq!(ask("ladder 2"), "ladder 2|5000000000|Đại Hiệp\nladder 2|7|a|b\nladder_end 2\nok ladder\n");
+        assert_eq!(ask("ladder 25"), "ladder_end 25\nok ladder\n");
+        for bad in ["ladder", "ladder 0", "ladder 26", "ladder -1", "ladder x"] {
+            assert!(ask(bad).starts_with("fail ladder"), "{bad}");
+        }
+        assert!(command("ladder 1", &mut None, 1, &world).starts_with("fail login"));
     }
 }

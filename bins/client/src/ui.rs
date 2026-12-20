@@ -77,7 +77,7 @@ impl Ini {
         Self(parse_ini(&text))
     }
 
-    fn find(&self, name: &str) -> Option<&Section> {
+    pub fn find(&self, name: &str) -> Option<&Section> {
         self.0.iter().find(|s| s.name.eq_ignore_ascii_case(name))
     }
 

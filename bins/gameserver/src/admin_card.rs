@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use crate::item::{ItemInstance, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC};
 use crate::listen::{ActiveDialog, Role, World};
-use crate::player::faction_id_from_str;
+use jx_role::faction_id_from_str;
 
 const DETAIL: u16 = 1;
 const PARTICULAR: u16 = u16::MAX;

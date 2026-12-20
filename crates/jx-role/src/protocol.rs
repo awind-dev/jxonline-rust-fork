@@ -4,6 +4,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::{RoleData, RoleSummary};
 
+/// Number of ranking boards. Their IDs are `1..=LADDER_COUNT` (`KLadder.h`).
+pub const LADDER_COUNT: usize = 25;
+
+/// One line of a ranking board (`TRoleList`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LadderEntry {
+    pub name: String,
+    pub value: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 pub enum Request {
@@ -43,6 +53,7 @@ pub enum Request {
     UnlockAll {
         lock_owner: String,
     },
+    GetLadder,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +74,10 @@ pub enum Response {
     },
     Role {
         role: Box<RoleData>,
+    },
+    /// The board with ID `n` is `boards[n - 1]`.
+    Ladder {
+        boards: Vec<Vec<LadderEntry>>,
     },
     Error {
         code: String,
