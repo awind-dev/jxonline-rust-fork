@@ -207,6 +207,173 @@ impl NpcState {
     }
 }
 
+/// Shared combat status container (curses, poison DoT, slow, stun) used identically
+/// for both PvE (`NpcInstance`) and PvP (`Role`) targets.
+#[derive(Clone, Debug, Default)]
+pub struct CombatStatus {
+    pub slow_until: u64,
+    pub stun_until: u64,
+    pub poison_ticks: u16,
+    pub poison_dmg: i32,
+    pub next_poison_tick: u64,
+    pub poison_interval: u64,
+    pub poison_caster: Option<String>,
+    pub curses: Vec<NpcCurseState>,
+}
+
+impl CombatStatus {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn prune_curses(&mut self, now: u64) {
+        if !self.curses.is_empty() {
+            self.curses.retain(|c| now < c.until_tick);
+        }
+    }
+
+    pub fn apply_curse(&mut self, now: u64, curse: &crate::player::EvaluatedCurse) {
+        self.prune_curses(now);
+        let old_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+        self.curses.retain(|c| c.skill_id != curse.skill_id);
+        self.curses.push(NpcCurseState {
+            skill_id: curse.skill_id,
+            state_special_id: curse.state_special_id,
+            until_tick: now.saturating_add(curse.duration_frames.max(18)),
+            poison_time_reduce_p: curse.poison_time_reduce_p,
+            freeze_time_reduce_p: curse.freeze_time_reduce_p,
+            stun_time_reduce_p: curse.stun_time_reduce_p,
+            poison_res_p: curse.poison_res_p,
+            fire_res_p: curse.fire_res_p,
+            cold_res_p: curse.cold_res_p,
+            light_res_p: curse.light_res_p,
+            phys_res_p: curse.phys_res_p,
+            all_res_p: curse.all_res_p,
+            def_add: curse.def_add,
+            walk_speed_p: curse.walk_speed_p,
+        });
+        if self.poison_ticks > 0 {
+            let new_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+            if new_reduce < old_reduce {
+                let old_mult = (100 - old_reduce).max(1) as u64;
+                let new_mult = (100 - new_reduce).max(1) as u64;
+                let scaled =
+                    ((self.poison_ticks as u64).saturating_mul(new_mult) + old_mult - 1) / old_mult;
+                self.poison_ticks = scaled.clamp(self.poison_ticks as u64, 2000) as u16;
+            }
+        }
+    }
+
+    pub fn poison_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.poison_time_reduce_p)
+            .sum()
+    }
+
+    pub fn freeze_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.freeze_time_reduce_p)
+            .sum()
+    }
+
+    pub fn stun_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.stun_time_reduce_p)
+            .sum()
+    }
+
+    pub fn scale_poison_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn scale_freeze_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.freeze_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn scale_stun_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.stun_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn curse_res_delta(&self, now: u64, elem: Option<crate::player::SkillElement>) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| {
+                c.all_res_p
+                    + match elem {
+                        Some(crate::player::SkillElement::Fire) => c.fire_res_p,
+                        Some(crate::player::SkillElement::Cold) => c.cold_res_p,
+                        Some(crate::player::SkillElement::Light) => c.light_res_p,
+                        Some(crate::player::SkillElement::Poison) => c.poison_res_p,
+                        None => c.phys_res_p,
+                    }
+            })
+            .sum()
+    }
+
+    pub fn active_curse_state_ids(&self, now: u64) -> Vec<u16> {
+        let mut ids = Vec::new();
+        for c in &self.curses {
+            if now < c.until_tick && c.state_special_id > 0 && !ids.contains(&c.state_special_id) {
+                ids.push(c.state_special_id);
+            }
+        }
+        ids
+    }
+
+    /// Unified `KNpc::ReceiveDamage` poison mixing (`KNpc.cpp:2413-2435`).
+    /// `extra_reduce_pct` is the player's equipment `poison_reduce` (0 for NPCs).
+    pub fn apply_poison_mix(
+        &mut self,
+        now: u64,
+        caster_acct: &str,
+        dmg: i32,
+        ticks: u16,
+        interval: u64,
+        extra_reduce_pct: i32,
+    ) {
+        if dmg <= 0 || ticks == 0 {
+            return;
+        }
+        let iv = interval.max(1);
+        let t2 = (ticks as u64).saturating_mul(iv).max(iv);
+        let (final_d, raw_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
+            let d1 = self.poison_dmg as u64;
+            let c1 = (if self.poison_interval > 0 { self.poison_interval } else { iv }).clamp(1, 120);
+            let t1 = (self.poison_ticks as u64).saturating_mul(c1).max(c1);
+            let d2 = dmg as u64;
+            let c2 = iv;
+            let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
+            let denom = (d1 * c2 + d2 * c1).max(1);
+            let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / denom;
+            let mixed_c = ((c1 + c2) / 2).max(1);
+            (mixed_d, mixed_t, mixed_c)
+        } else {
+            (dmg as u64, t2, iv)
+        };
+        let scaled_t = self.scale_poison_time(raw_t, now);
+        let final_t = (scaled_t * (100 - extra_reduce_pct.clamp(0, 95)) as u64 / 100).max(1);
+        self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
+        self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
+        self.poison_interval = final_c;
+        self.next_poison_tick = if self.next_poison_tick > now {
+            self.next_poison_tick.min(now + final_c)
+        } else {
+            now + final_c
+        };
+        self.poison_caster = Some(caster_acct.to_string());
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NpcInstance {
     pub id: u32,
@@ -1347,8 +1514,11 @@ mod tests {
             open_shop_id: 0,
             open_ktc: false,
             active_aura: None,
+            status: CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            pk_switch_at: None,
+            dir: 0,
             team_id: 0,
         };
 

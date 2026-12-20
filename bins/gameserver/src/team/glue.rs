@@ -467,8 +467,11 @@ mod glue_tests {
             open_shop_id: 0,
             open_ktc: false,
             active_aura: None,
+            status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            pk_switch_at: None,
+            dir: 0,
             team_id: 0,
         }
     }
