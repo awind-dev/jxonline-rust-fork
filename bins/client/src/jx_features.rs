@@ -3588,12 +3588,20 @@ pub fn tick_npc_curse_effects(
     mut cache: ResMut<crate::AnimCache>,
     mut images: ResMut<Assets<Image>>,
     npcs_q: Query<&crate::NpcMark>,
+    remote: Res<crate::RemotePlayers>,
     mut effects: Query<(Entity, &mut Transform, &mut Sprite, &mut Visibility, &mut NpcCurseEffect)>,
 ) {
     let mut alive_npcs: HashMap<u32, (Vec2, &[u16])> = HashMap::new();
     for npc in &npcs_q {
         if npc.action != crate::npcres::NpcAction::Dead && !npc.curse_state_ids.is_empty() {
             alive_npcs.insert(npc.id, (npc.render_pos, npc.curse_state_ids.as_slice()));
+        }
+    }
+    for (&rid, ids) in &remote.curses {
+        if !remote.dead.contains(&rid) && !ids.is_empty() {
+            if let Some(&pos) = remote.render_positions.get(&rid).or_else(|| remote.positions.get(&rid)) {
+                alive_npcs.insert(rid, (pos, ids.as_slice()));
+            }
         }
     }
 

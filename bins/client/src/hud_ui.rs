@@ -704,6 +704,8 @@ pub struct PlayerStats {
     pub server_run: bool,
     pub server_sit: bool,
     pub fight_state: i32,
+    /// `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
+    pub pk_mode: u8,
     pub sex: i32,
     pub synced: bool,
     pub faction: String,
@@ -715,6 +717,7 @@ pub struct PlayerStats {
     pub left_skill: u16,
     pub right_skill: Option<u16>,
     pub quick_keys: [Option<u16>; QUICK_KEY_COUNT],
+    pub binds_loaded: bool,
     pub skills: Vec<SkillEntry>,
     pub horse: bool,
     /// Count left and item (genre, detail, level) of each quick slot.
@@ -767,6 +770,7 @@ impl Default for PlayerStats {
             server_run: true,
             server_sit: false,
             fight_state: 0,
+            pk_mode: 0,
             sex: 0,
             synced: false,
             faction: String::new(),
@@ -778,6 +782,7 @@ impl Default for PlayerStats {
             left_skill: 53,
             right_skill: None,
             quick_keys: [None; QUICK_KEY_COUNT],
+            binds_loaded: false,
             skills: Vec::new(),
             horse: false,
             potions: [0; QUICK_SLOTS],
@@ -925,6 +930,7 @@ impl PlayerStats {
                 "run" => self.server_run = val != 0,
                 "sit" => self.server_sit = val != 0,
                 "fight" => self.fight_state = val,
+                "pk" => self.pk_mode = val.clamp(0, 2) as u8,
                 "sex" => self.sex = val,
                 "cash" => self.cash = val.max(0),
                 "camp" => self.camp = val,
@@ -1093,6 +1099,68 @@ impl PlayerStats {
         self.quick_keys[key_idx] = Some(skill_id);
     }
 
+    fn skill_binds_path(account: &str, role: &str) -> std::path::PathBuf {
+        let clean = |s: &str| -> String {
+            s.chars()
+                .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect()
+        };
+        std::path::PathBuf::from("data/client/skill_binds")
+            .join(format!("{}__{}.txt", clean(account), clean(role)))
+    }
+
+    pub fn save_skill_binds(&self, account: &str, role: &str) {
+        if account.is_empty() || role.is_empty() {
+            return;
+        }
+        let path = Self::skill_binds_path(account, role);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let right = self.right_skill.unwrap_or(0);
+        let keys: Vec<String> = self
+            .quick_keys
+            .iter()
+            .map(|k| k.unwrap_or(0).to_string())
+            .collect();
+        let body = format!(
+            "left={}\nright={right}\nf={}\n",
+            self.left_skill,
+            keys.join(",")
+        );
+        let _ = std::fs::write(path, body);
+    }
+
+    pub fn load_skill_binds(&mut self, account: &str, role: &str) {
+        if account.is_empty() || role.is_empty() {
+            return;
+        }
+        self.binds_loaded = true;
+        let path = Self::skill_binds_path(account, role);
+        let Ok(body) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for line in body.lines() {
+            if let Some(v) = line.strip_prefix("left=") {
+                if let Ok(id) = v.trim().parse::<u16>() {
+                    if id > 0 {
+                        self.left_skill = id;
+                    }
+                }
+            } else if let Some(v) = line.strip_prefix("right=") {
+                if let Ok(id) = v.trim().parse::<u16>() {
+                    self.right_skill = (id > 0).then_some(id);
+                }
+            } else if let Some(v) = line.strip_prefix("f=") {
+                for (idx, part) in v.split(',').take(QUICK_KEY_COUNT).enumerate() {
+                    if let Ok(id) = part.trim().parse::<u16>() {
+                        self.quick_keys[idx] = (id > 0).then_some(id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Keep Left/Right slots valid and auto-populate the empty Right slot when learning Khinh Công or a faction skill.
     pub fn on_skills_synced(&mut self) {
         let basic = self.basic_skill_id();
@@ -1178,6 +1246,8 @@ pub struct HudActions {
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,
     pub add_exp: Option<i32>,
+    pub toggle_pk: bool,
+    pub set_pk_mode: Option<u8>,
 }
 
 #[derive(Component)]
@@ -1217,6 +1287,7 @@ pub enum HudBtnAction {
     /// A button of the bag window (`UiItem.ini`).
     Bag(crate::bag_layout::BagBtn),
     ToggleHorse,
+    TogglePk,
     ToggleTeam,
     OpenSystemMenu,
     OpenShop,
@@ -1409,7 +1480,7 @@ const TOOL_BUTTONS: [(&str, Option<HudBtnAction>); 15] = [
     ("Sit", Some(HudBtnAction::ToggleSit)),
     ("Horse", Some(HudBtnAction::ToggleHorse)),
     ("Exchange", None),
-    ("PK", None),
+    ("PK", Some(HudBtnAction::TogglePk)),
     ("Status", Some(HudBtnAction::ToggleStatus)),
     ("Items", Some(HudBtnAction::ToggleInventory)),
     ("ItemEx", None),
@@ -1982,6 +2053,11 @@ pub fn sync_button_states(
                 b.active = is_sitting;
                 b.highlight = is_sitting;
             }
+            HudBtnAction::TogglePk => {
+                b.disabled = false;
+                b.active = stats.pk_mode >= 1;
+                b.highlight = stats.pk_mode == 2;
+            }
             HudBtnAction::ToggleStatus => {
                 b.disabled = false;
                 b.active = ui_state.status_open;
@@ -2076,7 +2152,13 @@ pub fn update_ui_input(
             audio.play_ui(UiSound::WndOpenClose);
         }
         if keys.just_pressed(KeyCode::F9) {
-            actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50));
+            actions.set_pk_mode = Some(1);
+        }
+        if keys.just_pressed(KeyCode::F10) {
+            actions.set_pk_mode = Some(2);
+        }
+        if keys.just_pressed(KeyCode::F11) {
+            actions.set_pk_mode = Some(0);
         }
     }
 
@@ -2145,6 +2227,7 @@ pub fn update_ui_input(
                 HudBtnAction::ToggleTeam => actions.toggle_team = true,
                 HudBtnAction::OpenSystemMenu => actions.open_system_menu = true,
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
+                HudBtnAction::TogglePk => actions.toggle_pk = true,
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(slot) => {
                     // `KWndObjectBox`: the left button only puts down the held item.
@@ -2243,6 +2326,7 @@ pub fn update_ui_input(
                     chat.push_sys("Kỹ năng bị động chỉ hỗ trợ cộng điểm, không thể gán phím hoặc đặt vào ô skill!".to_string());
                 } else {
                     stats.bind_quick_key(idx, sid);
+                    stats.save_skill_binds(&f.account, &f.role);
                     let sname = if sid == 2 {
                         "Đánh xa (Ám khí)"
                     } else if sid == 53 {
