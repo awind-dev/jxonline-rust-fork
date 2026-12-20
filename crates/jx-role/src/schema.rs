@@ -191,6 +191,10 @@ pub struct RoleData {
     pub rank: i32,
     pub cash: i32,
     pub fight_state: i32,
+    #[serde(default)]
+    pub pk_mode: u8,
+    #[serde(default)]
+    pub horse: bool,
     pub skills: Vec<SkillData>,
     pub tasks: BTreeMap<i32, i32>,
     pub task_temps: BTreeMap<i32, i32>,
@@ -349,6 +353,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         rank: 0,
         cash: 0,
         fight_state: 0,
+        pk_mode: 0,
+        horse: false,
         skills: vec![
             SkillData { id: 53, level: 1 },
             SkillData { id: 1, level: 1 },

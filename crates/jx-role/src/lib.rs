@@ -98,6 +98,8 @@ mod tests {
             rank: 0,
             cash: 150,
             fight_state: 1,
+            pk_mode: 0,
+            horse: false,
             skills: vec![
                 SkillData { id: 53, level: 1 },
                 SkillData { id: 210, level: 1 },

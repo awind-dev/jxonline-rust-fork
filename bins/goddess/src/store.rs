@@ -606,6 +606,8 @@ mod tests {
             rank: 0,
             cash: 0,
             fight_state: 0,
+            pk_mode: 0,
+            horse: false,
             skills: vec![SkillData { id: 53, level: 1 }],
             tasks: BTreeMap::new(),
             task_temps: BTreeMap::new(),
