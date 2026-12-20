@@ -1666,6 +1666,9 @@ const UI_INIS: &[&str] = &[
     "UiOptions",
     "UiStoreBox",
     "UiGetMoney",
+    "UiSkillsSheet",
+    "UiSkillsLive",
+    "UiSkillsFightSub",
 ];
 
 const UI_FONTS: &[&str] = &[
