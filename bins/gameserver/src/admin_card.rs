@@ -23,6 +23,50 @@ const SECT_SKILLS: [(&[u16], u16); 10] = [
     (&[372, 375, 394], 717),
 ];
 
+const SECT_BASIC_SKILLS: [&[u16]; 10] = [
+    // shaolin
+    &[14, 10, 8, 4, 6, 15, 16, 20, 271, 11, 19, 273, 21],
+    // tianwang
+    &[34, 30, 29, 26, 23, 24, 33, 37, 35, 31, 40, 42, 32, 36, 41, 324],
+    // tangmen
+    &[45, 43, 347, 303, 50, 54, 47, 343, 345, 349, 249, 48, 58, 341],
+    // wudu
+    &[63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74],
+    // emei
+    &[85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282],
+    // cuiyan
+    &[99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111],
+    // gaibang
+    &[122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360],
+    // tianren
+    &[135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148],
+    // wudang
+    &[153, 155, 152, 151, 159, 164, 158, 160, 157, 165, 166, 267],
+    // kunlun
+    &[169, 179, 167, 168, 392, 171, 174, 178, 172, 393, 173, 175, 181, 176, 90, 275, 182, 630],
+];
+
+const SERIES_NAMES: [&str; 5] = [
+    "Hệ Kim (Thiếu Lâm / Thiên Vương)",
+    "Hệ Mộc (Đường Môn / Ngũ Độc)",
+    "Hệ Thủy (Nga Mi / Thúy Yên)",
+    "Hệ Hỏa (Cái Bang / Thiên Nhẫn)",
+    "Hệ Thổ (Võ Đang / Côn Lôn)",
+];
+
+const FACTIONS: [(u8, &str, i32, &str); 10] = [
+    (0, "shaolin", 1, "Thiếu Lâm"),
+    (0, "tianwang", 3, "Thiên Vương"),
+    (1, "tangmen", 3, "Đường Môn"),
+    (1, "wudu", 2, "Ngũ Độc"),
+    (2, "emei", 1, "Nga Mi"),
+    (2, "cuiyan", 3, "Thúy Yên"),
+    (3, "gaibang", 1, "Cái Bang"),
+    (3, "tianren", 2, "Thiên Nhẫn"),
+    (4, "wudang", 1, "Võ Đang"),
+    (4, "kunlun", 3, "Côn Lôn"),
+];
+
 const GOLD_SETS: [(&str, u16); 5] = [
     ("Định Quốc (6 món)", 32),
     ("Định Quốc (5 món)", 33),
@@ -91,6 +135,8 @@ impl Points {
 #[derive(Clone, Copy)]
 enum Page {
     Main,
+    Series,
+    Faction(u8),
     Skills,
     SectGold,
     Gold,
@@ -106,7 +152,13 @@ enum Page {
 enum Action {
     Open(Page),
     Close,
+    SwitchFaction(usize),
     Learn { tier_120: bool, max: bool },
+    UnlockAllSkills,
+    ResetSkills,
+    AddCash(i32),
+    SpawnGoldBoss,
+    Close,
     Gold(u16),
     SectGold(u16),
     Horse { particular: u16, level: i32 },
@@ -243,18 +295,38 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
         }
         Page::Main => (
             "",
-            [
-                ("Kỹ năng 90 và 120", Page::Skills),
-                ("Hoàng Kim môn phái", Page::SectGold),
-                ("Bộ trang bị Hoàng Kim", Page::Gold),
-                ("Ngựa yêu cầu cấp 80 trở lên", Page::Horses(0)),
-                ("Trang bị xanh ngẫu nhiên", Page::Blue(0)),
-                ("Chọn cấp", Page::Levels),
-                ("Nhận điểm", Page::Points),
-            ]
-            .into_iter()
-            .map(|(label, page)| (label.into(), Action::Open(page)))
-            .collect(),
+            vec![
+                ("Kỹ năng 90 và 120".into(), Action::Open(Page::Skills)),
+                ("Hoàng Kim môn phái".into(), Action::Open(Page::SectGold)),
+                ("Bộ trang bị Hoàng Kim".into(), Action::Open(Page::Gold)),
+                ("Ngựa yêu cầu cấp 80 trở lên".into(), Action::Open(Page::Horses(0))),
+                ("Trang bị xanh ngẫu nhiên".into(), Action::Open(Page::Blue(0))),
+                ("Chọn cấp".into(), Action::Open(Page::Levels)),
+                ("Nhận điểm".into(), Action::Open(Page::Points)),
+                ("Đổi hệ & Môn phái".into(), Action::Open(Page::Series)),
+                ("Mở khóa toàn bộ kỹ năng".into(), Action::UnlockAllSkills),
+                ("Reset kỹ năng".into(), Action::ResetSkills),
+                ("Tặng 10 vạn lượng".into(), Action::AddCash(100_000)),
+                ("Triệu hồi Boss Hoàng Kim".into(), Action::SpawnGoldBoss),
+                ("Thoát".into(), Action::Close),
+            ],
+        ),
+        Page::Series => (
+            "Chọn ngũ hành muốn chuyển sang (sẽ tẩy điểm kỹ năng)",
+            SERIES_NAMES
+                .iter()
+                .enumerate()
+                .map(|(series, name)| ((*name).into(), Action::Open(Page::Faction(series as u8))))
+                .collect(),
+        ),
+        Page::Faction(series) => (
+            "Chọn môn phái",
+            FACTIONS
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _, _, _))| *s == series)
+                .map(|(idx, (_, _, _, name))| ((*name).into(), Action::SwitchFaction(idx)))
+                .collect(),
         ),
         Page::Skills => (
             "Kỹ năng của môn phái hiện tại",
@@ -395,7 +467,22 @@ pub(crate) fn choose(
     let (mut out, changed) = match *action {
         Action::Open(page) => (render(role, world, uid, page), false),
         Action::Close => ("dlg_close\n".into(), false),
+        Action::SwitchFaction(idx) => switch_faction(role, world, idx),
         Action::Learn { tier_120, max } => learn(role, world, tier_120, max),
+        Action::UnlockAllSkills => unlock_all_skills(role, world),
+        Action::ResetSkills => reset_skills(role, world),
+        Action::AddCash(amount) => {
+            role.stats.cash = role.stats.cash.saturating_add(amount).max(0);
+            (
+                format!(
+                    "dlg_close\nmsg Đã nhận {} lượng.\n{}",
+                    amount,
+                    role.stats.stat_line(&world.player_tables)
+                ),
+                true,
+            )
+        }
+        Action::SpawnGoldBoss => spawn_gold_boss(role, world),
         Action::SetLevel(level) => set_level(role, world, level),
         Action::AddLevels(n) => set_level(role, world, role.stats.level + n),
         Action::Repute(n) => {
@@ -476,6 +563,139 @@ fn set_level(role: &mut Role, world: &World, level: i32) -> (String, bool) {
     out.push_str(&role.stats.stat_line(tables));
     out.push_str(&role.stats.skill_lines(tables));
     out.push_str("skills_end\n");
+    (out, true)
+}
+
+fn switch_faction(role: &mut Role, world: &World, faction_idx: usize) -> (String, bool) {
+    let Some(&(series, faction, camp, label)) = FACTIONS.get(faction_idx) else {
+        return ("dlg_close\nmsg Môn phái không hợp lệ.\n".into(), false);
+    };
+    let mut refunded: i32 = 0;
+    role.stats.skills.retain(|s| {
+        if matches!(s.id, 1 | 2 | 53 | 210 | 400) {
+            true
+        } else {
+            refunded = refunded.saturating_add(s.level.max(0));
+            false
+        }
+    });
+    role.stats.skill_points = role.stats.skill_points.saturating_add(refunded).max(0);
+    role.stats.series = series;
+    role.stats.faction = faction.to_string();
+    role.stats.camp = camp;
+    role.stats.cur_camp = camp;
+    for &skill_id in SECT_BASIC_SKILLS[faction_idx] {
+        if role.stats.have_magic(skill_id) < 0 {
+            role.stats.learn_magic(skill_id, 0);
+        }
+    }
+    role.stats.recalc_equip_bonuses(&world.player_tables);
+    let mut out = String::from("dlg_close\n");
+    out.push_str(&format!(
+        "msg Đã chuyển sang {label}. Đã hoàn lại {refunded} điểm kỹ năng để cộng lại.\n"
+    ));
+    out.push_str(&role.stats.stat_line(&world.player_tables));
+    out.push_str(&role.stats.skill_lines(&world.player_tables));
+    (out, true)
+}
+
+fn spawn_gold_boss(role: &Role, world: &World) -> (String, bool) {
+    if world.gold_templates.rows.is_empty() {
+        return (
+            "dlg_close\nmsg Thiếu dữ liệu NpcGoldTemplate.txt.\n".into(),
+            false,
+        );
+    }
+    let now = world.frames.load(Ordering::Relaxed);
+    let mut npcs = world.npcs.lock().expect("npcs");
+    let template_opt = npcs
+        .iter()
+        .find(|n| n.world == role.world && n.kind == 0 && n.base_walk_speed > 0)
+        .or_else(|| npcs.iter().find(|n| n.kind == 0 && n.base_walk_speed > 0))
+        .cloned();
+    let Some(mut boss) = template_opt else {
+        return (
+            "dlg_close\nmsg Không tìm thấy mẫu quái để triệu hồi Boss Hoàng Kim.\n".into(),
+            false,
+        );
+    };
+    let new_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
+    boss.id = new_id;
+    boss.world = role.world;
+    boss.spawn_x = role.x + 96;
+    boss.spawn_y = role.y;
+    boss.x = role.x + 96;
+    boss.y = role.y;
+    boss.can_be_gold = true;
+    boss.gold_type = None;
+    boss.state = crate::combat::NpcState::Stand;
+    boss.aggro = None;
+    boss.patrol_target = None;
+    boss.slow_until = 0;
+    boss.stun_until = 0;
+    boss.poison_ticks = 0;
+    boss.poison_dmg = 0;
+    boss.poison_interval = 0;
+    boss.poison_caster = None;
+    boss.curses.clear();
+    let tpl_idx = (now as usize + new_id as usize) % world.gold_templates.rows.len();
+    boss.apply_gold_template(tpl_idx, &world.gold_templates.rows[tpl_idx]);
+    boss.elite = 2;
+    boss.name = format!("[Hoàng Kim] {}", boss.base_name);
+    let msg = format!(
+        "dlg_close\nmsg Đã triệu hồi {} (cấp {}, HP {}).\n",
+        boss.name, boss.level, boss.hp_max
+    );
+    npcs.push(boss);
+    (msg, false)
+}
+
+fn unlock_all_skills(role: &mut Role, world: &World) -> (String, bool) {
+    let Some(faction) = faction_id_from_str(&role.stats.faction) else {
+        return (
+            "dlg_close\nmsg Hãy gia nhập môn phái trước khi mở khóa kỹ năng.\n".into(),
+            false,
+        );
+    };
+    let fidx = usize::from(faction);
+    let (ids_90, id_120) = SECT_SKILLS[fidx];
+    let mut changed = 0;
+    for &id in SECT_BASIC_SKILLS[fidx]
+        .iter()
+        .chain(ids_90.iter())
+        .chain(std::iter::once(&id_120))
+    {
+        if world.player_tables.skill_def(id).is_some() && role.stats.have_magic(id) < 1 {
+            role.stats.learn_magic(id, 1);
+            changed += 1;
+        }
+    }
+    let mut out = String::from("dlg_close\n");
+    if changed > 0 {
+        out.push_str(&format!("msg Đã mở khóa {changed} kỹ năng môn phái (cấp 1).\n"));
+        out.push_str(&role.stats.skill_lines(&world.player_tables));
+    } else {
+        out.push_str("msg Toàn bộ kỹ năng môn phái đã được mở khóa.\n");
+    }
+    (out, changed > 0)
+}
+
+fn reset_skills(role: &mut Role, world: &World) -> (String, bool) {
+    let mut refunded: i32 = 0;
+    for s in &mut role.stats.skills {
+        if !matches!(s.id, 1 | 2 | 53 | 210 | 400) {
+            refunded = refunded.saturating_add(s.level.max(0));
+            s.level = 0;
+        }
+    }
+    role.stats.skill_points = role.stats.skill_points.saturating_add(refunded).max(0);
+    role.stats.recalc_equip_bonuses(&world.player_tables);
+    let mut out = String::from("dlg_close\n");
+    out.push_str(&format!(
+        "msg Đã reset kỹ năng và hoàn lại {refunded} điểm kỹ năng.\n"
+    ));
+    out.push_str(&role.stats.stat_line(&world.player_tables));
+    out.push_str(&role.stats.skill_lines(&world.player_tables));
     (out, true)
 }
 
