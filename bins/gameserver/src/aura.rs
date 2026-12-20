@@ -27,6 +27,7 @@ struct AuraEffectSpec {
 fn resolve_aura_spec(
     tables: &PlayerTables,
     root: &jx_data::DataRoot,
+    stats: &crate::player::CharacterStats,
     aura_id: u16,
     level: i32,
 ) -> Option<AuraEffectSpec> {
@@ -58,12 +59,15 @@ fn resolve_aura_spec(
         || (!target_enemy && !target_ally);
 
     let mut attrs: HashMap<String, (i32, i32, i32)> = HashMap::new();
+    let boosted_skills = stats.skills_with_equip_bonus(tables);
     // Normalize script path separators so both `\script\skill\wudu\无形蛊.lua`
     // and `/script/skill/wudu/无形蛊.lua` resolve consistently across platforms.
     for def in std::iter::once(Some(aura_def)).chain(std::iter::once(child_def)).flatten() {
         let norm_script = def.lvl_set_script.replace('/', "\\");
-        let eval = crate::player::SkillDef::evaluate_skill_damage(
+        let mut eval = crate::player::SkillDef::evaluate_skill_damage_with_passives(
             root,
+            Some(tables),
+            &boosted_skills,
             Some(&SkillDef {
                 lvl_set_script: norm_script.clone(),
                 ..def.clone()
@@ -73,6 +77,7 @@ fn resolve_aura_spec(
             level,
             (aura_id as u64) ^ ((level as u64) << 16),
         );
+        stats.snapshot_equip_elem_damage(&mut eval);
         if eval.poison_dmg > 0 {
             let entry = attrs.entry("poison".to_string()).or_insert((0, 0, 0));
             entry.0 = entry.0.max(eval.poison_dmg);
@@ -186,10 +191,11 @@ fn npc_missing_poison(
     y: i32,
     tables: &PlayerTables,
     root: &jx_data::DataRoot,
+    stats: &crate::player::CharacterStats,
     aura_id: u16,
     level: i32,
 ) -> bool {
-    let Some(spec) = resolve_aura_spec(tables, root, aura_id, level) else {
+    let Some(spec) = resolve_aura_spec(tables, root, stats, aura_id, level) else {
         return false;
     };
     if !spec.target_enemy || spec.poison_dmg <= 0 {
@@ -240,12 +246,12 @@ pub fn tick_auras(
             continue;
         }
         ally_positions.push((acct.clone(), role.world, role.x, role.y));
-        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0 || npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, aura_sid, aura_lv);
+        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0 || npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, &role.stats, aura_sid, aura_lv);
         if !pulse_due {
             continue;
         }
 
-        if let Some(spec) = resolve_aura_spec(tables, root, aura_sid, aura_lv) {
+        if let Some(spec) = resolve_aura_spec(tables, root, &role.stats, aura_sid, aura_lv) {
             jobs.push(PulseJob {
                 caster_acct: acct.clone(),
                 world: role.world,
@@ -321,6 +327,65 @@ pub fn tick_auras(
                         job.spec.poison_ticks,
                         job.spec.poison_interval,
                     );
+                }
+            }
+        }
+
+        if job.spec.target_enemy && job.spec.poison_dmg > 0 {
+            // Mirror hostile aura effects (e.g. Vô Hình Độc 69) onto PK-eligible players as well as NPCs.
+            let caster_stats_opt = accounts
+                .get(&job.caster_acct)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.stats.clone());
+            if let Some(caster_stats) = caster_stats_opt {
+                let caster_hash = crate::team::fnv1a(&job.caster_acct);
+                for (target_acct, tacc) in accounts.iter_mut() {
+                    if target_acct == &job.caster_acct {
+                        continue;
+                    }
+                    let Some(trole) = tacc.role.as_mut() else {
+                        continue;
+                    };
+                    if trole.world != job.world
+                        || trole.stats.is_dead()
+                        || trole.stats.fight_state == 0
+                    {
+                        continue;
+                    }
+                    let t_safe = safe_zones
+                        .get(&trole.world)
+                        .is_some_and(|s| s.contains(&(trole.x.div_euclid(32), trole.y.div_euclid(32))));
+                    if t_safe || scene_dist(job.x, job.y, trole.x, trole.y) > job.spec.radius {
+                        continue;
+                    }
+                    if crate::player::can_pk_attack(&caster_stats, &trole.stats).is_err() {
+                        continue;
+                    }
+                    let (_, _, _, _, base_rpois) = trole.stats.resistances(tables);
+                    let eff_rpois = (base_rpois
+                        + trole.status.curse_res_delta(now, Some(SkillElement::Poison)))
+                    .clamp(-100, 90);
+                    let imm_dmg = (job.spec.poison_dmg * (100 - eff_rpois) / 100).max(1);
+                    trole.stats.life = (trole.stats.life - imm_dmg).max(0);
+                    trole.last_combat_tick = now;
+                    trole.stat_dirty = true;
+                    trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
+                    if trole.stats.life > 0 {
+                        let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
+                        trole.status.apply_poison_mix(
+                            now,
+                            &job.caster_acct,
+                            job.spec.poison_dmg,
+                            job.spec.poison_ticks as u16,
+                            job.spec.poison_interval,
+                            poison_reduce,
+                        );
+                    } else {
+                        trole.status.clear();
+                        trole.stats.clear_potion_states();
+                        trole.stats.skill_states.clear();
+                        trole.active_aura = None;
+                    }
                 }
             }
         }
@@ -456,8 +521,11 @@ mod tests {
             open_shop_id: 0,
             open_ktc: false,
             active_aura: None,
+            status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            pk_switch_at: None,
+            dir: 0,
             team_id: 0,
         }
     }

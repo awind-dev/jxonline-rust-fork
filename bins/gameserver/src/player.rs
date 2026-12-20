@@ -405,12 +405,18 @@ impl SkillDef {
                 }
             };
         };
+        // Pure curse/debuff skills (e.g. 72 Xuyên Tâm Độc Thích, 73 Vạn Độc Thực Tâm, 390 Đoạn Cân Hủ Cốt,
+        // 64 Băng Lam Huyền Tinh) deal NO direct or DoT damage — they must never inherit passive poison/damage lines.
+        if d.is_curse() {
+            return EvaluatedSkillDamage::default();
+        }
 
         let mut attrs = eval_skill_script_attribs(root, &d.lvl_set_script, &d.lvl_settings, lv);
 
+        let mut synergy_pct = 0i32;
         // Generic passive/support skill aggregation across all sects & elements:
-        // any learned skill with `skill_style == 3` (`id != skill_id`) contributes its
-        // level-evaluated attributes to the active skill's attribute map.
+        // 1) any learned passive (`skill_style == 3`) contributes its attributes to the active skill;
+        // 2) any learned skill with `addskilldamage1..6` targeting `skill_id` adds its `%` synergy.
         if let Some(tbl) = tables {
             for sk in learned_skills {
                 if sk.id == skill_id || sk.level <= 0 {
@@ -419,18 +425,28 @@ impl SkillDef {
                 let Some(pdef) = tbl.skill_def(sk.id) else {
                     continue;
                 };
-                if pdef.skill_style != 3 {
-                    continue;
-                }
-                let pattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
-                for (k, (pv1, pv2, pv3)) in pattrs {
-                    let entry = attrs.entry(k).or_insert((0, 0, 0));
-                    entry.0 += pv1;
-                    if pv2 > 0 && entry.1 == 0 {
-                        entry.1 = pv2;
+                if pdef.skill_style == 3 {
+                    let pattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                    for (k, (pv1, pv2, pv3)) in pattrs {
+                        let entry = attrs.entry(k).or_insert((0, 0, 0));
+                        entry.0 += pv1;
+                        if pv2 > 0 && entry.1 == 0 {
+                            entry.1 = pv2;
+                        }
+                        if pv3 > 0 && entry.2 == 0 {
+                            entry.2 = pv3;
+                        }
                     }
-                    if pv3 > 0 && entry.2 == 0 {
-                        entry.2 = pv3;
+                } else if pdef
+                    .lvl_settings
+                    .iter()
+                    .any(|(name, _)| name.trim().to_ascii_lowercase().starts_with("addskilldamage"))
+                {
+                    let sattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                    for (k, (target_id, _, pct)) in sattrs {
+                        if k.starts_with("addskilldamage") && target_id == skill_id as i32 && pct > 0 {
+                            synergy_pct += pct;
+                        }
                     }
                 }
             }
@@ -494,21 +510,50 @@ impl SkillDef {
         let mut poison_dmg = 0i32;
         let mut poison_ticks = 0u8;
         let mut poison_interval = 18u64;
-        for key in ["poisondamage_v", "addpoisondamage_v", "addpoisonmagic_v"] {
-            if let Some(&(v1, v2, v3)) = attrs.get(key) {
-                if v1 > 0 {
-                    poison_dmg += v1;
-                    if v2 > 0 {
-                        let step = v3.max(1) as u64;
-                        poison_interval = step;
-                        poison_ticks = ((v2 as u64).div_ceil(step)).clamp(1, 255) as u8;
-                    }
-                    let contrib = if is_outer {
-                        v1 * (poison_ticks.max(1) as i32) / 4
-                    } else {
-                        v1
-                    };
-                    elem_dmg += contrib.max(1);
+        if let Some(&(v1, v2, v3)) = attrs.get("poisondamage_v") {
+            if v1 > 0 {
+                poison_dmg = v1;
+                if v2 > 0 {
+                    let step = v3.max(1) as u64;
+                    poison_interval = step;
+                    poison_ticks = ((v2 as u64).div_ceil(step)).clamp(1, 255) as u8;
+                } else {
+                    poison_interval = if v3 > 0 { v3 as u64 } else { 10 };
+                    poison_ticks = 60u64.div_ceil(poison_interval).clamp(1, 255) as u8;
+                }
+                let contrib = if is_outer {
+                    v1 * (poison_ticks.max(1) as i32) / 4
+                } else {
+                    v1
+                };
+                elem_dmg += contrib.max(1);
+            }
+        }
+        // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated,
+        // and mix into the skill's poison channel via Minh Phụng's `MixPoisonDamage`.
+        let add_poison_key = if is_outer {
+            "addpoisondamage_v"
+        } else {
+            "addpoisonmagic_v"
+        };
+        if let Some(&(v1, v2, v3)) = attrs.get(add_poison_key) {
+            if v1 > 0 {
+                let c2 = if v3 > 0 { v3 as u64 } else { 10 };
+                let t2 = if v2 > 0 { v2 as u64 } else { 60 };
+                if poison_dmg > 0 {
+                    let c1 = poison_interval.max(1);
+                    let t1 = (poison_ticks.max(1) as u64) * c1;
+                    let (d, t, c) = mix_poison(poison_dmg as u64, t1, c1, v1 as u64, t2, c2);
+                    poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
+                    poison_interval = c;
+                    poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
+                } else {
+                    poison_dmg = v1;
+                    poison_interval = c2;
+                    poison_ticks = t2.div_ceil(c2).clamp(1, 255) as u8;
+                }
+                if !is_outer && elem_dmg > 0 {
+                    elem_dmg = elem_dmg.max(poison_dmg);
                 }
             }
         }
@@ -528,6 +573,18 @@ impl SkillDef {
                 elem_dmg = (lv * 10).max(1);
             } else {
                 phys_dmg = base_dmg.max(1);
+            }
+        }
+        if synergy_pct > 0 {
+            let mult = 100 + synergy_pct;
+            if phys_dmg > 0 {
+                phys_dmg = (phys_dmg * mult / 100).max(1);
+            }
+            if elem_dmg > 0 {
+                elem_dmg = (elem_dmg * mult / 100).max(1);
+            }
+            if poison_dmg > 0 {
+                poison_dmg = (poison_dmg * mult / 100).max(1);
             }
         }
 
@@ -859,6 +916,27 @@ impl PlayerTables {
         self.skills.get(&id).map(|d| d.attack_radius).unwrap_or(75)
     }
 
+    /// Evaluates `skill_attackradius` from the skill's Lua level script when declared,
+    /// falling back to the static `AttackRadius` column in `Skills.txt`.
+    pub fn skill_range_at_level(&self, root: &DataRoot, id: u16, level: i32) -> i32 {
+        let base = self.skill_range(id);
+        let Some(def) = self.skills.get(&id) else {
+            return base;
+        };
+        if !def
+            .lvl_settings
+            .iter()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius"))
+        {
+            return base;
+        }
+        let attrs = eval_skill_script_attribs(root, &def.lvl_set_script, &def.lvl_settings, level.max(1));
+        attrs
+            .get("skill_attackradius")
+            .map(|&(v1, _, _)| if v1 > 0 { v1 } else { base })
+            .unwrap_or(base)
+    }
+
     pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
         self.skills.get(&id)
     }
@@ -975,6 +1053,31 @@ pub struct PlayerSkill {
 
 pub const GAME_UPDATE_TIME: i32 = 10;
 
+/// Checks Minh Phụng-accurate PK attack rules (`KNpcSet.cpp:136-154`, `1168-1186`):
+/// - `pk_mode == 0` (Luyện công): cannot attack other players.
+/// - `cur_camp == 0` (chữ trắng / tân thủ): cannot attack or be attacked by players.
+/// - `pk_mode == 2` (Đồ sát / `camp_free`): can attack BOTH different-color AND same-color non-white
+///   players, even if the target is in Luyện công.
+/// - `pk_mode == 1` (Chiến đấu): can attack different-color players only; same-color cannot fight.
+pub fn can_pk_attack(attacker: &CharacterStats, target: &CharacterStats) -> Result<(), &'static str> {
+    if attacker.pk_mode == 0 {
+        return Err("Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!");
+    }
+    if attacker.cur_camp == 0 || target.cur_camp == 0 {
+        return Err("Không thể tấn công người chơi chữ trắng (tân thủ)!");
+    }
+    if attacker.pk_mode == 2 || target.pk_mode == 2 {
+        return Ok(());
+    }
+    if target.pk_mode == 0 {
+        return Err("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!");
+    }
+    if attacker.cur_camp == target.cur_camp {
+        return Err("Hai người cùng màu không thể tấn công nhau ở chế độ Chiến đấu!");
+    }
+    Ok(())
+}
+
 /// Active potion HoT state matching `KState` (`m_LifeState` / `m_ManaState` in `KNpc.cpp` & `KNpcAttribModify.cpp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PotionState {
@@ -1070,6 +1173,8 @@ pub struct CharacterStats {
     pub cash: i32,
     pub rev_pos: (i32, i32),
     pub fight_state: i32,
+    /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
+    pub pk_mode: u8,
     pub tasks: HashMap<i32, i32>,
     pub task_temps: HashMap<i32, i32>,
     pub event_items: HashMap<String, i32>,
@@ -1212,6 +1317,7 @@ impl CharacterStats {
             walk_speed: tables.walk_speed,
             run_speed: tables.run_speed,
             move_state: MoveState::Stand,
+            pk_mode: 0,
             skills: vec![
                 PlayerSkill { id: 53, level: 1 }, // 短兵物理攻击
                 PlayerSkill { id: 1, level: 1 },  // 长兵物理攻击
@@ -1607,7 +1713,6 @@ impl CharacterStats {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
             if eval.elem_dmg > 0 {
-                let eb = self.compute_equip_bonuses();
                 let add = match eval.elem {
                     None => eb.in_phys_dmg,
                     Some(SkillElement::Cold) => eb.in_cold_dmg,
@@ -1616,6 +1721,15 @@ impl CharacterStats {
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
+            }
+            let eq_in_poison = eb.in_poison_dmg.max(0);
+            if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
+                let c1 = eval.poison_interval.max(1);
+                let t1 = (eval.poison_ticks.max(1) as u64) * c1;
+                let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_in_poison as u64, 60, 10);
+                eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
+                eval.poison_interval = c;
+                eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
             }
             return;
         }
@@ -2992,7 +3106,7 @@ impl CharacterStats {
             .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
             .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} pk={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -3027,6 +3141,7 @@ impl CharacterStats {
             run,
             sit,
             self.fight_state,
+            self.pk_mode,
             self.sex,
             faction,
             self.cash,

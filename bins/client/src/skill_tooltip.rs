@@ -299,6 +299,8 @@ pub struct EvaluatedSkillLevel {
     pub min_time_per_cast: i32,
     pub child_skill_num: i32,
     pub attack_radius: i32,
+    /// `addskilldamage1..6`: `(target_skill_id, bonus_pct)`.
+    pub synergies: Vec<(u16, i32)>,
     pub immediate_attribs: Vec<SkillAttrib>,
     pub damage_attribs: [Option<SkillAttrib>; 8],
     pub state_attribs: Vec<SkillAttrib>,
@@ -340,6 +342,18 @@ fn apply_evaluated_attrib(ev: &mut EvaluatedSkillLevel, name: &str, v1: i32, v2:
         }
         "skill_misslenum_v" => {
             ev.child_skill_num = v1;
+            return;
+        }
+        "skill_attackradius" => {
+            if v1 > 0 {
+                ev.attack_radius = v1;
+            }
+            return;
+        }
+        _ if name.starts_with("addskilldamage") => {
+            if v1 > 0 && v3 > 0 {
+                ev.synergies.push((v1 as u16, v3));
+            }
             return;
         }
         "skill_misslesform_v"
@@ -676,6 +690,30 @@ fn style_label(meta: &SkillMeta, outer: bool) -> &'static str {
     }
 }
 
+pub fn effective_attack_radius(
+    cache: &mut SkillLevelCache,
+    files: &Files,
+    meta: &SkillMeta,
+    level: i32,
+) -> i32 {
+    if level <= 0 || meta.lvl_set_script.is_empty() || meta.lvl_settings.is_empty() {
+        return meta.attack_radius;
+    }
+    if !meta
+        .lvl_settings
+        .iter()
+        .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius"))
+    {
+        return meta.attack_radius;
+    }
+    let ev = cache.eval(files, meta, level);
+    if ev.attack_radius > 0 {
+        ev.attack_radius
+    } else {
+        meta.attack_radius
+    }
+}
+
 pub fn build_skill_tooltip_lines(
     cache: &mut SkillLevelCache,
     files: &Files,
@@ -780,6 +818,12 @@ pub fn build_skill_tooltip_lines_with_state(
         for line in format_level_stats(meta, cur_ev) {
             out.push((format!("  {line}"), SkillTipTone::CurStat));
         }
+        for &(tid, pct) in &cur_ev.synergies {
+            out.push((
+                format!("  Hỗ trợ kỹ năng #{tid}: +{pct}%"),
+                SkillTipTone::CurStat,
+            ));
+        }
     } else {
         out.push((
             format!("Cấp hiện tại: 0/{eff_max} (Chưa cộng điểm)"),
@@ -794,6 +838,12 @@ pub fn build_skill_tooltip_lines_with_state(
         ));
         for line in format_level_stats(meta, next_ev) {
             out.push((format!("  {line}"), SkillTipTone::NextStat));
+        }
+        for &(tid, pct) in &next_ev.synergies {
+            out.push((
+                format!("  Hỗ trợ kỹ năng #{tid}: +{pct}%"),
+                SkillTipTone::NextStat,
+            ));
         }
     } else {
         out.push((
@@ -915,7 +965,7 @@ pub fn sync_skill_tooltip(
     }
     *last_key = Some(key);
 
-    let lines = build_skill_tooltip_lines_with_state(
+    let mut lines = build_skill_tooltip_lines_with_state(
         &mut cache,
         &files,
         meta,
@@ -926,6 +976,54 @@ pub fn sync_skill_tooltip(
         Some(wp_code),
         Some(stats.horse),
     );
+    // Replace `#<id>` placeholders with real Vietnamese skill names from `SkillCatalog`,
+    // and append incoming synergies from the player's learned lower-tier skills.
+    for (txt, _) in &mut lines {
+        if let Some(rest) = txt.strip_prefix("  Hỗ trợ kỹ năng #") {
+            if let Some((id_str, pct_part)) = rest.split_once(':') {
+                if let Ok(tid) = id_str.parse::<u16>() {
+                    if let Some(tmeta) = catalog.0.get(&tid) {
+                        *txt = format!("  Hỗ trợ {}:{}", tmeta.name, pct_part);
+                    }
+                }
+            }
+        }
+    }
+    let mut incoming: Vec<(String, i32, i32)> = Vec::new();
+    for sk in &stats.skills {
+        if sk.id == entry.id || sk.level <= 0 {
+            continue;
+        }
+        let Some(smeta) = catalog.0.get(&sk.id) else {
+            continue;
+        };
+        if !smeta
+            .lvl_settings
+            .iter()
+            .any(|(n, _)| n.trim().to_ascii_lowercase().starts_with("addskilldamage"))
+        {
+            continue;
+        }
+        let sev = cache.eval(&files, smeta, sk.level);
+        for &(tid, pct) in &sev.synergies {
+            if tid == entry.id && pct > 0 {
+                incoming.push((smeta.name.clone(), sk.level, pct));
+            }
+        }
+    }
+    if !incoming.is_empty() {
+        let total: i32 = incoming.iter().map(|(_, _, p)| *p).sum();
+        lines.push((
+            format!("Hỗ trợ từ kỹ năng đã học (+{total}%):"),
+            SkillTipTone::CurHeader,
+        ));
+        for (sname, slv, pct) in incoming {
+            lines.push((
+                format!("  {sname} (cấp {slv}): +{pct}%"),
+                SkillTipTone::Maxed,
+            ));
+        }
+    }
 
     for (line_tag, mut node, mut text) in &mut lines_q {
         if let Some((txt, tone)) = lines.get(line_tag.0) {
