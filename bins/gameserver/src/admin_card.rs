@@ -44,9 +44,48 @@ const BLUE_SLOTS: [&str; 10] = [
     "Ngọc bội",
 ];
 
+const LEVELS: [i32; 8] = [60, 80, 90, 100, 120, 150, 180, 200];
+const REPUTE_GAINS: [i32; 5] = [1, 10, 50, 100, 500];
+const SILVER_PER_VAN: i64 = 10_000;
+/// Most silver the card lets a character carry (200 000 vạn).
+const MAX_CARRIED_SILVER: i64 = 2_000_000_000;
+
 pub(crate) struct Dialog {
     pub card_uid: u32,
     options: Vec<(String, Action)>,
+}
+
+/// The card waits for the number of this reward. It is used up by the first answer.
+pub(crate) struct NumberPrompt {
+    card_uid: u32,
+    points: Points,
+}
+
+/// Rewards whose amount the player types.
+#[derive(Clone, Copy)]
+enum Points {
+    Skill,
+    Attribute,
+    Van,
+    Lead,
+}
+
+impl Points {
+    fn max(self) -> i32 {
+        match self {
+            Points::Skill | Points::Attribute | Points::Van => 100_000,
+            Points::Lead => 1_000_000_000,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Points::Skill => "điểm kỹ năng",
+            Points::Attribute => "điểm tiềm năng",
+            Points::Van => "vạn lượng",
+            Points::Lead => "kinh nghiệm lãnh đạo",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,16 +96,26 @@ enum Page {
     Gold,
     Horses(usize),
     Blue(usize),
+    Levels,
+    Points,
+    Repute,
+    Lead,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     Open(Page),
+    Close,
     Learn { tier_120: bool, max: bool },
     Gold(u16),
     SectGold(u16),
     Horse { particular: u16, level: i32 },
     Blue(u8),
+    SetLevel(i32),
+    AddLevels(i32),
+    Ask(Points),
+    Give(Points, i32),
+    Repute(i32),
 }
 
 pub(crate) fn configured_accounts() -> HashSet<String> {
@@ -159,7 +208,39 @@ fn paginated(
 
 fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
     let mut out = String::from("dlg_text Thẻ Admin");
+    let status;
     let (title, mut options): (&str, Vec<_>) = match page {
+        Page::Levels => {
+            status = format!("Chọn cấp (cấp hiện tại: {}). Hạ cấp sẽ đưa kỹ năng về 0 và trả lại điểm", role.stats.level);
+            let mut options: Vec<_> =
+                LEVELS.iter().map(|&level| (format!("Cấp {level}"), Action::SetLevel(level))).collect();
+            options.extend([10, 1].map(|n| (format!("Tăng thêm {n} cấp"), Action::AddLevels(n))));
+            (&status, options)
+        }
+        Page::Points => (
+            "Chọn loại điểm",
+            vec![
+                ("Điểm kỹ năng".into(), Action::Ask(Points::Skill)),
+                ("Điểm tiềm năng".into(), Action::Ask(Points::Attribute)),
+                ("Tiền vạn".into(), Action::Ask(Points::Van)),
+                ("Danh vọng".into(), Action::Open(Page::Repute)),
+                ("Kinh nghiệm lãnh đạo".into(), Action::Open(Page::Lead)),
+            ],
+        ),
+        Page::Repute => {
+            status = format!("Danh vọng hiện tại: {}", role.stats.repute());
+            (&status, REPUTE_GAINS.iter().map(|&n| (format!("Thêm {n} điểm"), Action::Repute(n))).collect())
+        }
+        Page::Lead => {
+            status = format!("Lãnh đạo: cấp {}, kinh nghiệm {}", role.stats.lead_level, role.stats.lead_exp);
+            (
+                &status,
+                vec![
+                    ("Thêm 100 điểm".into(), Action::Give(Points::Lead, 100)),
+                    ("Nhập số điểm".into(), Action::Ask(Points::Lead)),
+                ],
+            )
+        }
         Page::Main => (
             "",
             [
@@ -168,6 +249,8 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 ("Bộ trang bị Hoàng Kim", Page::Gold),
                 ("Ngựa yêu cầu cấp 80 trở lên", Page::Horses(0)),
                 ("Trang bị xanh ngẫu nhiên", Page::Blue(0)),
+                ("Chọn cấp", Page::Levels),
+                ("Nhận điểm", Page::Points),
             ]
             .into_iter()
             .map(|(label, page)| (label.into(), Action::Open(page)))
@@ -281,6 +364,8 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
         out.push_str(title);
         options.push(("Quay lại".into(), Action::Open(Page::Main)));
     }
+    // The client ignores Esc in a dialog, so every page needs a choice that only closes it.
+    options.push(("Thoát".into(), Action::Close));
     out.push('\n');
     for (idx, (label, _)) in options.iter().enumerate() {
         out.push_str(&format!("dlg_opt {idx} {label}\n"));
@@ -309,11 +394,89 @@ pub(crate) fn choose(
     };
     let (mut out, changed) = match *action {
         Action::Open(page) => (render(role, world, uid, page), false),
+        Action::Close => ("dlg_close\n".into(), false),
         Action::Learn { tier_120, max } => learn(role, world, tier_120, max),
+        Action::SetLevel(level) => set_level(role, world, level),
+        Action::AddLevels(n) => set_level(role, world, role.stats.level + n),
+        Action::Repute(n) => {
+            role.stats.add_repute(n);
+            received(role, world, n, "điểm danh vọng")
+        }
+        Action::Give(points, n) => give(role, world, points, n),
+        Action::Ask(points) => {
+            role.dialog = Some(ActiveDialog::AdminCardNumber(NumberPrompt { card_uid: uid, points }));
+            let (max, name) = (points.max(), points.name());
+            (format!("dlg_close\nmsg Nhập số {name} muốn nhận (1 - {max}).\nnum_input {max}\n"), false)
+        }
         action => grant(role, world, action),
     };
     out.push_str("ok choose\n");
     (out, changed)
+}
+
+/// The typed number for `prompt`. The caller has taken the prompt, so an answer sent twice
+/// gives nothing.
+pub(crate) fn answer_number(
+    role: &mut Role,
+    world: &World,
+    account: &str,
+    prompt: NumberPrompt,
+    number: Option<i32>,
+) -> (String, bool) {
+    if !can_use(role, world, account, prompt.card_uid) {
+        return ("dlg_close\nfail admin_card_denied\n".into(), false);
+    }
+    let max = prompt.points.max();
+    let Some(n) = number.filter(|n| (1..=max).contains(n)) else {
+        return (format!("msg Hãy nhập số nguyên từ 1 đến {max}.\nfail dlg_number\n"), false);
+    };
+    let (mut out, changed) = give(role, world, prompt.points, n);
+    out.push_str("ok dlg_number\n");
+    (out, changed)
+}
+
+fn give(role: &mut Role, world: &World, points: Points, n: i32) -> (String, bool) {
+    let stats = &mut role.stats;
+    match points {
+        Points::Skill => stats.skill_points = stats.skill_points.saturating_add(n),
+        Points::Attribute => stats.attr_points = stats.attr_points.saturating_add(n),
+        Points::Van => {
+            let silver = i64::from(stats.cash) + i64::from(n) * SILVER_PER_VAN;
+            if silver > MAX_CARRIED_SILVER {
+                return ("dlg_close\nmsg Vượt quá số tiền mang theo (200000 vạn). Hãy cất bớt vào rương.\n".into(), false);
+            }
+            stats.cash = silver as i32;
+        }
+        Points::Lead => {
+            if !stats.add_lead_exp(i64::from(n), &world.player_tables) {
+                return ("dlg_close\nmsg Lãnh đạo đã đạt cấp tối đa.\n".into(), false);
+            }
+        }
+    }
+    received(role, world, n, points.name())
+}
+
+fn received(role: &Role, world: &World, n: i32, what: &str) -> (String, bool) {
+    let tables = &world.player_tables;
+    let (stat, lead) = (role.stats.stat_line(tables), role.stats.lead_line(tables));
+    (format!("dlg_close\nmsg Đã nhận {n} {what}.\n{stat}{lead}"), true)
+}
+
+fn set_level(role: &mut Role, world: &World, level: i32) -> (String, bool) {
+    let before = role.stats.level;
+    let tables = &world.player_tables;
+    if !role.stats.set_level(level, tables) {
+        return (format!("dlg_close\nmsg Nhân vật đang ở cấp {before}.\n"), false);
+    }
+    let now = role.stats.level;
+    let mut out = format!("dlg_close\nmsg Nhân vật đã chuyển sang cấp {now}.\n");
+    if now < before {
+        out.push_str("msg Hạ cấp: kỹ năng đã về 0, hãy cộng lại điểm.\n");
+    }
+    out.push_str(&role.stats.stat_line(tables));
+    out.push_str(&role.stats.skill_lines(tables));
+    out.push_str("skills_end\n");
+    (out, true)
 }
 
 fn learn(role: &mut Role, world: &World, tier_120: bool, max: bool) -> (String, bool) {
@@ -353,6 +516,7 @@ fn learn(role: &mut Role, world: &World, tier_120: bool, max: bool) -> (String, 
     if changed > 0 {
         out.push_str(&format!("msg Đã cấp hoặc nâng cấp {changed} kỹ năng.\n"));
         out.push_str(&role.stats.skill_lines(&world.player_tables));
+        out.push_str("skills_end\n");
     } else {
         out.push_str("msg Các kỹ năng đã đạt cấp đã chọn.\n");
     }

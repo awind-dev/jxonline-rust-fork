@@ -34,6 +34,7 @@ const TICK: Duration = Duration::from_millis(1000 / 18);
 
 pub(crate) enum ActiveDialog {
     AdminCard(crate::admin_card::Dialog),
+    AdminCardNumber(crate::admin_card::NumberPrompt),
     Talk {
         script: String,
         pages: Vec<String>,
@@ -2452,7 +2453,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     );
                     relocated = true;
                 }
-                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_))) {
+                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_))) {
                     existing.dialog = None;
                 }
                 let issued = crate::admin_card::issue(existing, world, acct_name);
@@ -3676,7 +3677,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None => return "dlg_close\nok choose\n".to_string(),
+                    None | Some(ActiveDialog::AdminCardNumber(_)) => return "dlg_close\nok choose\n".to_string(),
                     Some(ActiveDialog::AdminCard(dialog)) => {
                         if !active {
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
@@ -4893,6 +4894,32 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
             }
             "ok shop_close\n".to_string()
+        }
+        "dlg_number" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let number = parts.next().and_then(|v| v.parse::<i32>().ok());
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(record) = accounts.get_mut(&name) else {
+                return "fail enter first\n".to_string();
+            };
+            let active = record.active_session == Some(session_id);
+            let Some(role) = record.role.as_mut() else {
+                return "fail enter first\n".to_string();
+            };
+            if !active || !matches!(role.dialog, Some(ActiveDialog::AdminCardNumber(_))) {
+                return "fail dlg_number\n".to_string();
+            }
+            let Some(ActiveDialog::AdminCardNumber(prompt)) = role.dialog.take() else {
+                return "fail dlg_number\n".to_string();
+            };
+            let (reply, changed) = crate::admin_card::answer_number(role, world, &name, prompt, number);
+            drop(accounts);
+            if changed {
+                save_account_snapshot(world, &name);
+            }
+            reply
         }
         "dialog_close" => {
             if let Some(name) = account.clone() {
@@ -6350,6 +6377,95 @@ fail admin_card_denied
         }
         assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 37);
 
+        let stats = || world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.clone();
+        let open_page = |page: usize| {
+            run(&use_card);
+            run(&format!("choose {page}"))
+        };
+        // Every page ends with a choice that closes the menu and gives nothing.
+        let leave = |page: String| {
+            let last = page.lines().filter(|l| l.starts_with("dlg_opt ")).last().unwrap().to_string();
+            let idx = last.strip_prefix("dlg_opt ").and_then(|l| l.strip_suffix(" Thoát")).expect(&last);
+            let before = run("inv");
+            assert_eq!(run(&format!("choose {idx}")), "dlg_close\nok choose\n");
+            assert!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().dialog.is_none());
+            assert_eq!(run("inv"), before);
+        };
+        leave(run(&use_card));
+        for page in 0..7 {
+            leave(open_page(page));
+        }
+        for option in [3, 4] {
+            open_page(6);
+            leave(run(&format!("choose {option}")));
+        }
+
+        assert!(open_page(5).contains("cấp hiện tại: 1)"));
+        assert!(run("choose 7").contains("stat series=1 level=200 "));
+        open_page(5);
+        assert!(run("choose 8").contains("đang ở cấp 200"), "+10 at the highest level");
+        assert_eq!((stats().level, stats().skill_points, stats().attr_points), (200, 199, 995));
+        open_page(5);
+        let down = run("choose 0");
+        assert!(down.contains("level=60 ") && down.contains("skill 710 0 20 120"), "{down}");
+        open_page(5);
+        run("choose 9");
+        assert_eq!(stats().level, 61);
+
+        // Points with a typed amount: only one good number from the right session counts.
+        let ask = |option: usize| {
+            assert!(open_page(6).contains("Điểm tiềm năng"));
+            run(&format!("choose {option}"))
+        };
+        assert!(ask(0).contains("num_input 100000\n"));
+        let before = stats().skill_points;
+        assert_eq!(command("dlg_number 5", &mut account.clone(), 2, &world), "fail dlg_number\n");
+        assert!(run("dlg_number 5").contains(&format!("spoint={} ", before + 5)));
+        assert_eq!(run("dlg_number 5"), "fail dlg_number\n");
+        assert_eq!(stats().skill_points, before + 5);
+        for bad in ["0", "-3", "100001", "99999999999", "x", ""] {
+            ask(1);
+            let before = stats().attr_points;
+            assert!(run(&format!("dlg_number {bad}")).ends_with("fail dlg_number\n"), "{bad:?}");
+            assert_eq!(run("dlg_number 1"), "fail dlg_number\n", "a bad number uses up the prompt");
+            assert_eq!(stats().attr_points, before);
+        }
+        ask(0);
+        run("dialog_close");
+        assert_eq!(run("dlg_number 5"), "fail dlg_number\n");
+
+        world.accounts.lock().unwrap().get_mut("cardtest").unwrap().role.as_mut().unwrap().stats.cash = 0;
+        ask(2);
+        assert!(run("dlg_number 100000").contains("cash=1000000000 "));
+        ask(2);
+        assert!(run("dlg_number 100000").contains("cash=2000000000 "));
+        ask(2);
+        assert!(run("dlg_number 1").contains("Vượt quá"));
+        assert_eq!(stats().cash, 2_000_000_000);
+
+        assert!(open_page(6).contains("Danh vọng"));
+        run("choose 3");
+        assert!(run("choose 4").contains("repute=500 "));
+        open_page(6);
+        run("choose 4");
+        assert!(run("choose 0").contains("lead 2 100 "));
+        open_page(6);
+        run("choose 4");
+        assert!(run("choose 1").contains("num_input 1000000000\n"));
+        assert!(run("dlg_number 1000000000").contains("kinh nghiệm lãnh đạo"));
+        assert_eq!(stats().lead_exp, 1_000_000_100);
+
+        {
+            let want = stats();
+            let accounts = world.accounts.lock().unwrap();
+            let saved = accounts["cardtest"].role.as_ref().unwrap().to_role_data("cardtest");
+            let back = Role::from_role_data(
+                &saved, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 32, 32),
+            ).stats;
+            let key = |s: &CharacterStats| (s.level, s.skill_points, s.attr_points, s.cash, s.repute(), s.lead_exp, s.life_max);
+            assert_eq!(key(&back), key(&want));
+        }
+
         // Leave enough space for the first reward only. The entire transaction must fail.
         let before = {
             let mut accounts = world.accounts.lock().unwrap();
@@ -6374,6 +6490,13 @@ fail admin_card_denied
         assert!(run(&use_card).contains("Thẻ Admin"));
         world.admin_card_accounts.clear();
         assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
+
+        world.admin_card_accounts.insert("cardtest".into());
+        for cmd in [use_card.as_str(), "choose 6", "choose 0"] {
+            command(cmd, &mut account, 1, &world);
+        }
+        world.admin_card_accounts.clear();
+        assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
     }
 
     #[test]

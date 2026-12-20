@@ -1534,6 +1534,17 @@ lua_cb!(cb_leave_team, |ctx, _lib, _l| {
     0
 });
 
+lua_cb!(cb_add_repute, |ctx, lib, l| {
+    let amount = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.add_repute(amount);
+    0
+});
+
+lua_cb!(cb_get_repute, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.repute() as i64);
+    1
+});
+
 lua_cb!(cb_get_lead_level, |ctx, lib, l| {
     (lib.pushinteger)(l, ctx.player.stats.lead_level as i64);
     1
@@ -1773,13 +1784,7 @@ lua_cb!(cb_rollback_skill, |ctx, lib, l| {
     // Mirrors `KSkillList::ClearSkillLevel(true)` (`KSkillList.cpp:574`):
     // reset non-physical skill levels to 0 while keeping every learned skill entry
     // so the player can re-allocate points without re-learning from the sect master.
-    let mut refunded: i32 = 0;
-    for s in &mut ctx.player.stats.skills {
-        if !matches!(s.id, 1 | 2 | 53) {
-            refunded = refunded.saturating_add(s.level.max(0));
-            s.level = 0;
-        }
-    }
+    let refunded = ctx.player.stats.reset_skill_levels();
     ctx.outcome.skills_changed = true;
     (lib.pushinteger)(l, refunded as i64);
     1
@@ -2565,8 +2570,8 @@ fn register_jx_api(st: &LuaState) {
         ("GetLastFactionNumber", cb_get_last_faction_number),
         ("SetLastFactionNumber", cb_noop_zero),
         ("AddOwnExp", cb_add_own_exp),
-        ("AddRepute", cb_noop_zero),
-        ("GetRepute", cb_noop_zero),
+        ("AddRepute", cb_add_repute),
+        ("GetRepute", cb_get_repute),
         ("LeaveTeam", cb_leave_team),
         ("GetTeamSize", cb_get_team_size),
         ("IsCaptain", cb_is_captain),
@@ -4675,6 +4680,28 @@ mod tests {
             }
             other => panic!("expected Select dialog, got {other:?}"),
         }
+    }
+
+    /// `repute_head.lua` must win over the stub of the prelude, or reputation opens no quest.
+    #[test]
+    fn reputation_opens_the_quest_that_asks_for_it() {
+        let Some(root) = server_data() else { return };
+        let script = r"\script\中原北区\汴京\汴京\npc\汴京_路人15刘员外对话.lua";
+        if !root.exists(script) {
+            return;
+        }
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 90;
+        stats.tasks.insert(30, 127);
+        let mut pv = ScriptPlayerView { team: Default::default(), world: 37, x: 0, y: 0, stats };
+        let mut offered = |repute: i32| {
+            pv.stats.add_repute(repute);
+            let out = run_script(&root, &tables, &HashMap::new(), script, "main", &mut pv).expect("main should run");
+            matches!(out.dialog, Some(LuaDialog::Talk { callback, .. }) if callback == "Uworld127_step1")
+        };
+        assert!(!offered(239));
+        assert!(offered(1), "240 is reputation level 5");
     }
 
     #[test]

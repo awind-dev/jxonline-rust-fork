@@ -588,6 +588,17 @@ pub struct PlayerTables {
     pub lead_exp_share: [i32; 5],
 }
 
+/// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
+pub const TASK_REPUTE: i32 = 100;
+pub const MAX_LEVEL: i32 = 200;
+/// `PLAYER_LEVEL_ADD_ATTRIBUTE`
+const ATTR_POINTS_PER_LEVEL: i32 = 5;
+/// Strength, dexterity, vitality and energy of a new character of each element
+/// (`DoClearPropCore` in `路人_叛僧.lua`).
+const BASE_STATS: [[i32; 4]; 5] = [[35, 25, 25, 15], [20, 35, 20, 25], [25, 25, 25, 25], [30, 20, 30, 20], [20, 15, 25, 40]];
+/// Task value whose four bytes are the stats that a stat reset keeps.
+const TASK_BONUS_STATS: i32 = 88;
+
 /// `MAX_LEAD_LEVEL` in `KPlayerSet.h`.
 pub const MAX_LEAD_LEVEL: i32 = 100;
 
@@ -2748,27 +2759,98 @@ impl CharacterStats {
             return 0;
         }
         self.exp = self.exp.saturating_add(amount);
-        let growth = &tables.series[(self.series as usize).min(4)];
         let mut gained = 0;
-        while self.level < 200 && self.exp >= self.next_exp {
+        while self.level < MAX_LEVEL && self.exp >= self.next_exp {
             self.exp -= self.next_exp;
-            self.level += 1;
-            self.attr_points += 5;
-            self.skill_points += 1;
-            self.life_max += growth.life_per_level;
-            self.stamina_max += if self.sex == 1 {
-                growth.stamina_female_per_level
-            } else {
-                growth.stamina_male_per_level
-            };
-            self.mana_max += growth.mana_per_level;
-            self.life = self.life_max;
-            self.mana = self.mana_max;
-            self.stamina = self.stamina_max;
-            self.next_exp = tables.next_exp(self.level);
+            self.shift_level(1, tables);
             gained += 1;
         }
         gained
+    }
+
+    /// The level and what comes with it: points, maximums and the EXP of the next level.
+    /// A gain fills life, mana and stamina.
+    fn shift_level(&mut self, delta: i32, tables: &PlayerTables) {
+        let growth = &tables.series[(self.series as usize).min(4)];
+        let stamina = if self.sex == 1 { growth.stamina_female_per_level } else { growth.stamina_male_per_level };
+        self.level += delta;
+        self.attr_points = self.attr_points.saturating_add(ATTR_POINTS_PER_LEVEL * delta).max(0);
+        self.skill_points = self.skill_points.saturating_add(delta).max(0);
+        self.life_max = (self.life_max + growth.life_per_level * delta).max(1);
+        self.stamina_max = (self.stamina_max + stamina * delta).max(1);
+        self.mana_max = (self.mana_max + growth.mana_per_level * delta).max(1);
+        if delta > 0 {
+            self.life = self.life_max;
+            self.mana = self.mana_max;
+            self.stamina = self.stamina_max;
+        } else {
+            self.life = self.life.min(self.life_max);
+            self.mana = self.mana.min(self.mana_max);
+            self.stamina = self.stamina.min(self.stamina_max);
+        }
+        self.next_exp = tables.next_exp(self.level);
+    }
+
+    /// Moves the character to `level` (kept in `1..=MAX_LEVEL`) with no EXP in it. Returns false
+    /// when it is there already.
+    ///
+    /// Going down takes back the points of the lost levels, so all skills go to level 0 and, when
+    /// the free attribute points are too few, the attributes go back to their base. Skills do not
+    /// tell if they were paid with points, so they give back at most what the new level is worth.
+    pub fn set_level(&mut self, level: i32, tables: &PlayerTables) -> bool {
+        let delta = level.clamp(1, MAX_LEVEL) - self.level;
+        if delta == 0 {
+            return false;
+        }
+        if delta < 0 {
+            let free = self.skill_points;
+            let refund = self.reset_skill_levels();
+            if self.attr_points < ATTR_POINTS_PER_LEVEL * -delta {
+                self.reset_stats(tables);
+            }
+            self.shift_level(delta, tables);
+            let most = free.saturating_add(self.level - 1);
+            self.skill_points = free.saturating_add(refund).saturating_add(delta).clamp(0, most);
+        } else {
+            self.shift_level(delta, tables);
+        }
+        self.exp = 0;
+        true
+    }
+
+    /// `KSkillList::ClearSkillLevel`: every skill but the basic attacks stays learned at level 0.
+    /// Returns the sum of the levels.
+    pub fn reset_skill_levels(&mut self) -> i32 {
+        let mut sum: i32 = 0;
+        for s in self.skills.iter_mut().filter(|s| !Self::is_basic_attack(s.id)) {
+            sum = sum.saturating_add(s.level.max(0));
+            s.level = 0;
+        }
+        sum
+    }
+
+    /// `DoClearPropCore`: the attributes go back to their base and give their points back.
+    fn reset_stats(&mut self, tables: &PlayerTables) {
+        let bonus = self.tasks.get(&TASK_BONUS_STATS).copied().unwrap_or(0).to_le_bytes();
+        let base = BASE_STATS[(self.series as usize).min(4)];
+        let now = [
+            (StatKind::Strength, self.strength),
+            (StatKind::Dexterity, self.dexterity),
+            (StatKind::Vitality, self.vitality),
+            (StatKind::Energy, self.energy),
+        ];
+        for (i, (kind, value)) in now.into_iter().enumerate() {
+            self.adjust_stat_delta(kind, (base[i] + i32::from(bonus[i]) - value).min(0), tables);
+        }
+    }
+
+    pub fn repute(&self) -> i32 {
+        self.tasks.get(&TASK_REPUTE).copied().unwrap_or(0)
+    }
+
+    /// `LuaModifyRepute`
+    pub fn add_repute(&mut self, amount: i32) {
+        self.tasks.insert(TASK_REPUTE, self.repute().saturating_add(amount));
     }
 
     pub fn add_stat(&mut self, kind: StatKind, amount: i32, tables: &PlayerTables) -> Result<(), &'static str> {
@@ -2910,7 +2992,7 @@ impl CharacterStats {
             .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
             .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} wrank={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2956,6 +3038,7 @@ impl CharacterStats {
             self.mana_potion.remaining_frames.max(0),
             self.portals.max(0),
             self.lucky(),
+            self.repute(),
             self.world_stat,
             sstates,
         )
@@ -3097,6 +3180,81 @@ mod tests {
         assert_eq!(stats.add_skill(45, &tables), Ok(1));
         assert_eq!(stats.skill_points, 1);
         assert_eq!(stats.add_skill(45, &tables), Err("req_level"));
+    }
+
+    #[test]
+    fn set_level_up_gives_what_the_levels_give() {
+        let Some(tables) = load_tables() else { return };
+        let mut by_exp = CharacterStats::new_wood(&tables);
+        while by_exp.level < MAX_LEVEL {
+            by_exp.exp = 0;
+            by_exp.add_exp(by_exp.next_exp, &tables);
+        }
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.exp = 40;
+        assert!(stats.set_level(MAX_LEVEL + 10, &tables));
+        assert_eq!((stats.level, stats.exp, stats.next_exp), (200, 0, by_exp.next_exp));
+        assert_eq!((stats.attr_points, stats.skill_points), (199 * 5, 199));
+        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), (by_exp.life_max, by_exp.mana_max, by_exp.stamina_max));
+        assert_eq!((stats.life, stats.mana), (stats.life_max, stats.mana_max));
+
+        stats.exp = 7;
+        assert!(!stats.set_level(210, &tables), "there is no level above 200");
+        assert_eq!((stats.level, stats.exp), (200, 7));
+    }
+
+    #[test]
+    fn set_level_down_and_up_again_leaves_no_extra_points() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        let fresh = (stats.life_max, stats.mana_max, stats.stamina_max);
+        stats.set_level(100, &tables);
+        let full = (stats.life_max, stats.mana_max, stats.stamina_max);
+        stats.add_stat(StatKind::Vitality, 300, &tables).unwrap();
+        stats.add_stat(StatKind::Energy, 190, &tables).unwrap();
+        stats.learn_magic(63, 40);
+        stats.skill_points -= 40;
+
+        assert!(stats.set_level(60, &tables));
+        assert_eq!((stats.attr_points, stats.skill_points), (59 * 5, 59));
+        assert_eq!((stats.vitality, stats.energy), (20, 25));
+        assert_eq!((stats.have_magic(63), stats.have_magic(53)), (0, 1));
+        assert!(stats.life <= stats.life_max && stats.mana <= stats.mana_max);
+
+        assert!(stats.set_level(100, &tables));
+        assert_eq!((stats.attr_points, stats.skill_points), (99 * 5, 99));
+        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), full);
+        assert!(stats.set_level(-5, &tables));
+        assert_eq!((stats.level, stats.attr_points, stats.skill_points), (1, 0, 0));
+        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), fresh);
+    }
+
+    #[test]
+    fn set_level_down_keeps_spent_attributes_when_free_points_are_enough() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.set_level(100, &tables);
+        stats.add_stat(StatKind::Strength, 50, &tables).unwrap();
+        stats.set_level(90, &tables);
+        assert_eq!((stats.strength, stats.attr_points), (70, 89 * 5 - 50));
+    }
+
+    #[test]
+    fn set_level_down_keeps_bonus_stats_and_limits_the_points_of_free_skills() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.set_level(100, &tables);
+        stats.tasks.insert(TASK_BONUS_STATS, 5);
+        stats.strength += 5;
+        stats.add_stat(StatKind::Dexterity, 99 * 5, &tables).unwrap();
+        stats.skill_points = 0;
+        // More skill levels than a level 100 character can pay for.
+        for id in [63, 64, 339, 342, 710] {
+            stats.learn_magic(id, 60);
+        }
+        stats.set_level(60, &tables);
+        assert_eq!(stats.skill_points, 59);
+        assert_eq!((stats.strength, stats.dexterity, stats.attr_points), (25, 35, 59 * 5));
     }
 
     #[test]
@@ -4043,12 +4201,12 @@ mod tests {
         assert_eq!(stats.lucky(), 0);
         assert_eq!(stats.exp_multiplier(), 1);
         let base_def = stats.defense();
-        assert!(stats.stat_line(&tables).contains("lucky=0 wrank=0 sstates=none"));
+        assert!(stats.stat_line(&tables).contains("lucky=0 repute=0 wrank=0 sstates=none"));
 
         // Apply Thiên Sơn Bảo Lộ (441, lv 1, 64800 frames = 1 hour)
         assert!(stats.apply_skill_state(441, 1, 64800));
         assert_eq!(stats.lucky(), 10);
-        assert!(stats.stat_line(&tables).contains("lucky=10 wrank=0 sstates=441:1:64800"));
+        assert!(stats.stat_line(&tables).contains("lucky=10 repute=0 wrank=0 sstates=441:1:64800"));
 
         // Tick 100 frames, then re-apply same skill/level -> resets to 64800, does NOT stack time or lucky
         for _ in 0..100 {

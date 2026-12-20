@@ -28,7 +28,9 @@ mod pregame_ui;
 mod quest_ui;
 mod rank_ui;
 mod rich_text;
+mod skill_layout;
 mod skill_tooltip;
+mod skill_ui;
 mod status_ui;
 mod store_box_layout;
 mod store_box_ui;
@@ -52,6 +54,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use files::Files;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
+use store_box_layout::{MoneyMove, MoneyPrompt};
 use ui::{H, W};
 
 #[derive(Resource)]
@@ -689,7 +692,7 @@ fn main() {
                         store_box_ui::update_store_box,
                         quest_ui::update_quest_input,
                         inv_ui::update_inventory_ui,
-                        hud_ui::sync_button_states,
+                        (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
@@ -718,10 +721,9 @@ fn main() {
                     (
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_buff_hud,
-                        hud_ui::sync_skill_picker,
                         hud_ui::sync_status_panel,
                         status_ui::sync_status_window,
-                        hud_ui::sync_skills_panel,
+                        skill_ui::sync_skill_ui,
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
                         store_box_ui::sync_store_box,
@@ -898,6 +900,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
                         || l.starts_with("dlg_opt ")
                         || l == "dlg_end"
                         || l == "dlg_close"
+                        || l.starts_with("num_input ")
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
                         || l == "box_open"
@@ -1248,7 +1251,13 @@ fn network(
             }
             continue;
         }
+        if let Some(max) = msg.strip_prefix("num_input ").and_then(|n| n.parse().ok()) {
+            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Ask, max));
+            continue;
+        }
         if msg == "dlg_end" {
+            // The server has forgotten the number it asked for before this page.
+            p0.money_box = p0.money_box.filter(|m| m.kind != MoneyMove::Ask);
             dialog.open = true;
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
             dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
@@ -1459,6 +1468,7 @@ fn network(
                     | ["ok", "box_withdraw"]
                     | ["ok", "shop_close"]
                     | ["ok", "dialog_close"]
+                    | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
                     | ["ok", "buy_portal"]
@@ -1922,7 +1932,6 @@ fn send_actions(
     net: Res<Net>,
     mut synced_aura: Local<Option<u16>>,
 ) {
-    let _ = actions.pending_aura_skill.take();
     if !f.in_game {
         *synced_aura = None;
         return;
