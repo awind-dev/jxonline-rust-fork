@@ -5,12 +5,15 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
+use crate::bitmap_font::{Align, BitmapText};
 use crate::dialog_ui::DialogState;
 use crate::files::{full_frame_image, Files};
+use crate::ui::{Rect4, Section};
 use crate::ui_manager::{
-    UiLayer, UiSurface, UiSurfaceKind, KTC_RIGHT, KTC_TOP,
+    UiLayer, UiSurface, UiSurfaceKind, BOTTOM_HUD_H,
 };
 use crate::Form;
+use jx_role::QUICK_SLOTS;
 use crate::Player;
 
 pub const GAME_FPS: f32 = 18.0;
@@ -81,10 +84,6 @@ pub fn camp_name_color(camp: i32) -> Color {
 }
 
 const BAR_HP: Color = Color::srgb_u8(212, 48, 48);
-const BAR_MP: Color = Color::srgb_u8(46, 122, 232);
-const BAR_SP: Color = Color::srgb_u8(60, 182, 98);
-const BAR_SP_LOW: Color = Color::srgb_u8(224, 152, 42);
-const BAR_EXP: Color = Color::srgb_u8(222, 174, 52);
 
 /// Compute scene-space displacement for one frame (`BaseValue.ini` speed @ 18 FPS).
 /// In JX Online, `ServeMove` steps `speed` units per tick in scene space `(MpsX, MpsY)`;
@@ -361,38 +360,12 @@ pub struct SkillCatalog(pub HashMap<u16, SkillMeta>);
 #[derive(Clone, Debug)]
 pub struct ClientPotionDef {
     pub name: String,
-    pub detail: u8,
-    pub level: i32,
     pub price: i32,
     pub icon: String,
     pub effects: Vec<(u16, i32, i32)>,
 }
 
 impl ClientPotionDef {
-    pub fn short_name(&self) -> &'static str {
-        match (self.detail, self.level) {
-            (0, 1) => "K.Sáng T",
-            (0, 2) => "K.Sáng Tr",
-            (0, 3) => "K.Sáng Đ",
-            (0, 4) => "Hồi Thiên",
-            (0, 5) => "Cửu Chuyển",
-            (1, 1) => "N.Thần T",
-            (1, 2) => "N.Thần Tr",
-            (1, 3) => "N.Thần Đ",
-            (1, 4) => "Đại Bổ",
-            (1, 5) => "Ô Đầu",
-            (2, 1) => "T.Tiên T",
-            (2, 2) => "T.Tiên Tr",
-            (2, 3) => "T.Tiên Đ",
-            (2, 4) => "Thất Khiếu",
-            (2, 5) => "Ngũ Hoa",
-            (3, 1 | 2) => "Tam Hoa",
-            (3, 3) => "Bánh Tr.Thu",
-            (3, 4 | 5) => "Toàn Quả",
-            _ => "Dược phẩm",
-        }
-    }
-
     pub fn effect_summary(&self) -> String {
         let mut parts = Vec::new();
         for &(attr_id, rate, frames) in &self.effects {
@@ -480,8 +453,6 @@ impl PotionCatalog {
                 (detail, level),
                 ClientPotionDef {
                     name: crate::vi::item_name(&raw_name),
-                    detail,
-                    level,
                     price,
                     icon,
                     effects,
@@ -699,6 +670,8 @@ pub struct ActiveSkillState {
 pub struct PlayerStats {
     pub series: u8,
     pub level: i32,
+    /// Place in the world level ranking, 0 when not ranked.
+    pub world_rank: i32,
     pub exp: i32,
     pub next_exp: i32,
     pub hp: i32,
@@ -745,8 +718,9 @@ pub struct PlayerStats {
     pub quick_keys: [Option<u16>; QUICK_KEY_COUNT],
     pub skills: Vec<SkillEntry>,
     pub horse: bool,
-    pub potions: [i32; 3],
-    pub quick_potions: [Option<(u8, u8, i32)>; 3],
+    /// Count left and item (genre, detail, level) of each quick slot.
+    pub potions: [i32; QUICK_SLOTS],
+    pub quick_potions: [Option<(u8, u8, i32)>; QUICK_SLOTS],
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
     pub portals: i32,
@@ -759,6 +733,7 @@ impl Default for PlayerStats {
         Self {
             series: 1,
             level: 1,
+            world_rank: 0,
             exp: 0,
             next_exp: 100,
             hp: 41,
@@ -805,8 +780,8 @@ impl Default for PlayerStats {
             quick_keys: [None; QUICK_KEY_COUNT],
             skills: Vec::new(),
             horse: false,
-            potions: [5, 5, 2],
-            quick_potions: [Some((1, 0, 1)), Some((1, 1, 1)), Some((1, 2, 1))],
+            potions: [0; QUICK_SLOTS],
+            quick_potions: [None; QUICK_SLOTS],
             hp_pot_frames: 0,
             mp_pot_frames: 0,
             portals: 5,
@@ -814,6 +789,30 @@ impl Default for PlayerStats {
             skill_states: Vec::new(),
         }
     }
+}
+
+/// `qpot4` with prefix `qpot` is slot index 3.
+fn quick_slot_index(key: &str, prefix: &str) -> Option<usize> {
+    let n: usize = key.strip_prefix(prefix)?.parse().ok()?;
+    (1..=QUICK_SLOTS).contains(&n).then(|| n - 1)
+}
+
+/// Keys `1` to `9`, the hotkeys of the quick slots.
+pub const QUICK_SLOT_KEYS: [KeyCode; QUICK_SLOTS] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+];
+
+/// 1-based quick slot whose key was pressed this frame.
+pub fn pressed_quick_slot(keys: &ButtonInput<KeyCode>) -> Option<u8> {
+    QUICK_SLOT_KEYS.iter().position(|&k| keys.just_pressed(k)).map(|i| i as u8 + 1)
 }
 
 impl PlayerStats {
@@ -853,12 +852,7 @@ impl PlayerStats {
                 }
                 continue;
             }
-            if let Some(slot_idx) = match k {
-                "qpot1" => Some(0usize),
-                "qpot2" => Some(1),
-                "qpot3" => Some(2),
-                _ => None,
-            } {
+            if let Some(slot_idx) = quick_slot_index(k, "qpot") {
                 self.quick_potions[slot_idx] = if v == "none" {
                     None
                 } else {
@@ -878,9 +872,14 @@ impl PlayerStats {
                 continue;
             }
             let Ok(val) = v.parse::<i32>() else { continue };
+            if let Some(slot_idx) = quick_slot_index(k, "pot") {
+                self.potions[slot_idx] = val.max(0);
+                continue;
+            }
             match k {
                 "series" => self.series = val.clamp(0, 4) as u8,
                 "level" => self.level = val.max(1),
+                "wrank" => self.world_rank = val.max(0),
                 "exp" => self.exp = val.max(0),
                 "next" => self.next_exp = val.max(1),
                 "hp" => self.hp = val.max(0),
@@ -930,9 +929,6 @@ impl PlayerStats {
                 "camp" => self.camp = val,
                 "curcamp" => self.cur_camp = val,
                 "horse" => self.horse = val != 0,
-                "pot1" => self.potions[0] = val.max(0),
-                "pot2" => self.potions[1] = val.max(0),
-                "pot3" => self.potions[2] = val.max(0),
                 "hpot" => self.hp_pot_frames = val.max(0),
                 "mpot" => self.mp_pot_frames = val.max(0),
                 "portals" => self.portals = val.max(0),
@@ -1144,6 +1140,8 @@ pub struct HudActions {
     pub toggle_quests: bool,
     pub trigger_jump: bool,
     pub toggle_horse: bool,
+    pub toggle_team: bool,
+    pub open_system_menu: bool,
     pub open_shop: bool,
     pub use_potion: Option<u8>,
     pub pending_aura_skill: Option<u16>,
@@ -1154,8 +1152,6 @@ pub struct HudActions {
     pub add_stat: Option<&'static str>,
     pub add_skill: Option<u16>,
     pub add_exp: Option<i32>,
-    pub vol_delta: f32,
-    pub toggle_mute: bool,
 }
 
 #[derive(Component)]
@@ -1163,9 +1159,6 @@ pub struct UiBlocker;
 
 #[derive(Component)]
 pub struct TargetPanel;
-
-#[derive(Component)]
-pub struct KtcButtonRoot;
 
 #[derive(Component)]
 pub struct StatusPanel;
@@ -1197,7 +1190,6 @@ pub struct SkillPickerTitle;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PanelKind {
     Always,
-    KtcButton,
     Status,
     Inventory,
     Skills,
@@ -1220,11 +1212,9 @@ pub enum HudBtnAction {
     /// A button of the bag window (`UiItem.ini`).
     Bag(crate::bag_layout::BagBtn),
     CloseSkills,
-    AddExp,
-    VolDown,
-    ToggleMute,
-    VolUp,
     ToggleHorse,
+    ToggleTeam,
+    OpenSystemMenu,
     OpenShop,
     UsePotion(u8),
     AddStat(&'static str),
@@ -1249,12 +1239,13 @@ pub struct SprBtnFrames {
 }
 
 impl SprBtnFrames {
-    fn from_spr(files: &Files, images: &mut Assets<Image>, vpath: &str) -> Option<Self> {
-        let frames = crate::ui::load_spr_frames(files, images, vpath);
-        let up = frames.first()?.clone();
-        let down = frames.get(1).cloned().unwrap_or_else(|| up.clone());
-        let over = frames.get(2).cloned().unwrap_or_else(|| down.clone());
-        Some(Self { up, down, over })
+    /// `Up=`, `Down=` and `Over=` name the frames. A `CheckBox` shows no hover frame.
+    fn from_ini(files: &Files, images: &mut Assets<Image>, sec: &Section) -> Option<Self> {
+        let frames = crate::ui::load_spr_frames(files, images, sec.str("Image")?);
+        let frame = |k: &str| frames.get(sec.num(k).unwrap_or(0.0) as usize).or(frames.first()).cloned();
+        let up = frame("Up")?;
+        let checkbox = sec.num("CheckBox") == Some(1.0);
+        Some(Self { down: frame("Down")?, over: if checkbox { up.clone() } else { frame("Over")? }, up })
     }
 }
 
@@ -1283,32 +1274,23 @@ pub enum BarKind {
 #[derive(Component)]
 pub struct BarFill {
     pub kind: BarKind,
+    /// Width of the bar image, for a bar that is cut and not stretched.
+    pub image_px: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum HudTextKind {
     Level,
-    Name,
-    Title,
+    WorldRank,
     HpText,
     MpText,
     SpText,
     ExpText,
     TargetTitle,
     TargetHp,
-    MapLabel,
-    VolLabel,
-    RunTitle,
-    SitTitle,
-    StatusBadge,
-    InventoryBadge,
-    SkillsBadge,
-    PotionCount(u8),
-    PotionName(u8),
     LeftSlotBadge,
     RightSlotBadge,
-    RightSlotFallback,
+    PotionCount(u8),
 }
 
 #[derive(Component)]
@@ -1408,13 +1390,6 @@ pub enum SkillPanelField {
 #[derive(Component)]
 pub struct SkillPanelText(pub SkillPanelField);
 
-pub(crate) fn txt_nowrap() -> TextLayout {
-    TextLayout {
-        linebreak: LineBreak::NoWrap,
-        ..default()
-    }
-}
-
 pub(crate) fn load_icon(
     files: &Files,
     images: &mut Assets<Image>,
@@ -1434,22 +1409,233 @@ pub(crate) fn load_icon(
     Some(h)
 }
 
-const TOP_BAR_SCALE: f32 = 1.24;
-const TOP_BAR_W: f32 = 550.0 * TOP_BAR_SCALE;
-const TOP_BAR_H: f32 = 27.0 * TOP_BAR_SCALE;
+/// The ini coordinates are in an 800x600 frame, drawn unscaled and centred on the window.
+const HUD_FRAME_W: f32 = 800.0;
+const HUD_FRAME_H: f32 = 600.0;
+/// The vitals bar with the numbers that hang below it.
+const TOP_BAR_H: f32 = 27.0;
+/// First painted row of the bottom part of `Main.spr`.
+const BOTTOM_ART_TOP: f32 = 508.0;
+/// First row of the tool buttons, which float above the art.
+const BOTTOM_FRAME_TOP: f32 = 502.0;
+/// Painted parts of the bottom bar: the long slab and the hump behind the two skills.
+const BOTTOM_SOLID: [Rect4; 2] = [
+    Rect4 { x: 0.0, y: 543.0, w: 800.0, h: 57.0 },
+    Rect4 { x: 340.0, y: 508.0, w: 134.0, h: 35.0 },
+];
+/// Sections of `UiToolsControlBar.ini`. The client has no feature yet for the ones without an action.
+const TOOL_BUTTONS: [(&str, Option<HudBtnAction>); 15] = [
+    ("Run", Some(HudBtnAction::ToggleRun)),
+    ("Sit", Some(HudBtnAction::ToggleSit)),
+    ("Horse", Some(HudBtnAction::ToggleHorse)),
+    ("Exchange", None),
+    ("PK", None),
+    ("Status", Some(HudBtnAction::ToggleStatus)),
+    ("Items", Some(HudBtnAction::ToggleInventory)),
+    ("ItemEx", None),
+    ("Skills", Some(HudBtnAction::ToggleSkills)),
+    ("Task", Some(HudBtnAction::ToggleQuests)),
+    ("Friend", None),
+    ("Team", Some(HudBtnAction::ToggleTeam)),
+    ("Faction", None),
+    ("ChatRoom", None),
+    ("Options", Some(HudBtnAction::OpenSystemMenu)),
+];
 
-fn bold_text_font(font: &Handle<Font>, font_size: f32) -> TextFont {
-    TextFont {
-        font: font.clone().into(),
-        font_size: FontSize::Px(font_size),
-        weight: FontWeight::BOLD,
+/// The sections of one `Ui/ui3` layout file.
+struct Layout(Vec<Section>);
+
+impl Layout {
+    fn get(&self, name: &str) -> Option<&Section> {
+        self.0.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+    }
+}
+
+fn load_layout(files: &Files, name: &str) -> Layout {
+    let path = format!(r"\Ui\ui3\{name}.ini");
+    let text = files.text(&path).unwrap_or_else(|| {
+        warn!("missing layout {path}");
+        String::new()
+    });
+    Layout(crate::ui::parse_ini(&text))
+}
+
+fn abs_node(r: Rect4, origin: Vec2) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(r.x + origin.x),
+        top: Val::Px(r.y + origin.y),
+        width: Val::Px(r.w),
+        height: Val::Px(r.h),
         ..default()
+    }
+}
+
+/// Visible part of a bar image, as the original `IR_UpdateImagePart`: whole pixels, and an
+/// empty bar when the full value is not known yet.
+fn bar_part(cur: f32, full: f32, image_px: f32) -> f32 {
+    if full <= 0.0 || cur <= 0.0 {
+        return 0.0;
+    }
+    (image_px * (cur / full).min(1.0)).floor()
+}
+
+/// One value of the vitals bar: the image that is cut by the value, and its number.
+fn spawn_vital(
+    bar: &mut ChildSpawnerCommands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    layout: &Layout,
+    name: &str,
+    kind: Option<BarKind>,
+    text: HudTextKind,
+) {
+    let Some(sec) = layout.get(name) else { return };
+    let origin = Vec2::new(sec.rect().x, sec.rect().y);
+    let image_sec = layout.get(&format!("{name}_Image"));
+    if let Some((kind, img)) = kind.zip(image_sec) {
+        let path = img.str("Image").unwrap_or_default();
+        if let (Some(spr), Some(h)) = (files.spr(path), crate::ui::load_spr_frame(files, images, path, 0)) {
+            let (w, h_px) = (spr.width as f32, spr.height as f32);
+            // `PartType=1` empties from the left, so the image keeps its right edge.
+            let from_right = img.num("PartType") == Some(1.0);
+            let at = Rect4 { x: img.rect().x, y: img.rect().y, w, h: h_px };
+            bar.spawn(abs_node(at, origin)).with_children(|track| {
+                let edge = |n: Node| if from_right {
+                    Node { right: Val::Px(0.0), ..n }
+                } else {
+                    Node { left: Val::Px(0.0), ..n }
+                };
+                let base = Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(0.0),
+                    height: Val::Px(h_px),
+                    ..default()
+                };
+                track
+                    .spawn((
+                        edge(Node { width: Val::Px(0.0), overflow: Overflow::clip(), ..base.clone() }),
+                        BarFill { kind, image_px: Some(w) },
+                    ))
+                    .with_children(|fill| {
+                        fill.spawn((edge(Node { width: Val::Px(w), ..base }), ImageNode::new(h)));
+                    });
+            });
+        }
+    }
+    if let Some(t) = layout.get(&format!("{name}_Text")) {
+        bar.spawn((
+            abs_node(t.rect(), origin),
+            BitmapText {
+                size: t.num("Font").unwrap_or(12.0) as u32,
+                color: t.color("Color").unwrap_or(Color::WHITE),
+                align: Align::from_ini(t.num("HAlign").unwrap_or(0.0)),
+                ..default()
+            },
+            HudTextTag(text),
+        ));
+    }
+}
+
+/// The number on a quick slot. One item shows none, as in `KImmediaItem::PaintWindow`.
+fn quick_count_text(bound: bool, count: i32) -> String {
+    if bound && count != 1 { count.to_string() } else { String::new() }
+}
+
+fn spawn_quick_slot(frame: &mut ChildSpawnerCommands, r: Rect4, origin: Vec2, slot: u8) {
+    frame
+        .spawn((
+            Node {
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..abs_node(r, origin)
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            HudBtn::new(PanelKind::Always, HudBtnAction::UsePotion(slot)),
+        ))
+        .with_children(|q| {
+            q.spawn((
+                ImageNode::default(),
+                Node { width: Val::Px(26.0), height: Val::Px(26.0), ..default() },
+                Visibility::Hidden,
+                QuickPotionIcon(slot),
+            ));
+            // `KImmediaItem::PaintWindow`: font 12 in the bottom right corner.
+            q.spawn((
+                abs_node(Rect4 { x: 0.0, y: r.h - 13.0, w: r.w, h: 12.0 }, Vec2::ZERO),
+                BitmapText {
+                    color: Color::srgb_u8(255, 255, 0),
+                    align: Align::Right,
+                    ..default()
+                },
+                HudTextTag(HudTextKind::PotionCount(slot)),
+            ));
+        });
+}
+
+fn spawn_skill_slot(
+    frame: &mut ChildSpawnerCommands,
+    r: Rect4,
+    origin: Vec2,
+    index: usize,
+    side: SkillSlotSide,
+    badge: HudTextKind,
+) {
+    frame
+        .spawn((
+            Node { overflow: Overflow::clip(), ..abs_node(r, origin) },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            HudBtn::new(PanelKind::Always, HudBtnAction::OpenSkillPicker(side)),
+        ))
+        .with_children(|slot| {
+            slot.spawn((
+                ImageNode::default(),
+                abs_node(Rect4 { x: 0.0, y: 0.0, w: r.w, h: r.h }, Vec2::ZERO),
+                Visibility::Hidden,
+                HotbarSlotIcon(index),
+            ));
+            slot.spawn((
+                abs_node(Rect4 { x: 0.0, y: r.h - 13.0, w: r.w, h: 12.0 }, Vec2::ZERO),
+                BitmapText { color: TEXT_JADE, align: Align::Right, ..default() },
+                HudTextTag(badge),
+            ));
+        });
+}
+
+/// A button from its ini section. Without an action it is only drawn.
+fn spawn_ini_btn(
+    frame: &mut ChildSpawnerCommands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    sec: &Section,
+    origin: Vec2,
+    action: Option<HudBtnAction>,
+) {
+    let path = sec.str("Image").unwrap_or_default();
+    let (Some(spr), Some(frames)) = (files.spr(path), SprBtnFrames::from_ini(files, images, sec)) else {
+        return;
+    };
+    // The original draws the sprite at its own size from the corner of the box.
+    let at = Rect4 { w: spr.width as f32, h: spr.height as f32, ..sec.rect() };
+    let mut btn = frame.spawn((
+        abs_node(at, origin),
+        ImageNode::new(frames.up.clone()),
+        UiSurface::new(UiSurfaceKind::BottomHud, UiLayer::HUD_BOTTOM),
+    ));
+    if let Some(action) = action {
+        btn.insert((
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            frames,
+            HudBtn::new(PanelKind::Always, action),
+        ));
     }
 }
 
 fn spawn_bar_row(
     parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
     kind: BarKind,
     text_kind: HudTextKind,
     fill_color: Color,
@@ -1483,19 +1669,16 @@ fn spawn_bar_row(
                     ..default()
                 },
                 BackgroundColor(fill_color),
-                BarFill { kind },
+                BarFill { kind, image_px: None },
             ));
             track.spawn((
-                Text::new(initial_text),
-                txt_nowrap(),
-                bold_text_font(font, font_size),
-                TextColor(Color::WHITE),
+                BitmapText::label(initial_text, font_size, Color::WHITE),
                 HudTextTag(text_kind),
             ));
         });
 }
 
-fn spawn_close_btn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, panel: PanelKind, action: HudBtnAction) {
+fn spawn_close_btn(parent: &mut ChildSpawnerCommands, panel: PanelKind, action: HudBtnAction) {
     parent
         .spawn((
             Node {
@@ -1513,10 +1696,7 @@ fn spawn_close_btn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, panel
         ))
         .with_children(|b| {
             b.spawn((
-                Text::new("×"),
-                txt_nowrap(),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(18.0), ..default() },
-                TextColor(TEXT_MAIN),
+                BitmapText::label("×", 18.0, TEXT_MAIN),
             ));
         });
 }
@@ -1525,7 +1705,6 @@ pub fn spawn_in_game_ui(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
-    font: Handle<Font>,
     role_name: &str,
     open_panels: bool,
     ui_state: &mut InGameUiState,
@@ -1533,19 +1712,11 @@ pub fn spawn_in_game_ui(
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
 
-    // 1. Authentic Vietnamese Top Vitals Bar (scaled cleanly for clear legibility + bold numerals)
-    let top_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\top_hud_bar.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\新血条面板.spr", 0));
-    let sp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_3.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\体力条.spr", 0));
-    let hp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_0.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\生命条.spr", 0));
-    let mp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_1.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\内力条.spr", 0));
-    let exp_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\bar_fill_2.spr", 0)
-        .or_else(|| crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\经验条.spr", 0));
+    let header = load_layout(files, "UiHeaderControlBar");
+    let player_bar = load_layout(files, "UiPlayerBar");
+    let tools = load_layout(files, "UiToolsControlBar");
 
-    let s = TOP_BAR_SCALE;
+    // 1. Vitals bar (`UiHeaderControlBar.ini`), in an 800 px frame centred on the window.
     commands
         .spawn((
             Node {
@@ -1553,110 +1724,51 @@ pub fn spawn_in_game_ui(
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
                 width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
                 ..default()
             },
             GlobalZIndex(UiLayer::HUD_BASE),
         ))
-        .with_children(|top_wrap| {
-            let mut bar_ent = top_wrap.spawn((
-                Node {
-                    width: Val::Px(TOP_BAR_W),
-                    height: Val::Px(TOP_BAR_H),
-                    position_type: PositionType::Relative,
-                    ..default()
-                },
-                UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
-            ));
-            if let Some(h) = top_bg {
-                bar_ent.insert(ImageNode::new(h));
-            } else {
-                bar_ent.insert(BackgroundColor(BG_PANEL));
-            }
-            bar_ent.with_children(|tb| {
-                // Level number aligned on the same top track band as baked "Cấp" (4.0 * s .. 14.0 * s), no hardcoded pixel/font offset
-                tb.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(54.0 * s),
-                        top: Val::Px(4.0 * s),
-                        width: Val::Px(28.0 * s),
-                        height: Val::Px(10.0 * s),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                ))
-                .with_children(|lv| {
-                    lv.spawn((
-                        Text::new("1"),
-                        txt_nowrap(),
-                        bold_text_font(&font, 10.5),
-                        TextColor(Color::srgb_u8(55, 231, 63)),
-                        HudTextTag(HudTextKind::Level),
-                    ));
+        .with_children(|wrap| {
+            wrap.spawn(Node {
+                width: Val::Px(HUD_FRAME_W),
+                height: Val::Px(TOP_BAR_H),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|frame| {
+                let Some(main) = header.get("Main") else { return };
+                let mut bar = frame.spawn((
+                    abs_node(main.rect(), Vec2::ZERO),
+                    UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
+                ));
+                if let Some(h) = main.str("Image").and_then(|p| crate::ui::load_spr_frame(files, images, p, 0)) {
+                    bar.insert(ImageNode::new(h));
+                }
+                bar.with_children(|bar| {
+                    for (name, kind, text) in [
+                        ("Stamina", BarKind::Stamina, HudTextKind::SpText),
+                        ("Life", BarKind::Life, HudTextKind::HpText),
+                        ("Mana", BarKind::Mana, HudTextKind::MpText),
+                        ("Exp", BarKind::Exp, HudTextKind::ExpText),
+                    ] {
+                        spawn_vital(bar, files, images, &header, name, Some(kind), text);
+                    }
+                    spawn_vital(bar, files, images, &header, "Level", None, HudTextKind::Level);
+                    spawn_vital(bar, files, images, &header, "WorldSort", None, HudTextKind::WorldRank);
                 });
 
-                // 4 authentic gradient bar fills inside tracks: Stamina(87), Life(182), Mana(277), Exp(372)
-                for (left, kind, spr_h, fallback_col, tag, init) in [
-                    (87.0, BarKind::Stamina, sp_img, BAR_SP, HudTextKind::SpText, "100/100"),
-                    (182.0, BarKind::Life, hp_img, BAR_HP, HudTextKind::HpText, "41/41"),
-                    (277.0, BarKind::Mana, mp_img, BAR_MP, HudTextKind::MpText, "38/38"),
-                    (372.0, BarKind::Exp, exp_img, BAR_EXP, HudTextKind::ExpText, "0.00%"),
-                ] {
-                    tb.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(left * s),
-                            top: Val::Px(4.0 * s),
-                            width: Val::Px(91.0 * s),
-                            height: Val::Px(10.0 * s),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|slot| {
-                        let mut fill = slot.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(0.0),
-                                bottom: Val::Px(0.0),
-                                width: Val::Percent(if matches!(kind, BarKind::Exp) { 0.0 } else { 100.0 }),
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            BarFill { kind },
-                        ));
-                        if let Some(h) = spr_h {
-                            fill.insert(ImageNode::new(h));
-                        } else {
-                            fill.insert(BackgroundColor(fallback_col));
-                        }
-                        slot.spawn((
-                            Text::new(init),
-                            txt_nowrap(),
-                            bold_text_font(&font, 10.5),
-                            TextColor(Color::WHITE),
-                            HudTextTag(tag),
-                        ));
-                    });
-                }
-
-                // Active Effects Strip (Buffs & Debuffs) anchored directly below the Stamina bar
-                tb.spawn((
+                // Active Effects Strip (Buffs & Debuffs) below the Stamina bar. Three fit beside
+                // the target plate, which starts 290 px from the left of the frame.
+                frame.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(87.0 * s),
+                        left: Val::Px(main.rect().x + header.get("Stamina").map_or(0.0, |s| s.rect().x)),
                         top: Val::Px(TOP_BAR_H + 4.0),
-                        max_width: Val::Px(120.0),
+                        max_width: Val::Px(114.0),
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(4.0),
+                        column_gap: Val::Px(3.0),
                         row_gap: Val::Px(4.0),
                         ..default()
                     },
@@ -1691,10 +1803,7 @@ pub fn spawn_in_game_ui(
                                 BuffSlotIcon(idx),
                             ));
                             slot.spawn((
-                                Text::new(""),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                                TextColor(Color::srgb_u8(255, 224, 102)),
+                                BitmapText::label("", 10.0, Color::srgb_u8(255, 224, 102)),
                                 BuffSlotTimer(idx),
                             ));
                         });
@@ -1736,50 +1845,55 @@ pub fn spawn_in_game_ui(
             ))
             .with_children(|tp| {
                 tp.spawn((
-                    Text::new(""),
-                    txt_nowrap(),
-                    TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                    TextColor(TEXT_MAIN),
+                    BitmapText::label("", 13.0, TEXT_MAIN),
                     HudTextTag(HudTextKind::TargetTitle),
                 ));
-                spawn_bar_row(tp, &font, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, 11.0, "");
+                spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, 11.0, "");
             });
         });
 
-    // 3. Top-Left GameWorld_DateTime Logo Strip (`玩家信息主界面.ini` [DateTime] 0,0,120,17)
-    let top_left_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\主界面\主界面新版.spr", 0, 0, 0, 120, 17);
-    let mut tl_ent = commands.spawn((
+    // 3. Title strip at the top left corner of `Main.spr`
+    let main_art = player_bar.get("Main").and_then(|m| m.str("Image")).unwrap_or_default().to_string();
+    let mut strip = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
             top: Val::Px(0.0),
-            width: Val::Px(120.0),
+            width: Val::Px(122.0),
             height: Val::Px(17.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
             ..default()
         },
         GlobalZIndex(UiLayer::HUD_BASE),
         UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
     ));
-    if let Some(h) = top_left_bg {
-        tl_ent.insert(ImageNode::new(h));
-    } else {
-        tl_ent.insert(BackgroundColor(Color::srgba(0.06, 0.05, 0.04, 0.85)));
+    if let Some(h) = crate::ui::load_spr_crop(files, images, &main_art, 0, 0, 0, 122, 17) {
+        strip.insert(ImageNode::new(h));
     }
-    tl_ent.with_children(|tl| {
-        tl.spawn((
-            Text::new("Võ Lâm Truyền Kỳ"),
-            txt_nowrap(),
-            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-            TextColor(Color::srgb_u8(255, 217, 78)),
-        ));
-    });
+    if let Some(sec) = player_bar.get("DateTime") {
+        strip.with_children(|strip| {
+            strip.spawn((
+                abs_node(sec.rect(), Vec2::ZERO),
+                BitmapText {
+                    text: "Võ Lâm Truyền Kỳ".into(),
+                    color: sec.color("Color").unwrap_or(TEXT_GOLD),
+                    align: Align::Center,
+                    ..default()
+                },
+            ));
+        });
+    }
 
-    // 4. Authentic Minh Phụng Bottom HUD (`玩家信息主界面.ini` `主界面新版.spr` rows 535..600 + `工具控制条.ini`)
-    let bottom_bg = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\主界面\主界面新版.spr", 0, 0, 535, 800, 65);
-    let toolbar_bg = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\主界面\主界面按钮条.spr", 0);
-
+    // 4. Bottom bar: quick items, the two skills, shop (`UiPlayerBar.ini`) and tools (`UiToolsControlBar.ini`)
+    let bottom_art = crate::ui::load_spr_crop(
+        files,
+        images,
+        &main_art,
+        0,
+        0,
+        BOTTOM_ART_TOP as u32,
+        HUD_FRAME_W as u32,
+        BOTTOM_HUD_H as u32,
+    );
     commands
         .spawn((
             Node {
@@ -1788,372 +1902,73 @@ pub fn spawn_in_game_ui(
                 bottom: Val::Px(0.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
-                align_items: AlignItems::End,
                 ..default()
             },
             GlobalZIndex(UiLayer::HUD_BOTTOM),
         ))
         .with_children(|wrap| {
-            let mut bar_ent = wrap.spawn((
-                Node {
-                    width: Val::Px(800.0),
-                    height: Val::Px(65.0),
-                    position_type: PositionType::Relative,
-                    ..default()
-                },
-                UiSurface::new(UiSurfaceKind::BottomHud, UiLayer::HUD_BOTTOM),
-            ));
-            if let Some(h) = bottom_bg {
-                bar_ent.insert(ImageNode::new(h));
-            } else {
-                bar_ent.insert(BackgroundColor(BG_PANEL));
-            }
-            bar_ent.with_children(|bar| {
-                // Quick-item potion slots 1/2/3 at exact INI positions (21, 55, 89, top 16) with real .spr icons
-                for (slot_num, left, key_lbl, init_cnt, spr_path) in [
-                    (1u8, 21.0, "1", "5", r"\spr\item\medecine\obj-potion01.spr"),
-                    (2u8, 55.0, "2", "5", r"\spr\item\medecine\obj-potion06.spr"),
-                    (3u8, 89.0, "3", "2", r"\spr\item\medecine\obj-potion11.spr"),
-                ] {
-                    let pot_img = crate::ui::load_spr_frame(files, images, spr_path, 0);
-                    bar.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(left),
-                            top: Val::Px(16.0),
-                            width: Val::Px(30.0),
-                            height: Val::Px(30.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.08, 0.07, 0.06, 0.80)),
-                        BorderColor::all(BORDER_DIM),
-                        HudBtn::new(PanelKind::Always, HudBtnAction::UsePotion(slot_num)),
-                    ))
-                    .with_children(|q| {
-                        let mut pot_node = q.spawn((
-                            ImageNode::default(),
-                            Node {
-                                width: Val::Px(24.0),
-                                height: Val::Px(24.0),
-                                ..default()
-                            },
-                            QuickPotionIcon(slot_num),
-                        ));
-                        if let Some(h) = pot_img {
-                            pot_node.insert(ImageNode::new(h));
-                        } else {
-                            pot_node.insert(Visibility::Hidden);
-                        }
-                        q.spawn((
-                            Text::new(key_lbl),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(8.5), ..default() },
-                            TextColor(Color::srgba(1.0, 0.92, 0.65, 0.95)),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(2.0),
-                                top: Val::Px(0.0),
-                                ..default()
-                            },
-                        ));
-                        q.spawn((
-                            Text::new(init_cnt),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
-                            TextColor(Color::WHITE),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                right: Val::Px(2.0),
-                                bottom: Val::Px(0.0),
-                                ..default()
-                            },
-                            HudTextTag(HudTextKind::PotionCount(slot_num)),
-                        ));
-                    });
+            wrap.spawn(Node {
+                width: Val::Px(HUD_FRAME_W),
+                height: Val::Px(HUD_FRAME_H - BOTTOM_FRAME_TOP),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|frame| {
+                let origin = Vec2::new(0.0, -BOTTOM_FRAME_TOP);
+                if let Some(h) = bottom_art {
+                    let art = Rect4 { x: 0.0, y: BOTTOM_ART_TOP, w: HUD_FRAME_W, h: BOTTOM_HUD_H };
+                    frame.spawn((abs_node(art, origin), ImageNode::new(h)));
                 }
-
-                // Compact +EXP [F9] helper button next to quick-item slots
-                bar.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(128.0),
-                        top: Val::Px(19.0),
-                        width: Val::Px(46.0),
-                        height: Val::Px(20.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_BTN),
-                    BorderColor::all(BORDER_DIM),
-                    HudBtn::new(PanelKind::Always, HudBtnAction::AddExp),
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Text::new("+EXP"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                        TextColor(TEXT_GOLD),
+                // Only the painted parts stop the mouse; a click beside them still walks.
+                for solid in BOTTOM_SOLID {
+                    frame.spawn((
+                        abs_node(solid, origin),
+                        UiSurface::new(UiSurfaceKind::BottomHud, UiLayer::HUD_BOTTOM),
                     ));
-                });
-
-                // Compact Quest Guide [F12] button right next to +EXP
-                // Authentic VLTK 1 Quest button (`quest_btn.spr` 28x26, opens Quest Guide [F12])
-                if let Some(q_img) = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\quest_btn.spr", 0) {
-                    bar.spawn((
-                        ImageNode::new(q_img),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(178.0),
-                            top: Val::Px(16.0),
-                            width: Val::Px(28.0),
-                            height: Val::Px(26.0),
-                            ..default()
-                        },
-                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
-                    ));
-                } else {
-                    bar.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(178.0),
-                            top: Val::Px(19.0),
-                            width: Val::Px(62.0),
-                            height: Val::Px(20.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleQuests),
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            Text::new("NV [F12]"),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.0), ..default() },
-                            TextColor(TEXT_JADE),
-                        ));
-                    });
                 }
 
-                // Original JX1 Tools Control Bar (`工具控制条.ini` — Left=274, Top=538 -> y=3 in 535..600 crop)
-                let mut tb_ent = bar.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(274.0),
-                        top: Val::Px(3.0),
-                        width: Val::Px(250.0),
-                        height: Val::Px(28.0),
-                        ..default()
-                    },
-                ));
-                if let Some(h) = toolbar_bg {
-                    tb_ent.insert(ImageNode::new(h));
-                } else {
-                    tb_ent.insert(BackgroundColor(BG_CARD));
-                }
-                tb_ent.with_children(|tb| {
-                    for (left, spr_path, action) in [
-                        (5.0, r"\Spr\Ui3\主界面\按钮条按钮\人物.spr", HudBtnAction::ToggleStatus),
-                        (28.0, r"\Spr\Ui3\主界面\按钮条按钮\物品.spr", HudBtnAction::ToggleInventory),
-                        (51.0, r"\Spr\Ui3\主界面\按钮条按钮\武功.spr", HudBtnAction::ToggleSkills),
-                        (133.0, r"\Spr\Ui3\主界面\按钮条按钮\跑步.spr", HudBtnAction::ToggleRun),
-                        (156.0, r"\Spr\Ui3\主界面\按钮条按钮\打坐.spr", HudBtnAction::ToggleSit),
-                        (179.0, r"\Spr\Ui3\主界面\按钮条按钮\骑马.spr", HudBtnAction::ToggleHorse),
-                        (202.0, r"\Spr\Ui3\主界面\按钮条按钮\交易.spr", HudBtnAction::OpenShop),
-                    ] {
-                        if let Some(frames) = SprBtnFrames::from_spr(files, images, spr_path) {
-                            let init = frames.up.clone();
-                            tb.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(left),
-                                    top: Val::Px(4.0),
-                                    width: Val::Px(20.0),
-                                    height: Val::Px(20.0),
-                                    ..default()
-                                },
-                                ImageNode::new(init),
-                                BackgroundColor(Color::NONE),
-                                BorderColor::all(Color::NONE),
-                                frames,
-                                HudBtn::new(PanelKind::Always, action),
-                            ));
-                        }
+                for slot in 1..=QUICK_SLOTS as u8 {
+                    if let Some(sec) = player_bar.get(&format!("Item_{}", slot - 1)) {
+                        spawn_quick_slot(frame, sec.rect(), origin, slot);
                     }
-                    for (left, spr_path) in [
-                        (74.0, r"\Spr\Ui3\主界面\按钮条按钮\组队.spr"),
-                        (97.0, r"\Spr\Ui3\主界面\按钮条按钮\帮派.spr"),
-                        (225.0, r"\Spr\Ui3\主界面\按钮条按钮\pk.spr"),
-                    ] {
-                        if let Some(h) = crate::ui::load_spr_frame(files, images, spr_path, 0) {
-                            tb.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(left),
-                                    top: Val::Px(4.0),
-                                    width: Val::Px(20.0),
-                                    height: Val::Px(20.0),
-                                    ..default()
-                                },
-                                ImageNode::new(h),
-                            ));
-                        }
+                }
+                for (i, side, badge, name) in [
+                    (0, SkillSlotSide::Left, HudTextKind::LeftSlotBadge, "ImediaLeftSkill"),
+                    (1, SkillSlotSide::Right, HudTextKind::RightSlotBadge, "ImediaRightSkill"),
+                ] {
+                    if let Some(sec) = player_bar.get(name) {
+                        spawn_skill_slot(frame, sec.rect(), origin, i, side, badge);
                     }
-                });
-
-                // System Options button (592, 38) -> toggles mute
-                if let Some(frames) = SprBtnFrames::from_spr(files, images, r"\Spr\Ui3\主界面\主界面按钮－系统选项.spr") {
-                    let init = frames.up.clone();
-                    bar.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(592.0),
-                            top: Val::Px(38.0),
-                            width: Val::Px(20.0),
-                            height: Val::Px(20.0),
-                            ..default()
-                        },
-                        ImageNode::new(init),
-                        BackgroundColor(Color::NONE),
-                        BorderColor::all(Color::NONE),
-                        frames,
-                        HudBtn::new(PanelKind::Always, HudBtnAction::ToggleMute),
-                    ));
                 }
-                // Compact -/+ volume buttons at (618, 38) and (638, 38)
-                for (left, label, action) in [
-                    (618.0, "-", HudBtnAction::VolDown),
-                    (638.0, "+", HudBtnAction::VolUp),
-                ] {
-                    bar.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(left),
-                            top: Val::Px(38.0),
-                            width: Val::Px(18.0),
-                            height: Val::Px(19.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        HudBtn::new(PanelKind::Always, action),
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            Text::new(label),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                            TextColor(TEXT_MAIN),
-                        ));
-                    });
+                if let Some(sec) = player_bar.get("Market") {
+                    spawn_ini_btn(frame, files, images, sec, origin, Some(HudBtnAction::OpenShop));
                 }
-
-                // Active Skill Slots at exact INI positions:
-                // [ImediaLeftSkill] (714, 547 -> y=12, 36x36), [ImediaRightSkill] (750, 547 -> y=12, 36x36)
-                for (slot_idx, left, w, h, side, side_lbl, badge_tag) in [
-                    (0usize, 714.0, 36.0, 36.0, SkillSlotSide::Left, "L", HudTextKind::LeftSlotBadge),
-                    (1usize, 750.0, 36.0, 36.0, SkillSlotSide::Right, "R", HudTextKind::RightSlotBadge),
-                ] {
-                    bar.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(left),
-                            top: Val::Px(12.0),
-                            width: Val::Px(w),
-                            height: Val::Px(h),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.72)),
-                        BorderColor::all(if slot_idx == 0 { BORDER_GOLD_HI } else { BORDER_DIM }),
-                        HudBtn::new(PanelKind::Always, HudBtnAction::OpenSkillPicker(side)),
-                    ))
-                    .with_children(|slot| {
-                        slot.spawn((
-                            ImageNode::default(),
-                            Node {
-                                width: Val::Px(w - 4.0),
-                                height: Val::Px(h - 4.0),
-                                ..default()
-                            },
-                            Visibility::Hidden,
-                            HotbarSlotIcon(slot_idx),
-                        ));
-                        if slot_idx == 1 {
-                            slot.spawn((
-                                Text::new("Phải"),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
-                                TextColor(TEXT_MUTED),
-                                HudTextTag(HudTextKind::RightSlotFallback),
-                            ));
-                        }
-                        slot.spawn((
-                            Text::new(side_lbl),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
-                            TextColor(TEXT_GOLD),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(2.0),
-                                top: Val::Px(0.0),
-                                ..default()
-                            },
-                        ));
-                        slot.spawn((
-                            Text::new(""),
-                            txt_nowrap(),
-                            TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                            TextColor(TEXT_JADE),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                right: Val::Px(2.0),
-                                bottom: Val::Px(1.0),
-                                ..default()
-                            },
-                            HudTextTag(badge_tag),
-                        ));
-                    });
+                let tools_origin = tools.get("Main").map(|m| m.rect()).map_or(origin, |r| origin + Vec2::new(r.x, r.y));
+                for (name, action) in TOOL_BUTTONS {
+                    if let Some(sec) = tools.get(name) {
+                        spawn_ini_btn(frame, files, images, sec, tools_origin, action);
+                    }
                 }
             });
         });
 
-    // 5. Status Window (F3)
-    spawn_status_panel(commands, files, images, &font, role_name, open_panels);
+    // 5. Status Window (C)
+    spawn_status_panel(commands, files, images, role_name, open_panels);
 
     // 6. Skills Window (F5)
-    spawn_skills_panel(commands, files, images, &font, open_panels);
+    spawn_skills_panel(commands, files, images, open_panels);
 
     // 7. Floating Skill Picker Popup (above Left/Right hotbar slots)
-    spawn_skill_picker_panel(commands, &font);
+    spawn_skill_picker_panel(commands);
 }
 
-fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
+fn spawn_skill_picker_panel(commands: &mut Commands) {
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
-                bottom: Val::Px(74.0),
+                bottom: Val::Px(BOTTOM_HUD_H + 4.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::End,
@@ -2179,10 +1994,7 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("Chọn chiêu · Di chuột + F2–F8 để gán phím"),
-                    txt_nowrap(),
-                    TextFont { font: font.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                    TextColor(TEXT_GOLD),
+                    BitmapText::label("Chọn chiêu · Di chuột + F2–F8 để gán phím", 12.0, TEXT_GOLD),
                     SkillPickerTitle,
                 ));
                 panel
@@ -2225,10 +2037,7 @@ fn spawn_skill_picker_panel(commands: &mut Commands, font: &Handle<Font>) {
                                     SkillPickerIcon(i),
                                 ));
                                 tile.spawn((
-                                    Text::new(""),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                                    TextColor(TEXT_JADE),
+                                    BitmapText::label("", 10.5, TEXT_JADE),
                                     Node {
                                         position_type: PositionType::Absolute,
                                         right: Val::Px(2.0),
@@ -2248,53 +2057,16 @@ fn spawn_status_panel(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
-    font: &Handle<Font>,
     role_name: &str,
     open: bool,
 ) {
-    // Authentic VLTK 1 "Kỳ Trân Các" medallion button tucked cleanly beneath the Minimap
-    let ktc_img = crate::ui::load_spr_frame(files, images, r"\Spr\Ui3\vltk_vi\kytrancac_new.spr", 0)
-        .or_else(|| crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\vltk_vi\minimap_ktc.spr", 0, 0, 0, 44, 44));
-    if let Some(ktc_img) = ktc_img {
-        commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(KTC_RIGHT),
-                    top: Val::Px(KTC_TOP),
-                    width: Val::Px(45.0),
-                    height: Val::Px(43.0),
-                    ..default()
-                },
-                GlobalZIndex(UiLayer::HUD_MINIMAP),
-                UiSurface::new(UiSurfaceKind::KtcButton, UiLayer::HUD_MINIMAP),
-                KtcButtonRoot,
-            ))
-            .with_children(|wrap| {
-                wrap.spawn((
-                    ImageNode::new(ktc_img),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    BorderColor::all(Color::NONE),
-                    HudBtn::new(PanelKind::KtcButton, HudBtnAction::OpenShop),
-                ));
-            });
-    }
-
-    crate::status_ui::spawn_status_window(commands, files, images, font, role_name, open);
+    crate::status_ui::spawn_status_window(commands, files, images, role_name, open);
 }
 
 fn spawn_skills_panel(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
-    font: &Handle<Font>,
     open: bool,
 ) {
     let top_scroll = crate::ui::load_spr_crop(files, images, r"\Spr\Ui3\状态与装备\装备和属性-男.spr", 0, 0, 0, 428, 22);
@@ -2350,19 +2122,13 @@ fn spawn_skills_panel(
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
-                        Text::new("Võ công [F5]"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(13.5), ..default() },
-                        TextColor(TEXT_GOLD),
+                        BitmapText::label("Võ công [F5]", 13.5, TEXT_GOLD),
                     ));
                     hdr.spawn((
-                        Text::new("Điểm: 0"),
-                        txt_nowrap(),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(11.5), ..default() },
-                        TextColor(Color::srgb_u8(218, 255, 165)),
+                        BitmapText::label("Điểm: 0", 11.5, Color::srgb_u8(218, 255, 165)),
                         SkillPanelText(SkillPanelField::Points),
                     ));
-                    spawn_close_btn(hdr, font, PanelKind::Skills, HudBtnAction::CloseSkills);
+                    spawn_close_btn(hdr, PanelKind::Skills, HudBtnAction::CloseSkills);
                 });
 
             // Authentic VLTK 1 5x5 Skill Icon Grid (UiSkillsFightSub.ini: 36x36 icons + green level under)
@@ -2425,10 +2191,7 @@ fn spawn_skills_panel(
                                 ));
                                 // Top-left L / R / L+R active slot indicator
                                 ic.spawn((
-                                    Text::new(""),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.0), ..default() },
-                                    TextColor(TEXT_GOLD),
+                                    BitmapText::label("", 9.0, TEXT_GOLD),
                                     Node {
                                         position_type: PositionType::Absolute,
                                         left: Val::Px(2.0),
@@ -2439,10 +2202,7 @@ fn spawn_skills_panel(
                                 ));
                                 // Bottom-right hotkey (F2-F8) or '+' upgrade indicator
                                 ic.spawn((
-                                    Text::new(""),
-                                    txt_nowrap(),
-                                    TextFont { font: font.clone().into(), font_size: FontSize::Px(9.5), ..default() },
-                                    TextColor(TEXT_JADE),
+                                    BitmapText::label("", 9.5, TEXT_JADE),
                                     Node {
                                         position_type: PositionType::Absolute,
                                         right: Val::Px(2.0),
@@ -2454,10 +2214,7 @@ fn spawn_skills_panel(
                             });
                             // Green skill level number directly beneath icon (UiSkillsFightSub.ini: Color=218,255,165)
                             cell.spawn((
-                                Text::new(""),
-                                txt_nowrap(),
-                                TextFont { font: font.clone().into(), font_size: FontSize::Px(11.0), ..default() },
-                                TextColor(Color::srgb_u8(218, 255, 165)),
+                                BitmapText::label("", 11.0, Color::srgb_u8(218, 255, 165)),
                                 SkillRowText(i, SkillRowField::Title),
                             ));
                         });
@@ -2478,9 +2235,7 @@ fn spawn_skills_panel(
                 ))
                 .with_children(|ft| {
                     ft.spawn((
-                        Text::new("Trái/Phải: Đặt L/R · Di chuột: Xem & F2–F8"),
-                        TextFont { font: font.clone().into(), font_size: FontSize::Px(10.5), ..default() },
-                        TextColor(TEXT_JADE),
+                        BitmapText::label("Trái/Phải: Đặt L/R · Di chuột: Xem & F2–F8", 10.5, TEXT_JADE).wrapped(220.0),
                         SkillPanelText(SkillPanelField::FooterTip),
                     ));
                 });
@@ -2619,13 +2374,13 @@ pub fn sync_button_states(
 pub fn update_ui_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
+    ui_pointer: Res<crate::ui_manager::UiPointerState>,
     f: Res<Form>,
     catalog: Res<SkillCatalog>,
     minimap: Res<crate::minimap::MinimapState>,
     mut p0: ResMut<crate::p0_ui::P0State>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
-    mut chat: ResMut<crate::jx_features::ChatState>,
+    mut chat: ResMut<crate::chat_ui::ChatState>,
     mut stats: ResMut<PlayerStats>,
     dialog: Res<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
@@ -2682,7 +2437,7 @@ pub fn update_ui_input(
         }
     }
 
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
+    let phys_cursor = ui_pointer.cursor_phys;
     ui_state.pointer_over_ui = phys_cursor.is_some_and(|pt| {
         blockers
             .iter()
@@ -2698,8 +2453,7 @@ pub fn update_ui_input(
 
     for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
         let panel_visible = match btn.panel {
-            PanelKind::Always => true,
-            PanelKind::KtcButton => !ui_state.inventory_open && !ui_state.skills_open,
+            PanelKind::Always => ui_pointer.allows(UiSurfaceKind::BottomHud),
             PanelKind::Status => ui_state.status_open,
             PanelKind::Inventory => ui_state.inventory_open,
             PanelKind::Skills => ui_state.skills_open,
@@ -2744,8 +2498,17 @@ pub fn update_ui_input(
             }
         }
 
+        // The right button uses the item. With a held item it only lets go of that one.
+        if hot && mouse.just_pressed(MouseButton::Right) && inv.held.is_none() {
+            if let HudBtnAction::UsePotion(slot) = btn.action {
+                actions.use_potion = Some(slot);
+            }
+        }
+
         if hot && released {
-            audio.play_ui(UiSound::WndOpenClose);
+            if !matches!(btn.action, HudBtnAction::UsePotion(_)) {
+                audio.play_ui(UiSound::WndOpenClose);
+            }
             match btn.action {
                 HudBtnAction::OpenSkillPicker(side) => {
                     ui_state.skill_picker = if ui_state.skill_picker == Some(side) {
@@ -2792,32 +2555,24 @@ pub fn update_ui_input(
                     ui_state.skills_open = false;
                 }
                 HudBtnAction::CloseSkills => ui_state.skills_open = false,
-                HudBtnAction::AddExp => actions.add_exp = Some(((stats.next_exp + 1) / 2).max(50)),
-                HudBtnAction::VolDown => actions.vol_delta -= 0.1,
-                HudBtnAction::ToggleMute => actions.toggle_mute = true,
-                HudBtnAction::VolUp => actions.vol_delta += 0.1,
+                HudBtnAction::ToggleTeam => actions.toggle_team = true,
+                HudBtnAction::OpenSystemMenu => actions.open_system_menu = true,
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(slot) => {
-                    let mut bound = false;
-                    if let Some(held) = inv.held {
-                        if held.origin == crate::inv_ui::HeldOrigin::Bag {
-                            if let Some((genre, detail, level)) = inv
-                                .bag
-                                .iter()
-                                .find(|i| i.uid == held.uid && (i.genre == 1 || i.genre == 5))
-                                .map(|i| (i.genre, i.detail as u8, i.level))
-                            {
-                                inv.pending_bind_potion = Some((slot, genre, detail, level));
-                                inv.held = None;
-                                inv.click_consumed = true;
-                                audio.play_ui(UiSound::PickPutItem);
-                                bound = true;
-                            }
+                    // `KWndObjectBox`: the left button only puts down the held item.
+                    if let Some(held) = inv.held.filter(|h| h.origin == crate::inv_ui::HeldOrigin::Bag) {
+                        if let Some((genre, detail, level)) = inv
+                            .bag
+                            .iter()
+                            .find(|i| i.uid == held.uid && (i.genre == 1 || i.genre == 5))
+                            .map(|i| (i.genre, i.detail as u8, i.level))
+                        {
+                            inv.pending_bind_potion = Some((slot, genre, detail, level));
+                            inv.held = None;
+                            inv.click_consumed = true;
+                            audio.play_ui(UiSound::PickPutItem);
                         }
-                    }
-                    if !bound {
-                        actions.use_potion = Some(slot);
                     }
                 }
                 HudBtnAction::AddStat(stat) => actions.add_stat = Some(stat),
@@ -2868,6 +2623,8 @@ pub fn update_ui_input(
         }
 
         let (fill, edge) = match btn.action {
+            // The bar art already paints these boxes.
+            HudBtnAction::UsePotion(_) | HudBtnAction::OpenSkillPicker(_) => (Color::NONE, Color::NONE),
             HudBtnAction::CloseStatus | HudBtnAction::CloseSkills => (
                 if hot { BG_CLOSE_HI } else { BG_CLOSE },
                 if hot { BORDER_GOLD_HI } else { BORDER_GOLD },
@@ -2946,15 +2703,13 @@ pub fn sync_top_and_bars(
     catalog: Res<SkillCatalog>,
     potions: Res<PotionCatalog>,
     files: Res<Files>,
-    audio: Res<Audio>,
-    player: Query<&Player>,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut bars: Query<
-        (&BarFill, &mut Node, Option<&mut BackgroundColor>),
+        (&BarFill, &mut Node),
         (Without<TargetPanel>, Without<StatusPanel>, Without<SkillsPanel>, Without<HudTextTag>),
     >,
-    mut texts: Query<(&HudTextTag, &mut Text, &mut TextColor), Without<BarFill>>,
+    mut labels: Query<(&HudTextTag, &mut BitmapText)>,
     mut panels: Query<
         (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>, Option<&SkillsPanel>),
         (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>, With<SkillsPanel>)>),
@@ -2978,160 +2733,55 @@ pub fn sync_top_and_bars(
         };
     }
 
-    let pct = |cur: f32, max: f32| (cur / max.max(1.0) * 100.0).clamp(0.0, 100.0);
-    let sp_pct = pct(stats.sp_smooth, stats.sp_max as f32);
-    for (bar, mut node, bg_opt) in &mut bars {
-        let p = match bar.kind {
-            BarKind::Life => pct(stats.hp as f32, stats.hp_max as f32),
-            BarKind::Mana => pct(stats.mp as f32, stats.mp_max as f32),
-            BarKind::Stamina => sp_pct,
-            BarKind::Exp => pct(stats.exp as f32, stats.next_exp as f32),
-            BarKind::TargetLife => ui_state
-                .target
-                .as_ref()
-                .map(|t| pct(t.hp as f32, t.hp_max as f32))
-                .unwrap_or(0.0),
+    for (bar, mut node) in &mut bars {
+        let (cur, full) = match bar.kind {
+            BarKind::Life => (stats.hp as f32, stats.hp_max as f32),
+            BarKind::Mana => (stats.mp as f32, stats.mp_max as f32),
+            BarKind::Stamina => (stats.sp_smooth, stats.sp_max as f32),
+            BarKind::Exp => (stats.exp as f32, stats.next_exp as f32),
+            BarKind::TargetLife => ui_state.target.as_ref().map_or((0.0, 0.0), |t| (t.hp as f32, t.hp_max as f32)),
         };
-        node.width = Val::Percent(p);
-        if bar.kind == BarKind::Stamina {
-            if let Some(mut bg) = bg_opt {
-                bg.0 = if sp_pct < 30.0 { BAR_SP_LOW } else { BAR_SP };
-            }
+        let width = match bar.image_px {
+            Some(px) => Val::Px(bar_part(cur, full, px)),
+            None => Val::Percent(bar_part(cur, full, 100.0)),
+        };
+        if node.width != width {
+            node.width = width;
         }
     }
 
-    let (is_running, is_sitting) = player.single().map(|p| (p.running, p.sitting)).unwrap_or((true, false));
-    let vol_text = if audio.is_muted() {
-        "Tắt tiếng".to_string()
-    } else {
-        format!("Âm lượng {}%", audio.volume_pct())
-    };
-    let map_display = crate::minimap::display_map_name_str(&ui_state.map_name);
-    let zone_str = if stats.fight_state != 0 {
-        "Chiến đấu"
-    } else {
-        "Trong thành"
-    };
-    let map_label = format!(
-        "{} · {}  {}, {}",
-        map_display,
-        zone_str,
-        ui_state.player_coords.0 / 256,
-        ui_state.player_coords.1 / 512
-    );
-
-    for (tag, mut t, mut color) in &mut texts {
-        match tag.0 {
-            HudTextKind::Level => t.0 = stats.level.to_string(),
-            HudTextKind::Name => {
-                t.0 = f.role.clone();
-                color.0 = camp_name_color(stats.cur_camp);
-            }
-            HudTextKind::Title => t.0 = stats.title_name().to_string(),
-            HudTextKind::HpText => {
-                if stats.hp_pot_frames > 0 {
-                    t.0 = format!("{}/{} (+)", stats.hp, stats.hp_max);
-                    color.0 = TEXT_JADE;
-                } else {
-                    t.0 = format!("{}/{}", stats.hp, stats.hp_max);
-                    color.0 = TEXT_MAIN;
-                }
-            }
-            HudTextKind::MpText => {
-                if stats.mp_pot_frames > 0 {
-                    t.0 = format!("{}/{} (+)", stats.mp, stats.mp_max);
-                    color.0 = Color::srgb_u8(120, 210, 255);
-                } else {
-                    t.0 = format!("{}/{}", stats.mp, stats.mp_max);
-                    color.0 = TEXT_MAIN;
-                }
-            }
-            HudTextKind::SpText => t.0 = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
-            HudTextKind::ExpText => {
-                let pct = (stats.exp as f32 / stats.next_exp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
-                t.0 = format!("{pct:.2}%");
-            }
-            HudTextKind::TargetTitle => {
-                if let Some(ref tg) = ui_state.target {
-                    t.0 = format!("{}  Lv.{}", tg.name, tg.level);
-                }
-            }
-            HudTextKind::TargetHp => {
-                if let Some(ref tg) = ui_state.target {
-                    t.0 = format!("{}/{}", tg.hp.max(0), tg.hp_max);
-                }
-            }
-            HudTextKind::MapLabel => {
-                t.0 = map_label.clone();
-                color.0 = if stats.fight_state != 0 { TEXT_RED } else { TEXT_JADE };
-            }
-            HudTextKind::VolLabel => t.0 = vol_text.clone(),
-            HudTextKind::RunTitle => {
-                t.0 = if is_running { "Chạy ON" } else { "Đi bộ OFF" }.to_string();
-                color.0 = if is_running { TEXT_JADE } else { TEXT_MAIN };
-            }
-            HudTextKind::SitTitle => {
-                t.0 = if is_sitting { "Đang thiền" } else { "Thiền" }.to_string();
-                color.0 = if is_sitting { TEXT_JADE } else { TEXT_MAIN };
-            }
-            HudTextKind::StatusBadge => {
-                t.0 = if stats.attr_pts > 0 {
-                    format!("Nhân vật +{}", stats.attr_pts)
-                } else {
-                    "Nhân vật".to_string()
-                };
-                color.0 = if stats.attr_pts > 0 { TEXT_GOLD } else { TEXT_MAIN };
-            }
-            HudTextKind::InventoryBadge => {
-                t.0 = "Hành trang".to_string();
-                color.0 = if ui_state.inventory_open { TEXT_GOLD } else { TEXT_MAIN };
-            }
-            HudTextKind::SkillsBadge => {
-                t.0 = if stats.skill_pts > 0 {
-                    format!("Võ công +{}", stats.skill_pts)
-                } else {
-                    "Võ công".to_string()
-                };
-                color.0 = if stats.skill_pts > 0 { TEXT_GOLD } else { TEXT_MAIN };
-            }
-            HudTextKind::LeftSlotBadge => {
-                t.0 = stats.hotkey_label(stats.left_skill).unwrap_or("").to_string();
-            }
-            HudTextKind::RightSlotBadge => {
-                t.0 = stats
-                    .right_skill
-                    .and_then(|sid| stats.hotkey_label(sid))
-                    .unwrap_or("")
-                    .to_string();
-            }
-            HudTextKind::RightSlotFallback => {
-                t.0 = if stats.right_skill.is_some() {
-                    String::new()
-                } else {
-                    "Phải".to_string()
-                };
-            }
+    for (tag, mut t) in &mut labels {
+        let hotkey = |skill: Option<u16>| skill.and_then(|id| stats.hotkey_label(id)).unwrap_or("").to_string();
+        let want = match tag.0 {
+            HudTextKind::Level => stats.level.to_string(),
+            HudTextKind::WorldRank => stats.world_rank.to_string(),
+            HudTextKind::HpText => format!("{}/{}", stats.hp, stats.hp_max),
+            HudTextKind::MpText => format!("{}/{}", stats.mp, stats.mp_max),
+            HudTextKind::SpText => format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
+            HudTextKind::ExpText => format!("{}%", bar_part(stats.exp as f32, stats.next_exp as f32, 100.0)),
+            HudTextKind::LeftSlotBadge => hotkey(Some(stats.left_skill)),
+            HudTextKind::RightSlotBadge => hotkey(stats.right_skill),
             HudTextKind::PotionCount(slot) => {
-                let idx = (slot.saturating_sub(1) as usize).min(2);
-                t.0 = stats.potions[idx].to_string();
+                let idx = (slot.saturating_sub(1) as usize).min(QUICK_SLOTS - 1);
+                quick_count_text(stats.quick_potions[idx].is_some(), stats.potions[idx])
             }
-            HudTextKind::PotionName(slot) => {
-                let idx = (slot.saturating_sub(1) as usize).min(2);
-                t.0 = match stats.quick_potions[idx] {
-                    Some((1, d, l)) => potions
-                        .0
-                        .get(&(d, l))
-                        .map(|p| p.short_name().to_string())
-                        .unwrap_or_else(|| "Trống".to_string()),
-                    Some((5, _, _)) => "T.Địa Phù".to_string(),
-                    _ => "Trống".to_string(),
-                };
-            }
+            HudTextKind::TargetTitle => match &ui_state.target {
+                Some(tg) => format!("{}  Lv.{}", tg.name, tg.level),
+                None => continue,
+            },
+            HudTextKind::TargetHp => match &ui_state.target {
+                Some(tg) => format!("{}/{}", tg.hp.max(0), tg.hp_max),
+                None => continue,
+            },
+        };
+        // Writing the same text again would redraw the label every frame.
+        if t.text != want {
+            t.text = want;
         }
     }
 
     for (icon, mut img, mut vis) in &mut quick_pot_icons {
-        let idx = (icon.0.saturating_sub(1) as usize).min(2);
+        let idx = (icon.0.saturating_sub(1) as usize).min(QUICK_SLOTS - 1);
         let icon_path: Option<String> = match stats.quick_potions[idx] {
             Some((1, d, l)) => potions.0.get(&(d, l)).map(|def| def.icon.clone()),
             Some((5, _, _)) => Some(r"\spr\item\special\Obj_TownPortal.spr".to_string()),
@@ -3188,7 +2838,7 @@ pub fn sync_buff_hud(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut roots: Query<(&BuffSlotRoot, &mut Node)>,
     mut icons: Query<(&BuffSlotIcon, &mut ImageNode, &mut Visibility)>,
-    mut timers: Query<(&BuffSlotTimer, &mut Text)>,
+    mut timers: Query<(&BuffSlotTimer, &mut BitmapText)>,
 ) {
     if !f.in_game {
         for (_, mut node) in &mut roots {
@@ -3236,11 +2886,11 @@ pub fn sync_buff_hud(
     for (timer, mut txt) in &mut timers {
         if let Some(st) = stats.skill_states.get(timer.0) {
             let formatted = format_buff_timer(st.remaining_secs);
-            if txt.0 != formatted {
-                txt.0 = formatted;
+            if txt.text != formatted {
+                txt.text = formatted;
             }
-        } else if !txt.0.is_empty() {
-            txt.0.clear();
+        } else if !txt.text.is_empty() {
+            txt.text.clear();
         }
     }
 }
@@ -3254,10 +2904,10 @@ pub fn sync_skill_picker(
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, With<SkillPickerPanel>>,
-    mut title_q: Query<&mut Text, (With<SkillPickerTitle>, Without<SkillPickerHotkey>)>,
+    mut title_q: Query<&mut BitmapText, (With<SkillPickerTitle>, Without<SkillPickerHotkey>)>,
     mut tiles_q: Query<(&SkillPickerTile, &mut Node), Without<SkillPickerPanel>>,
     mut icons_q: Query<(&SkillPickerIcon, &mut ImageNode)>,
-    mut hotkeys_q: Query<(&SkillPickerHotkey, &mut Text), Without<SkillPickerTitle>>,
+    mut hotkeys_q: Query<(&SkillPickerHotkey, &mut BitmapText), Without<SkillPickerTitle>>,
 ) {
     if !f.in_game {
         return;
@@ -3280,7 +2930,7 @@ pub fn sync_skill_picker(
         SkillSlotSide::Right => "Ô Phải (R)",
     };
     for mut t in &mut title_q {
-        t.0 = format!("Đặt chiêu {side_txt} · Di chuột + F2–F8 để gán phím");
+        t.text = format!("Đặt chiêu {side_txt} · Di chuột + F2–F8 để gán phím");
     }
     let usable = stats.usable_skills_for_side(Some(side), &catalog);
     for (tile, mut node) in &mut tiles_q {
@@ -3300,7 +2950,7 @@ pub fn sync_skill_picker(
         }
     }
     for (hk, mut t) in &mut hotkeys_q {
-        t.0 = usable
+        t.text = usable
             .get(hk.0)
             .and_then(|e| stats.hotkey_label(e.id))
             .unwrap_or("")
@@ -3312,7 +2962,7 @@ pub fn sync_status_panel(
     f: Res<Form>,
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
-    mut texts: Query<(&StatusTextTag, &mut Text)>,
+    mut texts: Query<(&StatusTextTag, &mut BitmapText)>,
     mut portraits: Query<(&StatusPortrait, &mut ImageNode)>,
 ) {
     if !f.in_game || !ui_state.status_open {
@@ -3326,33 +2976,33 @@ pub fn sync_status_panel(
     }
     for (tag, mut t) in &mut texts {
         match tag.0 {
-            StatusField::Name => t.0 = f.role.clone(),
-            StatusField::Title => t.0 = stats.title_name().to_string(),
-            StatusField::Lucky => t.0 = stats.lucky.to_string(),
-            StatusField::Repute => t.0 = "100".into(),
-            StatusField::Level => t.0 = stats.level.to_string(),
-            StatusField::Rank => t.0 = if stats.level >= 100 { "1".into() } else { "99".into() },
-            StatusField::Life => t.0 = format!("{}/{}", stats.hp, stats.hp_max),
-            StatusField::Mana => t.0 = format!("{}/{}", stats.mp, stats.mp_max),
-            StatusField::Stamina => t.0 = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
-            StatusField::Series => t.0 = stats.series_name().to_string(),
-            StatusField::Strength => t.0 = stats.strength.to_string(),
-            StatusField::Vitality => t.0 = stats.vitality.to_string(),
-            StatusField::Dexterity => t.0 = stats.dexterity.to_string(),
-            StatusField::Energy => t.0 = stats.energy.to_string(),
-            StatusField::Exp => t.0 = format!("{} / {}", stats.exp, stats.next_exp),
-            StatusField::LeftDmg => t.0 = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
-            StatusField::RightDmg => t.0 = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
-            StatusField::Accuracy => t.0 = stats.ar.to_string(),
-            StatusField::Defense => t.0 = stats.def.to_string(),
-            StatusField::RunSpeed => t.0 = stats.run_speed.to_string(),
-            StatusField::AtkSpeed => t.0 = format!("{}%", (100 + stats.attack_speed).max(1)),
-            StatusField::AttrPts => t.0 = stats.attr_pts.to_string(),
-            StatusField::RPhy => t.0 = format!("{}%", stats.rphy),
-            StatusField::RCold => t.0 = format!("{}%", stats.rcold),
-            StatusField::RLight => t.0 = format!("{}%", stats.rlight),
-            StatusField::RFire => t.0 = format!("{}%", stats.rfire),
-            StatusField::RPois => t.0 = format!("{}%", stats.rpois),
+            StatusField::Name => t.text = f.role.clone(),
+            StatusField::Title => t.text = stats.title_name().to_string(),
+            StatusField::Lucky => t.text = stats.lucky.to_string(),
+            StatusField::Repute => t.text = "100".into(),
+            StatusField::Level => t.text = stats.level.to_string(),
+            StatusField::Rank => t.text = stats.world_rank.to_string(),
+            StatusField::Life => t.text = format!("{}/{}", stats.hp, stats.hp_max),
+            StatusField::Mana => t.text = format!("{}/{}", stats.mp, stats.mp_max),
+            StatusField::Stamina => t.text = format!("{}/{}", stats.sp_smooth.round() as i32, stats.sp_max),
+            StatusField::Series => t.text = stats.series_name().to_string(),
+            StatusField::Strength => t.text = stats.strength.to_string(),
+            StatusField::Vitality => t.text = stats.vitality.to_string(),
+            StatusField::Dexterity => t.text = stats.dexterity.to_string(),
+            StatusField::Energy => t.text = stats.energy.to_string(),
+            StatusField::Exp => t.text = format!("{} / {}", stats.exp, stats.next_exp),
+            StatusField::LeftDmg => t.text = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
+            StatusField::RightDmg => t.text = format!("{} - {}", stats.dmg, stats.dmg_max.max(stats.dmg)),
+            StatusField::Accuracy => t.text = stats.ar.to_string(),
+            StatusField::Defense => t.text = stats.def.to_string(),
+            StatusField::RunSpeed => t.text = stats.run_speed.to_string(),
+            StatusField::AtkSpeed => t.text = format!("{}%", (100 + stats.attack_speed).max(1)),
+            StatusField::AttrPts => t.text = stats.attr_pts.to_string(),
+            StatusField::RPhy => t.text = format!("{}%", stats.rphy),
+            StatusField::RCold => t.text = format!("{}%", stats.rcold),
+            StatusField::RLight => t.text = format!("{}%", stats.rlight),
+            StatusField::RFire => t.text = format!("{}%", stats.rfire),
+            StatusField::RPois => t.text = format!("{}%", stats.rpois),
         }
     }
 }
@@ -3367,8 +3017,8 @@ pub fn sync_skills_panel(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut rows: Query<(&SkillRow, &mut Node)>,
     mut row_icons: Query<(&SkillRowIcon, &mut ImageNode), Without<SkillRow>>,
-    mut row_texts: Query<(&SkillRowText, &mut Text, &mut TextColor), Without<SkillRow>>,
-    mut panel_texts: Query<(&SkillPanelText, &mut Text), (Without<SkillRow>, Without<SkillRowText>)>,
+    mut row_texts: Query<(&SkillRowText, &mut BitmapText), Without<SkillRow>>,
+    mut panel_texts: Query<(&SkillPanelText, &mut BitmapText), (Without<SkillRow>, Without<SkillRowText>)>,
 ) {
     if !f.in_game || !ui_state.skills_open {
         return;
@@ -3401,7 +3051,7 @@ pub fn sync_skills_panel(
         };
     }
 
-    for (rt, mut t, mut color) in &mut row_texts {
+    for (rt, mut t) in &mut row_texts {
         let Some(entry) = visible.get(rt.0) else { continue };
         let is_basic = matches!(entry.id, 1 | 2 | 53);
         let is_left = stats.left_skill == entry.id;
@@ -3419,8 +3069,8 @@ pub fn sync_skills_panel(
         match rt.1 {
             SkillRowField::Title => {
                 // Authentic VLTK 1 green level number beneath the 36x36 skill icon
-                t.0 = format!("{}", entry.level);
-                color.0 = if is_selected {
+                t.text = format!("{}", entry.level);
+                t.color = if is_selected {
                     TEXT_GOLD
                 } else if entry.level > 0 {
                     Color::srgb_u8(218, 255, 165)
@@ -3430,24 +3080,24 @@ pub fn sync_skills_panel(
             }
             SkillRowField::Sub => {
                 // Top-left L / R active slot badge
-                t.0 = match (is_left, is_right) {
+                t.text = match (is_left, is_right) {
                     (true, true) => "L/R".into(),
                     (true, false) => "L".into(),
                     (false, true) => "R".into(),
                     (false, false) => String::new(),
                 };
-                color.0 = TEXT_GOLD;
+                t.color = TEXT_GOLD;
             }
             SkillRowField::BtnLabel => {
                 // Bottom-right '+' upgrade indicator or bound hotkey (F2..F8)
                 if can_up {
-                    t.0 = "+".into();
-                    color.0 = Color::srgb_u8(255, 224, 64);
+                    t.text = "+".into();
+                    t.color = Color::srgb_u8(255, 224, 64);
                 } else if !hk_badge.is_empty() {
-                    t.0 = stats.hotkey_label(entry.id).unwrap_or("").to_string();
-                    color.0 = TEXT_JADE;
+                    t.text = stats.hotkey_label(entry.id).unwrap_or("").to_string();
+                    t.color = TEXT_JADE;
                 } else {
-                    t.0.clear();
+                    t.text.clear();
                 }
             }
         }
@@ -3456,9 +3106,9 @@ pub fn sync_skills_panel(
     let has_faction = stats.skills.iter().any(|s| !matches!(s.id, 1 | 2 | 53 | 210));
     for (pt, mut t) in &mut panel_texts {
         match pt.0 {
-            SkillPanelField::Points => t.0 = format!("Điểm: {}", stats.skill_pts),
+            SkillPanelField::Points => t.text = format!("Điểm: {}", stats.skill_pts),
             SkillPanelField::FooterTip => {
-                t.0 = if !has_faction {
+                t.text = if !has_faction {
                     "Lv.10 tìm Sứ giả môn phái để nhập phái học võ công.".into()
                 } else {
                     "Trái/Phải: Đặt ô L/R · Di chuột: Xem & F2–F8".into()
@@ -3555,6 +3205,14 @@ mod tests {
     }
 
     #[test]
+    fn the_world_rank_comes_from_the_server() {
+        let mut st = PlayerStats::default();
+        assert_eq!(st.world_rank, 0);
+        st.apply_stat_line("stat level=150 wrank=7");
+        assert_eq!(st.world_rank, 7);
+    }
+
+    #[test]
     fn player_stats_parses_server_stat_line_and_loads_skills() {
         let mut st = PlayerStats::default();
         let lvl_first = st.apply_stat_line(
@@ -3635,8 +3293,12 @@ mod tests {
         st.apply_stat_line(
             "stat series=1 level=5 hp=100 hpmax=200 mp=50 mpmax=100 pot1=4 pot2=9 pot3=1 qpot1=0:4 qpot2=1:4 qpot3=2:5 hpot=80 mpot=60",
         );
-        assert_eq!(st.potions, [4, 9, 1]);
-        assert_eq!(st.quick_potions, [Some((1, 0, 4)), Some((1, 1, 4)), Some((1, 2, 5))]);
+        assert_eq!(st.potions[..3], [4, 9, 1]);
+        assert_eq!(st.quick_potions[..4], [Some((1, 0, 4)), Some((1, 1, 4)), Some((1, 2, 5)), None]);
+        st.apply_stat_line("stat pot9=12 qpot9=5:0:1 qpot10=1:1 qpot0=1:1");
+        assert_eq!((st.potions[8], st.quick_potions[8]), (12, Some((5, 0, 1))));
+        st.apply_stat_line("stat qpot9=none");
+        assert_eq!(st.quick_potions[8], None);
         st.apply_stat_line("stat qpot3=5:0:1");
         assert_eq!(st.quick_potions[2], Some((5, 0, 1)));
         assert_eq!(st.hp_pot_frames, 80);
@@ -3759,5 +3421,52 @@ mod tests {
             .collect();
         assert!(!left_ids.contains(&69), "aura skill 69 must not appear in Left slot picker");
         assert!(right_ids.contains(&69), "aura skill 69 must appear in Right slot picker");
+    }
+
+    #[test]
+    fn vital_bars_are_cut_by_whole_pixels_and_survive_a_zero_maximum() {
+        assert_eq!([0.0, 50.0, 100.0, 250.0, -5.0].map(|cur| bar_part(cur, 100.0, 106.0)), [0.0, 53.0, 106.0, 106.0, 0.0]);
+        assert_eq!(bar_part(1.0, 3.0, 106.0), 35.0);
+        assert_eq!(bar_part(10.0, 0.0, 106.0), 0.0);
+    }
+
+    #[test]
+    fn a_quick_slot_shows_a_number_only_when_it_tells_something() {
+        assert_eq!(quick_count_text(false, 0), "");
+        assert_eq!(quick_count_text(true, 1), "");
+        assert_eq!(quick_count_text(true, 12), "12");
+        assert_eq!(quick_count_text(true, 0), "0");
+    }
+
+    /// The HUD comes from the layout files, so every section it draws must be there.
+    #[test]
+    fn the_hud_layout_files_have_every_slot_and_button_with_its_image() {
+        let files = Files::scan_with_pak(std::path::Path::new("../../data/client"), None);
+        let (header, bar, tools) = (
+            load_layout(&files, "UiHeaderControlBar"),
+            load_layout(&files, "UiPlayerBar"),
+            load_layout(&files, "UiToolsControlBar"),
+        );
+        let has_image = |l: &Layout, name: &str| {
+            let path = l.get(name).and_then(|s| s.str("Image")).unwrap_or_default();
+            assert!(files.spr(path).is_some(), "[{name}] image {path:?}");
+        };
+        for name in ["Main", "Stamina_Image", "Life_Image", "Mana_Image", "Exp_Image"] {
+            has_image(&header, name);
+        }
+        for name in ["Stamina", "Life", "Mana", "Exp", "Level", "WorldSort"] {
+            assert!(header.get(name).is_some() && header.get(&format!("{name}_Text")).is_some(), "[{name}]");
+        }
+        for (name, _) in TOOL_BUTTONS {
+            has_image(&tools, name);
+        }
+        has_image(&bar, "Main");
+        has_image(&bar, "Market");
+        let skill = bar.get("ImediaLeftSkill").expect("left skill").rect();
+        for i in 0..QUICK_SLOTS {
+            let r = bar.get(&format!("Item_{i}")).expect("quick slot").rect();
+            assert!(r.x + r.w <= skill.x, "slot {i} runs under the left skill");
+            assert!(BOTTOM_SOLID.iter().any(|s| s.contains(Vec2::new(r.x, r.y))), "slot {i} lets clicks through");
+        }
     }
 }

@@ -1,7 +1,8 @@
-//! Authentic JX Online 3-screen pre-game flow (`bevy::ui`):
-//! 1. `CharSelect` (`UiSelPlayer`) — 3 character slots with animated original portraits, voice clips & double-click enter
-//! 2. `NativePlace` (`UiSelNativePlace`) — 5 starter villages with preview JPGs & lore
-//! 3. `CharCreate` (`UiNewPlayer`) — Male/Female portraits, Five Elements selection + authentic gender locks, name & starter stats
+//! Screens that create a character (`bevy::ui`), and the character data the choice screen shares:
+//! 1. `NativePlace` (`UiSelNativePlace`) — 5 starter villages with preview JPGs & lore
+//! 2. `CharCreate` (`UiNewPlayer`) — Male/Female portraits, Five Elements selection + authentic gender locks, name & starter stats
+//!
+//! `CharSelect` itself is drawn by `pregame_ui`.
 
 use std::collections::HashMap;
 
@@ -12,10 +13,10 @@ use bevy::prelude::*;
 use jx_role::{normalize_series_sex, series_starter_stats, MAX_ROLES_PER_ACCOUNT};
 use jx_spr::Spr;
 
+use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
 use crate::files::{full_frame_image, rgba_image, Files};
-use crate::ui::LoginUi;
-use crate::{CjkFont, Form, Net};
+use crate::{Form, Net};
 
 const BG_BACKDROP: Color = Color::srgba(0.02, 0.02, 0.025, 0.72);
 const BG_PANEL: Color = Color::srgba(0.065, 0.058, 0.050, 0.92);
@@ -29,8 +30,6 @@ const BG_BTN_HOVER: Color = Color::srgb_u8(76, 63, 45);
 const BG_BTN_PRESS: Color = Color::srgb_u8(32, 26, 20);
 const BG_BTN_PRIMARY: Color = Color::srgb_u8(54, 78, 46);
 const BG_BTN_PRIMARY_HOVER: Color = Color::srgb_u8(72, 106, 60);
-const BG_BTN_DANGER: Color = Color::srgb_u8(94, 36, 34);
-const BG_BTN_DANGER_HOVER: Color = Color::srgb_u8(136, 48, 44);
 const BG_BTN_DISABLED: Color = Color::srgb_u8(34, 31, 28);
 const BORDER_GOLD: Color = Color::srgb_u8(186, 149, 86);
 const BORDER_GOLD_HI: Color = Color::srgb_u8(248, 214, 124);
@@ -49,6 +48,8 @@ const SERIES_SPR_SUFFIX: [&str; 5] = ["金", "木", "水", "火", "土"];
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum LoginPhase {
     #[default]
+    Start,
+    SelServer,
     Login,
     CharSelect,
     NativePlace,
@@ -62,8 +63,6 @@ pub struct RoleEntry {
     pub series: u8,
     pub sex: i32,
     pub level: i32,
-    pub world: i32,
-    pub faction: String,
 }
 
 #[derive(Clone, Debug)]
@@ -328,10 +327,6 @@ impl CharUiAssets {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CharBtnKind {
-    Enter,
-    OpenCreate,
-    Delete,
-    Logout,
     NativeOk,
     NativeCancel,
     Village(usize),
@@ -349,7 +344,6 @@ pub struct CharSelectState {
     pub new_name: String,
     pub new_series: u8,
     pub new_sex: i32,
-    pub confirm_delete: Option<String>,
     pub status: String,
     pub is_error: bool,
     pub busy: bool,
@@ -359,9 +353,7 @@ pub struct CharSelectState {
     pub slot_click_anim: [Option<f32>; MAX_ROLES_PER_ACCOUNT],
     pub create_click_anim: f32,
     pub last_voice_key: Option<(u8, i32)>,
-    pub last_slot_click: Option<(usize, f32)>,
     pub last_village_click: Option<(usize, f32)>,
-    pub hover_slot: Option<usize>,
     pub hover_btn: Option<CharBtnKind>,
 }
 
@@ -374,7 +366,6 @@ impl Default for CharSelectState {
             new_name: String::new(),
             new_series: 1, // Mộc default
             new_sex: 0,    // Nam default
-            confirm_delete: None,
             status: String::new(),
             is_error: false,
             busy: false,
@@ -384,9 +375,7 @@ impl Default for CharSelectState {
             slot_click_anim: [None; MAX_ROLES_PER_ACCOUNT],
             create_click_anim: 0.0,
             last_voice_key: None,
-            last_slot_click: None,
             last_village_click: None,
-            hover_slot: None,
             hover_btn: None,
         }
     }
@@ -431,7 +420,6 @@ pub struct CharSelectUi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PaneKind {
-    Select,
     NativePlace,
     Create,
 }
@@ -440,14 +428,10 @@ enum PaneKind {
 pub struct CharPane(PaneKind);
 
 #[derive(Component)]
-pub struct SlotCard(pub usize);
-
-#[derive(Component)]
 pub struct CharActionBtn(pub CharBtnKind);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CharPortraitKind {
-    Slot(usize),
     PlacePreview,
     CreateGender(i32),
 }
@@ -504,8 +488,6 @@ pub struct CharSeriesIcon(pub u8);
 pub enum CharTextTag {
     HeaderTitle,
     AccountTitle,
-    SlotTitle(usize),
-    SlotMeta(usize),
     PlaceTitle,
     PlaceDesc,
     CreatePlaceLabel,
@@ -549,60 +531,6 @@ fn series_faction_lore(series: u8) -> &'static str {
     }
 }
 
-pub fn faction_display_vi(raw: &str) -> String {
-    let clean = raw.replace('_', " ");
-    match clean.trim() {
-        "少林派" | "shaolin" => "Thiếu Lâm",
-        "天王帮" | "tianwang" => "Thiên Vương Bang",
-        "唐门" | "tangmen" => "Đường Môn",
-        "五毒教" | "wudu" => "Ngũ Độc Giáo",
-        "峨嵋派" | "emei" => "Nga Mi",
-        "翠烟门" | "cuiyan" => "Thúy Yên Môn",
-        "丐帮" | "gaibang" => "Cái Bang",
-        "天忍教" | "tianren" => "Thiên Nhẫn Giáo",
-        "武当派" | "wudang" => "Võ Đang",
-        "昆仑派" | "kunlun" => "Côn Lôn",
-        other => return other.to_string(),
-    }
-    .to_string()
-}
-
-fn world_name(world: i32) -> String {
-    match world {
-        53 => "Ba Lăng Huyện".to_string(),
-        20 => "Giang Tân Thôn".to_string(),
-        54 => "Nam Nhạc Trấn".to_string(),
-        99 => "Vĩnh Lạc Trấn".to_string(),
-        100 => "Chu Tiên Trấn".to_string(),
-        101 => "Đạo Hương Thôn".to_string(),
-        78 => "Tương Dương".to_string(),
-        11 => "Thành Đô".to_string(),
-        37 => "Biện Kinh".to_string(),
-        80 => "Dương Châu".to_string(),
-        1 => "Phượng Tường".to_string(),
-        121 => "Long Môn Trấn".to_string(),
-        153 => "Thạch Cổ Trấn".to_string(),
-        162 => "Đại Lý Phủ".to_string(),
-        174 => "Long Tuyền Thôn".to_string(),
-        176 => "Lâm An Phủ".to_string(),
-        2 => "Hoa Sơn".to_string(),
-        7 => "Tần Lăng".to_string(),
-        131 => "Côn Lôn Phái".to_string(),
-        224 => "Sa Mạc Địa Biểu".to_string(),
-        225 => "Sa Mạc Sơn Động 1".to_string(),
-        226 => "Sa Mạc Sơn Động 2".to_string(),
-        227 => "Sa Mạc Sơn Động 3".to_string(),
-        319 => "Lâm Du Quan".to_string(),
-        320 => "Chân Núi Trường Bạch".to_string(),
-        321 => "Trường Bạch Sơn Nam".to_string(),
-        322 => "Trường Bạch Sơn Bắc".to_string(),
-        336 => "Bến Thuyền Phong Lăng Độ".to_string(),
-        340 => "Mạc Cao Quật".to_string(),
-        341 => "Mạc Bắc Thảo Nguyên".to_string(),
-        other => format!("Bản đồ {other}"),
-    }
-}
-
 pub fn default_role_name(account: &str) -> String {
     let mut cleaned: String = account
         .trim()
@@ -620,7 +548,7 @@ pub fn default_role_name(account: &str) -> String {
     }
 }
 
-fn play_role_voice(
+pub fn play_role_voice(
     char_ui: &mut CharSelectState,
     assets: &CharUiAssets,
     audio: &Audio,
@@ -636,7 +564,6 @@ fn play_role_voice(
 
 fn spawn_btn(
     parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
     kind: CharBtnKind,
     label: &str,
     w: Val,
@@ -662,17 +589,7 @@ fn spawn_btn(
         ))
         .with_children(|b| {
             b.spawn((
-                Text::new(label),
-                TextLayout {
-                    linebreak: LineBreak::NoWrap,
-                    ..default()
-                },
-                TextFont {
-                    font: font.clone().into(),
-                    font_size: FontSize::Px(font_px),
-                    ..default()
-                },
-                TextColor(TEXT_GOLD),
+                BitmapText::label(label, font_px, TEXT_GOLD),
                 CharTextTag::BtnLabel(kind),
             ));
         });
@@ -680,7 +597,6 @@ fn spawn_btn(
 
 fn spawn_char_screen(
     commands: &mut Commands,
-    font: Handle<Font>,
     assets: &CharUiAssets,
     win_w: f32,
     win_h: f32,
@@ -745,203 +661,17 @@ fn spawn_char_screen(
                     ))
                     .with_children(|hdr| {
                         hdr.spawn((
-                            Text::new("Chọn Nhân Vật — Võ Lâm Truyền Kỳ"),
-                            TextLayout {
-                                linebreak: LineBreak::NoWrap,
-                                ..default()
-                            },
-                            TextFont {
-                                font: font.clone().into(),
-                                font_size: FontSize::Px(17.0),
-                                ..default()
-                            },
-                            TextColor(TEXT_GOLD),
+                            BitmapText::label("", 17.0, TEXT_GOLD),
                             CharTextTag::HeaderTitle,
                         ));
                         hdr.spawn((
-                            Text::new(""),
-                            TextLayout {
-                                linebreak: LineBreak::NoWrap,
-                                ..default()
-                            },
-                            TextFont {
-                                font: font.clone().into(),
-                                font_size: FontSize::Px(13.0),
-                                ..default()
-                            },
-                            TextColor(TEXT_JADE),
+                            BitmapText::label("", 13.0, TEXT_JADE),
                             CharTextTag::AccountTitle,
                         ));
                     });
 
                 // ===========================================================
-                // Pane 1: CharSelect (3 vertical cards side-by-side)
-                // ===========================================================
-                panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(10.0),
-                            ..default()
-                        },
-                        CharPane(PaneKind::Select),
-                    ))
-                    .with_children(|sel| {
-                        sel.spawn(Node {
-                            width: Val::Percent(100.0),
-                            column_gap: Val::Px(10.0),
-                            ..default()
-                        })
-                        .with_children(|cards| {
-                            for idx in 0..MAX_ROLES_PER_ACCOUNT {
-                                cards
-                                    .spawn((
-                                        Node {
-                                            flex_grow: 1.0,
-                                            flex_basis: Val::Px(0.0),
-                                            height: Val::Px(384.0),
-                                            padding: UiRect::all(Val::Px(8.0)),
-                                            flex_direction: FlexDirection::Column,
-                                            justify_content: JustifyContent::SpaceBetween,
-                                            align_items: AlignItems::Center,
-                                            border: UiRect::all(Val::Px(2.0)),
-                                            border_radius: BorderRadius::all(Val::Px(9.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(BG_CARD),
-                                        BorderColor::all(BORDER_DIM),
-                                        SlotCard(idx),
-                                    ))
-                                    .with_children(|card| {
-                                        // Portrait stage
-                                        card.spawn(Node {
-                                            width: Val::Percent(100.0),
-                                            height: Val::Px(286.0),
-                                            justify_content: JustifyContent::Center,
-                                            align_items: AlignItems::Center,
-                                            overflow: Overflow::clip(),
-                                            ..default()
-                                        })
-                                        .with_children(|stage| {
-                                            stage.spawn((
-                                                ImageNode::default(),
-                                                Node {
-                                                    width: Val::Px(180.0),
-                                                    height: Val::Px(260.0),
-                                                    ..default()
-                                                },
-                                                Visibility::Hidden,
-                                                CharPortraitTag(CharPortraitKind::Slot(idx)),
-                                            ));
-                                        });
-
-                                        // Bottom info plate
-                                        card.spawn((
-                                            Node {
-                                                width: Val::Percent(100.0),
-                                                height: Val::Px(76.0),
-                                                padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
-                                                flex_direction: FlexDirection::Column,
-                                                justify_content: JustifyContent::Center,
-                                                align_items: AlignItems::Center,
-                                                row_gap: Val::Px(3.0),
-                                                border: UiRect::all(Val::Px(1.0)),
-                                                border_radius: BorderRadius::all(Val::Px(6.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(Color::srgba(0.04, 0.035, 0.03, 0.88)),
-                                            BorderColor::all(BORDER_DIM),
-                                        ))
-                                        .with_children(|info| {
-                                            info.spawn((
-                                                Text::new(""),
-                                                TextLayout {
-                                                    linebreak: LineBreak::NoWrap,
-                                                    ..default()
-                                                },
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(15.5),
-                                                    ..default()
-                                                },
-                                                TextColor(TEXT_GOLD),
-                                                CharTextTag::SlotTitle(idx),
-                                            ));
-                                            info.spawn((
-                                                Text::new(""),
-                                                TextLayout {
-                                                    linebreak: LineBreak::WordBoundary,
-                                                    justify: Justify::Center,
-                                                    ..default()
-                                                },
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(12.0),
-                                                    ..default()
-                                                },
-                                                TextColor(TEXT_DIM),
-                                                CharTextTag::SlotMeta(idx),
-                                            ));
-                                        });
-                                    });
-                            }
-                        });
-
-                        // Select actions
-                        sel.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(10.0),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            spawn_btn(
-                                row,
-                                &font,
-                                CharBtnKind::Enter,
-                                "Vào giang hồ",
-                                Val::Px(176.0),
-                                40.0,
-                                15.0,
-                                BG_BTN_PRIMARY,
-                            );
-                            spawn_btn(
-                                row,
-                                &font,
-                                CharBtnKind::OpenCreate,
-                                "Tạo nhân vật",
-                                Val::Px(176.0),
-                                40.0,
-                                15.0,
-                                BG_BTN,
-                            );
-                            spawn_btn(
-                                row,
-                                &font,
-                                CharBtnKind::Delete,
-                                "Xóa nhân vật",
-                                Val::Px(176.0),
-                                40.0,
-                                15.0,
-                                BG_BTN_DANGER,
-                            );
-                            spawn_btn(
-                                row,
-                                &font,
-                                CharBtnKind::Logout,
-                                "Đăng xuất",
-                                Val::Px(150.0),
-                                40.0,
-                                15.0,
-                                BG_BTN,
-                            );
-                        });
-                    });
-
-                // ===========================================================
-                // Pane 2: NativePlace (Chọn Thôn Sinh Ra)
+                // Pane 1: NativePlace (Chọn Thôn Sinh Ra)
                 // ===========================================================
                 panel
                     .spawn((
@@ -1013,33 +743,13 @@ fn spawn_char_screen(
                                 })
                                 .with_children(|title_row| {
                                     title_row.spawn((
-                                        Text::new(""),
-                                        TextLayout {
-                                            linebreak: LineBreak::NoWrap,
-                                            ..default()
-                                        },
-                                        TextFont {
-                                            font: font.clone().into(),
-                                            font_size: FontSize::Px(16.0),
-                                            ..default()
-                                        },
-                                        TextColor(TEXT_GOLD),
+                                        BitmapText::label("", 16.0, TEXT_GOLD),
                                         CharTextTag::PlaceTitle,
                                     ));
                                 });
 
                                 left.spawn((
-                                    Text::new(""),
-                                    TextLayout {
-                                        linebreak: LineBreak::WordBoundary,
-                                        ..default()
-                                    },
-                                    TextFont {
-                                        font: font.clone().into(),
-                                        font_size: FontSize::Px(13.0),
-                                        ..default()
-                                    },
-                                    TextColor(TEXT_MAIN),
+                                    BitmapText::label("", 13.0, TEXT_MAIN).wrapped(360.0),
                                     CharTextTag::PlaceDesc,
                                 ));
                             });
@@ -1061,23 +771,12 @@ fn spawn_char_screen(
                             ))
                             .with_children(|right| {
                                 right.spawn((
-                                    Text::new("Danh sách Tân Thủ Thôn:"),
-                                    TextLayout {
-                                        linebreak: LineBreak::NoWrap,
-                                        ..default()
-                                    },
-                                    TextFont {
-                                        font: font.clone().into(),
-                                        font_size: FontSize::Px(14.5),
-                                        ..default()
-                                    },
-                                    TextColor(TEXT_GOLD),
+                                    BitmapText::label("Danh sách Tân Thủ Thôn:", 14.5, TEXT_GOLD),
                                 ));
 
                                 for (v_idx, place) in assets.places.iter().enumerate() {
                                     spawn_btn(
                                         right,
-                                        &font,
                                         CharBtnKind::Village(v_idx),
                                         &place.name_vi,
                                         Val::Percent(100.0),
@@ -1097,7 +796,6 @@ fn spawn_char_screen(
                         .with_children(|row| {
                             spawn_btn(
                                 row,
-                                &font,
                                 CharBtnKind::NativeCancel,
                                 "Quay lại chọn nhân vật",
                                 Val::Px(220.0),
@@ -1107,9 +805,8 @@ fn spawn_char_screen(
                             );
                             spawn_btn(
                                 row,
-                                &font,
                                 CharBtnKind::NativeOk,
-                                "Tiếp tục tạo nhân vật →",
+                                "Tiếp tục tạo nhân vật >",
                                 Val::Px(240.0),
                                 40.0,
                                 15.0,
@@ -1119,7 +816,7 @@ fn spawn_char_screen(
                     });
 
                 // ===========================================================
-                // Pane 3: CharCreate (Nam / Ngũ Hành / Nữ + Tên)
+                // Pane 2: CharCreate (Nam / Ngũ Hành / Nữ + Tên)
                 // ===========================================================
                 panel
                     .spawn((
@@ -1134,17 +831,7 @@ fn spawn_char_screen(
                     ))
                     .with_children(|cr| {
                         cr.spawn((
-                            Text::new("Thôn sinh ra: Ba Lăng Huyện"),
-                            TextLayout {
-                                linebreak: LineBreak::NoWrap,
-                                ..default()
-                            },
-                            TextFont {
-                                font: font.clone().into(),
-                                font_size: FontSize::Px(13.5),
-                                ..default()
-                            },
-                            TextColor(TEXT_JADE),
+                            BitmapText::label("Thôn sinh ra: Ba Lăng Huyện", 13.5, TEXT_JADE),
                             CharTextTag::CreatePlaceLabel,
                         ));
 
@@ -1178,17 +865,7 @@ fn spawn_char_screen(
                                 ))
                                 .with_children(|m| {
                                     m.spawn((
-                                        Text::new("Nhân vật Nam"),
-                                        TextLayout {
-                                            linebreak: LineBreak::NoWrap,
-                                            ..default()
-                                        },
-                                        TextFont {
-                                            font: font.clone().into(),
-                                            font_size: FontSize::Px(14.5),
-                                            ..default()
-                                        },
-                                        TextColor(TEXT_GOLD),
+                                        BitmapText::label("Nhân vật Nam", 14.5, TEXT_GOLD),
                                         CharTextTag::BtnLabel(CharBtnKind::Sex(0)),
                                     ));
                                     m.spawn(Node {
@@ -1212,17 +889,7 @@ fn spawn_char_screen(
                                         ));
                                     });
                                     m.spawn((
-                                        Text::new(""),
-                                        TextLayout {
-                                            linebreak: LineBreak::NoWrap,
-                                            ..default()
-                                        },
-                                        TextFont {
-                                            font: font.clone().into(),
-                                            font_size: FontSize::Px(12.0),
-                                            ..default()
-                                        },
-                                        TextColor(TEXT_WARN),
+                                        BitmapText::label("", 12.0, TEXT_WARN),
                                         CharTextTag::GenderHint(0),
                                     ));
                                 });
@@ -1267,17 +934,7 @@ fn spawn_char_screen(
                                                 ));
                                             }
                                             b.spawn((
-                                                Text::new(format!("Hệ {}", series_name(s))),
-                                                TextLayout {
-                                                    linebreak: LineBreak::NoWrap,
-                                                    ..default()
-                                                },
-                                                TextFont {
-                                                    font: font.clone().into(),
-                                                    font_size: FontSize::Px(15.0),
-                                                    ..default()
-                                                },
-                                                TextColor(series_color(s)),
+                                                BitmapText::label(format!("Hệ {}", series_name(s)), 15.0, series_color(s)),
                                                 CharTextTag::BtnLabel(CharBtnKind::Series(s)),
                                             ));
                                         });
@@ -1305,17 +962,7 @@ fn spawn_char_screen(
                                 ))
                                 .with_children(|fem| {
                                     fem.spawn((
-                                        Text::new("Nhân vật Nữ"),
-                                        TextLayout {
-                                            linebreak: LineBreak::NoWrap,
-                                            ..default()
-                                        },
-                                        TextFont {
-                                            font: font.clone().into(),
-                                            font_size: FontSize::Px(14.5),
-                                            ..default()
-                                        },
-                                        TextColor(TEXT_GOLD),
+                                        BitmapText::label("Nhân vật Nữ", 14.5, TEXT_GOLD),
                                         CharTextTag::BtnLabel(CharBtnKind::Sex(1)),
                                     ));
                                     fem.spawn(Node {
@@ -1339,17 +986,7 @@ fn spawn_char_screen(
                                         ));
                                     });
                                     fem.spawn((
-                                        Text::new(""),
-                                        TextLayout {
-                                            linebreak: LineBreak::NoWrap,
-                                            ..default()
-                                        },
-                                        TextFont {
-                                            font: font.clone().into(),
-                                            font_size: FontSize::Px(12.0),
-                                            ..default()
-                                        },
-                                        TextColor(TEXT_WARN),
+                                        BitmapText::label("", 12.0, TEXT_WARN),
                                         CharTextTag::GenderHint(1),
                                     ));
                                 });
@@ -1369,17 +1006,7 @@ fn spawn_char_screen(
                         ))
                         .with_children(|prev| {
                             prev.spawn((
-                                Text::new(""),
-                                TextLayout {
-                                    linebreak: LineBreak::WordBoundary,
-                                    ..default()
-                                },
-                                TextFont {
-                                    font: font.clone().into(),
-                                    font_size: FontSize::Px(12.5),
-                                    ..default()
-                                },
-                                TextColor(TEXT_MAIN),
+                                BitmapText::label("", 12.5, TEXT_MAIN).wrapped(520.0),
                                 CharTextTag::LoreAndStats,
                             ));
                         });
@@ -1401,30 +1028,10 @@ fn spawn_char_screen(
                         ))
                         .with_children(|box_n| {
                             box_n.spawn((
-                                Text::new("Tên nhân vật:"),
-                                TextLayout {
-                                    linebreak: LineBreak::NoWrap,
-                                    ..default()
-                                },
-                                TextFont {
-                                    font: font.clone().into(),
-                                    font_size: FontSize::Px(14.0),
-                                    ..default()
-                                },
-                                TextColor(TEXT_DIM),
+                                BitmapText::label("Tên nhân vật:", 14.0, TEXT_DIM),
                             ));
                             box_n.spawn((
-                                Text::new("_"),
-                                TextLayout {
-                                    linebreak: LineBreak::NoWrap,
-                                    ..default()
-                                },
-                                TextFont {
-                                    font: font.clone().into(),
-                                    font_size: FontSize::Px(16.5),
-                                    ..default()
-                                },
-                                TextColor(TEXT_GOLD),
+                                BitmapText::label("_", 16.5, TEXT_GOLD),
                                 CharTextTag::NameInput,
                             ));
                         });
@@ -1437,9 +1044,8 @@ fn spawn_char_screen(
                         .with_children(|row| {
                             spawn_btn(
                                 row,
-                                &font,
                                 CharBtnKind::CancelCreate,
-                                "← Đổi thôn sinh ra",
+                                "< Đổi thôn sinh ra",
                                 Val::Px(210.0),
                                 38.0,
                                 14.5,
@@ -1447,7 +1053,6 @@ fn spawn_char_screen(
                             );
                             spawn_btn(
                                 row,
-                                &font,
                                 CharBtnKind::ConfirmCreate,
                                 "Xác nhận tạo nhân vật",
                                 Val::Px(230.0),
@@ -1469,17 +1074,7 @@ fn spawn_char_screen(
                     })
                     .with_children(|st| {
                         st.spawn((
-                            Text::new(""),
-                            TextLayout {
-                                linebreak: LineBreak::WordBoundary,
-                                ..default()
-                            },
-                            TextFont {
-                                font: font.into(),
-                                font_size: FontSize::Px(13.0),
-                                ..default()
-                            },
-                            TextColor(TEXT_JADE),
+                            BitmapText::label("", 13.0, TEXT_JADE).wrapped(700.0),
                             CharTextTag::Status,
                         ));
                     });
@@ -1487,72 +1082,30 @@ fn spawn_char_screen(
         });
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn sync_char_screen_lifecycle(
     mut commands: Commands,
     win: Query<&Window>,
     f: Res<Form>,
     mut char_ui: ResMut<CharSelectState>,
-    files: Res<Files>,
-    mut images: ResMut<Assets<Image>>,
     assets: Res<CharUiAssets>,
-    font: Res<CjkFont>,
-    audio: Res<Audio>,
-    login_q: Query<Entity, (With<LoginUi>, Without<CharSelectUi>)>,
-    char_q: Query<Entity, (With<CharSelectUi>, Without<LoginUi>)>,
+    char_q: Query<Entity, With<CharSelectUi>>,
 ) {
-    let (win_w, win_h) = win
-        .iter()
-        .next()
-        .map(|w| (w.width(), w.height()))
-        .unwrap_or((1920.0, 1080.0));
-    match f.phase {
-        LoginPhase::Login => {
-            if char_ui.spawned || !char_q.is_empty() {
-                for e in &char_q {
-                    commands.entity(e).despawn();
-                }
-                char_ui.spawned = false;
-            }
-            if login_q.is_empty() {
-                crate::spawn_login_screen(&mut commands, &files, &mut images, &font.0, win_w, win_h);
-            }
+    let wanted = matches!(f.phase, LoginPhase::NativePlace | LoginPhase::CharCreate);
+    if wanted && (!char_ui.spawned || char_q.is_empty()) {
+        let (win_w, win_h) =
+            win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((1920.0, 1080.0));
+        spawn_char_screen(&mut commands, &assets, win_w, win_h);
+        char_ui.spawned = true;
+    } else if !wanted && (char_ui.spawned || !char_q.is_empty()) {
+        for e in &char_q {
+            commands.entity(e).despawn();
         }
-        LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate => {
-            for e in &login_q {
-                commands.entity(e).despawn();
-            }
-            if !char_ui.spawned || char_q.is_empty() {
-                spawn_char_screen(&mut commands, font.0.clone(), &assets, win_w, win_h);
-                char_ui.spawned = true;
-                if f.phase == LoginPhase::CharSelect {
-                    if let Some(role) = char_ui.selected_role().cloned() {
-                        play_role_voice(&mut char_ui, &assets, &audio, role.series, role.sex);
-                    }
-                }
-            }
-        }
-        LoginPhase::InGame => {
-            for e in &login_q {
-                commands.entity(e).despawn();
-            }
-            if char_ui.spawned || !char_q.is_empty() {
-                for e in &char_q {
-                    commands.entity(e).despawn();
-                }
-                char_ui.spawned = false;
-                audio.stop_select_voice();
-            }
-        }
+        char_ui.spawned = false;
     }
 }
 
 fn btn_active_in_phase(kind: CharBtnKind, phase: LoginPhase) -> bool {
     match phase {
-        LoginPhase::CharSelect => matches!(
-            kind,
-            CharBtnKind::Enter | CharBtnKind::OpenCreate | CharBtnKind::Delete | CharBtnKind::Logout
-        ),
         LoginPhase::NativePlace => matches!(
             kind,
             CharBtnKind::NativeOk | CharBtnKind::NativeCancel | CharBtnKind::Village(_)
@@ -1572,25 +1125,9 @@ fn enter_phase(f: &mut Form, char_ui: &mut CharSelectState, phase: LoginPhase) {
     f.phase = phase;
     char_ui.input_cooldown = 2;
     char_ui.hover_btn = None;
-    char_ui.hover_slot = None;
 }
 
-fn trigger_enter(char_ui: &mut CharSelectState, net: &Net, audio: &Audio) {
-    if char_ui.busy {
-        return;
-    }
-    let Some(role) = char_ui.selected_role().cloned() else {
-        char_ui.set_status("Chưa có nhân vật nào — hãy bấm \"Tạo nhân vật\"!", true);
-        return;
-    };
-    audio.stop_select_voice();
-    char_ui.confirm_delete = None;
-    char_ui.busy = true;
-    char_ui.set_status(format!("Đang kết nối vào GameServer ({})...", role.name), false);
-    let _ = net.tx.send(format!("select {}", role.name));
-}
-
-fn open_create_flow(f: &mut Form, char_ui: &mut CharSelectState) {
+pub fn open_create_flow(f: &mut Form, char_ui: &mut CharSelectState) {
     if char_ui.busy {
         return;
     }
@@ -1603,7 +1140,6 @@ fn open_create_flow(f: &mut Form, char_ui: &mut CharSelectState) {
     } else if char_ui.roles.iter().any(|r| r.name == char_ui.new_name) {
         char_ui.new_name.clear();
     }
-    char_ui.confirm_delete = None;
     char_ui.status.clear();
     enter_phase(f, char_ui, LoginPhase::NativePlace);
 }
@@ -1641,14 +1177,12 @@ pub fn update_char_select_input(
     assets: Res<CharUiAssets>,
     net: Res<Net>,
     audio: Res<Audio>,
-    slots_q: Query<(&SlotCard, &ComputedNode, &UiGlobalTransform)>,
-    btns_q: Query<(&CharActionBtn, &ComputedNode, &UiGlobalTransform), Without<SlotCard>>,
+    btns_q: Query<(&CharActionBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
     if !matches!(
         f.phase,
-        LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate
+        LoginPhase::NativePlace | LoginPhase::CharCreate
     ) {
-        char_ui.hover_slot = None;
         char_ui.hover_btn = None;
         return;
     }
@@ -1661,19 +1195,7 @@ pub fn update_char_select_input(
 
     let now_s = time.elapsed_secs();
     let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let prev_slot = char_ui.hover_slot;
     let prev_btn = char_ui.hover_btn;
-
-    char_ui.hover_slot = if f.phase == LoginPhase::CharSelect {
-        phys_cursor.and_then(|pt| {
-            slots_q.iter().find_map(|(slot, cn, tf)| {
-                (slot.0 < MAX_ROLES_PER_ACCOUNT && cn.size.x > 0.0 && cn.contains_point(*tf, pt))
-                    .then_some(slot.0)
-            })
-        })
-    } else {
-        None
-    };
 
     char_ui.hover_btn = phys_cursor.and_then(|pt| {
         btns_q.iter().find_map(|(btn, cn, tf)| {
@@ -1682,51 +1204,11 @@ pub fn update_char_select_input(
         })
     });
 
-    if (char_ui.hover_slot.is_some() && char_ui.hover_slot != prev_slot)
-        || (char_ui.hover_btn.is_some() && char_ui.hover_btn != prev_btn)
-    {
+    if char_ui.hover_btn.is_some() && char_ui.hover_btn != prev_btn {
         audio.play_ui(UiSound::OverOutgameBtn);
     }
 
     match f.phase {
-        LoginPhase::CharSelect if !char_ui.busy => {
-            if !char_ui.roles.is_empty() {
-                if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::ArrowUp) {
-                    let sel = if char_ui.selected == 0 {
-                        char_ui.roles.len() - 1
-                    } else {
-                        char_ui.selected - 1
-                    };
-                    char_ui.selected = sel;
-                    char_ui.confirm_delete = None;
-                    char_ui.slot_click_anim[sel] = Some(0.0);
-                    if let Some(r) = char_ui.selected_role().cloned() {
-                        play_role_voice(&mut char_ui, &assets, &audio, r.series, r.sex);
-                    }
-                } else if keys.just_pressed(KeyCode::ArrowRight)
-                    || keys.just_pressed(KeyCode::ArrowDown)
-                {
-                    let sel = (char_ui.selected + 1) % char_ui.roles.len();
-                    char_ui.selected = sel;
-                    char_ui.confirm_delete = None;
-                    char_ui.slot_click_anim[sel] = Some(0.0);
-                    if let Some(r) = char_ui.selected_role().cloned() {
-                        play_role_voice(&mut char_ui, &assets, &audio, r.series, r.sex);
-                    }
-                }
-            }
-            if keys.just_pressed(KeyCode::Escape) {
-                char_ui.confirm_delete = None;
-            }
-            if keys.just_pressed(KeyCode::Enter) {
-                if !char_ui.roles.is_empty() {
-                    trigger_enter(&mut char_ui, &net, &audio);
-                } else {
-                    open_create_flow(&mut f, &mut char_ui);
-                }
-                return;
-            }
-        }
         LoginPhase::NativePlace if !char_ui.busy => {
             let count = assets.places.len();
             if count > 0 {
@@ -1794,76 +1276,11 @@ pub fn update_char_select_input(
         return;
     }
 
-    if let Some(slot_idx) = char_ui.hover_slot {
-        audio.play_ui(UiSound::WndOpenClose);
-        if slot_idx < char_ui.roles.len() {
-            let is_double = char_ui
-                .last_slot_click
-                .is_some_and(|(prev, t)| prev == slot_idx && (now_s - t) < 0.40);
-            char_ui.last_slot_click = Some((slot_idx, now_s));
-            char_ui.selected = slot_idx;
-            char_ui.confirm_delete = None;
-            char_ui.slot_click_anim[slot_idx] = Some(0.0);
-            if is_double {
-                trigger_enter(&mut char_ui, &net, &audio);
-            } else if let Some(role) = char_ui.selected_role().cloned() {
-                play_role_voice(&mut char_ui, &assets, &audio, role.series, role.sex);
-            }
-        } else {
-            open_create_flow(&mut f, &mut char_ui);
-        }
-        return;
-    }
-
     let Some(clicked_btn) = char_ui.hover_btn else {
         return;
     };
 
     match clicked_btn {
-        CharBtnKind::Enter => {
-            audio.play_ui(UiSound::WndOpenClose);
-            trigger_enter(&mut char_ui, &net, &audio);
-        }
-        CharBtnKind::OpenCreate => {
-            audio.play_ui(UiSound::WndOpenClose);
-            open_create_flow(&mut f, &mut char_ui);
-        }
-        CharBtnKind::Delete => {
-            audio.play_ui(UiSound::WndOpenClose);
-            if char_ui.busy {
-                return;
-            }
-            let Some(role) = char_ui.selected_role().cloned() else {
-                char_ui.set_status("Chưa chọn nhân vật để xóa!", true);
-                return;
-            };
-            if char_ui.confirm_delete.as_deref() == Some(&role.name) {
-                char_ui.confirm_delete = None;
-                char_ui.busy = true;
-                char_ui.set_status(format!("Đang xóa nhân vật {}...", role.name), false);
-                let _ = net.tx.send(format!("delete {}", role.name));
-            } else {
-                char_ui.confirm_delete = Some(role.name.clone());
-                char_ui.set_status(
-                    format!("Nhấn \"Xóa nhân vật\" lần nữa để xác nhận xóa {}!", role.name),
-                    true,
-                );
-            }
-        }
-        CharBtnKind::Logout => {
-            audio.play_ui(UiSound::WndOpenClose);
-            audio.stop_select_voice();
-            let _ = net.tx.send("quit".into());
-            let _ = net.tx.send(format!("::connect {}", f.bishop_addr));
-            let kept_spawned = char_ui.spawned;
-            *char_ui = CharSelectState::default();
-            char_ui.spawned = kept_spawned;
-            f.account.clear();
-            f.password.clear();
-            f.incoming_roles.clear();
-            f.status = "Đã đăng xuất.".into();
-            f.phase = LoginPhase::Login;
-        }
         CharBtnKind::Village(v_idx) => {
             audio.play_ui(UiSound::WndOpenClose);
             if v_idx < assets.places.len() {
@@ -1952,7 +1369,7 @@ pub fn animate_char_portraits(
 ) {
     if !matches!(
         f.phase,
-        LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate
+        LoginPhase::NativePlace | LoginPhase::CharCreate
     ) {
         return;
     }
@@ -1963,67 +1380,13 @@ pub fn animate_char_portraits(
         char_ui.create_click_anim = (char_ui.create_click_anim - dt).max(0.0);
     }
 
-    // Advance one-shot click animations for character slots (`_1.spr` -> `_0.spr`)
-    for slot_idx in 0..MAX_ROLES_PER_ACCOUNT {
-        if let Some(t) = char_ui.slot_click_anim[slot_idx] {
-            let new_t = t + dt;
-            let finished = if let Some(role) = char_ui.roles.get(slot_idx).cloned() {
-                if let Some(clip) =
-                    assets.get_portrait(&files, &mut images, role.series, role.sex, 1)
-                {
-                    let total = clip.frames.len().max(1) as f32 * clip.frame_secs;
-                    new_t >= total
-                } else {
-                    true
-                }
-            } else {
-                true
-            };
-            char_ui.slot_click_anim[slot_idx] = (!finished).then_some(new_t);
-        }
-    }
-
     let anim_t = char_ui.anim_time;
-    let selected_slot = char_ui.selected;
     let selected_series = char_ui.new_series;
     let selected_sex = char_ui.new_sex;
     let create_anim_active = char_ui.create_click_anim > 0.0;
 
     for (tag, mut img_node, mut vis, mut node) in &mut imgs_q {
         match tag.0 {
-            CharPortraitKind::Slot(idx) => {
-                if f.phase != LoginPhase::CharSelect {
-                    continue;
-                }
-                let Some(role) = char_ui.roles.get(idx).cloned() else {
-                    *vis = Visibility::Hidden;
-                    continue;
-                };
-                let (pose, local_t) = if let Some(t) = char_ui.slot_click_anim[idx] {
-                    (1u8, t)
-                } else if idx == selected_slot {
-                    (0u8, anim_t)
-                } else {
-                    (2u8, anim_t)
-                };
-                let Some(clip) =
-                    assets.get_portrait(&files, &mut images, role.series, role.sex, pose)
-                else {
-                    *vis = Visibility::Hidden;
-                    continue;
-                };
-                let frame_idx =
-                    ((local_t / clip.frame_secs.max(0.04)) as usize) % clip.frames.len().max(1);
-                if let Some(handle) = clip.frames.get(frame_idx) {
-                    if img_node.image != *handle {
-                        img_node.image = handle.clone();
-                    }
-                    let (w, h) = fit_box(clip.aspect, 212.0, 278.0);
-                    node.width = Val::Px(w);
-                    node.height = Val::Px(h);
-                    *vis = Visibility::Inherited;
-                }
-            }
             CharPortraitKind::PlacePreview => {
                 if f.phase != LoginPhase::NativePlace {
                     continue;
@@ -2090,13 +1453,12 @@ pub fn sync_char_panes(
     char_ui: Res<CharSelectState>,
     assets: Res<CharUiAssets>,
     mut panes_q: Query<(&CharPane, &mut Node), Without<CharPortraitTag>>,
-    mut slots_q: Query<(&SlotCard, &mut BackgroundColor, &mut BorderColor), Without<CharActionBtn>>,
-    mut btns_q: Query<(&CharActionBtn, &mut BackgroundColor, &mut BorderColor), Without<SlotCard>>,
+    mut btns_q: Query<(&CharActionBtn, &mut BackgroundColor, &mut BorderColor)>,
     mut icons_q: Query<(&CharSeriesIcon, &mut ImageNode), Without<CharPortraitTag>>,
 ) {
     if !matches!(
         f.phase,
-        LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate
+        LoginPhase::NativePlace | LoginPhase::CharCreate
     ) {
         return;
     }
@@ -2104,8 +1466,7 @@ pub fn sync_char_panes(
     for (pane, mut node) in &mut panes_q {
         let show = matches!(
             (pane.0, f.phase),
-            (PaneKind::Select, LoginPhase::CharSelect)
-                | (PaneKind::NativePlace, LoginPhase::NativePlace)
+            (PaneKind::NativePlace, LoginPhase::NativePlace)
                 | (PaneKind::Create, LoginPhase::CharCreate)
         );
         node.display = if show { Display::Flex } else { Display::None };
@@ -2113,32 +1474,10 @@ pub fn sync_char_panes(
 
     let pressed = mouse.pressed(MouseButton::Left);
 
-    for (slot, mut bg, mut border) in &mut slots_q {
-        let occupied = slot.0 < char_ui.roles.len();
-        let selected = occupied && slot.0 == char_ui.selected;
-        let hot = char_ui.hover_slot == Some(slot.0);
-        bg.0 = if selected {
-            BG_CARD_SEL
-        } else if hot {
-            BG_CARD_HOVER
-        } else {
-            BG_CARD
-        };
-        *border = BorderColor::all(if selected {
-            BORDER_GOLD_HI
-        } else if hot {
-            BORDER_GOLD
-        } else {
-            BORDER_DIM
-        });
-    }
-
     for (btn, mut bg, mut border) in &mut btns_q {
         let hot = char_ui.hover_btn == Some(btn.0);
         let disabled = char_ui.busy
             || match btn.0 {
-                CharBtnKind::Enter | CharBtnKind::Delete => char_ui.roles.is_empty(),
-                CharBtnKind::OpenCreate => char_ui.roles.len() >= MAX_ROLES_PER_ACCOUNT,
                 CharBtnKind::Sex(sx) => !CharSelectState::series_allows_sex(char_ui.new_series, sx),
                 _ => false,
             };
@@ -2162,11 +1501,8 @@ pub fn sync_char_panes(
             BG_BTN_PRESS
         } else {
             match btn.0 {
-                CharBtnKind::Enter | CharBtnKind::ConfirmCreate | CharBtnKind::NativeOk => {
+                CharBtnKind::ConfirmCreate | CharBtnKind::NativeOk => {
                     if hot { BG_BTN_PRIMARY_HOVER } else { BG_BTN_PRIMARY }
-                }
-                CharBtnKind::Delete => {
-                    if hot { BG_BTN_DANGER_HOVER } else { BG_BTN_DANGER }
                 }
                 CharBtnKind::Sex(_) => {
                     if is_selected_choice {
@@ -2207,28 +1543,27 @@ pub fn sync_char_texts(
     f: Res<Form>,
     char_ui: Res<CharSelectState>,
     assets: Res<CharUiAssets>,
-    mut texts_q: Query<(&CharTextTag, &mut Text, &mut TextColor)>,
+    mut texts_q: Query<(&CharTextTag, &mut BitmapText)>,
 ) {
     if !matches!(
         f.phase,
-        LoginPhase::CharSelect | LoginPhase::NativePlace | LoginPhase::CharCreate
+        LoginPhase::NativePlace | LoginPhase::CharCreate
     ) {
         return;
     }
 
     let cur_place = assets.places.get(char_ui.selected_place_idx);
 
-    for (tag, mut text, mut color) in &mut texts_q {
+    for (tag, mut text) in &mut texts_q {
         match tag {
             CharTextTag::HeaderTitle => {
                 let s = match f.phase {
-                    LoginPhase::CharSelect => "Chọn Nhân Vật — Võ Lâm Truyền Kỳ",
                     LoginPhase::NativePlace => "Chọn Thôn Sinh Ra — Tân Thủ Thôn",
                     LoginPhase::CharCreate => "Tạo Nhân Vật Mới — Chọn Ngũ Hành",
                     _ => "",
                 };
-                if text.0 != s {
-                    text.0 = s.to_string();
+                if text.text != s {
+                    text.text = s.to_string();
                 }
             }
             CharTextTag::AccountTitle => {
@@ -2238,64 +1573,22 @@ pub fn sync_char_texts(
                     char_ui.roles.len(),
                     MAX_ROLES_PER_ACCOUNT
                 );
-                if text.0 != s {
-                    text.0 = s;
-                }
-            }
-            CharTextTag::SlotTitle(idx) => {
-                if let Some(role) = char_ui.roles.get(*idx) {
-                    let s = format!("{}  (Lv.{})", role.name, role.level);
-                    if text.0 != s {
-                        text.0 = s;
-                    }
-                    color.0 = series_color(role.series);
-                } else {
-                    let s = format!("Ô {} — Trống", idx + 1);
-                    if text.0 != s {
-                        text.0 = s;
-                    }
-                    color.0 = TEXT_DIM;
-                }
-            }
-            CharTextTag::SlotMeta(idx) => {
-                if let Some(role) = char_ui.roles.get(*idx) {
-                    let sex_str = if role.sex != 0 { "Nữ" } else { "Nam" };
-                    let fac_str = if role.faction.is_empty() || role.faction == "none" {
-                        "Vô môn phái".to_string()
-                    } else {
-                        faction_display_vi(&role.faction)
-                    };
-                    let s = format!(
-                        "Hệ {} · {} · {}\n{}",
-                        series_name(role.series),
-                        sex_str,
-                        fac_str,
-                        world_name(role.world)
-                    );
-                    if text.0 != s {
-                        text.0 = s;
-                    }
-                    color.0 = TEXT_MAIN;
-                } else {
-                    let s = "Bấm để tạo nhân vật mới";
-                    if text.0 != s {
-                        text.0 = s.to_string();
-                    }
-                    color.0 = TEXT_DIM;
+                if text.text != s {
+                    text.text = s;
                 }
             }
             CharTextTag::PlaceTitle => {
                 let s = cur_place
                     .map(|p| format!("{} (ID {})", p.name_vi, p.id))
                     .unwrap_or_default();
-                if text.0 != s {
-                    text.0 = s;
+                if text.text != s {
+                    text.text = s;
                 }
             }
             CharTextTag::PlaceDesc => {
                 let s = cur_place.map(|p| p.desc_vi.as_str()).unwrap_or("");
-                if text.0 != s {
-                    text.0 = s.to_string();
+                if text.text != s {
+                    text.text = s.to_string();
                 }
             }
             CharTextTag::CreatePlaceLabel => {
@@ -2303,8 +1596,8 @@ pub fn sync_char_texts(
                     .map(|p| format!("{} (ID {})", p.name_vi, p.id))
                     .unwrap_or_else(|| "Ba Lăng Huyện (53)".to_string());
                 let s = format!("Thôn sinh ra: {place_name}");
-                if text.0 != s {
-                    text.0 = s;
+                if text.text != s {
+                    text.text = s;
                 }
             }
             CharTextTag::GenderHint(sx) => {
@@ -2316,14 +1609,14 @@ pub fn sync_char_texts(
                         "Hệ Kim chỉ có Nam"
                     }
                 } else if char_ui.new_sex == *sx {
-                    "✓ Đang chọn"
+                    "Đang chọn"
                 } else {
                     "Bấm để chọn"
                 };
-                if text.0 != s {
-                    text.0 = s.to_string();
+                if text.text != s {
+                    text.text = s.to_string();
                 }
-                color.0 = if !allowed {
+                text.color = if !allowed {
                     TEXT_ERR
                 } else if char_ui.new_sex == *sx {
                     TEXT_JADE
@@ -2343,42 +1636,30 @@ pub fn sync_char_texts(
                     vt,
                     en
                 );
-                if text.0 != s {
-                    text.0 = s;
+                if text.text != s {
+                    text.text = s;
                 }
             }
             CharTextTag::NameInput => {
                 let s = format!("{}_", char_ui.new_name);
-                if text.0 != s {
-                    text.0 = s;
+                if text.text != s {
+                    text.text = s;
                 }
             }
             CharTextTag::Status => {
-                if text.0 != char_ui.status {
-                    text.0 = char_ui.status.clone();
+                if text.text != char_ui.status {
+                    text.text = char_ui.status.clone();
                 }
-                color.0 = if char_ui.is_error { TEXT_ERR } else { TEXT_JADE };
+                text.color = if char_ui.is_error { TEXT_ERR } else { TEXT_JADE };
             }
             CharTextTag::BtnLabel(kind) => {
-                if *kind == CharBtnKind::Delete {
-                    let want = if char_ui.confirm_delete.is_some() {
-                        "Xác nhận xóa!"
-                    } else {
-                        "Xóa nhân vật"
-                    };
-                    if text.0 != want {
-                        text.0 = want.to_string();
-                    }
-                }
                 let dim = match kind {
-                    CharBtnKind::Enter | CharBtnKind::Delete => char_ui.roles.is_empty(),
-                    CharBtnKind::OpenCreate => char_ui.roles.len() >= MAX_ROLES_PER_ACCOUNT,
                     CharBtnKind::Sex(sx) => {
                         !CharSelectState::series_allows_sex(char_ui.new_series, *sx)
                     }
                     _ => false,
                 };
-                color.0 = if let CharBtnKind::Series(s) = kind {
+                text.color = if let CharBtnKind::Series(s) = kind {
                     if char_ui.busy {
                         TEXT_DIM
                     } else {

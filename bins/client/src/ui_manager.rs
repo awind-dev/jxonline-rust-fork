@@ -13,9 +13,10 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::esc_menu::EscMenuState;
-use crate::hud_ui::{InGameUiState, KtcButtonRoot, SkillsPanel, StatusPanel};
+use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel};
 use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
-use crate::jx_features::{ChatState, ShopState, WorldMapState};
+use crate::chat_ui::ChatState;
+use crate::jx_features::{ShopState, WorldMapState};
 use crate::minimap::MinimapState;
 use crate::p0_ui::{AutoSettingsPanelRoot, DaTauPanelRoot, P0State, StoreBoxPanelRoot};
 use crate::quest_ui::{QuestJournalState, QuestPanel};
@@ -39,6 +40,8 @@ impl UiLayer {
     pub const MODAL_DIALOG: i32 = 60;
     pub const MODAL_DEATH: i32 = 70;
     pub const MODAL_ESC: i32 = 80;
+    pub const MODAL_OPTIONS: i32 = 82;
+    pub const CARRIED_ITEM: i32 = 89;
     pub const TOOLTIP: i32 = 90;
     pub const CHAR_SELECT: i32 = 100;
 }
@@ -48,7 +51,6 @@ impl UiLayer {
 pub enum UiSurfaceKind {
     TopHud,
     Minimap,
-    KtcButton,
     Chat,
     BottomHud,
     AutoBar,
@@ -147,6 +149,11 @@ impl UiPointerState {
         !self.right_consumed && self.allows(kind)
     }
 
+    /// Another window is under the pointer, over the messages of the chat.
+    pub fn covers_chat(&self) -> bool {
+        !matches!(self.top_surface, None | Some(UiSurfaceKind::Chat))
+    }
+
     #[inline]
     pub fn consume_left(&mut self) {
         self.left_consumed = true;
@@ -169,8 +176,8 @@ pub const PANEL_GAP: f32 = 8.0;
 pub const LEFT_DOCK_LEFT: f32 = 8.0;
 pub const LEFT_DOCK_TOP: f32 = 54.0;
 pub const RIGHT_DOCK_TOP: f32 = 46.0;
-pub const KTC_RIGHT: f32 = 6.0;
-pub const KTC_TOP: f32 = 218.0;
+/// Height of the painted bottom bar, up to the top of the skill boxes.
+pub const BOTTOM_HUD_H: f32 = 92.0;
 
 /// Computed non-overlapping layout coordinates for the current window size and open docks.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -185,9 +192,6 @@ pub struct UiLayoutMetrics {
     pub right_dock_top: f32,
     pub storebox_right: f32,
     pub minimap_auto_collapsed: bool,
-    pub ktc_visible: bool,
-    pub ktc_right: f32,
-    pub ktc_top: f32,
 }
 
 impl Default for UiLayoutMetrics {
@@ -225,10 +229,10 @@ pub fn compute_layout(
     let min_left_clear = 332.0;
     let fits_beside_minimap = !right_open || (win_w >= minimap_reserved + right_content_w + min_left_clear);
 
-    let (right_dock_right, minimap_auto_collapsed, ktc_visible) = if fits_beside_minimap {
-        (minimap_reserved, false, true)
+    let (right_dock_right, minimap_auto_collapsed) = if fits_beside_minimap {
+        (minimap_reserved, false)
     } else {
-        (8.0, true, false)
+        (8.0, true)
     };
 
     let storebox_right = if inv_open {
@@ -262,9 +266,6 @@ pub fn compute_layout(
         right_dock_top: RIGHT_DOCK_TOP,
         storebox_right,
         minimap_auto_collapsed,
-        ktc_visible,
-        ktc_right: KTC_RIGHT,
-        ktc_top: KTC_TOP,
     }
 }
 
@@ -291,7 +292,7 @@ pub fn place_tooltip_near_cursor(cursor_logical: Vec2, tip_size: Vec2, win_size:
     let min_x = 8.0;
     let max_x = (win_size.x - tip_size.x - 8.0).max(min_x);
     let min_y = 36.0;
-    let max_y = (win_size.y - tip_size.y - 72.0).max(min_y);
+    let max_y = (win_size.y - tip_size.y - BOTTOM_HUD_H).max(min_y);
 
     let prefer_left = cursor_logical.x - tip_size.x - gap;
     let x = if prefer_left >= min_x {
@@ -686,7 +687,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -701,7 +701,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -716,7 +715,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<SkillsPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -731,22 +729,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<InventoryPanel>,
             Without<SkillsPanel>,
             Without<StatusPanel>,
-            Without<KtcButtonRoot>,
-            Without<StoreBoxPanelRoot>,
-            Without<AutoSettingsPanelRoot>,
-            Without<DaTauPanelRoot>,
-        ),
-    >,
-    ktc_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<KtcButtonRoot>,
-            Without<InventoryPanel>,
-            Without<SkillsPanel>,
-            Without<StatusPanel>,
-            Without<QuestPanel>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
@@ -762,7 +744,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<AutoSettingsPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -777,7 +758,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<DaTauPanelRoot>,
         ),
@@ -792,14 +772,13 @@ pub struct DockLayoutParams<'w, 's> {
             Without<SkillsPanel>,
             Without<StatusPanel>,
             Without<QuestPanel>,
-            Without<KtcButtonRoot>,
             Without<StoreBoxPanelRoot>,
             Without<AutoSettingsPanelRoot>,
         ),
     >,
 }
 
-/// Applies [`UiLayoutMetrics`] dynamically to all docked panels & the KTC button on every frame.
+/// Applies [`UiLayoutMetrics`] dynamically to all docked panels on every frame.
 pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
     if !p.f.in_game {
         return;
@@ -823,11 +802,6 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
         n.top = Val::Px(m.left_dock_top);
         n.width = Val::Px(m.quest_width);
         n.max_height = Val::Px(m.left_dock_max_h);
-    }
-    for mut n in &mut p.ktc_q {
-        n.right = Val::Px(m.ktc_right);
-        n.top = Val::Px(m.ktc_top);
-        n.display = if m.ktc_visible { Display::Flex } else { Display::None };
     }
     for mut n in &mut p.box_q {
         n.right = Val::Px(m.storebox_right);
@@ -922,14 +896,6 @@ mod tests {
                     "auto_bar overlapped quest at {w}x{h} (inv={inv}, box={box_open})"
                 );
 
-                if m.ktc_visible {
-                    let ktc = Rect { x: w - m.ktc_right - 45.0, y: m.ktc_top, w: 45.0, h: 43.0 };
-                    assert!(
-                        !minimap.intersects(ktc),
-                        "minimap overlapped KTC at {w}x{h}"
-                    );
-                }
-
                 if inv {
                     let inv_rect = Rect {
                         x: w - m.right_dock_right - INV_PANEL_W,
@@ -942,13 +908,6 @@ mod tests {
                         "inventory overlapped minimap at {w}x{h} (collapsed={})",
                         m.minimap_auto_collapsed
                     );
-                    if m.ktc_visible {
-                        let ktc = Rect { x: w - m.ktc_right - 45.0, y: m.ktc_top, w: 45.0, h: 43.0 };
-                        assert!(
-                            !inv_rect.intersects(ktc),
-                            "inventory overlapped KTC at {w}x{h}"
-                        );
-                    }
                     if box_open {
                         let box_rect = Rect {
                             x: w - m.storebox_right - STOREBOX_PANEL_W,
@@ -976,12 +935,12 @@ mod tests {
         // Right-side hover -> placed cleanly to the left of cursor
         let pos_r = place_tooltip_near_cursor(Vec2::new(1000.0, 300.0), tip, win);
         assert!(pos_r.x + tip.x < 1000.0);
-        assert!(pos_r.y >= 36.0 && pos_r.y + tip.y <= win.y - 72.0);
+        assert!(pos_r.y >= 36.0 && pos_r.y + tip.y <= win.y - BOTTOM_HUD_H);
 
         // Left-side hover -> flips to the right of cursor, never clipped off left edge
         let pos_l = place_tooltip_near_cursor(Vec2::new(100.0, 680.0), tip, win);
         assert!(pos_l.x > 100.0);
-        assert!(pos_l.y + tip.y <= win.y - 72.0);
+        assert!(pos_l.y + tip.y <= win.y - BOTTOM_HUD_H);
     }
 
     #[test]
@@ -1016,6 +975,7 @@ mod tests {
         world.init_resource::<crate::hud_ui::SkillCatalog>();
         world.init_resource::<crate::hud_ui::PlayerStats>();
         world.init_resource::<crate::hud_ui::HudActions>();
+        world.init_resource::<UiPointerState>();
         world.init_resource::<InGameUiState>();
         world.init_resource::<ChatState>();
         world.init_resource::<DialogState>();

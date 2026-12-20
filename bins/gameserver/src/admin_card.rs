@@ -104,7 +104,7 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
     match role.stats.add_to_bag(card) {
         Ok((tab, _, _)) => {
             role.pending_msgs.push(format!(
-                "Đã nhận Thẻ Admin ở trang {} hành trang [F4]. Nhấp chuột phải vào thẻ để mở menu.",
+                "Đã nhận Thẻ Admin ở trang {} hành trang [I]. Nhấp chuột phải vào thẻ để mở menu.",
                 tab + 1
             ));
             true

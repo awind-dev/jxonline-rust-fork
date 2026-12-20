@@ -1,10 +1,14 @@
 //! JX client (Bevy). Connects to Bishop (`127.0.0.1:5622`) by default, or directly to GameServer.
 //! Usage: client [data/client] [host:port]
-//! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit).
+//! Env: JX_AUTOLOGIN=acct:pass, JX_SHOT=file.png (screenshot then exit),
+//! JX_WINDOW=800x600 (window instead of full screen),
+//! JX_PHASE=start|server|login|select (screen to photograph).
 
 mod audio;
 mod bag_layout;
+mod bitmap_font;
 mod char_ui;
+mod chat_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
@@ -12,12 +16,17 @@ mod team_ui;
 mod files;
 mod hud_ui;
 mod inv_ui;
+mod item_hover;
 mod jx_features;
 mod minimap;
+mod options;
+mod options_ui;
 mod npcres;
 mod p0_ui;
 mod pathfind;
+mod pregame_ui;
 mod quest_ui;
+mod rich_text;
 mod skill_tooltip;
 mod status_ui;
 mod ui;
@@ -25,6 +34,7 @@ mod ui_manager;
 mod vi;
 mod world;
 
+use bitmap_font::{recolor, WorldText};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -32,13 +42,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
-use ui::{LoginUi, H, W};
+use pregame_ui::Notice;
+use ui::{H, W};
 
 #[derive(Resource)]
 pub(crate) struct Net {
@@ -52,8 +62,8 @@ struct Form {
     password: String,
     bishop_addr: String,
     phase: char_ui::LoginPhase,
-    focus_pass: bool,
-    status: String,
+    /// Message plate shown instead of the current screen.
+    notice: Option<Notice>,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -67,12 +77,27 @@ struct Form {
     shot_at: Option<u32>,
     shot_taken: bool,
     frame: u32,
-    /// After "Thoát game": drop stale GameServer replies until [`LEFT_GAME_ECHO`] arrives.
-    leaving_game: bool,
+    /// Drop replies until this many [`SKIP_ECHO`] marks have arrived.
+    skip_echoes: u32,
 }
 
 /// Marker the net thread echoes back once every command queued before it has been sent.
-const LEFT_GAME_ECHO: &str = "::echo left_game";
+const SKIP_ECHO: &str = "::echo skip";
+
+/// Ignore the replies to every command sent so far, after the player gave up on them.
+fn skip_pending_replies(f: &mut Form, net: &Net) {
+    let _ = net.tx.send(SKIP_ECHO.into());
+    f.skip_echoes += 1;
+}
+
+/// Gateway address from the command line or the environment, if there is one.
+fn given_address() -> Option<String> {
+    std::env::args().nth(2).or_else(|| std::env::var("JX_SERVER_ADDR").ok())
+}
+
+pub(crate) fn launch_address_given() -> bool {
+    given_address().is_some()
+}
 
 /// Entities that existed before entering the game; `return_to_login` keeps these.
 #[derive(Resource, Default)]
@@ -80,26 +105,6 @@ struct PreGameEntities(HashSet<Entity>);
 
 #[derive(Resource)]
 pub(crate) struct CjkFont(pub(crate) Handle<Font>);
-
-#[derive(Component)]
-enum Label {
-    Account,
-    Password,
-    Status,
-}
-
-#[derive(Component, Clone, Copy)]
-struct LoginInputBox {
-    is_pass: bool,
-}
-
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum LoginActionBtn {
-    Submit,
-    Clear,
-    /// Close the program, like the original `KUiInit` `[ExitGame]` (`UiPostQuitMsg`).
-    Quit,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct JumpMotion {
@@ -489,17 +494,45 @@ struct Sync {
     pending_jump_land: Option<Vec2>,
     force_stand: bool,
     /// server rejected our position; go back here
-    snap: Option<Vec2>,
+    snap: Option<Snap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Snap {
+    pos: Vec2,
+    /// The place we asked for may be an obstacle, so a new path must avoid it.
+    obstacle: bool,
+}
+
+impl Sync {
+    /// Takes the replies that say where the server has the player.
+    /// The last reply wins: an older correction must not undo a later warp.
+    fn take_position_reply(&mut self, parts: &[&str]) {
+        let pos = |x: &str, y: &str| Vec2::new(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+        match *parts {
+            ["warp", w, x, y, ..] => {
+                let n = |v: &str| v.parse::<i32>().unwrap_or(0);
+                self.pending_warp = Some((n(w), n(x), n(y)));
+                self.pending_jump_land = None;
+                self.snap = None;
+            }
+            ["fail", reason @ ("blocked" | "speed_hack"), x, y] => {
+                self.snap = Some(Snap { pos: pos(x, y), obstacle: reason == "blocked" });
+            }
+            ["ok", "move", _, _] => self.snap = None,
+            ["ok", "jump", x, y] => {
+                self.pending_jump_land = Some(pos(x, y));
+                self.snap = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("data/client"));
-    let addr = args
-        .get(2)
-        .cloned()
-        .or_else(|| std::env::var("JX_SERVER_ADDR").ok())
-        .unwrap_or_else(|| "127.0.0.1:5622".into());
+    let addr = given_address().unwrap_or_else(|| "127.0.0.1:5622".into());
 
     let files = Files::scan(&root);
     vi::load_dict(&files);
@@ -515,8 +548,18 @@ fn main() {
     if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
+            form.phase = char_ui::LoginPhase::Login;
         }
     }
+    match std::env::var("JX_PHASE").as_deref() {
+        Ok("server") => form.phase = char_ui::LoginPhase::SelServer,
+        Ok("login") => form.phase = char_ui::LoginPhase::Login,
+        _ => {}
+    }
+
+    let options = options::Options::load();
+    let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
+    let (window_mode, window_size) = options.start_window(forced_size);
 
     App::new()
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
@@ -526,10 +569,8 @@ fn main() {
         }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "JX Online".into(),
-                resolution: (1920, 1080).into(),
-                mode: bevy::window::WindowMode::BorderlessFullscreen(
-                    bevy::window::MonitorSelection::Current,
-                ),
+                resolution: window_size.into(),
+                mode: window_mode,
                 resizable: true,
                 ..default()
             }),
@@ -538,8 +579,12 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
+        .insert_resource(options)
+        .init_resource::<options::PendingSize>()
+        .init_resource::<options_ui::OptionsUi>()
         .insert_resource(char_ui::CharSelectState::default())
         .insert_resource(char_ui::CharUiAssets::default())
+        .init_resource::<pregame_ui::PreGame>()
         .insert_resource(Sync::default())
         .insert_resource(AnimCache::default())
         .insert_resource(NpcRegistry::default())
@@ -569,35 +614,59 @@ fn main() {
         .insert_resource(quest_ui::QuestJournalState::default())
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
-        .insert_resource(jx_features::ChatState::default())
+        .insert_resource(chat_ui::ChatState::default())
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
         .insert_resource(world::MapView::default())
+        .init_resource::<bitmap_font::FontSet>()
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
         .add_systems(Startup, setup)
         .add_systems(Startup, cursor::load)
-        .add_systems(Last, cursor::apply.before(bevy::window::CursorSystems::Update))
+        .add_systems(
+            Last,
+            (cursor::apply, cursor::hide_behind_item).before(bevy::window::CursorSystems::Update),
+        )
         .add_systems(Last, inv_ui::animate_item_border_glows)
+        .init_resource::<bitmap_font::WorldTextImages>()
+        .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
+        .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
         .add_systems(PreUpdate, esc_menu::block_keys_under_esc_menu.after(bevy::input::InputSystems))
-        .add_systems(PostUpdate, return_to_login)
+        // First, so that no system has a command waiting for an entity that this removes.
+        .add_systems(
+            PostUpdate,
+            return_to_login
+                .before(options_ui::sync_options_window)
+                .before(bitmap_font::sync_bitmap_texts)
+                .before(bitmap_font::sync_world_texts),
+        )
+        .add_systems(
+            PostUpdate,
+            (options_ui::sync_options_window, options_ui::sync_options_parts)
+                .chain()
+                .before(bevy::ui::UiSystems::Prepare)
+                .before(bitmap_font::sync_bitmap_texts),
+        )
         .add_systems(
             Update,
             (
                 (
-                    typing,
                     char_ui::sync_cover_bg_images,
-                    handle_clicks,
+                    options_ui::update_options,
+                    options::resize_window,
+                    pregame_ui::update_input,
                     network,
                     char_ui::sync_char_screen_lifecycle,
                     char_ui::update_char_select_input,
                     char_ui::animate_char_portraits,
                     char_ui::sync_char_panes,
                     char_ui::sync_char_texts,
+                    pregame_ui::sync_screen,
+                    pregame_ui::sync_widgets,
+                    pregame_ui::hide_menu_under_options,
                 )
                     .chain(),
-                refresh,
                 enter_game,
                 (
                     ui_manager::resolve_ui_pointer,
@@ -605,7 +674,7 @@ fn main() {
                         handle_warp,
                         minimap::sync_minimap_asset,
                         pathfind::sync_path_grid,
-                        dialog_ui::update_dialog_ui,
+                        dialog_ui::update_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                         jx_features::update_shop_ui,
                         jx_features::update_world_map,
                         p0_ui::handle_p0_buttons_and_keys,
@@ -614,7 +683,7 @@ fn main() {
                         hud_ui::sync_button_states,
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        jx_features::update_chat_ui,
+                        chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
                         team_ui::update_team_panel,
                         esc_menu::update_esc_menu,
@@ -623,6 +692,7 @@ fn main() {
                         .chain(),
                     (
                         ui_manager::enforce_window_exclusivity,
+                        item_hover::release_held_item,
                         p0_ui::tick_auto_play,
                         walk,
                         send_actions,
@@ -645,14 +715,16 @@ fn main() {
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
                         p0_ui::sync_storebox_grid_preview,
-                        inv_ui::sync_inventory_tooltip,
+                        item_hover::sync_carried_item,
+                        item_hover::sync_item_hover,
                     )
                         .chain(),
                     (
                         minimap::sync_minimap_ui,
                         minimap::sync_minimap_coord_ui,
                         minimap::sync_minimap_path_dots,
-                        dialog_ui::sync_dialog_ui,
+                        dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
+                        chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         quest_ui::sync_quest_ui,
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
@@ -681,285 +753,10 @@ fn main() {
         .run();
 }
 
-pub(crate) fn spawn_login_screen(
-    commands: &mut Commands,
-    files: &Files,
-    images: &mut Assets<Image>,
-    cjk_font: &Handle<Font>,
-    win_w: f32,
-    win_h: f32,
-) {
-    let gold = Color::srgb_u8(198, 154, 76);
-    let gold_hi = Color::srgb_u8(248, 214, 124);
-    let dark_panel = Color::srgba_u8(24, 18, 12, 238);
-    let inner_panel = Color::srgba_u8(34, 26, 18, 245);
-    let input_bg = Color::srgb_u8(235, 225, 197);
-    let dark_text = Color::srgb_u8(22, 15, 9);
-    let bg_img = char_ui::load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图.jpg");
-
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                overflow: Overflow::clip(),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgb_u8(8, 7, 6)),
-            GlobalZIndex(35),
-            LoginUi,
-        ))
-        .with_children(|root| {
-            if let Some(bg) = bg_img {
-                root.spawn((
-                    ImageNode::new(bg),
-                    char_ui::cover_bg_node(win_w, win_h, 800.0, 600.0),
-                    char_ui::CoverBgImage { img_w: 800.0, img_h: 600.0 },
-                ));
-            }
-
-            // Cover the baked-in Chinese copyright strip along the bottom edge across full viewport width.
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    right: Val::Px(0.0),
-                    bottom: Val::Px(0.0),
-                    height: Val::Px(44.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::top(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba_u8(8, 7, 6, 232)),
-                BorderColor::all(Color::srgba_u8(198, 154, 76, 70)),
-            ))
-            .with_children(|footer| {
-                footer.spawn((
-                    Text::new("Bản quyền © 2003 Kingsoft · Bản Việt hóa Võ Lâm Truyền Kỳ"),
-                    TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                    TextFont {
-                        font: cjk_font.clone().into(),
-                        font_size: FontSize::Px(13.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb_u8(180, 170, 150)),
-                ));
-            });
-
-            // Centered Vietnamese login panel
-            root.spawn((
-                Node {
-                    width: Val::Px(512.0),
-                    max_width: Val::Percent(94.0),
-                    padding: UiRect::all(Val::Px(10.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(10.0)),
-                    ..default()
-                },
-                BackgroundColor(dark_panel),
-                BorderColor::all(gold),
-            ))
-            .with_children(|outer| {
-                outer
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(28.0), Val::Px(24.0)),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Center,
-                            row_gap: Val::Px(14.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(7.0)),
-                            ..default()
-                        },
-                        BackgroundColor(inner_panel),
-                        BorderColor::all(Color::srgba_u8(198, 154, 76, 130)),
-                    ))
-                    .with_children(|panel| {
-                        panel.spawn((
-                            Text::new("VÕ LÂM TRUYỀN KỲ"),
-                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont {
-                                font: cjk_font.clone().into(),
-                                font_size: FontSize::Px(30.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb_u8(255, 214, 120)),
-                        ));
-                        panel.spawn((
-                            Text::new("Đăng nhập để bước vào giang hồ"),
-                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont {
-                                font: cjk_font.clone().into(),
-                                font_size: FontSize::Px(14.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb_u8(210, 190, 150)),
-                        ));
-                        panel.spawn((
-                            Node {
-                                width: Val::Percent(92.0),
-                                height: Val::Px(1.0),
-                                margin: UiRect::vertical(Val::Px(2.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba_u8(198, 154, 76, 150)),
-                        ));
-
-                        let rows: [(&str, bool, Label); 2] = [
-                            ("Tài khoản", false, Label::Account),
-                            ("Mật khẩu", true, Label::Password),
-                        ];
-                        for (caption, is_pass, label_tag) in rows {
-                            panel
-                                .spawn(Node {
-                                    width: Val::Percent(100.0),
-                                    flex_direction: FlexDirection::Row,
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    align_items: AlignItems::Center,
-                                    column_gap: Val::Px(14.0),
-                                    ..default()
-                                })
-                                .with_children(|row| {
-                                    row.spawn((
-                                        Text::new(caption),
-                                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                                        TextFont {
-                                            font: cjk_font.clone().into(),
-                                            font_size: FontSize::Px(16.0),
-                                            ..default()
-                                        },
-                                        TextColor(Color::srgb_u8(244, 228, 186)),
-                                    ));
-                                    row.spawn((
-                                        Node {
-                                            width: Val::Px(290.0),
-                                            height: Val::Px(34.0),
-                                            padding: UiRect::horizontal(Val::Px(10.0)),
-                                            align_items: AlignItems::Center,
-                                            overflow: Overflow::clip(),
-                                            border: UiRect::all(Val::Px(2.0)),
-                                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(input_bg),
-                                        BorderColor::all(if is_pass { gold } else { gold_hi }),
-                                        LoginInputBox { is_pass },
-                                    ))
-                                    .with_children(|box_node| {
-                                        box_node.spawn((
-                                            Text::new(""),
-                                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                                            TextFont {
-                                                font: cjk_font.clone().into(),
-                                                font_size: FontSize::Px(16.0),
-                                                ..default()
-                                            },
-                                            TextColor(dark_text),
-                                            label_tag,
-                                        ));
-                                    });
-                                });
-                        }
-
-                        panel.spawn((
-                            Text::new("Tài khoản mới sẽ được tạo tự động khi đăng nhập"),
-                            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                            TextFont {
-                                font: cjk_font.clone().into(),
-                                font_size: FontSize::Px(12.5),
-                                ..default()
-                            },
-                            TextColor(Color::srgb_u8(176, 162, 138)),
-                        ));
-
-                        panel
-                            .spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                column_gap: Val::Px(14.0),
-                                margin: UiRect::top(Val::Px(4.0)),
-                                ..default()
-                            })
-                            .with_children(|btns| {
-                                for (caption, kind, bg_col, border_col) in [
-                                    (
-                                        "Đăng nhập",
-                                        LoginActionBtn::Submit,
-                                        Color::srgb_u8(122, 86, 42),
-                                        gold,
-                                    ),
-                                    (
-                                        "Làm mới",
-                                        LoginActionBtn::Clear,
-                                        Color::srgb_u8(72, 62, 50),
-                                        Color::srgb_u8(140, 122, 92),
-                                    ),
-                                    (
-                                        "Thoát",
-                                        LoginActionBtn::Quit,
-                                        Color::srgb_u8(72, 62, 50),
-                                        Color::srgb_u8(140, 122, 92),
-                                    ),
-                                ] {
-                                    btns.spawn((
-                                        Node {
-                                            width: Val::Px(130.0),
-                                            height: Val::Px(42.0),
-                                            justify_content: JustifyContent::Center,
-                                            align_items: AlignItems::Center,
-                                            border: UiRect::all(Val::Px(1.5)),
-                                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(bg_col),
-                                        BorderColor::all(border_col),
-                                        kind,
-                                    ))
-                                    .with_children(|b| {
-                                        b.spawn((
-                                            Text::new(caption),
-                                            TextLayout {
-                                                linebreak: LineBreak::NoWrap,
-                                                ..default()
-                                            },
-                                            TextFont {
-                                                font: cjk_font.clone().into(),
-                                                font_size: FontSize::Px(16.0),
-                                                ..default()
-                                            },
-                                            TextColor(Color::srgb_u8(255, 244, 214)),
-                                        ));
-                                    });
-                                }
-                            });
-
-                        panel.spawn((
-                            Text::new(""),
-                            TextLayout { linebreak: LineBreak::WordBoundary, ..default() },
-                            TextFont {
-                                font: cjk_font.clone().into(),
-                                font_size: FontSize::Px(14.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb_u8(255, 120, 110)),
-                            Label::Status,
-                        ));
-                    });
-            });
-        });
-}
-
 fn setup(
     mut commands: Commands,
-    win: Query<&Window>,
+    f: Res<Form>,
+    options: Res<options::Options>,
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
     files: Res<Files>,
@@ -969,6 +766,7 @@ fn setup(
     if pak_n > 0 || pak_loose > 0 {
         info!("JX_PAK_ROOT mounted: {pak_n} .pak archives ({pak_entries} unique entries) + {pak_loose} loose overlay files");
     }
+    commands.insert_resource(bitmap_font::FontSet::load(&files));
     commands.insert_resource(npcres::NpcTables::load(&files));
     commands.insert_resource(PlayerRes::load(&files));
     let skill_catalog = hud_ui::SkillCatalog::load(&files);
@@ -976,12 +774,14 @@ fn setup(
     let potion_catalog = hud_ui::PotionCatalog::load(&files);
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
+    commands.insert_resource(item_hover::ItemStories::load(&files));
     commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
     commands.insert_resource(ObjCatalog::load(&files));
     commands.insert_resource(char_ui::CharUiAssets::load(&files, &mut images));
     let mut audio = audio::Audio::start(files.clone());
+    audio.set_levels(options.music, options.sound);
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
     commands.insert_resource(audio);
@@ -992,116 +792,24 @@ fn setup(
             Handle::default()
         }
     };
-    commands.insert_resource(CjkFont(cjk_font.clone()));
-
-    let (win_w, win_h) = win
-        .iter()
-        .next()
-        .map(|w| (w.width(), w.height()))
-        .unwrap_or((1920.0, 1080.0));
-    spawn_login_screen(&mut commands, &files, &mut images, &cjk_font, win_w, win_h);
+    commands.insert_resource(CjkFont(cjk_font));
+    commands.insert_resource(pregame_ui::PreGame::load(&files, &f.bishop_addr));
 }
 
-fn typing(mut ev: MessageReader<KeyboardInput>, mut f: ResMut<Form>, net: Res<Net>) {
-    for e in ev.read() {
-        if !e.state.is_pressed() || f.phase != char_ui::LoginPhase::Login {
-            continue;
-        }
-        match &e.logical_key {
-            Key::Tab => f.focus_pass = !f.focus_pass,
-            Key::Backspace => {
-                if f.focus_pass { f.password.pop(); } else { f.account.pop(); }
-            }
-            Key::Enter => submit(&mut f, &net),
-            _ => {
-                if let Some(t) = &e.text {
-                    for ch in t.chars().filter(|c| !c.is_control()) {
-                        let s = if f.focus_pass { &mut f.password } else { &mut f.account };
-                        if s.len() < 80 {
-                            s.push(ch);
-                        }
-                    }
-                }
-            }
+fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStream>)> {
+    use std::net::ToSocketAddrs;
+    // "localhost" may resolve to IPv6 first while the gateway listens on IPv4 only.
+    let mut result = Err(std::io::ErrorKind::AddrNotAvailable.into());
+    for target in addr.to_socket_addrs()? {
+        result = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5));
+        if result.is_ok() {
+            break;
         }
     }
-}
-
-fn submit(f: &mut Form, net: &Net) {
-    if f.account.is_empty() || f.password.is_empty() {
-        f.status = "Vui lòng nhập tài khoản và mật khẩu".into();
-        return;
-    }
-    f.incoming_roles.clear();
-    f.status = "Đang kết nối máy chủ...".into();
-    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_clicks(
-    mouse: Res<ButtonInput<MouseButton>>,
-    win: Query<&Window>,
-    mut f: ResMut<Form>,
-    net: Res<Net>,
-    audio: Res<audio::Audio>,
-    inputs_q: Query<(&LoginInputBox, &ComputedNode, &UiGlobalTransform)>,
-    mut btns_q: Query<
-        (&LoginActionBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor),
-        Without<LoginInputBox>,
-    >,
-    mut exit: MessageWriter<AppExit>,
-) {
-    if f.phase != char_ui::LoginPhase::Login {
-        return;
-    }
-    let phys_cursor = win.iter().next().and_then(|w| w.physical_cursor_position());
-    let pressed = mouse.pressed(MouseButton::Left);
-    let just_pressed = mouse.just_pressed(MouseButton::Left);
-    let just_released = mouse.just_released(MouseButton::Left);
-
-    if just_pressed {
-        if let Some(pt) = phys_cursor {
-            for (inp, cn, tf) in &inputs_q {
-                if cn.size.x > 0.0 && cn.contains_point(*tf, pt) {
-                    f.focus_pass = inp.is_pass;
-                }
-            }
-        }
-    }
-
-    for (btn, cn, tf, mut bg) in &mut btns_q {
-        let hot = phys_cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if *btn == LoginActionBtn::Submit {
-            if hot && pressed {
-                Color::srgb_u8(92, 64, 30)
-            } else if hot {
-                Color::srgb_u8(156, 114, 58)
-            } else {
-                Color::srgb_u8(122, 86, 42)
-            }
-        } else if hot && pressed {
-            Color::srgb_u8(52, 45, 36)
-        } else if hot {
-            Color::srgb_u8(98, 84, 66)
-        } else {
-            Color::srgb_u8(72, 62, 50)
-        };
-
-        if hot && just_released {
-            audio.play_ui(audio::UiSound::WndOpenClose);
-            match btn {
-                LoginActionBtn::Submit => submit(&mut f, &net),
-                LoginActionBtn::Clear => {
-                    f.account.clear();
-                    f.password.clear();
-                    f.status.clear();
-                }
-                LoginActionBtn::Quit => {
-                    exit.write(AppExit::Success);
-                }
-            }
-        }
-    }
+    let s = result?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let r = s.try_clone()?;
+    Ok((s, BufReader::new(r)))
 }
 
 fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
@@ -1115,12 +823,11 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         if let Some(new_addr) = cmd.strip_prefix("::connect ") {
             conn = None;
             current_addr = new_addr.trim().to_string();
-            match TcpStream::connect(&current_addr).and_then(|s| {
-                s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-                let r = s.try_clone()?;
-                Ok((s, BufReader::new(r)))
-            }) {
-                Ok(c) => conn = Some(c),
+            match open_connection(&current_addr) {
+                Ok(c) => {
+                    conn = Some(c);
+                    let _ = replies.send("::connected".into());
+                }
                 Err(e) => {
                     let _ = replies.send(format!("fail connect {e}"));
                 }
@@ -1128,11 +835,7 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
             continue;
         }
         if conn.is_none() {
-            match TcpStream::connect(&current_addr).and_then(|s| {
-                s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-                let r = s.try_clone()?;
-                Ok((s, BufReader::new(r)))
-            }) {
+            match open_connection(&current_addr) {
                 Ok(c) => conn = Some(c),
                 Err(e) => {
                     let _ = replies.send(format!("fail connect {e}"));
@@ -1223,6 +926,7 @@ struct NetExtras<'w> {
     audio: Res<'w, audio::Audio>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    pregame: ResMut<'w, pregame_ui::PreGame>,
 }
 
 fn network(
@@ -1237,7 +941,7 @@ fn network(
     mut dialog: ResMut<dialog_ui::DialogState>,
     mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
-    mut chat: ResMut<jx_features::ChatState>,
+    mut chat: ResMut<chat_ui::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     extras: NetExtras,
@@ -1248,12 +952,21 @@ fn network(
         audio,
         skill_catalog,
         mut team,
+        mut pregame,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
-        if f.leaving_game {
-            if msg == LEFT_GAME_ECHO {
-                f.leaving_game = false;
+        if f.skip_echoes > 0 {
+            if msg == SKIP_ECHO {
+                f.skip_echoes -= 1;
+            }
+            continue;
+        }
+        if msg == "::connected" {
+            // Other reconnects (entering a GameServer, logging out) do not wait for this.
+            if f.phase == char_ui::LoginPhase::SelServer && f.notice.as_ref().is_some_and(Notice::is_connecting) {
+                f.notice = None;
+                f.phase = char_ui::LoginPhase::Login;
             }
             continue;
         }
@@ -1302,7 +1015,7 @@ fn network(
                     trade_ui.my_locked = false;
                     trade_ui.their_locked = false;
                     trade_ui.pending_invite = None;
-                    chat.push_sys(format!("Mở giao dịch với [{}]. Gõ /dua <uid> [sl] để đưa đồ, /tien <số> để đưa tiền, /khoa để khóa và /huy để hủy.", trade_ui.other));
+                    chat.push_sys(format!("Mở giao dịch với [{}]. Gõ /dua [uid] [sl] để đưa đồ, /tien [số] để đưa tiền, /khoa để khóa và /huy để hủy.", trade_ui.other));
                 }
                 "trade_item" if parts.len() >= 6 => {
                     let side = parts[1];
@@ -1502,14 +1215,7 @@ fn network(
             let ch = it.next().unwrap_or("all");
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
-            let col = match ch {
-                "whisper" => Color::srgb(0.95, 0.55, 0.95),
-                "team" => Color::srgb(0.45, 0.85, 1.0),
-                "tong" => Color::srgb(0.98, 0.72, 0.30),
-                "faction" => Color::srgb(0.45, 0.95, 0.55),
-                _ => Color::WHITE,
-            };
-            chat.push(ch, format!("[{sender}]: {body}"), col);
+            chat.push(ch, sender, body);
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
         }
@@ -1540,7 +1246,7 @@ fn network(
         }
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            sync.pending_warp = Some((n(1), n(2), n(3)));
+            sync.take_position_reply(&parts);
             p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
             p0.auto.blacklist.clear();
             p0.auto.stuck_target = None;
@@ -1601,8 +1307,6 @@ fn network(
                 series: n(2).clamp(0, 4) as u8,
                 sex: n(3),
                 level: n(4).max(1),
-                world: n(5),
-                faction: parts[6..].join(" "),
             });
             continue;
         }
@@ -1614,11 +1318,7 @@ fn network(
             let token = parts[2];
             let role_name = parts[3];
             f.handoff_in_flight = true;
-            f.status = format!("Đang kết nối vào GameServer ({gs_addr})...");
-            char_ui.set_status(
-                format!("Đang kết nối vào GameServer ({gs_addr}) cho {role_name}..."),
-                false,
-            );
+            f.notice = Some(Notice::busy(format!("Đang vào trò chơi với nhân vật {role_name}...")));
             let _ = net.tx.send(format!("::connect {gs_addr}"));
             let _ = net.tx.send(format!("token {token}"));
             continue;
@@ -1735,58 +1435,64 @@ fn network(
                     | ["ok", "datau_complete"]
                     | ["ok", "datau_reward"]
                     | ["ok", "datau_cancel"]
+                    | ["ok", "say"]
             )
         {
             if parts[..2] == ["ok", "revive"] {
                 dialog.dead = false;
                 dialog.pending_revive = false;
             }
+            // The item that made room goes to the mouse, as `KItemList::ExchangeItem` does.
+            let room = match parts[1] {
+                "bag_move" | "box_put" => Some(inv_ui::HeldOrigin::Bag),
+                "box_move" | "box_take" => Some(inv_ui::HeldOrigin::StoreBox),
+                _ => None,
+            };
+            let other = parts.get(3).and_then(|uid| uid.parse().ok());
+            if let (Some(origin), Some(uid), None) = (room, other, inv.held) {
+                inv.held = Some(inv_ui::HeldItem { origin, uid });
+            }
             // already reflected in preceding lines
-        } else if parts.len() == 4 && parts[..2] == ["fail", "blocked"] {
-            sync.snap = Some(Vec2::new(parts[2].parse().unwrap_or(0.0), parts[3].parse().unwrap_or(0.0)));
-        } else if parts.len() == 4 && parts[..2] == ["ok", "move"] {
-            sync.snap = None;
-        } else if parts.len() == 4 && parts[..2] == ["ok", "jump"] {
-            sync.pending_jump_land = Some(Vec2::new(
-                parts[2].parse().unwrap_or(0.0),
-                parts[3].parse().unwrap_or(0.0),
-            ));
-            sync.snap = None;
+        } else if matches!(parts[..], ["fail", "blocked" | "speed_hack", _, _] | ["ok", "move" | "jump", _, _]) {
+            sync.take_position_reply(&parts);
         } else if parts.len() >= 4 && parts[..2] == ["ok", "login"] && !f.in_game {
             char_ui.roles = std::mem::take(&mut f.incoming_roles);
             char_ui.clamp_selected();
             char_ui.busy = false;
-            char_ui.confirm_delete = None;
             char_ui.input_cooldown = 3;
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
+            if std::env::var_os("JX_AUTOLOGIN").is_none() {
+                pregame.save_choice(&f.account);
+            }
             if reauth {
+                // The notice still says why the game could not be entered.
                 f.phase = char_ui::LoginPhase::CharSelect;
             } else if f.auto_enter {
                 if let Some(first) = char_ui.roles.first().cloned() {
-                    f.status = format!("Tự động vào nhân vật {}...", first.name);
+                    f.notice = Some(Notice::busy(format!("Tự động vào nhân vật {}...", first.name)));
                     char_ui.busy = true;
                     let _ = net.tx.send(format!("select {}", first.name));
                 } else {
                     let rname = char_ui::default_role_name(&f.account);
-                    f.status = format!("Tự động tạo nhân vật {rname}...");
+                    f.notice = Some(Notice::busy(format!("Tự động tạo nhân vật {rname}...")));
                     char_ui.busy = true;
                     let _ = net.tx.send(format!("create {rname} 1 0 53"));
                 }
             } else {
                 if char_ui.roles.is_empty() {
-                    char_ui.set_status("Tài khoản chưa có nhân vật — hãy bấm \"Tạo nhân vật\"!", false);
+                    char_ui.set_status("Tài khoản chưa có nhân vật, hãy bấm \"Tạo nhân vật\"!", false);
                 } else {
-                    char_ui.set_status("Chọn nhân vật rồi bấm \"Vào giang hồ\" (hoặc nhấn Enter / nhấp đúp).", false);
+                    char_ui.status.clear();
                 }
+                f.notice = None;
                 f.phase = char_ui::LoginPhase::CharSelect;
             }
         } else if parts.len() >= 3 && parts[..2] == ["ok", "roles"] && !f.in_game {
             char_ui.roles = std::mem::take(&mut f.incoming_roles);
             char_ui.clamp_selected();
             char_ui.busy = false;
-            char_ui.confirm_delete = None;
         } else if parts.len() >= 3 && parts[..2] == ["ok", "create"] && !f.in_game {
             let created_name = parts[2].to_string();
             char_ui.roles = std::mem::take(&mut f.incoming_roles);
@@ -1796,7 +1502,6 @@ fn network(
                 char_ui.clamp_selected();
             }
             char_ui.new_name.clear();
-            char_ui.confirm_delete = None;
             if f.auto_enter {
                 char_ui.busy = true;
                 let _ = net.tx.send(format!("select {created_name}"));
@@ -1805,6 +1510,7 @@ fn network(
                 char_ui.input_cooldown = 3;
                 char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
                 char_ui.set_status(format!("Đã tạo nhân vật {created_name}!"), false);
+                f.notice = None;
                 f.phase = char_ui::LoginPhase::CharSelect;
             }
         } else if parts.len() >= 3 && parts[..2] == ["ok", "delete"] && !f.in_game {
@@ -1812,8 +1518,8 @@ fn network(
             char_ui.roles = std::mem::take(&mut f.incoming_roles);
             char_ui.clamp_selected();
             char_ui.busy = false;
-            char_ui.confirm_delete = None;
             char_ui.set_status(format!("Đã xóa nhân vật {del_name}."), false);
+            f.notice = None;
         } else if parts.len() >= 3 && parts[..2] == ["ok", "select"] && !f.in_game {
             // Handoff line already triggered ::connect + token
         } else if parts.first() == Some(&"ok") && parts.len() <= 2 && !f.in_game {
@@ -1822,7 +1528,7 @@ fn network(
             if let Some(c) = role.get_mut(0..1) {
                 c.make_ascii_uppercase();
             }
-            f.status = format!("Đăng nhập thành công, đang vào nhân vật {role}...");
+            f.notice = Some(Notice::busy(format!("Đang vào trò chơi với nhân vật {role}...")));
             let _ = net.tx.send(format!("enter {role}"));
         } else if parts.first() == Some(&"ok") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
@@ -1854,6 +1560,9 @@ fn network(
                 "fail too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
                 "fail safe_zone" => "Khu vực an toàn trong thành không thể chiến đấu!",
                 "fail skill_not_learned" => "Chưa học võ công này!",
+                // The server says why in a message of its own.
+                "fail no_team" | "fail no_faction" | "fail channel_closed" | "fail no_space" | "fail bag_no_space"
+                | "fail box_no_space" => "",
                 "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" | "fail aura_skill" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
@@ -1889,50 +1598,33 @@ fn network(
                 _ => vi::login_status(&msg),
             };
             char_ui.busy = false;
-            f.status = err_vi.clone();
-            if f.phase != char_ui::LoginPhase::Login {
+            if f.handoff_in_flight {
+                // The gateway session ended with the handoff; open it again behind the notice.
+                f.handoff_in_flight = false;
+                f.reauth_after_handoff_fail = true;
+                f.phase = char_ui::LoginPhase::CharSelect;
+                f.notice = Some(Notice::back(err_vi, f.phase));
+                skip_pending_replies(&mut f, &net);
+                let _ = net.tx.send(format!("::connect {}", f.bishop_addr));
+                let _ = net.tx.send(format!("login {} {}", f.account, f.password));
+            } else if matches!(f.phase, char_ui::LoginPhase::NativePlace | char_ui::LoginPhase::CharCreate) {
                 char_ui.set_status(err_vi, true);
-                if f.handoff_in_flight {
-                    f.handoff_in_flight = false;
-                    f.reauth_after_handoff_fail = true;
-                    let _ = net.tx.send(format!("::connect {}", f.bishop_addr));
-                    let _ = net.tx.send(format!("login {} {}", f.account, f.password));
-                }
+            } else {
+                f.notice = Some(Notice::back(err_vi, pregame_ui::screen_after_error(f.phase, &msg)));
             }
         }
     }
 }
 
-fn refresh(
-    f: Res<Form>,
-    mut q: Query<(&Label, &mut Text)>,
-    mut boxes: Query<(&LoginInputBox, &mut BorderColor)>,
-) {
-    for (l, mut t) in &mut q {
-        t.0 = match l {
-            Label::Account => f.account.clone(),
-            Label::Password => "*".repeat(f.password.chars().count()),
-            Label::Status => f.status.clone(),
-        };
-    }
-    let gold = Color::srgb_u8(198, 154, 76);
-    let gold_hi = Color::srgb_u8(248, 214, 124);
-    for (inp, mut border) in &mut boxes {
-        *border = BorderColor::all(if inp.is_pass == f.focus_pass { gold_hi } else { gold });
-    }
-}
-
-/// Tear down the login screen and start streaming the spawn map.
+/// Start streaming the spawn map.
 fn enter_game(
     mut commands: Commands,
     mut f: ResMut<Form>,
     mut sync: ResMut<Sync>,
-    login: Query<Entity, With<LoginUi>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
     win: Query<&Window>,
     files: Res<Files>,
     mut view: ResMut<world::MapView>,
-    font: Res<CjkFont>,
     mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<audio::Audio>,
     mut ui_state: ResMut<hud_ui::InGameUiState>,
@@ -1950,9 +1642,6 @@ fn enter_game(
     let Some((wid, x, y)) = f.spawn else { return };
     audio.play_ui(audio::UiSound::WndOpenClose);
     audio.play_map_music(wid);
-    for e in &login {
-        commands.entity(e).despawn();
-    }
     let cam_x = x as f32;
     let cam_y = -(y as f32) / 2.0;
     if let Ok(mut t) = cam.single_mut() {
@@ -1978,7 +1667,6 @@ fn enter_game(
         &mut commands,
         &files,
         &mut images,
-        font.0.clone(),
         &f.role,
         open_panels,
         &mut ui_state,
@@ -1989,18 +1677,19 @@ fn enter_game(
     } else if show_tip {
         ui_state.inventory_open = true;
     }
-    inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, font.0.clone(), open_inv || show_tip);
-    skill_tooltip::spawn_skill_tooltip(&mut commands, font.0.clone());
-    minimap::spawn_minimap_ui(&mut commands, &files, &mut images, font.0.clone());
-    dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images, font.0.clone());
-    quest_ui::spawn_quest_panel(&mut commands, font.0.clone());
-    jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, font.0.clone(), &mut wm);
-    jx_features::spawn_shop_ui(&mut commands, &files, &mut images, font.0.clone());
-    jx_features::spawn_chat_ui(&mut commands, font.0.clone());
+    inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
+    item_hover::spawn_item_hover(&mut commands);
+    skill_tooltip::spawn_skill_tooltip(&mut commands);
+    minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
+    dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
+    quest_ui::spawn_quest_panel(&mut commands);
+    jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
+    jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
+    chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands, font.0.clone());
-    team_ui::spawn_team_panel(&mut commands, &files, &mut images, font.0.clone());
-    team_ui::spawn_team_hp(&mut commands, font.0.clone());
+    team_ui::spawn_team_ui(&mut commands);
+    team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    team_ui::spawn_team_hp(&mut commands);
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
@@ -2088,10 +1777,7 @@ fn enter_game(
                 PlayerHpFill { max_w: 42.0 },
             ));
             parent.spawn((
-                Text2d::new(f.role.clone()),
-                TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                TextColor(hud_ui::camp_name_color(0)),
+                WorldText::new(f.role.clone(), 12, hud_ui::camp_name_color(0)),
                 bevy::sprite::Anchor::CENTER,
                 Transform::from_xyz(0.0, 82.0, 150.0),
                 PlayerNameTag,
@@ -2301,16 +1987,15 @@ fn audio_hotkeys(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
     minimap: Res<minimap::MinimapState>,
-    chat: Res<jx_features::ChatState>,
+    chat: Res<chat_ui::ChatState>,
     p0: Res<p0_ui::P0State>,
-    mut actions: ResMut<hud_ui::HudActions>,
     mut audio: ResMut<audio::Audio>,
 ) {
     if !f.in_game {
         return;
     }
     let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
-    if (allow_keys && keys.just_pressed(KeyCode::KeyM)) || std::mem::take(&mut actions.toggle_mute) {
+    if allow_keys && keys.just_pressed(KeyCode::KeyM) {
         audio.toggle_mute();
     }
     if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
@@ -2318,10 +2003,6 @@ fn audio_hotkeys(
     }
     if allow_keys && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
         audio.adjust_volume(0.1);
-    }
-    if actions.vol_delta.abs() > f32::EPSILON {
-        audio.adjust_volume(actions.vol_delta);
-        actions.vol_delta = 0.0;
     }
 }
 
@@ -2332,7 +2013,7 @@ struct NavParams<'w> {
     dialog: Res<'w, dialog_ui::DialogState>,
     loot: ResMut<'w, GroundLoot>,
     map_objs: ResMut<'w, MapObjs>,
-    chat: ResMut<'w, jx_features::ChatState>,
+    chat: ResMut<'w, chat_ui::ChatState>,
     p0: Res<'w, p0_ui::P0State>,
     shop: Res<'w, jx_features::ShopState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
@@ -2379,7 +2060,7 @@ fn plan_path_to(
     goal: Vec2,
     path_grid: &pathfind::PathGrid,
     view: &world::MapView,
-    chat: &mut jx_features::ChatState,
+    chat: &mut chat_ui::ChatState,
     notify_on_fail: bool,
 ) -> bool {
     let dist = p.pos.distance(goal);
@@ -2487,6 +2168,13 @@ fn walk(
         p.hovered_npc = None;
         nav.loot.hovered_drop = None;
         p.anim_t += dt;
+        // The server refuses every other position while a window is open.
+        if let Some(Snap { pos, .. }) = sync.snap.take() {
+            p.pos = pos;
+            pt.translation = Vec3::new(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001);
+            ct.translation.x = pos.x;
+            ct.translation.y = -pos.y / 2.0;
+        }
         return;
     }
 
@@ -2537,7 +2225,7 @@ fn walk(
         }
     }
 
-    if let Some(s) = sync.snap.take() {
+    if let Some(Snap { pos: s, obstacle }) = sync.snap.take() {
         let rejected = p.pos;
         p.pos = s;
         p.jump = None;
@@ -2550,7 +2238,7 @@ fn walk(
             let rc = pathfind::scene_to_cell(rejected);
             if p.path_retries < 2 {
                 p.path_retries += 1;
-                if rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
+                if obstacle && rc != pathfind::scene_to_cell(s) && (rejected - s).length() < 400.0 {
                     nav.path_grid.map.blocked_overrides.insert(rc);
                 }
                 plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
@@ -2699,7 +2387,10 @@ fn walk(
     }
 
     if !nav.dialog.open && p.jump.is_none() {
-        let right_click = !ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Right);
+        // With an item on the mouse the right button only lets go of it.
+        let right_click = !ui_pointer.pointer_over_ui
+            && nav.inv.held.is_none()
+            && mouse.just_pressed(MouseButton::Right);
         // Ctrl+right-click on another player opens the player menu instead of casting.
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
         let people_click = right_click && ctrl && hovered_remote.is_some();
@@ -2847,7 +2538,7 @@ fn walk(
                     .map(|m| m.check_weapon(nav.inv.equipped_weapon_code()))
                 {
                     nav.chat.push_sys(format!(
-                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
                     ));
                 } else {
                     if sid == 713 {
@@ -3312,7 +3003,7 @@ fn walk(
                                 p.attack_cd = 0.9;
                                 p.attack_target = None;
                                 nav.chat.push_sys(format!(
-                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [F4] để đổi vũ khí."
+                                    "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
                                 ));
                             } else {
                                 p.stealth_t = 0.0;
@@ -3889,7 +3580,6 @@ fn show_npcs(
     mut commands: Commands,
     mut sync: ResMut<Sync>,
     mut registry: ResMut<NpcRegistry>,
-    font: Res<CjkFont>,
     files: Res<Files>,
     tables: Res<npcres::NpcTables>,
     audio: Res<audio::Audio>,
@@ -3905,7 +3595,7 @@ fn show_npcs(
         (Without<NpcMark>, Without<NpcLabel>, Without<NpcHpBg>, Without<NpcHpFill>, Without<Player>),
     >,
     mut label_q: Query<
-        (&NpcLabel, &mut Text2d, &mut TextColor),
+        (&NpcLabel, &mut WorldText),
         (Without<NpcMark>, Without<NpcAnim>, Without<NpcHpBg>, Without<NpcHpFill>, Without<Player>),
     >,
     mut hp_bg_q: Query<
@@ -4118,10 +3808,7 @@ fn show_npcs(
                         ));
                     }
                     parent.spawn((
-                        Text2d::new(label_str),
-                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(13.0), ..default() },
-                        TextColor(base_color),
+                        WorldText::new(label_str, 12, base_color),
                         Transform::from_xyz(0.0, label_y, 150.0),
                         NpcLabel { id: n.id },
                     ));
@@ -4148,9 +3835,9 @@ fn show_npcs(
             })
     });
 
-    for (lbl, _t, mut color) in &mut label_q {
+    for (lbl, mut label) in &mut label_q {
         let Some(&(_, _, action, kind, _, _, _, elite)) = state_by_id.get(&lbl.id) else { continue };
-        color.0 = if action == NpcAction::Dead {
+        let color = if action == NpcAction::Dead {
             Color::srgba(0.65, 0.65, 0.65, 0.7)
         } else if targeted_id == Some(lbl.id) || hovered_id == Some(lbl.id) {
             if kind == 0 {
@@ -4167,6 +3854,7 @@ fn show_npcs(
         } else {
             Color::srgb(1.0, 1.0, 0.6)
         };
+        recolor(&mut label, color);
     }
 
     for (bg, mut vis) in &mut hp_bg_q {
@@ -4184,23 +3872,10 @@ fn show_npcs(
         }
     }
 
-    // Authentic `vt_blood.ini` floating damage/Miss popups (bold shadowed text, rises ~80px over 1.6s).
-    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color, px: f32| {
-        // Drop shadow for crisp legibility over bright skill VFX
+    // Authentic `vt_blood.ini` floating damage/Miss popups (outlined text, rises ~80px over 1.6s).
+    let mut spawn_float = |wx: f32, wy: f32, msg: String, color: Color, px: u32| {
         commands.spawn((
-            Text2d::new(msg.clone()),
-            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
-            TextColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
-            bevy::sprite::Anchor::CENTER,
-            Transform::from_xyz(wx + 1.5, wy - 1.5, 209.5),
-            FloatingText { ttl: 1.6, max_ttl: 1.6 },
-        ));
-        commands.spawn((
-            Text2d::new(msg),
-            TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-            TextFont { font: font.0.clone().into(), font_size: FontSize::Px(px), ..default() },
-            TextColor(color),
+            WorldText::new(msg, px, color),
             bevy::sprite::Anchor::CENTER,
             Transform::from_xyz(wx, wy, 210.0),
             FloatingText { ttl: 1.6, max_ttl: 1.6 },
@@ -4218,16 +3893,16 @@ fn show_npcs(
                         .pending_hit_impacts
                         .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     let (col, px) = if dmg >= 400 {
-                        (Color::srgb(1.0, 0.42, 0.12), 21.0)
+                        (Color::srgb(1.0, 0.42, 0.12), 21)
                     } else {
-                        (Color::srgb(1.0, 0.92, 0.25), 18.0)
+                        (Color::srgb(1.0, 0.92, 0.25), 18)
                     };
                     spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 }
             }
             CombatEvent::Miss { id } => {
                 if let Some(&(_, _, _, _, nx, ny, _, _)) = state_by_id.get(&id) {
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, "Miss".into(), Color::srgb(0.92, 0.92, 0.92), 16.0);
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, "Miss".into(), Color::srgb(0.92, 0.92, 0.92), 16);
                 }
             }
             CombatEvent::Kill { id, exp, levels } => {
@@ -4247,10 +3922,10 @@ fn show_npcs(
                     } else {
                         (player_pos.x, player_wy)
                     };
-                    spawn_float(fx, fy + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 15.5);
+                    spawn_float(fx, fy + 88.0, format!("+{exp} EXP"), Color::srgb(0.45, 1.0, 0.45), 16);
                 }
                 if levels > 0 {
-                    spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 15.5);
+                    spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 16);
                 }
             }
             CombatEvent::PlayerHit { npc_id, dmg } => {
@@ -4264,7 +3939,7 @@ fn show_npcs(
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18.0);
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18);
             }
             CombatEvent::PlayerMiss { npc_id } => {
                 if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
@@ -4272,7 +3947,7 @@ fn show_npcs(
                         audio.play_npc_action(res, NpcAction::Attack);
                     }
                 }
-                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16.0);
+                spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16);
             }
         }
     }
@@ -4310,10 +3985,9 @@ fn sync_map_objs(
     mut map_objs: ResMut<MapObjs>,
     obj_cat: Res<ObjCatalog>,
     files: Res<Files>,
-    font: Res<CjkFont>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
-    mut label_q: Query<(&MapObjLabel, &mut TextColor)>,
+    mut label_q: Query<(&MapObjLabel, &mut WorldText)>,
 ) {
     if let Some(list) = map_objs.fresh.take() {
         let wanted: HashSet<u32> = list.iter().map(|o| o.id).collect();
@@ -4395,10 +4069,7 @@ fn sync_map_objs(
                         ));
                     }
                     parent.spawn((
-                        Text2d::new(o.name.clone()),
-                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.5), ..default() },
-                        TextColor(base_color),
+                        WorldText::new(o.name.clone(), 12, base_color),
                         Transform::from_xyz(0.0, label_y, 148.0),
                         MapObjLabel { id: o.id },
                     ));
@@ -4408,8 +4079,8 @@ fn sync_map_objs(
         }
     }
 
-    for (lbl, mut color) in &mut label_q {
-        color.0 = map_obj_label_color(map_objs.hovered_obj == Some(lbl.id));
+    for (lbl, mut label) in &mut label_q {
+        recolor(&mut label, map_obj_label_color(map_objs.hovered_obj == Some(lbl.id)));
     }
 }
 
@@ -4430,10 +4101,9 @@ fn sync_ground_drops(
     mut loot: ResMut<GroundLoot>,
     obj_cat: Res<ObjCatalog>,
     files: Res<Files>,
-    font: Res<CjkFont>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
-    mut label_q: Query<(&GroundDropLabel, &mut TextColor)>,
+    mut label_q: Query<(&GroundDropLabel, &mut WorldText)>,
 ) {
     if let Some(list) = loot.fresh.take() {
         let wanted: HashSet<u32> = list.iter().map(|d| d.id).collect();
@@ -4487,10 +4157,7 @@ fn sync_ground_drops(
                         ));
                     }
                     parent.spawn((
-                        Text2d::new(d.name.clone()),
-                        TextLayout { linebreak: LineBreak::NoWrap, ..default() },
-                        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
-                        TextColor(base_color),
+                        WorldText::new(d.name.clone(), 12, base_color),
                         Transform::from_xyz(0.0, 24.0, 145.0),
                         GroundDropLabel {
                             id: d.id,
@@ -4504,8 +4171,8 @@ fn sync_ground_drops(
         }
     }
 
-    for (lbl, mut color) in &mut label_q {
-        color.0 = drop_label_color(loot.hovered_drop == Some(lbl.id), lbl.is_money, lbl.quality);
+    for (lbl, mut label) in &mut label_q {
+        recolor(&mut label, drop_label_color(loot.hovered_drop == Some(lbl.id), lbl.is_money, lbl.quality));
     }
 }
 
@@ -4516,7 +4183,7 @@ fn sync_player_hp_bar(
     player_q: Query<&Player>,
     mut bg_q: Query<&mut Transform, (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
     mut fill_q: Query<(&PlayerHpFill, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerHpBg>, Without<PlayerNameTag>)>,
-    mut name_q: Query<(&mut Transform, &mut TextColor), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
+    mut name_q: Query<(&mut Transform, &mut WorldText), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
 ) {
     if !f.in_game {
         return;
@@ -4542,7 +4209,7 @@ fn sync_player_hp_bar(
     let name_color = hud_ui::camp_name_color(stats.cur_camp);
     for (mut tf, mut tc) in &mut name_q {
         tf.translation.y = name_y;
-        tc.0 = name_color;
+        recolor(&mut tc, name_color);
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
     let color = if ratio > 0.5 {
@@ -4601,10 +4268,10 @@ fn animate_npcs(
 fn animate_floating_text(
     mut commands: Commands,
     time: Res<Time>,
-    mut q: Query<(Entity, &mut FloatingText, &mut Transform, &mut TextColor)>,
+    mut q: Query<(Entity, &mut FloatingText, &mut Transform, &mut WorldText)>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut ft, mut tf, mut color) in &mut q {
+    for (e, mut ft, mut tf, mut label) in &mut q {
         ft.ttl -= dt;
         if ft.ttl <= 0.0 {
             commands.entity(e).despawn();
@@ -4612,7 +4279,7 @@ fn animate_floating_text(
             tf.translation.y += 50.0 * dt;
             let u = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
             let a = (u * 2.2).min(1.0);
-            color.0 = color.0.with_alpha(a);
+            label.color = label.color.with_alpha(a);
         }
     }
 }
@@ -4631,7 +4298,7 @@ fn return_to_login(world: &mut World) {
         let net = world.resource::<Net>();
         let _ = net.tx.send("quit".into());
         let _ = net.tx.send(format!("::connect {bishop_addr}"));
-        let _ = net.tx.send(LEFT_GAME_ECHO.into());
+        let _ = net.tx.send(SKIP_ECHO.into());
     }
 
     // Despawn everything spawned since entering the game (map, NPCs, player, in-game UI).
@@ -4642,6 +4309,8 @@ fn return_to_login(world: &mut World) {
         Without<bevy::window::Monitor>,
         Without<Camera>,
         Without<bevy::ecs::observer::Observer>,
+        // Bevy keeps each resource on an entity of its own.
+        Without<bevy::ecs::resource::IsResource>,
     )>();
     let doomed: Vec<Entity> = roots.iter(world).filter(|e| !keep.contains(e)).collect();
     for e in doomed {
@@ -4671,7 +4340,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(quest_ui::QuestJournalState::default());
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
-    world.insert_resource(jx_features::ChatState::default());
+    world.insert_resource(chat_ui::ChatState::default());
     world.insert_resource(p0_ui::P0State::default());
     world.insert_resource(ui_manager::UiPointerState::default());
     world.insert_resource(world::MapView::default());
@@ -4687,13 +4356,12 @@ fn return_to_login(world: &mut World) {
         f.role.clear();
         f.account.clear();
         f.password.clear();
-        f.focus_pass = false;
         f.incoming_roles.clear();
         f.auto_enter = false;
         f.handoff_in_flight = false;
         f.reauth_after_handoff_fail = false;
-        f.leaving_game = true;
-        f.status = "Đã thoát game.".into();
+        f.skip_echoes += 1;
+        f.notice = None;
         f.phase = char_ui::LoginPhase::Login;
     }
 
@@ -4708,9 +4376,9 @@ fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
-            f.auto_enter =
-                std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some();
-            submit(&mut f, &net);
+            f.auto_enter = std::env::var("JX_PHASE").as_deref() != Ok("select")
+                && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some());
+            pregame_ui::submit(&mut f, &net);
         }
     }
 }
@@ -4724,7 +4392,9 @@ fn shot(
     mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(path) = std::env::var("JX_SHOT") else { return };
-    let ready = if std::env::var("JX_AUTOLOGIN").is_ok() {
+    let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
+        f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
+    } else if std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -4747,7 +4417,6 @@ fn shot(
 fn sync_remote_players(
     mut commands: Commands,
     f: Res<Form>,
-    font: Res<CjkFont>,
     mut remote: ResMut<RemotePlayers>,
     mut marks: Query<&mut RemotePlayerMark>,
 ) {
@@ -4827,13 +4496,7 @@ fn sync_remote_players(
                     ));
                 }
                 parent.spawn((
-                    Text2d::new(format!("{} (Lv.{})", rp.name, rp.level)),
-                    TextFont {
-                        font: font.0.clone().into(),
-                        font_size: FontSize::Px(13.0),
-                        ..default()
-                    },
-                    TextColor(hud_ui::camp_name_color(rp.camp)),
+                    WorldText::new(format!("{} (Lv.{})", rp.name, rp.level), 12, hud_ui::camp_name_color(rp.camp)),
                     bevy::sprite::Anchor::BOTTOM_CENTER,
                     Transform::from_xyz(0.0, 76.0, 150.0),
                     RemotePlayerName(rp.id),
@@ -4860,11 +4523,11 @@ fn sync_remote_players(
 
 fn sync_remote_player_name_colors(
     remote: Res<RemotePlayers>,
-    mut labels: Query<(&RemotePlayerName, &mut TextColor)>,
+    mut labels: Query<(&RemotePlayerName, &mut WorldText)>,
 ) {
-    for (name, mut color) in &mut labels {
+    for (name, mut label) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
-        color.0 = hud_ui::camp_name_color(camp);
+        recolor(&mut label, hud_ui::camp_name_color(camp));
     }
 }
 
@@ -5014,5 +4677,58 @@ fn animate_remote_players(
         let fpd = (spr.frames.len() / dirs).max(1);
         let frame_idx = (dir % dirs) * fpd + (((frac * f32::from(fpd as u16)) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, z, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_the_game_removes_the_scene_but_no_resource() {
+        #[derive(Resource)]
+        struct MadeInGame;
+
+        let mut world = World::new();
+        let (tx, _cmds) = std::sync::mpsc::channel();
+        let (_replies, rx) = std::sync::mpsc::channel();
+        world.insert_resource(Net { tx, rx: Mutex::new(rx) });
+        world.insert_resource(Form { in_game: true, ..Default::default() });
+        world.insert_resource(audio::Audio::silent());
+        world.init_resource::<esc_menu::EscMenuState>();
+        world.resource_mut::<esc_menu::EscMenuState>().exit_requested = true;
+        let before = world.spawn_empty().id();
+        world.insert_resource(PreGameEntities([before].into_iter().collect()));
+        let scene = world.spawn_empty().id();
+        world.insert_resource(MadeInGame);
+
+        return_to_login(&mut world);
+        assert!(world.get_entity(before).is_ok());
+        assert!(world.get_entity(scene).is_err());
+        assert!(world.contains_resource::<MadeInGame>());
+        assert!(!world.resource::<Form>().in_game);
+    }
+
+    #[test]
+    fn a_warp_drops_the_older_position_replies() {
+        let mut sync = Sync::default();
+        sync.take_position_reply(&["ok", "jump", "100", "200"]);
+        sync.take_position_reply(&["fail", "blocked", "100", "200"]);
+        sync.take_position_reply(&["warp", "78", "50944", "108064"]);
+        assert_eq!(sync.pending_warp, Some((78, 50944, 108064)));
+        assert_eq!(sync.snap, None);
+        assert_eq!(sync.pending_jump_land, None);
+    }
+
+    #[test]
+    fn a_move_refused_for_its_speed_puts_the_player_back() {
+        let mut sync = Sync::default();
+        sync.take_position_reply(&["fail", "speed_hack", "50944", "108064"]);
+        let pos = Vec2::new(50944.0, 108064.0);
+        assert_eq!(sync.snap, Some(Snap { pos, obstacle: false }));
+        sync.take_position_reply(&["fail", "blocked", "50944", "108064"]);
+        assert_eq!(sync.snap, Some(Snap { pos, obstacle: true }));
+        sync.take_position_reply(&["ok", "move", "50944", "108064"]);
+        assert_eq!(sync.snap, None);
     }
 }

@@ -10,9 +10,9 @@ pub use bishop::{
 pub use client::{ClientError, GoddessClient};
 pub use protocol::{Request, Response};
 pub use schema::{
-    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_role_data,
-    AccountRecord, ItemData, MagicLineData, QuickPotionRef, RoleData, RoleSummary, SkillData,
-    SkillStateData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, SCHEMA_VERSION,
+    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
+    starter_role_data, AccountRecord, ItemData, MagicLineData, QuickPotionRef, QuickPotions, RoleData,
+    RoleSummary, SkillData, SkillStateData, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS, SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -144,14 +144,11 @@ mod tests {
             store_box: Vec::new(),
             store_cash: 0,
             portals: 5,
-            quick_potions: [
-                Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
-            ],
+            quick_potions: starter_quick_potions(),
             lead_level: 1,
             lead_exp: 0,
             skill_states: Vec::new(),
+            world_stat: 0,
             saved_at_unix: 1700000000,
         }
     }
@@ -188,12 +185,40 @@ mod tests {
             io.remove("count");
         }
         let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
-        assert_eq!(legacy.quick_potions, [None, None, None]);
+        assert_eq!(legacy.quick_potions, [None; QUICK_SLOTS]);
         assert_eq!(legacy.bag[0].genre, 0);
         assert_eq!(legacy.bag[0].count, 1);
 
         role.cash += 1;
         assert_ne!(role_crc32(&role), expected_crc);
+    }
+
+    #[test]
+    fn quick_slots_load_from_three_or_nine_and_reject_more() {
+        let mut role = sample_role();
+        role.quick_potions[8] = Some(QuickPotionRef { genre: 5, detail: 0, level: 1 });
+        let mut json = serde_json::to_value(&role).unwrap();
+        assert_eq!(json["quick_potions"].as_array().unwrap().len(), QUICK_SLOTS);
+        assert_eq!(serde_json::from_value::<RoleData>(json.clone()).unwrap(), role);
+
+        json["quick_potions"].as_array_mut().unwrap().truncate(3);
+        let old: RoleData = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.quick_potions, starter_quick_potions());
+
+        json["quick_potions"] = serde_json::json!(vec![(); QUICK_SLOTS + 1]);
+        assert!(serde_json::from_value::<RoleData>(json).is_err());
+    }
+
+    #[test]
+    fn a_role_saved_before_the_horse_slot_keeps_its_gear() {
+        let mut role = sample_role();
+        role.equipped[9] = Some(role.bag[0].clone());
+        let mut json = serde_json::to_value(&role).unwrap();
+        json["equipped"].as_array_mut().unwrap().truncate(10);
+        assert_eq!(serde_json::from_value::<RoleData>(json.clone()).unwrap(), role);
+
+        json["equipped"] = serde_json::json!(vec![(); EQUIP_SLOTS + 1]);
+        assert!(serde_json::from_value::<RoleData>(json).is_err());
     }
 
     #[test]
@@ -213,6 +238,13 @@ mod tests {
 
         let starter = starter_role_data("acc", "Name", 1, 0, 53);
         assert_eq!((starter.lead_level, starter.lead_exp), (1, 0));
+    }
+
+    #[test]
+    fn a_role_saved_before_the_world_ranking_loads_as_not_ranked() {
+        let mut json = serde_json::to_value(sample_role()).unwrap();
+        json.as_object_mut().unwrap().remove("world_stat");
+        assert_eq!(serde_json::from_value::<RoleData>(json).unwrap().world_stat, 0);
     }
 
     #[test]

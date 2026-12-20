@@ -18,6 +18,8 @@ use serde::Serialize;
 
 const LOCK_TTL: Duration = Duration::from_secs(300);
 const MAX_BACKUPS: usize = 5;
+/// Places in the level ranking (`LEVELSTATNUM`).
+const LEVEL_STAT_NUM: usize = 1000;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const HASH_PREFIX: &str = "$argon2";
@@ -265,6 +267,17 @@ impl RoleStore {
         self.accounts.insert(acct_key.to_string(), updated_acct);
         self.roles.insert(role_name, role);
         self.dirty_since_backup = true;
+    }
+
+    /// Gives the best characters their place in the world ranking: highest level first, then most
+    /// EXP (`CDBBackup::ListSort`). Like `SaveStatInfo`, this runs once at startup, and a
+    /// character outside the ranking keeps the place it had.
+    pub fn update_world_ranking(&mut self) {
+        let mut order: Vec<&mut RoleData> = self.roles.values_mut().collect();
+        order.sort_by(|a, b| (b.level, b.exp).cmp(&(a.level, a.exp)).then_with(|| a.name.cmp(&b.name)));
+        for (i, role) in order.into_iter().take(LEVEL_STAT_NUM).enumerate() {
+            role.world_stat = i as i32 + 1;
+        }
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -593,10 +606,11 @@ mod tests {
             store_box: vec![],
             store_cash: 0,
             portals: 5,
-            quick_potions: [None; 3],
+            quick_potions: [None; jx_role::QUICK_SLOTS],
             lead_level: 1,
             lead_exp: 0,
             skill_states: vec![],
+            world_stat: 0,
             saved_at_unix: 0,
         }
     }
@@ -730,6 +744,28 @@ mod tests {
         assert_eq!(role.equipped[3].as_ref().unwrap().uid, 99);
         assert_eq!(role.equipped[3].as_ref().unwrap().magic[0].attr_id, 85);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_world_ranking_orders_roles_by_level_then_exp() {
+        let dir = temp_db("ranking");
+        let mut store = RoleStore::open(&dir).unwrap();
+        store.handle(Request::AuthAccount { account: "a".into(), password: "p".into() });
+        for (name, level, exp) in [("Low", 5, 900), ("Top", 80, 10), ("Mid", 80, 5)] {
+            let role = RoleData { level, exp, ..make_role("a", name) };
+            let crc32 = role_crc32(&role);
+            assert!(matches!(store.handle(Request::CreateRole { role: Box::new(role), crc32 }), Response::Ok));
+        }
+        drop(store);
+
+        let mut store = RoleStore::open(&dir).unwrap();
+        store.update_world_ranking();
+        for (name, place) in [("Top", 1), ("Mid", 2), ("Low", 3)] {
+            let req = Request::LoadRole { name: name.into(), lock_owner: "gs".into() };
+            let Response::Role { role } = store.handle(req) else { panic!("load {name}") };
+            assert_eq!(role.world_stat, place, "{name}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

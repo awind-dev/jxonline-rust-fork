@@ -1278,7 +1278,7 @@ impl QuestGuideIndex {
                         "active",
                         "Sơ nhập Long Ngũ: Mở Túi thư của Long Ngũ",
                         camp_npc_loc.clone(),
-                        format!("Mở Túi thư của Long Ngũ trong hành trang (F4) để nhận nhiệm vụ Chính tuyến (nếu mất túi thư, quay lại gặp {npc})."),
+                        format!("Mở Túi thư của Long Ngũ trong hành trang (I) để nhận nhiệm vụ Chính tuyến (nếu mất túi thư, quay lại gặp {npc})."),
                     )
                 }
             };

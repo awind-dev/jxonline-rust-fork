@@ -1,9 +1,12 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy::prelude::*;
-use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon};
+use bevy::window::{CursorIcon, CursorOptions, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon};
 
+use crate::inv_ui::InventoryState;
+use crate::item_hover::carried_item;
 use crate::jx_features::ShopState;
+use crate::p0_ui::P0State;
 use crate::ui_manager::{UiPointerState, UiSurfaceKind};
 use crate::Form;
 
@@ -111,6 +114,21 @@ pub(super) fn apply(
     };
     if current.unwrap_or(&system_arrow) != desired {
         commands.entity(entity).insert(desired.clone());
+    }
+}
+
+/// The carried item takes the place of the cursor (`Wnd_RenderWindows`).
+pub(super) fn hide_behind_item(
+    form: Res<Form>,
+    inv: Res<InventoryState>,
+    p0: Res<P0State>,
+    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    let visible = carried_item(&form, &inv, &p0).is_none();
+    for mut options in &mut windows {
+        if options.visible != visible {
+            options.visible = visible;
+        }
     }
 }
 

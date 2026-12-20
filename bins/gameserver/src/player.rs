@@ -6,7 +6,7 @@ use jx_role::QuickPotionRef;
 use crate::combat::damage_roll;
 use crate::lua_vm::eval_skill_script_attribs;
 use crate::item::{
-    accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit,
+    accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit, plan_exchange,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
     BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MEDICINE,
     ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
@@ -988,6 +988,8 @@ pub struct CharacterStats {
     pub camp: i32,
     pub cur_camp: i32,
     pub rank: i32,
+    /// Place in the world level ranking (`m_nWorldStat`), 0 when not ranked.
+    pub world_stat: i32,
     pub sex: i32,
     pub cash: i32,
     pub rev_pos: (i32, i32),
@@ -1015,7 +1017,7 @@ pub struct CharacterStats {
     pub equip_ws_bonus: i32,
     pub equip_speed_bonus: i32,
     pub horse: bool,
-    pub quick_potions: [Option<QuickPotionRef>; 3],
+    pub quick_potions: jx_role::QuickPotions,
     pub life_potion: PotionState,
     pub mana_potion: PotionState,
     pub stamina_potion: PotionState,
@@ -1154,6 +1156,7 @@ impl CharacterStats {
             camp: 0,
             cur_camp: 0,
             rank: 0,
+            world_stat: 0,
             sex: 0,
             cash: 0,
             rev_pos: (53, 0),
@@ -1177,11 +1180,7 @@ impl CharacterStats {
             equip_ws_bonus: 0,
             equip_speed_bonus: 0,
             horse: false,
-            quick_potions: [
-                Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 1, level: 1 }),
-                Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }),
-            ],
+            quick_potions: jx_role::starter_quick_potions(),
             life_potion: PotionState::default(),
             mana_potion: PotionState::default(),
             stamina_potion: PotionState::default(),
@@ -1788,6 +1787,30 @@ impl CharacterStats {
         })
     }
 
+    fn set_place(items: &mut [ItemInstance], uid: u32, (tab, gx, gy): (u8, u8, u8)) {
+        if let Some(it) = items.iter_mut().find(|i| i.uid == uid) {
+            (it.grid_tab, it.grid_x, it.grid_y) = (tab, gx, gy);
+        }
+    }
+
+    /// Moves item `uid` from one room to a place in the other, and the item that was there back.
+    fn exchange_between(
+        source: &mut Vec<ItemInstance>,
+        target: &mut Vec<ItemInstance>,
+        uid: u32,
+        to: (u8, u8, u8),
+        (other, back): (u32, (u8, u8, u8)),
+    ) {
+        let (Some(i), Some(j)) =
+            (source.iter().position(|it| it.uid == uid), target.iter().position(|it| it.uid == other))
+        else {
+            return;
+        };
+        std::mem::swap(&mut source[i], &mut target[j]);
+        Self::set_place(source, other, back);
+        Self::set_place(target, uid, to);
+    }
+
     pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8, u8), ItemInstance> {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         if item.is_stackable() && item.count > 0 {
@@ -1820,7 +1843,8 @@ impl CharacterStats {
         Ok((tab, gx, gy))
     }
 
-    pub fn move_in_bag(&mut self, uid: u32, tab: u8, gx: u8, gy: u8) -> Result<(), &'static str> {
+    /// Returns the item that made room, if there was one.
+    pub fn move_in_bag(&mut self, uid: u32, tab: u8, gx: u8, gy: u8) -> Result<Option<u32>, &'static str> {
         if tab >= BAG_TABS {
             return Err("invalid_tab");
         }
@@ -1834,16 +1858,20 @@ impl CharacterStats {
             if self.bag[idx].count == 0 {
                 self.bag.remove(idx);
             }
-            return Ok(());
+            return Ok(None);
         }
         let (w, h) = self.bag[idx].dims();
         if !grid_can_place(&self.bag, tab, BAG_GRID_W, BAG_GRID_H, gx as usize, gy as usize, w, h, Some(uid)) {
-            return Err("no_space");
+            let (other, back) =
+                plan_exchange(&self.bag, BAG_TABS, None, uid, (tab, gx, gy), BAG_GRID_W, BAG_GRID_H).ok_or("no_space")?;
+            Self::set_place(&mut self.bag, uid, (tab, gx, gy));
+            Self::set_place(&mut self.bag, other, back);
+            return Ok(Some(other));
         }
         self.bag[idx].grid_tab = tab;
         self.bag[idx].grid_x = gx;
         self.bag[idx].grid_y = gy;
-        Ok(())
+        Ok(None)
     }
 
     pub fn split_in_bag(
@@ -1879,11 +1907,12 @@ impl CharacterStats {
         Ok(new_uid)
     }
 
+    /// Returns the name of the item, and the item that came back in exchange.
     pub fn put_in_store_box(
         &mut self,
         uid: u32,
         target: Option<(u8, u8, u8)>,
-    ) -> Result<String, &'static str> {
+    ) -> Result<(String, Option<u32>), &'static str> {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
         let pos = self.bag.iter().position(|i| i.uid == uid).ok_or("no_item")?;
@@ -1900,7 +1929,7 @@ impl CharacterStats {
                 if self.bag[pos].count == 0 {
                     self.bag.remove(pos);
                 }
-                return Ok(name);
+                return Ok((name, None));
             }
         } else if self.bag[pos].is_stackable() {
             for dst in &mut self.store_box {
@@ -1915,7 +1944,7 @@ impl CharacterStats {
             }
             if self.bag[pos].count == 0 {
                 self.bag.remove(pos);
-                return Ok(name);
+                return Ok((name, None));
             }
         }
         let (w, h) = self.bag[pos].dims();
@@ -1932,7 +1961,11 @@ impl CharacterStats {
                     h,
                     None,
                 ) {
-                    return Err("box_no_space");
+                    let exchange =
+                        plan_exchange(&self.bag, BAG_TABS, Some(&self.store_box), uid, (ttab, tx, ty), BAG_GRID_W, BAG_GRID_H)
+                            .ok_or("box_no_space")?;
+                    Self::exchange_between(&mut self.bag, &mut self.store_box, uid, (ttab, tx, ty), exchange);
+                    return Ok((name, Some(exchange.0)));
                 }
                 (ttab, tx, ty)
             }
@@ -1953,14 +1986,15 @@ impl CharacterStats {
         item.grid_x = gx;
         item.grid_y = gy;
         self.store_box.push(item);
-        Ok(name)
+        Ok((name, None))
     }
 
+    /// Returns the name of the item, and the item that came back in exchange.
     pub fn take_from_store_box(
         &mut self,
         uid: u32,
         target: Option<(u8, u8, u8)>,
-    ) -> Result<String, &'static str> {
+    ) -> Result<(String, Option<u32>), &'static str> {
         grid_ensure_all_placed(&mut self.bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         grid_ensure_all_placed(&mut self.store_box, STORE_BOX_TABS, STORE_BOX_GRID_W, STORE_BOX_GRID_H);
         let pos = self.store_box.iter().position(|i| i.uid == uid).ok_or("no_item")?;
@@ -1977,7 +2011,7 @@ impl CharacterStats {
                 if self.store_box[pos].count == 0 {
                     self.store_box.remove(pos);
                 }
-                return Ok(name);
+                return Ok((name, None));
             }
         } else if self.store_box[pos].is_stackable() {
             for dst in &mut self.bag {
@@ -1992,7 +2026,7 @@ impl CharacterStats {
             }
             if self.store_box[pos].count == 0 {
                 self.store_box.remove(pos);
-                return Ok(name);
+                return Ok((name, None));
             }
         }
         let (w, h) = self.store_box[pos].dims();
@@ -2009,7 +2043,11 @@ impl CharacterStats {
                     h,
                     None,
                 ) {
-                    return Err("bag_no_space");
+                    let exchange =
+                        plan_exchange(&self.store_box, STORE_BOX_TABS, Some(&self.bag), uid, (ttab, tx, ty), STORE_BOX_GRID_W, STORE_BOX_GRID_H)
+                            .ok_or("bag_no_space")?;
+                    Self::exchange_between(&mut self.store_box, &mut self.bag, uid, (ttab, tx, ty), exchange);
+                    return Ok((name, Some(exchange.0)));
                 }
                 (ttab, tx, ty)
             }
@@ -2030,10 +2068,11 @@ impl CharacterStats {
         item.grid_x = gx;
         item.grid_y = gy;
         self.bag.push(item);
-        Ok(name)
+        Ok((name, None))
     }
 
-    pub fn move_in_store_box(&mut self, uid: u32, tab: u8, gx: u8, gy: u8) -> Result<(), &'static str> {
+    /// Returns the item that made room, if there was one.
+    pub fn move_in_store_box(&mut self, uid: u32, tab: u8, gx: u8, gy: u8) -> Result<Option<u32>, &'static str> {
         if tab >= STORE_BOX_TABS {
             return Err("invalid_tab");
         }
@@ -2047,7 +2086,7 @@ impl CharacterStats {
             if self.store_box[idx].count == 0 {
                 self.store_box.remove(idx);
             }
-            return Ok(());
+            return Ok(None);
         }
         let (w, h) = self.store_box[idx].dims();
         if !grid_can_place(
@@ -2061,12 +2100,16 @@ impl CharacterStats {
             h,
             Some(uid),
         ) {
-            return Err("box_no_space");
+            let (other, back) =
+                plan_exchange(&self.store_box, STORE_BOX_TABS, None, uid, (tab, gx, gy), STORE_BOX_GRID_W, STORE_BOX_GRID_H).ok_or("box_no_space")?;
+            Self::set_place(&mut self.store_box, uid, (tab, gx, gy));
+            Self::set_place(&mut self.store_box, other, back);
+            return Ok(Some(other));
         }
         self.store_box[idx].grid_tab = tab;
         self.store_box[idx].grid_x = gx;
         self.store_box[idx].grid_y = gy;
-        Ok(())
+        Ok(None)
     }
 
     pub fn split_in_store_box(
@@ -2759,8 +2802,14 @@ impl CharacterStats {
                 .join(",")
         };
         let sstates = if sstates.is_empty() { "none".to_string() } else { sstates };
+        let slots: String = self
+            .quick_potions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
+            .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={} pot1={} pot2={} pot3={} qpot1={} qpot2={} qpot3={} hpot={} mpot={} portals={} lucky={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -2801,16 +2850,12 @@ impl CharacterStats {
             self.camp,
             self.cur_camp,
             if self.horse { 1 } else { 0 },
-            self.quick_potion_count(0),
-            self.quick_potion_count(1),
-            self.quick_potion_count(2),
-            qpot(self.quick_potions[0]),
-            qpot(self.quick_potions[1]),
-            qpot(self.quick_potions[2]),
+            slots,
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
             self.portals.max(0),
             self.lucky(),
+            self.world_stat,
             sstates,
         )
     }
@@ -3897,12 +3942,12 @@ mod tests {
         assert_eq!(stats.lucky(), 0);
         assert_eq!(stats.exp_multiplier(), 1);
         let base_def = stats.defense();
-        assert!(stats.stat_line(&tables).contains("lucky=0 sstates=none"));
+        assert!(stats.stat_line(&tables).contains("lucky=0 wrank=0 sstates=none"));
 
         // Apply Thiên Sơn Bảo Lộ (441, lv 1, 64800 frames = 1 hour)
         assert!(stats.apply_skill_state(441, 1, 64800));
         assert_eq!(stats.lucky(), 10);
-        assert!(stats.stat_line(&tables).contains("lucky=10 sstates=441:1:64800"));
+        assert!(stats.stat_line(&tables).contains("lucky=10 wrank=0 sstates=441:1:64800"));
 
         // Tick 100 frames, then re-apply same skill/level -> resets to 64800, does NOT stack time or lucky
         for _ in 0..100 {
