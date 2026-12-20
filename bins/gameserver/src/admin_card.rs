@@ -158,7 +158,6 @@ enum Action {
     ResetSkills,
     AddCash(i32),
     SpawnGoldBoss,
-    Close,
     Gold(u16),
     SectGold(u16),
     Horse { particular: u16, level: i32 },
