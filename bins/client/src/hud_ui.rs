@@ -1480,6 +1480,26 @@ fn bar_part(cur: f32, full: f32, image_px: f32) -> f32 {
     (image_px * (cur / full).min(1.0)).floor()
 }
 
+/// The node that cuts a bar image and the node of the image in it. The visible part always
+/// starts at the left edge of the bar, as the original draws `RU_T_IMAGE_PART`. `PartType=1`
+/// (`from_right`) only selects the right end of the image as the part to show.
+fn bar_part_nodes(from_right: bool, image_px: f32, height_px: f32) -> (Node, Node) {
+    let base = Node {
+        position_type: PositionType::Absolute,
+        top: Val::Px(0.0),
+        height: Val::Px(height_px),
+        ..default()
+    };
+    let cut = Node { left: Val::Px(0.0), width: Val::Px(0.0), overflow: Overflow::clip(), ..base.clone() };
+    let image = Node { width: Val::Px(image_px), ..base };
+    let image = if from_right {
+        Node { right: Val::Px(0.0), ..image }
+    } else {
+        Node { left: Val::Px(0.0), ..image }
+    };
+    (cut, image)
+}
+
 /// One value of the vitals bar: the image that is cut by the value, and its number.
 fn spawn_vital(
     bar: &mut ChildSpawnerCommands,
@@ -1497,28 +1517,14 @@ fn spawn_vital(
         let path = img.str("Image").unwrap_or_default();
         if let (Some(spr), Some(h)) = (files.spr(path), crate::ui::load_spr_frame(files, images, path, 0)) {
             let (w, h_px) = (spr.width as f32, spr.height as f32);
-            // `PartType=1` empties from the left, so the image keeps its right edge.
             let from_right = img.num("PartType") == Some(1.0);
             let at = Rect4 { x: img.rect().x, y: img.rect().y, w, h: h_px };
             bar.spawn(abs_node(at, origin)).with_children(|track| {
-                let edge = |n: Node| if from_right {
-                    Node { right: Val::Px(0.0), ..n }
-                } else {
-                    Node { left: Val::Px(0.0), ..n }
-                };
-                let base = Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(0.0),
-                    height: Val::Px(h_px),
-                    ..default()
-                };
+                let (cut, image) = bar_part_nodes(from_right, w, h_px);
                 track
-                    .spawn((
-                        edge(Node { width: Val::Px(0.0), overflow: Overflow::clip(), ..base.clone() }),
-                        BarFill { kind, image_px: Some(w) },
-                    ))
+                    .spawn((cut, BarFill { kind, image_px: Some(w) }))
                     .with_children(|fill| {
-                        fill.spawn((edge(Node { width: Val::Px(w), ..base }), ImageNode::new(h)));
+                        fill.spawn((image, ImageNode::new(h)));
                     });
             });
         }
@@ -3432,6 +3438,16 @@ mod tests {
         assert_eq!([0.0, 50.0, 100.0, 250.0, -5.0].map(|cur| bar_part(cur, 100.0, 106.0)), [0.0, 53.0, 106.0, 106.0, 0.0]);
         assert_eq!(bar_part(1.0, 3.0, 106.0), 35.0);
         assert_eq!(bar_part(10.0, 0.0, 106.0), 0.0);
+    }
+
+    #[test]
+    fn vital_bars_fill_from_the_left_for_both_part_types() {
+        for from_right in [false, true] {
+            let (cut, image) = bar_part_nodes(from_right, 106.0, 11.0);
+            assert_eq!((cut.left, cut.right), (Val::Px(0.0), Val::Auto), "from_right={from_right}");
+            let edges = if from_right { (Val::Auto, Val::Px(0.0)) } else { (Val::Px(0.0), Val::Auto) };
+            assert_eq!((image.left, image.right), edges, "from_right={from_right}");
+        }
     }
 
     #[test]
