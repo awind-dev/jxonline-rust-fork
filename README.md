@@ -99,7 +99,9 @@ Thẻ cấp kỹ năng 90 và 120 của môn phái hiện tại ở cấp 1 ho�
 | `H` | Mount / Dismount Horse (Lên / Xuống ngựa) |
 | `1`–`9` | Use the item in quick slot 1–9. Drop a bag item on a slot to bind it; right-click a slot to use it |
 | Left-click with an item on the mouse | Put it down. An item in the way changes places with it |
+| Left-click / right-click on worn equipment | Take it on the mouse, to put it in free cells of the bag / take it off to the first free place |
 | `Shift` + left-click | Split a stack in the bag or chest |
+| `Ctrl` + left-click on a `+` of the Attributes window | Enter how many points to add |
 | Arrow keys | Move (or use the left mouse button) |
 | `Space` | Khinh Công leap towards the cursor, once learned |
 | `R` / `V` | Toggle Run/Walk · Meditate (Thiền) |

@@ -157,6 +157,14 @@ pub struct SplitPrompt {
     pub input: String,
 }
 
+impl SplitPrompt {
+    fn command(&self, qty: u16) -> String {
+        // Worn items do not stack, so the stack is in the chest or the bag.
+        let room = if self.origin == HeldOrigin::StoreBox { "box" } else { "bag" };
+        format!("{room}_split {} {qty}", self.uid)
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct P0State {
     pub auto: AutoPlayConfig,
@@ -181,9 +189,9 @@ impl P0State {
         self.money_prompt().is_some() || self.split.is_some()
     }
 
-    /// The shown "Số tiền" box. The ones for money need the open chest.
+    /// The shown number box. The ones for money need the open chest.
     pub fn money_prompt(&self) -> Option<MoneyPrompt> {
-        self.money_box.filter(|m| self.box_open || m.kind == MoneyMove::Ask)
+        self.money_box.filter(|m| self.box_open || !m.kind.needs_chest())
     }
 
     pub fn any_modal_open(&self) -> bool {
@@ -879,11 +887,7 @@ pub fn handle_p0_buttons_and_keys(
             if let Some(sp) = p0.split.take() {
                 let qty = sp.input.parse::<u16>().unwrap_or(0);
                 if qty >= 1 && qty <= sp.max_qty {
-                    let cmd = match sp.origin {
-                        HeldOrigin::Bag => format!("bag_split {} {qty}", sp.uid),
-                        HeldOrigin::StoreBox => format!("box_split {} {qty}", sp.uid),
-                    };
-                    let _ = net.tx.send(cmd);
+                    let _ = net.tx.send(sp.command(qty));
                     audio.play_ui(UiSound::PickPutItem);
                 } else {
                     chat.push_sys(&format!("Số lượng tách phải từ 1 đến {}!", sp.max_qty));
@@ -1024,11 +1028,7 @@ pub fn handle_p0_buttons_and_keys(
                 if let Some(sp) = p0.split.take() {
                     let qty = sp.input.parse::<u16>().unwrap_or(0);
                     if qty >= 1 && qty <= sp.max_qty {
-                        let cmd = match sp.origin {
-                            HeldOrigin::Bag => format!("bag_split {} {qty}", sp.uid),
-                            HeldOrigin::StoreBox => format!("box_split {} {qty}", sp.uid),
-                        };
-                        let _ = net.tx.send(cmd);
+                        let _ = net.tx.send(sp.command(qty));
                         audio.play_ui(UiSound::PickPutItem);
                     } else {
                         chat.push_sys(&format!("Số lượng tách phải từ 1 đến {}!", sp.max_qty));

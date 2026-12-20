@@ -2245,7 +2245,14 @@ pub fn update_ui_input(
                         }
                     }
                 }
-                HudBtnAction::AddStat(stat) => actions.add_stat = Some(stat),
+                HudBtnAction::AddStat(stat) => {
+                    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+                        let kind = crate::store_box_layout::MoneyMove::Stat(stat);
+                        p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(kind, stats.attr_pts));
+                    } else {
+                        actions.add_stat = Some(stat);
+                    }
+                }
             }
         }
 
@@ -2626,6 +2633,55 @@ mod tests {
         p0.box_open = true;
         apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
         assert_eq!(p0.money_box, Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 0, max: 70 }));
+    }
+
+    #[test]
+    fn a_plus_adds_one_point_and_with_ctrl_asks_for_the_number() {
+        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+        use bevy::ecs::system::RunSystemOnce;
+        for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
+            let mut world = World::new();
+            world.insert_resource(crate::Form { in_game: true, ..Default::default() });
+            world.insert_resource(Audio::silent());
+            world.insert_resource(PlayerStats { attr_pts: points, ..Default::default() });
+            world.insert_resource(InGameUiState { status_open: true, ..Default::default() });
+            world.init_resource::<SkillCatalog>();
+            world.init_resource::<HudActions>();
+            world.init_resource::<crate::chat_ui::ChatState>();
+            world.init_resource::<DialogState>();
+            world.init_resource::<crate::minimap::MinimapState>();
+            world.init_resource::<crate::p0_ui::P0State>();
+            world.init_resource::<crate::inv_ui::InventoryState>();
+            world.insert_resource(crate::ui_manager::UiPointerState {
+                cursor_phys: Some(Vec2::ZERO),
+                top_surface: Some(UiSurfaceKind::StatusPanel),
+                ..Default::default()
+            });
+            let mut keys = ButtonInput::<KeyCode>::default();
+            key.into_iter().for_each(|k| keys.press(k));
+            world.insert_resource(keys);
+            let mut mouse = ButtonInput::<MouseButton>::default();
+            mouse.press(MouseButton::Left);
+            mouse.release(MouseButton::Left);
+            world.insert_resource(mouse);
+            world.spawn((
+                HudBtn::new(PanelKind::Status, HudBtnAction::AddStat("dex")),
+                ComputedNode { size: Vec2::splat(10.0), ..ComputedNode::DEFAULT },
+                UiGlobalTransform::default(),
+                BackgroundColor::default(),
+                BorderColor::default(),
+            ));
+            world.run_system_once(sync_button_states).expect("button states");
+            world.run_system_once(update_ui_input).expect("click");
+            let (added, asked) = (world.resource::<HudActions>().add_stat, world.resource::<crate::p0_ui::P0State>().money_box);
+            let prompt = MoneyPrompt { kind: MoneyMove::Stat("dex"), amount: 0, max: 9 };
+            let want = match (key, points) {
+                (_, 0) => (None, None),
+                (None, _) => (Some("dex"), None),
+                (Some(_), _) => (None, Some(prompt)),
+            };
+            assert_eq!((added, asked), want, "{key:?} with {points} points");
+        }
     }
 
     /// Spec R4: the button system enables "Gửi tiền" only while the chest is open; the
