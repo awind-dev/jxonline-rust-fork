@@ -539,6 +539,10 @@ pub fn format_skill_attrib(attr: &SkillAttrib, is_outer: bool) -> Option<String>
         "rangedamagereturn_v" => format!("Phản đòn tầm xa: {} điểm", signed(v1)),
         "rangedamagereturn_p" => format!("Phản đòn tầm xa: {}%", signed(v1)),
         "manashield_p" => format!("Nội lực hộ thân (hấp thu sát thương): {v1}%"),
+        "poisontimereduce_p" => format!("Thời gian trúng độc: {}%", signed(-v1)),
+        "freezetimereduce_p" => format!("Thời gian làm chậm: {}%", signed(-v1)),
+        "stuntimereduce_p" => format!("Thời gian choáng: {}%", signed(-v1)),
+        "fasthitrecover_v" => format!("Thời gian phục hồi: {}", signed(-v1)),
         "badstatustimereduce_v" => format!("Giảm thời gian bất lợi: {v1} giây"),
         "slowmissle_b" => "Giảm tốc độ xuất chiêu khí công".to_string(),
         "coldenhance_p" => format!("Thời gian đóng băng: {}%", signed(v1)),
@@ -1055,6 +1059,17 @@ mod tests {
         assert!(joined67.contains("Kháng lôi: -9%"), "{joined67}");
         assert!(joined67.contains("Kháng lôi: -12%"), "{joined67}");
         assert!(joined67.contains("Thời gian duy trì:"), "{joined67}");
+
+        // 73: Vạn Độc Thực Tâm Lv.1/20 -> poisontimereduce_p (-100% => +100% poison duration) & 45.0s duration
+        let m73 = cat.0.get(&73).expect("skill 73");
+        let joined73 = build_skill_tooltip_lines(&mut cache, &files, m73, 1, 20, 40, None)
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined73.contains("Vạn Độc Thực Tâm"), "{joined73}");
+        assert!(joined73.contains("Thời gian trúng độc: +100%"), "{joined73}");
+        assert!(joined73.contains("Thời gian duy trì: 45.0 giây"), "{joined73}");
 
         // 210: Khinh Công Lv.1/1 -> maxed message + stamina cost 50 points (SHXT 2006)
         let m210 = cat.0.get(&210).expect("skill 210");

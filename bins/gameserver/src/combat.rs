@@ -254,10 +254,30 @@ pub struct NpcInstance {
     pub next_patrol_tick: u64,
     pub slow_until: u64,
     pub stun_until: u64,
-    pub poison_ticks: u8,
+    pub poison_ticks: u16,
     pub poison_dmg: i32,
     pub next_poison_tick: u64,
     pub poison_interval: u64,
+    pub curses: Vec<NpcCurseState>,
+}
+
+/// Active curse/debuff applied to an NPC (e.g. Vạn Độc Thực Tâm, Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NpcCurseState {
+    pub skill_id: u16,
+    pub state_special_id: u16,
+    pub until_tick: u64,
+    pub poison_time_reduce_p: i32,
+    pub freeze_time_reduce_p: i32,
+    pub stun_time_reduce_p: i32,
+    pub poison_res_p: i32,
+    pub fire_res_p: i32,
+    pub cold_res_p: i32,
+    pub light_res_p: i32,
+    pub phys_res_p: i32,
+    pub all_res_p: i32,
+    pub def_add: i32,
+    pub walk_speed_p: i32,
 }
 
 impl NpcInstance {
@@ -282,16 +302,110 @@ impl NpcInstance {
         }
     }
 
-    /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1).
+    /// Apply or refresh a curse/debuff on this NPC (replaces any existing instance of the same `skill_id`).
+    pub fn apply_curse(&mut self, now: u64, curse: &crate::player::EvaluatedCurse) {
+        self.prune_curses(now);
+        self.curses.retain(|c| c.skill_id != curse.skill_id);
+        self.curses.push(NpcCurseState {
+            skill_id: curse.skill_id,
+            state_special_id: curse.state_special_id,
+            until_tick: now.saturating_add(curse.duration_frames.max(18)),
+            poison_time_reduce_p: curse.poison_time_reduce_p,
+            freeze_time_reduce_p: curse.freeze_time_reduce_p,
+            stun_time_reduce_p: curse.stun_time_reduce_p,
+            poison_res_p: curse.poison_res_p,
+            fire_res_p: curse.fire_res_p,
+            cold_res_p: curse.cold_res_p,
+            light_res_p: curse.light_res_p,
+            phys_res_p: curse.phys_res_p,
+            all_res_p: curse.all_res_p,
+            def_add: curse.def_add,
+            walk_speed_p: curse.walk_speed_p,
+        });
+    }
+
+    pub fn prune_curses(&mut self, now: u64) {
+        if !self.curses.is_empty() {
+            self.curses.retain(|c| now < c.until_tick);
+        }
+    }
+
+    pub fn poison_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.poison_time_reduce_p)
+            .sum()
+    }
+
+    pub fn freeze_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.freeze_time_reduce_p)
+            .sum()
+    }
+
+    pub fn stun_time_reduce_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.stun_time_reduce_p)
+            .sum()
+    }
+
+    /// Mirrors `KNpc.cpp:2435`: `m_PoisonState.nTime = m_PoisonState.nTime * (100 - m_CurrentPoisonTimeReducePercent) / 100`.
+    /// With Vạn Độc Thực Tâm (`poisontimereduce_p = -100..-200`), poison duration scales 2x..3x.
+    pub fn scale_poison_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn scale_freeze_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.freeze_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn scale_stun_time(&self, base_frames: u64, now: u64) -> u64 {
+        let reduce = self.stun_time_reduce_p(now).clamp(-300, 95);
+        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+    }
+
+    pub fn active_curse_state_ids(&self, now: u64) -> Vec<u16> {
+        let mut ids = Vec::new();
+        for c in &self.curses {
+            if now < c.until_tick && c.state_special_id > 0 && !ids.contains(&c.state_special_id) {
+                ids.push(c.state_special_id);
+            }
+        }
+        ids
+    }
+
+    /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1),
+    /// plus any active curse resistance modifiers (e.g. Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên, Đoạn Cân Hủ Cốt).
     pub fn apply_resist(&self, raw_dmg: i32, elem: Option<crate::player::SkillElement>) -> i32 {
-        let res = match elem {
+        let curse_delta: i32 = self
+            .curses
+            .iter()
+            .map(|c| {
+                c.all_res_p
+                    + match elem {
+                        Some(crate::player::SkillElement::Fire) => c.fire_res_p,
+                        Some(crate::player::SkillElement::Cold) => c.cold_res_p,
+                        Some(crate::player::SkillElement::Light) => c.light_res_p,
+                        Some(crate::player::SkillElement::Poison) => c.poison_res_p,
+                        None => c.phys_res_p,
+                    }
+            })
+            .sum();
+        let base_res = match elem {
             Some(crate::player::SkillElement::Fire) => self.fire_res,
             Some(crate::player::SkillElement::Cold) => self.cold_res,
             Some(crate::player::SkillElement::Light) => self.light_res,
             Some(crate::player::SkillElement::Poison) => self.poison_res,
             None => self.phys_res,
-        }
-        .clamp(-100, 90);
+        };
+        let res = (base_res + curse_delta).clamp(-150, 90);
         ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
     }
 
@@ -517,6 +631,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_dmg: 0,
                 next_poison_tick: 0,
                 poison_interval: 0,
+                curses: Vec::new(),
             });
             next_id += 1;
         }
@@ -679,6 +794,7 @@ pub fn tick_npcs(
                     npc.poison_ticks = 0;
                     npc.poison_dmg = 0;
                     npc.poison_interval = 0;
+                    npc.curses.clear();
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                     npc.rand_change_gold(seed, gold_templates);
@@ -698,6 +814,8 @@ pub fn tick_npcs(
         if npc.kind != 0 {
             continue;
         }
+
+        npc.prune_curses(now);
 
         // Five-Elements Poison DoT (Độc sát)
         if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
@@ -1160,6 +1278,7 @@ mod tests {
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            curses: Vec::new(),
         };
 
         let mut stats = crate::player::CharacterStats::new_wood(&tables);
@@ -1314,6 +1433,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_dmg: 25,
             next_poison_tick: 100,
             poison_interval: 18,
+            curses: Vec::new(),
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
@@ -1343,5 +1463,112 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
 pc\战斗_wul20_罗宵七鬼.lua"
         );
         assert!(deaths[0].has_drops);
+    }
+
+    #[test]
+    fn wudu_curses_scale_poison_duration_and_reduce_resistance() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else {
+            return;
+        };
+        let tables = crate::player::PlayerTables::load(&root);
+        let s73 = tables.skill_def(73).expect("Vạn Độc Thực Tâm (73)");
+        assert!(s73.is_curse(), "skill 73 must be recognized as a curse");
+        let c73_lv1 = s73.evaluate_curse(&root, 73, 1);
+        assert_eq!(c73_lv1.state_special_id, 7);
+        assert_eq!(c73_lv1.duration_frames, 18 * 45);
+        assert_eq!(c73_lv1.poison_time_reduce_p, -100);
+
+        let c73_lv20 = s73.evaluate_curse(&root, 73, 20);
+        assert_eq!(c73_lv20.duration_frames, 18 * 120);
+        assert_eq!(c73_lv20.poison_time_reduce_p, -200);
+
+        let s72 = tables.skill_def(72).expect("Xuyên Tâm Độc Thích (72)");
+        assert!(s72.is_curse(), "skill 72 must be recognized as a curse");
+        let c72_lv20 = s72.evaluate_curse(&root, 72, 20);
+        assert_eq!(c72_lv20.state_special_id, 11);
+        assert_eq!(c72_lv20.poison_res_p, -49);
+        assert_eq!(c72_lv20.duration_frames, 18 * 90);
+
+        let mut npc = NpcInstance {
+            id: 77,
+            world: 183,
+            template: 1,
+            cur_frame: 0,
+            kind: 0,
+            level: 40,
+            elite: 0,
+            can_be_gold: false,
+            gold_type: None,
+            base_name: "TestMob".into(),
+            name: "TestMob".into(),
+            script: String::new(),
+            spawn_x: 1000,
+            spawn_y: 1000,
+            x: 1000,
+            y: 1000,
+            hp: 1000,
+            hp_max: 1000,
+            exp: 100,
+            ar: 100,
+            def: 100,
+            min_dmg: 10,
+            max_dmg: 20,
+            walk_speed: 4,
+            ai_mode: 4,
+            vision_radius: 400,
+            active_radius: 700,
+            phys_res: 0,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 20,
+            base_hp_max: 1000,
+            base_exp: 100,
+            base_ar: 100,
+            base_def: 100,
+            base_min_dmg: 10,
+            base_max_dmg: 20,
+            base_walk_speed: 4,
+            base_has_drops: false,
+            revive_ticks: 360,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            state: NpcState::Stand,
+            aggro: None,
+            next_attack_tick: 999,
+            patrol_target: None,
+            next_patrol_tick: 999,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 0,
+            poison_dmg: 0,
+            next_poison_tick: 0,
+            poison_interval: 0,
+            curses: Vec::new(),
+        };
+
+        // Baseline: 60 frames poison stays 60 frames; 100 poison dmg against 20% res -> 80
+        assert_eq!(npc.scale_poison_time(60, 100), 60);
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Poison)), 80);
+
+        // Apply Vạn Độc Thực Tâm Lv.1 (-100% -> 2x poison duration)
+        npc.apply_curse(100, &c73_lv1);
+        assert_eq!(npc.scale_poison_time(60, 100), 120);
+        assert_eq!(npc.active_curse_state_ids(100), vec![7]);
+
+        // Upgrade to Lv.20 (-200% -> 3x poison duration) and stack Xuyên Tâm Độc Thích Lv.20 (-49% poison res)
+        npc.apply_curse(100, &c73_lv20);
+        npc.apply_curse(100, &c72_lv20);
+        assert_eq!(npc.scale_poison_time(60, 100), 180);
+        assert_eq!(npc.active_curse_state_ids(100), vec![7, 11]);
+        // 20% base res - 49% curse = -29% -> 100 * 129 / 100 = 129
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Poison)), 129);
+
+        // After 120s (2160 frames), both curses expire
+        npc.prune_curses(100 + 18 * 120);
+        assert!(npc.active_curse_state_ids(100 + 18 * 120).is_empty());
+        assert_eq!(npc.scale_poison_time(60, 100 + 18 * 120), 60);
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Poison)), 80);
     }
 }

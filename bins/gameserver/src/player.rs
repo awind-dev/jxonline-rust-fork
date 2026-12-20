@@ -78,6 +78,7 @@ pub struct SkillDef {
     pub is_use_ar: bool,
     pub time_per_cast: i32,
     pub time_per_cast_on_horse: i32,
+    pub state_special_id: u16,
     pub is_aura: bool,
     pub target_self: bool,
     pub target_ally: bool,
@@ -86,6 +87,26 @@ pub struct SkillDef {
     pub series: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
+}
+
+/// Evaluated target curse/debuff (`MisslesForm == 6`, `TargetEnemy == 1`, `StateSpecialId > 0`),
+/// e.g. Vạn Độc Thực Tâm (73), Xuyên Tâm Độc Thích (72), Xích Diệm Thực Thiên (70), Đoạn Cân Hủ Cốt (390).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EvaluatedCurse {
+    pub skill_id: u16,
+    pub state_special_id: u16,
+    pub duration_frames: u64,
+    pub poison_time_reduce_p: i32,
+    pub freeze_time_reduce_p: i32,
+    pub stun_time_reduce_p: i32,
+    pub poison_res_p: i32,
+    pub fire_res_p: i32,
+    pub cold_res_p: i32,
+    pub light_res_p: i32,
+    pub phys_res_p: i32,
+    pub all_res_p: i32,
+    pub def_add: i32,
+    pub walk_speed_p: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,6 +191,47 @@ impl SkillDef {
 
     pub fn is_buff_or_heal(&self) -> bool {
         self.skill_style == 2 || self.is_aura || ((self.target_self || self.target_ally) && !self.target_enemy)
+    }
+
+    /// Target curse/debuff skill (bùa chú Ngũ Độc / Thiên Nhẫn / Côn Lôn):
+    /// `SkillStyle == 0`, `MisslesForm == 6`, `TargetEnemy == 1`, `StateSpecialId > 0`.
+    pub fn is_curse(&self) -> bool {
+        self.skill_style == 0 && self.missles_form == 6 && self.target_enemy && self.state_special_id > 0
+    }
+
+    /// Evaluates curse duration (in 18 FPS frames) and stat modifiers from `LvlSetScript`.
+    pub fn evaluate_curse(&self, root: &DataRoot, skill_id: u16, skill_lv: i32) -> EvaluatedCurse {
+        let lv = skill_lv.max(1);
+        let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
+        let mut out = EvaluatedCurse {
+            skill_id,
+            state_special_id: self.state_special_id,
+            duration_frames: 0,
+            ..Default::default()
+        };
+        for (k, (v1, v2, _v3)) in &attrs {
+            if *v2 > 0 {
+                out.duration_frames = out.duration_frames.max(*v2 as u64);
+            }
+            match k.as_str() {
+                "poisontimereduce_p" => out.poison_time_reduce_p += *v1,
+                "freezetimereduce_p" => out.freeze_time_reduce_p += *v1,
+                "stuntimereduce_p" => out.stun_time_reduce_p += *v1,
+                "poisonres_p" => out.poison_res_p += *v1,
+                "fireres_p" => out.fire_res_p += *v1,
+                "coldres_p" => out.cold_res_p += *v1,
+                "lightingres_p" => out.light_res_p += *v1,
+                "physicsres_p" => out.phys_res_p += *v1,
+                "allres_p" => out.all_res_p += *v1,
+                "adddefense_v" => out.def_add += *v1,
+                "fastwalkrun_p" => out.walk_speed_p += *v1,
+                _ => {}
+            }
+        }
+        if out.duration_frames == 0 {
+            out.duration_frames = 18 * 30;
+        }
+        out
     }
 
     pub fn aoe_radius(&self) -> f64 {
@@ -662,6 +724,7 @@ impl PlayerTables {
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
                 let time_per_cast = tab.get_int(row, "TimePerCast", 0);
                 let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
+                let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let series = tab.get_int(row, "Series", -1);
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
@@ -704,6 +767,7 @@ impl PlayerTables {
                         is_use_ar,
                         time_per_cast,
                         time_per_cast_on_horse,
+                        state_special_id,
                         is_aura,
                         target_self,
                         target_ally,
@@ -3717,6 +3781,7 @@ mod tests {
             poison_dmg: 0,
             next_poison_tick: 0,
             poison_interval: 0,
+            curses: Vec::new(),
         };
 
         // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel

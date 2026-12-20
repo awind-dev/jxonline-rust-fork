@@ -1457,12 +1457,13 @@ fn apply_equip_elem_effect(
     }
     if eval_dmg.eq_cold > 0 {
         extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
-        target.slow_until = target.slow_until.max(now + COLD_TIME);
+        let cold_dur = target.scale_freeze_time(COLD_TIME, now);
+        target.slow_until = target.slow_until.max(now + cold_dur);
     }
     if eval_dmg.eq_poison > 0 {
         let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison)) as u64;
         let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
-        let t2 = POISON_TIME;
+        let t2 = target.scale_poison_time(POISON_TIME, now);
         if target.poison_ticks > 0 && target.poison_dmg > 0 {
             let d1 = target.poison_dmg as u64;
             let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
@@ -1471,12 +1472,12 @@ fn apply_equip_elem_effect(
             let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1).max(1);
             let mixed_c = ((c1 + c2) / 2).max(1);
             target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-            target.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 255) as u8;
+            target.poison_ticks = mixed_t.div_ceil(mixed_c).clamp(1, 2000) as u16;
             target.poison_interval = mixed_c;
             target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
         } else {
             target.poison_dmg = d2.max(1) as i32;
-            target.poison_ticks = (t2 / c2) as u8;
+            target.poison_ticks = t2.div_ceil(c2).clamp(1, 2000) as u16;
             target.poison_interval = c2;
             target.next_poison_tick = now + c2;
         }
@@ -1498,8 +1499,9 @@ fn apply_skill_element_effect_inner(
 ) -> i32 {
     match elem {
         Some(crate::player::SkillElement::Cold) => {
-            let dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
-            target.slow_until = now + dur;
+            let raw_dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
+            let dur = target.scale_freeze_time(raw_dur, now);
+            target.slow_until = target.slow_until.max(now + dur);
             base
         }
         Some(crate::player::SkillElement::Poison) => {
@@ -1510,7 +1512,8 @@ fn apply_skill_element_effect_inner(
                 (15 + skill_lv * 3).max(10)
             };
             let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
-            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
+            let raw_t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
+            let t2 = target.scale_poison_time(raw_t2, now);
             if target.poison_ticks > 0 && target.poison_dmg > 0 {
                 let d1 = target.poison_dmg as u64;
                 let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
@@ -1521,11 +1524,11 @@ fn apply_skill_element_effect_inner(
                 let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
                 let mixed_c = ((c1 + c2) / 2).max(1);
                 target.poison_dmg = mixed_d.clamp(1, i32::MAX as u64) as i32;
-                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 255) as u8;
+                target.poison_ticks = (mixed_t.div_ceil(mixed_c)).clamp(1, 2000) as u16;
                 target.poison_interval = mixed_c;
                 target.next_poison_tick = target.next_poison_tick.min(now + mixed_c);
             } else {
-                target.poison_ticks = new_ticks;
+                target.poison_ticks = t2.div_ceil(c2).clamp(1, 2000) as u16;
                 target.poison_dmg = d2;
                 target.poison_interval = c2;
                 target.next_poison_tick = now + c2;
@@ -1533,8 +1536,9 @@ fn apply_skill_element_effect_inner(
             base
         }
         Some(crate::player::SkillElement::Light) => {
-            let dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
-            target.stun_until = now + dur;
+            let raw_dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
+            let dur = target.scale_stun_time(raw_dur, now);
+            target.stun_until = target.stun_until.max(now + dur);
             base
         }
         Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
@@ -3996,6 +4000,52 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 role.last_combat_tick = now;
 
+                // Target curse/debuff skills (bùa chú Ngũ Độc / Thiên Nhẫn / Côn Lôn):
+                // Apply persistent timed debuffs in AOE around the target without direct damage or AR miss.
+                if let Some(d) = sdef.filter(|d| d.is_curse()) {
+                    let curse = {
+                        let root = world.root.lock().expect("root");
+                        d.evaluate_curse(&root, skill_id, skill_lv)
+                    };
+                    let curse_radius = aoe_radius.max(170.0);
+                    {
+                        let primary = &mut npcs[primary_idx];
+                        primary.apply_curse(now, &curse);
+                        if primary.aggro.is_none() {
+                            primary.next_attack_tick = now + 8;
+                            primary.aggro = Some(name.clone());
+                        }
+                    }
+                    let mut affected = 0usize;
+                    for (idx, other) in npcs.iter_mut().enumerate() {
+                        if idx == primary_idx
+                            || other.world != tworld
+                            || other.kind != 0
+                            || other.state.is_dead()
+                        {
+                            continue;
+                        }
+                        if scene_dist(other.x, other.y, tx, ty) > curse_radius {
+                            continue;
+                        }
+                        other.apply_curse(now, &curse);
+                        if other.aggro.is_none() {
+                            other.next_attack_tick = now + 10;
+                            other.aggro = Some(name.clone());
+                        }
+                        affected += 1;
+                        if affected >= 12 {
+                            break;
+                        }
+                    }
+                    drop(npcs);
+                    role.stat_dirty = true;
+                    let mut out = String::new();
+                    flush_pending(role, &world.player_tables, &mut out);
+                    out.push_str(&format!("ok attack {npc_id}\n"));
+                    return out;
+                }
+
                 // Check hit via `AttackRating` (`player_ar` vs `npc.def`) when basic attack,
                 // `IsUseAR` is enabled on `SkillDef`, or outer physical attack (`eval_dmg.is_outer`).
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
@@ -4278,6 +4328,17 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         if now < npc.stun_until {
                             status_flags |= 4;
                         }
+                        let curse_ids = npc.active_curse_state_ids(now);
+                        let status_field = if curse_ids.is_empty() {
+                            status_flags.to_string()
+                        } else {
+                            let list = curse_ids
+                                .iter()
+                                .map(|id| id.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            format!("{status_flags}:{list}")
+                        };
                         out.push_str(&format!(
                             "npc {} {} {} {} {} {} {} {} {} {} {} {}\n",
                             npc.id,
@@ -4290,7 +4351,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             npc.hp,
                             npc.hp_max,
                             npc.state.protocol_name(),
-                            status_flags,
+                            status_field,
                             npc.name.replace(' ', "_")
                         ));
                         n += 1;
