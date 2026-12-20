@@ -1,5 +1,6 @@
 //! Audio playback (BGM + UI/action SFX) decoded with pure-Rust `symphonia`
-//! and output via runtime `dlopen` (CoreAudio AudioQueue on macOS, PulseAudio/ALSA on Linux).
+//! and output via runtime `dlopen` (CoreAudio AudioQueue on macOS, PulseAudio/ALSA on Linux,
+//! WinMM waveOut on Windows).
 
 use std::collections::HashMap;
 #[cfg(not(target_os = "macos"))]
@@ -684,6 +685,231 @@ mod coreaudio {
     }
 }
 
+#[cfg(windows)]
+mod winmm {
+    use std::ffi::c_void;
+
+    use libloading::Library;
+
+    use super::{CHUNK_FRAMES, OUT_RATE};
+
+    const WAVE_MAPPER: u32 = u32::MAX;
+    const WAVE_FORMAT_PCM: u16 = 1;
+    const CALLBACK_EVENT: u32 = 0x0005_0000;
+    const WHDR_INQUEUE: u32 = 0x10;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 0x102;
+    const NUM_BUFFERS: usize = 4;
+    const BUF_SAMPLES: usize = CHUNK_FRAMES * 2;
+    const WAIT_MS: u32 = 250;
+    /// Give up when the device plays nothing for `MAX_STALLS * WAIT_MS`.
+    const MAX_STALLS: u32 = 8;
+
+    #[repr(C, packed)]
+    struct WaveFormatEx {
+        format_tag: u16,
+        channels: u16,
+        samples_per_sec: u32,
+        avg_bytes_per_sec: u32,
+        block_align: u16,
+        bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        data: *mut u8,
+        buffer_length: u32,
+        bytes_recorded: u32,
+        user: usize,
+        flags: u32,
+        loops: u32,
+        next: *mut WaveHdr,
+        reserved: usize,
+    }
+
+    const HDR_SIZE: u32 = std::mem::size_of::<WaveHdr>() as u32;
+
+    type WaveOutOpenFn = unsafe extern "system" fn(
+        out_handle: *mut *mut c_void,
+        device_id: u32,
+        format: *const WaveFormatEx,
+        callback: usize,
+        instance: usize,
+        flags: u32,
+    ) -> u32;
+    type WaveOutHdrFn =
+        unsafe extern "system" fn(handle: *mut c_void, hdr: *mut WaveHdr, size: u32) -> u32;
+    type WaveOutHandleFn = unsafe extern "system" fn(handle: *mut c_void) -> u32;
+    type CreateEventFn = unsafe extern "system" fn(
+        attributes: *const c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> *mut c_void;
+    type WaitForSingleObjectFn = unsafe extern "system" fn(handle: *mut c_void, ms: u32) -> u32;
+    type CloseHandleFn = unsafe extern "system" fn(handle: *mut c_void) -> i32;
+
+    pub struct WaveOut {
+        _winmm: Library,
+        _kernel32: Library,
+        handle: *mut c_void,
+        /// Auto-reset event the device signals each time it finishes a buffer.
+        event: *mut c_void,
+        /// The device plays the buffers in the order written, so `next` is always the oldest.
+        headers: Vec<*mut WaveHdr>,
+        next: usize,
+        write_fn: WaveOutHdrFn,
+        unprepare_fn: WaveOutHdrFn,
+        reset_fn: WaveOutHandleFn,
+        close_fn: WaveOutHandleFn,
+        wait_fn: WaitForSingleObjectFn,
+        close_handle_fn: CloseHandleFn,
+    }
+
+    impl WaveOut {
+        pub fn open() -> Option<Self> {
+            unsafe {
+                let winmm = Library::new("winmm.dll").ok()?;
+                let kernel32 = Library::new("kernel32.dll").ok()?;
+                let open_fn: WaveOutOpenFn = *winmm.get(b"waveOutOpen\0").ok()?;
+                let prepare_fn: WaveOutHdrFn = *winmm.get(b"waveOutPrepareHeader\0").ok()?;
+                let unprepare_fn: WaveOutHdrFn = *winmm.get(b"waveOutUnprepareHeader\0").ok()?;
+                let write_fn: WaveOutHdrFn = *winmm.get(b"waveOutWrite\0").ok()?;
+                let reset_fn: WaveOutHandleFn = *winmm.get(b"waveOutReset\0").ok()?;
+                let close_fn: WaveOutHandleFn = *winmm.get(b"waveOutClose\0").ok()?;
+                let create_event_fn: CreateEventFn = *kernel32.get(b"CreateEventW\0").ok()?;
+                let wait_fn: WaitForSingleObjectFn =
+                    *kernel32.get(b"WaitForSingleObject\0").ok()?;
+                let close_handle_fn: CloseHandleFn = *kernel32.get(b"CloseHandle\0").ok()?;
+
+                let event = create_event_fn(std::ptr::null(), 0, 0, std::ptr::null());
+                if event.is_null() {
+                    return None;
+                }
+                let format = WaveFormatEx {
+                    format_tag: WAVE_FORMAT_PCM,
+                    channels: 2,
+                    samples_per_sec: OUT_RATE,
+                    avg_bytes_per_sec: OUT_RATE * 4,
+                    block_align: 4,
+                    bits_per_sample: 16,
+                    cb_size: 0,
+                };
+                let mut handle: *mut c_void = std::ptr::null_mut();
+                let status =
+                    open_fn(&mut handle, WAVE_MAPPER, &format, event as usize, 0, CALLBACK_EVENT);
+                if status != 0 || handle.is_null() {
+                    close_handle_fn(event);
+                    return None;
+                }
+
+                // From here `Drop` releases the device, the event and the prepared buffers.
+                let mut out = Self {
+                    _winmm: winmm,
+                    _kernel32: kernel32,
+                    handle,
+                    event,
+                    headers: Vec::with_capacity(NUM_BUFFERS),
+                    next: 0,
+                    write_fn,
+                    unprepare_fn,
+                    reset_fn,
+                    close_fn,
+                    wait_fn,
+                    close_handle_fn,
+                };
+                for _ in 0..NUM_BUFFERS {
+                    let data = Box::into_raw(vec![0i16; BUF_SAMPLES].into_boxed_slice());
+                    let hdr = Box::into_raw(Box::new(WaveHdr {
+                        data: data.cast(),
+                        buffer_length: (BUF_SAMPLES * std::mem::size_of::<i16>()) as u32,
+                        bytes_recorded: 0,
+                        user: 0,
+                        flags: 0,
+                        loops: 0,
+                        next: std::ptr::null_mut(),
+                        reserved: 0,
+                    }));
+                    if prepare_fn(handle, hdr, HDR_SIZE) != 0 {
+                        free_buffer(hdr);
+                        return None;
+                    }
+                    out.headers.push(hdr);
+                }
+                Some(out)
+            }
+        }
+
+        /// Blocks until the device has played the buffer of `hdr`.
+        fn wait_free(&self, hdr: *mut WaveHdr) -> bool {
+            let mut stalls = 0;
+            // The device clears the flag from its own thread.
+            while unsafe { std::ptr::addr_of!((*hdr).flags).read_volatile() } & WHDR_INQUEUE != 0 {
+                match unsafe { (self.wait_fn)(self.event, WAIT_MS) } {
+                    WAIT_OBJECT_0 => stalls = 0,
+                    WAIT_TIMEOUT => {
+                        stalls += 1;
+                        if stalls >= MAX_STALLS {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        }
+
+        pub fn write(&mut self, samples: &[i16]) -> bool {
+            let mut offset = 0usize;
+            while offset < samples.len() {
+                let hdr = self.headers[self.next];
+                if !self.wait_free(hdr) {
+                    return false;
+                }
+                let n = (samples.len() - offset).min(BUF_SAMPLES);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        samples.as_ptr().add(offset),
+                        (*hdr).data.cast::<i16>(),
+                        n,
+                    );
+                    (*hdr).buffer_length = (n * std::mem::size_of::<i16>()) as u32;
+                    if (self.write_fn)(self.handle, hdr, HDR_SIZE) != 0 {
+                        return false;
+                    }
+                }
+                self.next = (self.next + 1) % self.headers.len();
+                offset += n;
+            }
+            true
+        }
+    }
+
+    unsafe fn free_buffer(hdr: *mut WaveHdr) {
+        let hdr = Box::from_raw(hdr);
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            hdr.data.cast::<i16>(),
+            BUF_SAMPLES,
+        )));
+    }
+
+    impl Drop for WaveOut {
+        fn drop(&mut self) {
+            unsafe {
+                // Hands every queued buffer back, so they can be unprepared.
+                (self.reset_fn)(self.handle);
+                for hdr in self.headers.drain(..) {
+                    (self.unprepare_fn)(self.handle, hdr, HDR_SIZE);
+                    free_buffer(hdr);
+                }
+                (self.close_fn)(self.handle);
+                (self.close_handle_fn)(self.event);
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[repr(C)]
 struct PaSampleSpec {
@@ -895,6 +1121,8 @@ impl Drop for AlsaPcm {
 enum AudioBackend {
     #[cfg(target_os = "macos")]
     CoreAudio(coreaudio::CoreAudioQueue),
+    #[cfg(windows)]
+    WinMm(winmm::WaveOut),
     #[cfg(not(target_os = "macos"))]
     Pulse(PulseSimple),
     #[cfg(not(target_os = "macos"))]
@@ -912,6 +1140,13 @@ impl AudioBackend {
             if let Some(ca) = coreaudio::CoreAudioQueue::open() {
                 info!("audio backend: CoreAudio AudioQueue ({OUT_RATE} Hz stereo)");
                 return Some(Self::CoreAudio(ca));
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Some(w) = winmm::WaveOut::open() {
+                info!("audio backend: WinMM waveOut ({OUT_RATE} Hz stereo)");
+                return Some(Self::WinMm(w));
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -933,6 +1168,8 @@ impl AudioBackend {
         match self {
             #[cfg(target_os = "macos")]
             Self::CoreAudio(ca) => ca.write(samples),
+            #[cfg(windows)]
+            Self::WinMm(w) => w.write(samples),
             #[cfg(not(target_os = "macos"))]
             Self::Pulse(p) => p.write(samples),
             #[cfg(not(target_os = "macos"))]
