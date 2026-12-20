@@ -2562,6 +2562,16 @@ impl CharacterStats {
     }
 
     pub fn unequip_slot(&mut self, slot: usize, tables: &PlayerTables) -> Result<String, &'static str> {
+        self.unequip_slot_to(slot, None, tables)
+    }
+
+    /// `target` is the page and the cell of the bag; without it the item goes to the first free place.
+    pub fn unequip_slot_to(
+        &mut self,
+        slot: usize,
+        target: Option<(u8, u8, u8)>,
+        tables: &PlayerTables,
+    ) -> Result<String, &'static str> {
         if slot >= EQUIP_SLOT_COUNT {
             return Err("invalid_slot");
         }
@@ -2570,9 +2580,16 @@ impl CharacterStats {
             return Err("empty_slot");
         };
         let (w, h) = worn.dims();
-        let Some((tab, gx, gy)) = grid_find_first_fit(&self.bag, BAG_TABS, None, BAG_GRID_W, BAG_GRID_H, w, h, None)
-        else {
-            return Err("bag_full");
+        let (tab, gx, gy) = match target {
+            Some((tab, ..)) if tab >= BAG_TABS => return Err("invalid_tab"),
+            Some((tab, gx, gy)) => {
+                if !grid_can_place(&self.bag, tab, BAG_GRID_W, BAG_GRID_H, gx as usize, gy as usize, w, h, None) {
+                    return Err("bag_no_space");
+                }
+                (tab, gx, gy)
+            }
+            None => grid_find_first_fit(&self.bag, BAG_TABS, None, BAG_GRID_W, BAG_GRID_H, w, h, None)
+                .ok_or("bag_full")?,
         };
         let mut item = self.equipped[slot].take().unwrap();
         if slot == 10 {
