@@ -1410,10 +1410,12 @@ pub(crate) fn load_icon(
 }
 
 /// The ini coordinates are in an 800x600 frame, drawn unscaled and centred on the window.
-const HUD_FRAME_W: f32 = 800.0;
+pub const HUD_FRAME_W: f32 = 800.0;
 const HUD_FRAME_H: f32 = 600.0;
 /// The vitals bar with the numbers that hang below it.
-const TOP_BAR_H: f32 = 27.0;
+pub const TOP_BAR_H: f32 = 27.0;
+/// Right edge of the vitals bar in the frame (`[Main]` of `UiHeaderControlBar.ini`).
+pub const TOP_BAR_RIGHT: f32 = 670.0;
 /// First painted row of the bottom part of `Main.spr`.
 const BOTTOM_ART_TOP: f32 = 508.0;
 /// First row of the tool buttons, which float above the art.
@@ -3477,6 +3479,8 @@ mod tests {
         for name in ["Stamina", "Life", "Mana", "Exp", "Level", "WorldSort"] {
             assert!(header.get(name).is_some() && header.get(&format!("{name}_Text")).is_some(), "[{name}]");
         }
+        let main = header.get("Main").expect("vitals bar").rect();
+        assert_eq!(main.x + main.w, TOP_BAR_RIGHT);
         for (name, _) in TOOL_BUTTONS {
             has_image(&tools, name);
         }

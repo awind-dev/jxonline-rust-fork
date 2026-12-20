@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::esc_menu::EscMenuState;
-use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel};
+use crate::hud_ui::{InGameUiState, SkillsPanel, StatusPanel, HUD_FRAME_W, TOP_BAR_H, TOP_BAR_RIGHT};
 use crate::inv_ui::{HeldOrigin, InventoryPanel, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::jx_features::{ShopState, WorldMapState};
@@ -170,6 +170,7 @@ impl UiPointerState {
 /// Standard panel widths used by responsive layout math.
 pub const MINIMAP_STRIP_W: f32 = 190.0; // 4px margin + 182px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
+pub const MINIMAP_TOP: f32 = 4.0;
 pub const INV_PANEL_W: f32 = crate::bag_layout::MAIN_W * crate::bag_layout::SCALE;
 pub const INV_PANEL_H: f32 = crate::bag_layout::MAIN_H * crate::bag_layout::SCALE;
 pub const SKILLS_PANEL_W: f32 = 244.0;
@@ -194,6 +195,7 @@ pub struct UiLayoutMetrics {
     pub right_dock_top: f32,
     pub storebox_right: f32,
     pub minimap_auto_collapsed: bool,
+    pub minimap_top: f32,
 }
 
 impl Default for UiLayoutMetrics {
@@ -237,6 +239,13 @@ pub fn compute_layout(
         (8.0, true)
     };
 
+    // In a narrow window the minimap would cover the end of the vitals bar, where "Hạng" opens
+    // the ranking boards, so it goes below the bar. The collapsed header stays at the top: below
+    // it the bag has no room to go down.
+    let top_bar_right = win_w / 2.0 + TOP_BAR_RIGHT - HUD_FRAME_W / 2.0;
+    let covers_top_bar = win_w - MINIMAP_STRIP_W < top_bar_right;
+    let minimap_top = if covers_top_bar && !minimap_auto_collapsed { TOP_BAR_H + 2.0 } else { MINIMAP_TOP };
+
     let storebox_right = if inv_open {
         right_dock_right + INV_PANEL_W + PANEL_GAP
     } else {
@@ -268,6 +277,7 @@ pub fn compute_layout(
         right_dock_top: RIGHT_DOCK_TOP,
         storebox_right,
         minimap_auto_collapsed,
+        minimap_top,
     }
 }
 
@@ -893,7 +903,15 @@ mod tests {
                 let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
                 let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
                 let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
-                let minimap = Rect { x: w - 4.0 - 182.0, y: 4.0, w: 182.0, h: minimap_h };
+                let minimap = Rect { x: w - 4.0 - 182.0, y: m.minimap_top, w: 182.0, h: minimap_h };
+                let top_bar = Rect { x: w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
+
+                if !m.minimap_auto_collapsed {
+                    assert!(!top_bar.intersects(minimap), "minimap covered the vitals bar at {w}x{h}");
+                }
+                if w > 800.0 {
+                    assert_eq!(m.minimap_top, MINIMAP_TOP, "minimap moved at {w}x{h}");
+                }
 
                 // AutoBar never overlaps Quest / Left Dock
                 assert!(
