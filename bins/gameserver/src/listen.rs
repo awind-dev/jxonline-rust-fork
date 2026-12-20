@@ -6382,6 +6382,24 @@ fail admin_card_denied
             run(&use_card);
             run(&format!("choose {page}"))
         };
+        // Every page ends with a choice that closes the menu and gives nothing.
+        let leave = |page: String| {
+            let last = page.lines().filter(|l| l.starts_with("dlg_opt ")).last().unwrap().to_string();
+            let idx = last.strip_prefix("dlg_opt ").and_then(|l| l.strip_suffix(" Thoát")).expect(&last);
+            let before = run("inv");
+            assert_eq!(run(&format!("choose {idx}")), "dlg_close\nok choose\n");
+            assert!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().dialog.is_none());
+            assert_eq!(run("inv"), before);
+        };
+        leave(run(&use_card));
+        for page in 0..7 {
+            leave(open_page(page));
+        }
+        for option in [3, 4] {
+            open_page(6);
+            leave(run(&format!("choose {option}")));
+        }
+
         assert!(open_page(5).contains("cấp hiện tại: 1)"));
         assert!(run("choose 7").contains("stat series=1 level=200 "));
         open_page(5);

@@ -105,6 +105,7 @@ enum Page {
 #[derive(Clone, Copy)]
 enum Action {
     Open(Page),
+    Close,
     Learn { tier_120: bool, max: bool },
     Gold(u16),
     SectGold(u16),
@@ -363,6 +364,8 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
         out.push_str(title);
         options.push(("Quay lại".into(), Action::Open(Page::Main)));
     }
+    // The client ignores Esc in a dialog, so every page needs a choice that only closes it.
+    options.push(("Thoát".into(), Action::Close));
     out.push('\n');
     for (idx, (label, _)) in options.iter().enumerate() {
         out.push_str(&format!("dlg_opt {idx} {label}\n"));
@@ -391,6 +394,7 @@ pub(crate) fn choose(
     };
     let (mut out, changed) = match *action {
         Action::Open(page) => (render(role, world, uid, page), false),
+        Action::Close => ("dlg_close\n".into(), false),
         Action::Learn { tier_120, max } => learn(role, world, tier_120, max),
         Action::SetLevel(level) => set_level(role, world, level),
         Action::AddLevels(n) => set_level(role, world, role.stats.level + n),
