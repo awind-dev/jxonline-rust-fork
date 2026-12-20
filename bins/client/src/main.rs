@@ -30,8 +30,11 @@ mod rank_ui;
 mod rich_text;
 mod skill_tooltip;
 mod status_ui;
+mod store_box_layout;
+mod store_box_ui;
 mod ui;
 mod ui_manager;
+mod window_drag;
 mod vi;
 mod world;
 
@@ -623,6 +626,7 @@ fn main() {
         .insert_resource(p0_ui::EliteAuraAssets::default())
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
+        .init_resource::<window_drag::MovedWindows>()
         .insert_resource(world::MapView::default())
         .init_resource::<bitmap_font::FontSet>()
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
@@ -673,7 +677,7 @@ fn main() {
                     .chain(),
                 enter_game,
                 (
-                    ui_manager::resolve_ui_pointer,
+                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain(),
                     (
                         handle_warp,
                         minimap::sync_minimap_asset,
@@ -682,6 +686,7 @@ fn main() {
                         jx_features::update_shop_ui,
                         jx_features::update_world_map,
                         p0_ui::handle_p0_buttons_and_keys,
+                        store_box_ui::update_store_box,
                         quest_ui::update_quest_input,
                         inv_ui::update_inventory_ui,
                         hud_ui::sync_button_states,
@@ -709,7 +714,7 @@ fn main() {
                         p0_ui::rebuild_p0_panels,
                         p0_ui::animate_elite_auras,
                     ),
-                    ui_manager::sync_responsive_dock_layout,
+                    (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
                     (
                         hud_ui::sync_top_and_bars,
                         hud_ui::sync_buff_hud,
@@ -719,7 +724,7 @@ fn main() {
                         hud_ui::sync_skills_panel,
                         skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
-                        p0_ui::sync_storebox_grid_preview,
+                        store_box_ui::sync_store_box,
                         item_hover::sync_carried_item,
                         item_hover::sync_item_hover,
                     )
@@ -1705,6 +1710,7 @@ fn enter_game(
         ui_state.inventory_open = true;
     }
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
+    store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
     skill_tooltip::spawn_skill_tooltip(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
@@ -4374,6 +4380,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(chat_ui::ChatState::default());
     world.insert_resource(p0_ui::P0State::default());
     world.insert_resource(ui_manager::UiPointerState::default());
+    world.insert_resource(window_drag::MovedWindows::default());
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());

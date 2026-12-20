@@ -2256,15 +2256,15 @@ fn spawn_skills_panel(
 
 /// Sync button enabled/active/highlight flags from latest stats & player state.
 /// Click of an enabled bag button: "Trang bị" opens the status window, "Đóng" closes the bag,
-/// "Gửi tiền" moves the focus to the money input of the open chest (`P0Btn::BoxCashInput`).
-pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State) {
+/// "Gửi tiền" opens the "Số tiền" box while the chest is open (`KUiItem::WndProc`).
+pub fn apply_bag_btn(b: crate::bag_layout::BagBtn, ui_state: &mut InGameUiState, p0: &mut crate::p0_ui::P0State, cash: i32) {
     use crate::bag_layout::BagBtn;
+    use crate::store_box_layout::{MoneyMove, MoneyPrompt};
     match b {
         BagBtn::OpenStatus => ui_state.status_open = true,
         BagBtn::Close => ui_state.inventory_open = false,
         BagBtn::GetMoney if p0.box_open => {
-            p0.cash_focused = true;
-            p0.ui_dirty = true;
+            p0.money_box = Some(MoneyPrompt::new(MoneyMove::Deposit, cash));
         }
         BagBtn::GetMoney | BagBtn::MakeAdv | BagBtn::MarkPrice | BagBtn::MakeStall => {}
     }
@@ -2462,14 +2462,15 @@ pub fn update_ui_input(
     let visible = stats.visible_skills();
     let usable = stats.usable_skills_for_side(ui_state.skill_picker, &catalog);
     let mut hovered_skill_id: Option<u16> = None;
+    let under_money_box = ui_pointer.active_modal == Some(UiSurfaceKind::MoneyModal);
 
     for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => ui_pointer.allows(UiSurfaceKind::BottomHud),
-            PanelKind::Status => ui_state.status_open,
-            PanelKind::Inventory => ui_state.inventory_open,
-            PanelKind::Skills => ui_state.skills_open,
-            PanelKind::SkillPicker => ui_state.skill_picker.is_some(),
+            PanelKind::Status => ui_state.status_open && ui_pointer.allows(UiSurfaceKind::StatusPanel),
+            PanelKind::Inventory => ui_state.inventory_open && ui_pointer.allows(UiSurfaceKind::InventoryPanel),
+            PanelKind::Skills => ui_state.skills_open && !under_money_box,
+            PanelKind::SkillPicker => ui_state.skill_picker.is_some() && !under_money_box,
         };
         let hot = panel_visible
             && !btn.disabled
@@ -2561,7 +2562,7 @@ pub fn update_ui_input(
                 }
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
                 HudBtnAction::CloseStatus => ui_state.status_open = false,
-                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0),
+                HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0, stats.cash),
                 HudBtnAction::OpenInventory => {
                     ui_state.inventory_open = true;
                     ui_state.skills_open = false;
@@ -3137,29 +3138,29 @@ mod tests {
         use crate::bag_layout::BagBtn;
         let mut p0 = crate::p0_ui::P0State::default();
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
-        apply_bag_btn(BagBtn::OpenStatus, &mut ui, &mut p0);
+        apply_bag_btn(BagBtn::OpenStatus, &mut ui, &mut p0, 0);
         assert!(ui.status_open && ui.inventory_open);
-        apply_bag_btn(BagBtn::Close, &mut ui, &mut p0);
+        apply_bag_btn(BagBtn::Close, &mut ui, &mut p0, 0);
         assert!(!ui.inventory_open && ui.status_open);
         for b in [BagBtn::MakeAdv, BagBtn::MarkPrice, BagBtn::MakeStall] {
             let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
-            apply_bag_btn(b, &mut ui, &mut p0);
+            apply_bag_btn(b, &mut ui, &mut p0, 0);
             assert!(ui.inventory_open && !ui.status_open);
         }
     }
 
-    /// Spec R4: "Gửi tiền" moves the focus to the money input of the open chest.
+    /// `KUiItem`: "Gửi tiền" opens the "Số tiền" box only while the chest is open.
     #[test]
-    fn get_money_focuses_the_chest_money_input_only_while_the_chest_is_open() {
+    fn get_money_opens_the_money_box_only_while_the_chest_is_open() {
         use crate::bag_layout::BagBtn;
+        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
         let mut ui = InGameUiState { inventory_open: true, ..Default::default() };
         let mut p0 = crate::p0_ui::P0State::default();
-        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
-        assert!(!p0.cash_focused);
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
+        assert!(p0.money_box.is_none());
         p0.box_open = true;
-        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0);
-        assert!(p0.cash_focused && p0.ui_dirty);
-        assert!(p0.cash_input.is_empty(), "the click sends no money by itself");
+        apply_bag_btn(BagBtn::GetMoney, &mut ui, &mut p0, 70);
+        assert_eq!(p0.money_box, Some(MoneyPrompt { kind: MoneyMove::Deposit, amount: 0, max: 70 }));
     }
 
     /// Spec R4: the button system enables "Gửi tiền" only while the chest is open; the
