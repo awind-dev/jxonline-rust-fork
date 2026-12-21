@@ -134,6 +134,56 @@ pub(crate) fn format_curses_field(ids: &[u16]) -> String {
     }
 }
 
+pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
+    let session_id = {
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts.get(acct).and_then(|a| a.active_session)
+    };
+    let Some(sid) = session_id else { return };
+    let sender = {
+        let txs = world.push_txs.lock().expect("push_txs");
+        txs.get(&sid).cloned()
+    };
+    if let Some(tx) = sender {
+        let _ = tx.send(line.to_string());
+    }
+}
+
+/// Re-evaluates persisted timed self-buffs (`skill_states`) via Lua on login/restart
+/// so their stat bonuses in `aura_bonuses` take effect immediately.
+fn restore_timed_buff_bonuses(world: &World, stats: &mut CharacterStats) {
+    let active: Vec<(u16, i32)> = stats
+        .skill_states
+        .iter()
+        .filter(|s| s.skill_id > 0 && s.level > 0 && s.remaining_frames > 0)
+        .map(|s| (s.skill_id, s.level))
+        .collect();
+    let mut restored_any = false;
+    for (skill_id, lv) in active {
+        let Some(d) = world.player_tables.skill_def(skill_id) else {
+            continue;
+        };
+        if d.skill_style != 2 || d.is_aura || d.lvl_set_script.is_empty() {
+            continue;
+        }
+        let norm = d.lvl_set_script.replace('/', "\\");
+        let attrs: HashMap<String, (i32, i32, i32)> = {
+            let root = world.root.lock().expect("root");
+            crate::lua_vm::eval_skill_script_attribs(&root, &norm, &d.lvl_settings, lv)
+                .into_iter()
+                .collect()
+        };
+        let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+        if bonus != crate::player::AuraStateBonus::default() {
+            stats.set_aura_bonus(skill_id, bonus);
+            restored_any = true;
+        }
+    }
+    if restored_any {
+        stats.recalc_equip_bonuses(&world.player_tables);
+    }
+}
+
 pub(crate) fn push_to_world_others(world: &World, exclude_acct: &str, role_world: i32, line: &str) {
     let session_ids: Vec<u64> = {
         let accounts = world.accounts.lock().expect("accounts");
@@ -2300,6 +2350,7 @@ fn tick_missiles(world: &World, now: u64) {
     let mut survivors: Vec<ActiveMissile> = Vec::with_capacity(missiles.len());
     let mut deaths: Vec<NpcDeathEvent> = Vec::new();
     let mut hit_fx: Vec<(i32, String)> = Vec::new();
+    let mut caster_pushes: Vec<(String, String)> = Vec::new();
     let mut events: Vec<PendingMissleEvent> = Vec::new();
     let queue_event = |events: &mut Vec<PendingMissleEvent>,
                        m: &ActiveMissile,
@@ -2339,7 +2390,6 @@ fn tick_missiles(world: &World, now: u64) {
             event_depth: m.event_depth + 1,
         });
     };
-
     {
         let mut accounts = world.accounts.lock().expect("accounts");
         let mut npcs = world.npcs.lock().expect("npcs");
@@ -2567,8 +2617,10 @@ fn tick_missiles(world: &World, now: u64) {
                                 prev_temps: m.prev_temps,
                             });
                             npc.recover_gold_data();
-                            role.pending_events
-                                .push(format!("hit {} {} 0 {}", npc.id, dmg, hp_max));
+                            caster_pushes.push((
+                                m.acct.clone(),
+                                format!("hit {} {} 0 {}\n", npc.id, dmg, hp_max),
+                            ));
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.state = NpcState::Hurt { until: now + 4 };
@@ -2577,9 +2629,9 @@ fn tick_missiles(world: &World, now: u64) {
                                 npc.next_attack_tick = now + 10;
                             }
                             npc.aggro = Some(m.acct.clone());
-                            role.pending_events.push(format!(
-                                "hit {} {} {} {}",
-                                npc.id, dmg, npc.hp, npc.hp_max
+                            caster_pushes.push((
+                                m.acct.clone(),
+                                format!("hit {} {} {} {}\n", npc.id, dmg, npc.hp, npc.hp_max),
                             ));
                         }
                         role.stat_dirty = true;
@@ -2588,7 +2640,7 @@ fn tick_missiles(world: &World, now: u64) {
                             npc.next_attack_tick = now + 10;
                         }
                         npc.aggro = Some(m.acct.clone());
-                        role.pending_events.push(format!("miss {}", npc.id));
+                        caster_pushes.push((m.acct.clone(), format!("miss {}\n", npc.id)));
                     }
                     if m.col_vanish {
                         vanished = true;
@@ -2713,6 +2765,9 @@ fn tick_missiles(world: &World, now: u64) {
     if !survivors.is_empty() {
         let mut guard = world.missiles.lock().expect("missiles");
         guard.extend(survivors);
+    }
+    for (acct, line) in &caster_pushes {
+        push_to_account(world, acct, line);
     }
     // Spawn queued child-skill events (`StartEvent`/`FlyEvent`/`CollideEvent`/`VanishedEvent`).
     for ev in events {
@@ -3764,6 +3819,7 @@ fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) 
                     &world.obstacles,
                     default_spawn,
                 );
+                restore_timed_buff_bonuses(world, &mut r.stats);
                 let vip_upgraded = apply_vip_if_needed(&mut r.stats);
                 if is_brand_new && !vip_upgraded {
                     grant_starter_potions(&mut r.stats);
