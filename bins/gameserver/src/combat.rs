@@ -374,6 +374,92 @@ impl CombatStatus {
     }
 }
 
+/// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
+pub const MAX_CALC_EXP_NUM: usize = 3;
+
+/// `defMAX_CALC_EXP_TIME` in `KNpcDeathCalcExp.h:14` (`0x4b0 = 1200` frames in `jx_linux_y`).
+pub const MAX_CALC_EXP_TIME: u32 = 1200;
+
+/// One damage-tracking slot in `KNpcDeathCalcExp`.
+/// When the attacker belongs to a party, `attack_acct` stores the party leader's account
+/// (matching `g_Team[teamId].m_nCaptain` in `KNpcDeathCalcExp::AddDamage` / `0x080b2770`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalcExpSlot {
+    pub attack_acct: String,
+    pub total_damage: i64,
+    pub time_left: u32,
+}
+
+/// Tracks up to 3 attacking parties (solo players or teams keyed by leader account)
+/// with a 1200-frame decay timer (`KNpcDeathCalcExp`, `jx_linux_y` `0x080b2710..0x080b2b80`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NpcDeathCalcExp {
+    pub slots: [CalcExpSlot; MAX_CALC_EXP_NUM],
+}
+
+impl NpcDeathCalcExp {
+    pub fn clear(&mut self) {
+        for slot in &mut self.slots {
+            slot.attack_acct.clear();
+            slot.total_damage = 0;
+            slot.time_left = 0;
+        }
+    }
+
+    /// Mirrors `KNpcDeathCalcExp::Active()` (`0x080b2710`): decrements each occupied slot's
+    /// timer and clears the slot once it reaches 0.
+    pub fn active(&mut self) {
+        for slot in &mut self.slots {
+            if slot.attack_acct.is_empty() {
+                continue;
+            }
+            slot.time_left = slot.time_left.saturating_sub(1);
+            if slot.time_left == 0 {
+                slot.attack_acct.clear();
+                slot.total_damage = 0;
+            }
+        }
+    }
+
+    /// Mirrors `KNpcDeathCalcExp::AddDamage` (`0x080b2770`).
+    /// `party_key_acct` must already be resolved to the team leader if the attacker is in a team.
+    pub fn add_damage(&mut self, party_key_acct: &str, damage: i32) {
+        if party_key_acct.is_empty() || damage <= 0 {
+            return;
+        }
+        for slot in &mut self.slots {
+            if slot.attack_acct == party_key_acct {
+                slot.total_damage = slot.total_damage.saturating_add(damage as i64);
+                slot.time_left = MAX_CALC_EXP_TIME;
+                return;
+            }
+        }
+        for slot in &mut self.slots {
+            if slot.attack_acct.is_empty() {
+                slot.attack_acct = party_key_acct.to_string();
+                slot.total_damage = damage as i64;
+                slot.time_left = MAX_CALC_EXP_TIME;
+                return;
+            }
+        }
+    }
+
+    /// Returns all non-empty `(party_key_acct, total_damage)` slots and clears the tracker.
+    pub fn take_entries(&mut self) -> Vec<(String, i64)> {
+        let mut out = Vec::with_capacity(MAX_CALC_EXP_NUM);
+        for slot in &mut self.slots {
+            if !slot.attack_acct.is_empty() && slot.total_damage > 0 {
+                out.push((std::mem::take(&mut slot.attack_acct), slot.total_damage));
+            } else {
+                slot.attack_acct.clear();
+            }
+            slot.total_damage = 0;
+            slot.time_left = 0;
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NpcInstance {
     pub id: u32,
@@ -438,6 +524,7 @@ pub struct NpcInstance {
     pub poison_interval: u64,
     pub poison_caster: Option<String>,
     pub curses: Vec<NpcCurseState>,
+    pub death_calc_exp: NpcDeathCalcExp,
     /// Per-instance camp override set by Lua `SetNpcCurCamp`.
     pub cur_camp: Option<i32>,
 }
@@ -462,6 +549,16 @@ pub struct NpcCurseState {
 }
 
 impl NpcInstance {
+    /// Records player/team damage against this NPC (`KNpc.cpp:2340` + `KNpcDeathCalcExp::AddDamage`),
+    /// clamped to remaining HP. Call this **before** subtracting `raw_dmg` from `self.hp`.
+    pub fn record_damage(&mut self, party_key_acct: &str, raw_dmg: i32) {
+        if self.kind != 0 {
+            return;
+        }
+        let clamped = raw_dmg.max(0).min(self.hp.max(0));
+        self.death_calc_exp.add_damage(party_key_acct, clamped);
+    }
+
     /// Mirrors `KNpcAI::ProcessAIType01..03` (`AIMode 1..=3` actively scan for enemies within `VisionRadius`).
     #[inline]
     pub fn is_aggressive(&self) -> bool {
@@ -829,6 +926,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_interval: 0,
                 poison_caster: None,
                 curses: Vec::new(),
+                death_calc_exp: NpcDeathCalcExp::default(),
                 cur_camp: None,
             });
             next_id += 1;
@@ -929,6 +1027,7 @@ pub struct NpcDeathEvent {
     pub acct: String,
     pub npc_id: u32,
     pub exp: i32,
+    pub hp_max: i32,
     pub npc_level: i16,
     pub npc_elite: u8,
     pub npc_name: String,
@@ -939,6 +1038,15 @@ pub struct NpcDeathEvent {
     pub drop_rate_file: String,
     pub script: String,
     pub prev_temps: [i32; 3],
+    /// Accumulated per-party damage records from `KNpcDeathCalcExp::CalcExp`
+    /// (`(leader_or_solo_acct, total_damage)`).
+    pub damage_records: Vec<(String, i64)>,
+}
+
+/// Resolves `acct` to its `KNpcDeathCalcExp` slot key using a precomputed `team_leaders` map.
+#[inline]
+pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a str) -> &'a str {
+    team_leaders.get(acct).map(String::as_str).unwrap_or(acct)
 }
 
 /// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` -> `npcs` -> `ground_items`.
@@ -953,6 +1061,7 @@ pub fn tick_npcs(
     next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     let mut poison_deaths = Vec::new();
     // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
@@ -995,6 +1104,7 @@ pub fn tick_npcs(
                     npc.poison_interval = 0;
                     npc.poison_caster = None;
                     npc.curses.clear();
+                    npc.death_calc_exp.clear();
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                     npc.rand_change_gold(seed, gold_templates);
@@ -1017,6 +1127,7 @@ pub fn tick_npcs(
         }
 
         npc.prune_curses(now);
+        npc.death_calc_exp.active();
 
         // Five-Elements Poison DoT (Độc sát) — runs every tick regardless of Hurt/Attack animation
         // so continuous hits or mob swings never pause poison damage.
@@ -1030,6 +1141,10 @@ pub fn tick_npcs(
                 npc.poison_dmg = 0;
                 npc.poison_interval = 0;
                 npc.poison_caster = None;
+            }
+            if let Some(ref acct) = credit_acct {
+                let key = party_key_from(team_leaders, acct);
+                npc.record_damage(key, pdmg);
             }
             npc.hp = (npc.hp - pdmg).max(0);
             if let Some(ref acct) = credit_acct {
@@ -1045,6 +1160,7 @@ pub fn tick_npcs(
                 };
                 npc.aggro = None;
                 npc.poison_caster = None;
+                let damage_records = npc.death_calc_exp.take_entries();
                 if let Some(acct) = credit_acct {
                     let prev_temps = accounts
                         .get(&acct)
@@ -1061,6 +1177,7 @@ pub fn tick_npcs(
                         acct,
                         npc_id: npc.id,
                         exp: npc.exp,
+                        hp_max: npc.hp_max,
                         npc_level: npc.level,
                         npc_elite: npc.elite,
                         npc_name: npc.name.clone(),
@@ -1071,6 +1188,7 @@ pub fn tick_npcs(
                         drop_rate_file: npc.drop_rate_file.clone(),
                         script: npc.script.clone(),
                         prev_temps,
+                        damage_records,
                     });
                 }
                 npc.recover_gold_data();
@@ -1167,6 +1285,10 @@ pub fn tick_npcs(
                             // `flat + damage * pct / 100` (NPC hits are melee).
                             let reflect = eb.melee_ret.max(0) + dmg * eb.melee_ret_pct.max(0) / 100;
                             if reflect > 0 && npc.hp > 0 {
+                                if let Some(ref acct) = npc.aggro.clone() {
+                                    let key = party_key_from(team_leaders, acct);
+                                    npc.record_damage(key, reflect);
+                                }
                                 npc.hp = (npc.hp - reflect).max(0);
                                 role.pending_events
                                     .push(format!("hit {} {} {} {}", npc.id, reflect, npc.hp, npc.hp_max));
@@ -1175,6 +1297,7 @@ pub fn tick_npcs(
                                         death_tick: now,
                                         revive_at: now + npc.revive_ticks,
                                     };
+                                    let damage_records = npc.death_calc_exp.take_entries();
                                     if let Some(acct) = npc.aggro.take() {
                                         let prev_temps = [
                                             role.stats.task_temps.get(&28).copied().unwrap_or(0),
@@ -1185,6 +1308,7 @@ pub fn tick_npcs(
                                             acct,
                                             npc_id: npc.id,
                                             exp: npc.exp,
+                                            hp_max: npc.hp_max,
                                             npc_level: npc.level,
                                             npc_elite: npc.elite,
                                             npc_name: npc.name.clone(),
@@ -1195,6 +1319,7 @@ pub fn tick_npcs(
                                             drop_rate_file: npc.drop_rate_file.clone(),
                                             script: npc.script.clone(),
                                             prev_temps,
+                                            damage_records,
                                         });
                                     }
                                     npc.recover_gold_data();
@@ -1494,6 +1619,7 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
             cur_camp: None,
         };
 
@@ -1559,6 +1685,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs[0].aggro.as_deref(), Some("tester"), "AIMode=3 must auto-aggro player in VisionRadius");
         assert_eq!(npcs[1].aggro, None, "AIMode=4 (passive) must not auto-aggro");
@@ -1580,6 +1707,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs_safe[0].aggro, None, "must not aggro player inside safe_zones");
 
@@ -1595,6 +1723,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs_safe[0].aggro, None, "must not aggro player with fight_state == 0");
     }
@@ -1660,6 +1789,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_interval: 18,
             poison_caster: Some("matansat".into()),
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
             cur_camp: None,
         };
         let mut accounts = HashMap::new();
@@ -1680,6 +1810,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.state.is_dead());
         assert_eq!(deaths.len(), 1);
@@ -1777,6 +1908,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
             cur_camp: None,
         };
 
@@ -1833,6 +1965,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.hp < 500, "poison DoT must deal damage during Hurt state");
         assert_eq!(npc.poison_ticks, 11);
@@ -1849,8 +1982,55 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.hp < hp_after_hurt, "poison DoT must deal damage during Attack state");
         assert_eq!(npc.poison_ticks, 10);
+    }
+
+    #[test]
+    fn death_calc_exp_tracks_three_parties_clamps_and_expires() {
+        let mut tracker = NpcDeathCalcExp::default();
+        tracker.add_damage("p1", 300);
+        tracker.add_damage("p2", 200);
+        tracker.add_damage("p3", 100);
+        // 4th party is ignored when all 3 slots are occupied.
+        tracker.add_damage("p4", 500);
+        assert_eq!(tracker.slots[0].attack_acct, "p1");
+        assert_eq!(tracker.slots[1].attack_acct, "p2");
+        assert_eq!(tracker.slots[2].attack_acct, "p3");
+
+        // Advance 1199 frames; refresh p1 only.
+        for _ in 0..(MAX_CALC_EXP_TIME - 1) {
+            tracker.active();
+        }
+        tracker.add_damage("p1", 50);
+        assert_eq!(tracker.slots[0].total_damage, 350);
+        assert_eq!(tracker.slots[0].time_left, MAX_CALC_EXP_TIME);
+        assert_eq!(tracker.slots[1].time_left, 1);
+
+        // One more tick expires p2 and p3, keeping p1.
+        tracker.active();
+        assert_eq!(tracker.slots[0].attack_acct, "p1");
+        assert!(tracker.slots[1].attack_acct.is_empty());
+        assert!(tracker.slots[2].attack_acct.is_empty());
+
+        // Freed slot accepts p4.
+        tracker.add_damage("p4", 250);
+        let entries = tracker.take_entries();
+        assert_eq!(entries, vec![("p1".to_string(), 350), ("p4".to_string(), 250)]);
+        assert!(tracker.slots.iter().all(|s| s.attack_acct.is_empty() && s.total_damage == 0 && s.time_left == 0));
+    }
+
+    #[test]
+    fn record_damage_clamps_to_remaining_hp() {
+        let mut tracker = NpcDeathCalcExp::default();
+        let mut npc_hp = 80;
+        let clamp = |hp: i32, raw: i32| raw.max(0).min(hp.max(0));
+        tracker.add_damage("a", clamp(npc_hp, 50));
+        npc_hp -= 50;
+        tracker.add_damage("b", clamp(npc_hp, 9999));
+        let entries = tracker.take_entries();
+        assert_eq!(entries, vec![("a".to_string(), 50), ("b".to_string(), 30)]);
     }
 }

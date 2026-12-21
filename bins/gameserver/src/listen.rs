@@ -1442,6 +1442,10 @@ pub fn serve(
                     }
                 }
             }
+            let team_leaders = {
+                let teams = world.teams.lock().expect("teams");
+                teams.leader_map()
+            };
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
@@ -1454,6 +1458,7 @@ pub fn serve(
                         &world.safe_zones,
                         &mut accounts,
                         &mut npcs,
+                        &team_leaders,
                     )
                 };
                 deaths.extend(tick_npcs(
@@ -1466,6 +1471,7 @@ pub fn serve(
                     &world.next_uid,
                     &world.obstacles,
                     &world.safe_zones,
+                    &team_leaders,
                 ));
                 deaths
             };
@@ -1597,6 +1603,26 @@ fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<String>, bool) 
     (death_msgs, death_skills_changed)
 }
 
+/// Result of `KNpcDeathCalcExp::CalcExp` distribution when an NPC dies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DeathExpResult {
+    /// EXP and levels gained by the last-hit killer (`ev.acct`), used for the `kill` line.
+    pub killer_exp: (i32, i32),
+    /// Drop owner for #64: party with the highest damage within `SHARE_EXP_DISTANCE`
+    /// (for a team, the member nearest to the NPC).
+    pub drop_owner: Option<String>,
+}
+
+/// Returns the `KNpcDeathCalcExp::AddDamage` slot key for `acct`:
+/// the team leader's account if `acct` belongs to a party, otherwise `acct`.
+fn party_key(world: &World, acct: &str) -> String {
+    let teams = world.teams.lock().expect("teams");
+    teams
+        .team_of(acct)
+        .map(|t| t.leader.clone())
+        .unwrap_or_else(|| acct.to_string())
+}
+
 /// Unified post-death rewards for any kill path (direct hit, AOE splash, or Poison DoT):
 /// awards combat EXP + level-ups, Dã Tẩu progress, money/equip drops, `OnDeath` messages,
 /// updated skill list, and F12 quest guide lines. Caller holds `accounts` lock (`npcs` unlocked).
@@ -1605,24 +1631,13 @@ fn apply_npc_death_rewards(
     now: u64,
     role: &mut Role,
     ev: &NpcDeathEvent,
-    party_exp: Option<(i32, i32)>,
+    exp_res: &DeathExpResult,
     death_msgs: Vec<String>,
     death_skills_changed: bool,
     out: &mut String,
 ) {
-    // `party_exp` is the killer's share from `team::share_kill_exp` (spec R6); None = solo kill.
-    let (gained, levels) = match party_exp {
-        Some(share) => share,
-        None => {
-            let exp_mult = role.stats.exp_multiplier();
-            let exp_pct = role.stats.exp_bonus_pct();
-            role.stats.add_combat_exp(
-                (ev.exp.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32,
-                ev.npc_level as i32,
-                &world.player_tables,
-            )
-        }
-    };
+    let (gained, levels) = exp_res.killer_exp;
+    let _drop_owner = exp_res.drop_owner.as_deref();
     out.push_str(&format!("kill {} {gained} {levels}\n", ev.npc_id));
     if gained > 0 {
         let display_npc = {
@@ -1718,18 +1733,82 @@ fn apply_npc_death_rewards(
     role.stat_dirty = true;
 }
 
-/// Party EXP share of a kill. Caller holds `accounts`; this takes `teams` (lock order).
-fn party_kill_exp(world: &World, accounts: &mut HashMap<String, Account>, ev: &NpcDeathEvent) -> Option<(i32, i32)> {
+/// Distributes NPC death EXP across all recorded attacking parties (`KNpcDeathCalcExp::CalcExp`)
+/// and returns both the last-hit killer's EXP gain and the drop owner for #64.
+/// Caller holds `accounts`; this takes `teams` (strict lock order: `accounts -> teams`).
+fn distribute_npc_death_exp(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    ev: &NpcDeathEvent,
+) -> DeathExpResult {
+    if ev.hp_max <= 0 || ev.damage_records.is_empty() {
+        return DeathExpResult::default();
+    }
+    let npc_pos = (ev.npc_world, ev.npc_x, ev.npc_y);
     let teams = world.teams.lock().expect("teams");
-    crate::team::share_kill_exp(
-        &mut crate::team::People::new(accounts),
-        &teams,
-        &world.player_tables,
-        &ev.acct,
-        ev.exp,
-        ev.npc_level as i32,
-        (ev.npc_world, ev.npc_x, ev.npc_y),
-    )
+    let mut killer_exp = (0, 0);
+    let mut max_damage = 0i64;
+    let mut drop_owner: Option<String> = None;
+    for (party_acct, total_dmg) in &ev.damage_records {
+        if *total_dmg <= 0 {
+            continue;
+        }
+        let share_exp = (total_dmg.saturating_mul(ev.exp.max(0) as i64) / ev.hp_max as i64) as i32;
+        if let Some((kres, anchor)) = crate::team::share_team_exp(
+            &mut crate::team::People::new(accounts),
+            &teams,
+            &world.player_tables,
+            party_acct,
+            &ev.acct,
+            share_exp,
+            ev.npc_level as i32,
+            npc_pos,
+        ) {
+            if let Some(anchor_acct) = anchor {
+                if *total_dmg > max_damage {
+                    max_damage = *total_dmg;
+                    drop_owner = Some(anchor_acct);
+                }
+                killer_exp = (killer_exp.0 + kres.0, killer_exp.1 + kres.1);
+            }
+            continue;
+        }
+        let Some(role) = accounts.get_mut(party_acct).and_then(|a| a.role.as_mut()) else {
+            continue;
+        };
+        if !crate::team::in_share_range(npc_pos, (role.world, role.x, role.y)) {
+            continue;
+        }
+        if *total_dmg > max_damage {
+            max_damage = *total_dmg;
+            drop_owner = Some(party_acct.clone());
+        }
+        if role.stats.is_dead() || share_exp <= 0 {
+            continue;
+        }
+        let exp_mult = role.stats.exp_multiplier();
+        let exp_pct = role.stats.exp_bonus_pct();
+        let boosted = (share_exp.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32;
+        let (gained, levels) = role.stats.add_combat_exp(boosted, ev.npc_level as i32, &world.player_tables);
+        role.stat_dirty = true;
+        if party_acct == &ev.acct {
+            killer_exp = (killer_exp.0 + gained, killer_exp.1 + levels);
+        } else {
+            if gained > 0 {
+                role.pending_events
+                    .push(format!("msg Nhận được {gained} điểm kinh nghiệm."));
+            }
+            if levels > 0 {
+                let lv = role.stats.level;
+                role.pending_events
+                    .push(format!("msg Chúc mừng bạn đã lên cấp {lv}!"));
+            }
+        }
+    }
+    DeathExpResult {
+        killer_exp,
+        drop_owner,
+    }
 }
 
 /// Completes a background kill (Poison DoT tick, AOE splash kill, or delayed projectile kill)
@@ -1739,14 +1818,14 @@ fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDeathEvent) {
     let mut buf = String::new();
     {
         let mut accounts = world.accounts.lock().expect("accounts");
-        let party_exp = party_kill_exp(world, &mut accounts, ev);
+        let exp_res = distribute_npc_death_exp(world, &mut accounts, ev);
         if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
             apply_npc_death_rewards(
                 world,
                 now,
                 role,
                 ev,
-                party_exp,
+                &exp_res,
                 death_msgs,
                 death_skills_changed,
                 &mut buf,
@@ -1922,6 +2001,7 @@ fn tick_projectiles(world: &World, now: u64) {
     for proj in due {
         let mut deaths: Vec<NpcDeathEvent> = Vec::new();
         {
+            let proj_key = party_key(world, &proj.acct);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&proj.acct).and_then(|a| a.role.as_mut()) else {
                 continue;
@@ -1962,6 +2042,7 @@ fn tick_projectiles(world: &World, now: u64) {
                         proj.seed ^ 0xC817,
                     );
                     primary_dmg = Some(dmg);
+                    npc.record_damage(&proj_key, dmg);
                     npc.hp = (npc.hp - dmg).max(0);
                     if npc.hp <= 0 {
                         npc.state = NpcState::Dead {
@@ -1970,10 +2051,12 @@ fn tick_projectiles(world: &World, now: u64) {
                         };
                         npc.aggro = None;
                         let hp_max = npc.hp_max;
+                        let damage_records = npc.death_calc_exp.take_entries();
                         deaths.push(NpcDeathEvent {
                             acct: proj.acct.clone(),
                             npc_id: npc.id,
                             exp: npc.exp,
+                            hp_max,
                             npc_level: npc.level,
                             npc_elite: npc.elite,
                             npc_name: npc.name.clone(),
@@ -1984,6 +2067,7 @@ fn tick_projectiles(world: &World, now: u64) {
                             drop_rate_file: npc.drop_rate_file.clone(),
                             script: npc.script.clone(),
                             prev_temps: proj.prev_temps,
+                            damage_records,
                         });
                         npc.recover_gold_data();
                         role.pending_events
@@ -2046,6 +2130,7 @@ fn tick_projectiles(world: &World, now: u64) {
                         hit_deadly_pct(&role.stats, &proj.eval_dmg),
                         proj.seed ^ 0xC817 ^ (other.id as u64),
                     );
+                    other.record_damage(&proj_key, sdmg);
                     other.hp = (other.hp - sdmg).max(0);
                     role.stats
                         .apply_steal(sdmg, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
@@ -2056,10 +2141,12 @@ fn tick_projectiles(world: &World, now: u64) {
                         };
                         other.aggro = None;
                         let hp_max = other.hp_max;
+                        let damage_records = other.death_calc_exp.take_entries();
                         deaths.push(NpcDeathEvent {
                             acct: proj.acct.clone(),
                             npc_id: other.id,
                             exp: other.exp,
+                            hp_max,
                             npc_level: other.level,
                             npc_elite: other.elite,
                             npc_name: other.name.clone(),
@@ -2070,6 +2157,7 @@ fn tick_projectiles(world: &World, now: u64) {
                             drop_rate_file: other.drop_rate_file.clone(),
                             script: other.script.clone(),
                             prev_temps: proj.prev_temps,
+                            damage_records,
                         });
                         other.recover_gold_data();
                         role.pending_events
@@ -2364,6 +2452,10 @@ fn tick_missiles(world: &World, now: u64) {
     };
     let mut survivors: Vec<ActiveMissile> = Vec::with_capacity(missiles.len());
     let mut deaths: Vec<NpcDeathEvent> = Vec::new();
+    let team_leaders = {
+        let teams = world.teams.lock().expect("teams");
+        teams.leader_map()
+    };
     let mut hit_fx: Vec<(i32, String)> = Vec::new();
     let mut caster_pushes: Vec<(String, String)> = Vec::new();
     let mut events: Vec<PendingMissleEvent> = Vec::new();
@@ -2602,6 +2694,7 @@ fn tick_missiles(world: &World, now: u64) {
                             hit_deadly_pct(&role.stats, &m.eval_dmg),
                             tseed,
                         );
+                        npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         hit_fx.push((
                             m.world_id,
@@ -2616,10 +2709,12 @@ fn tick_missiles(world: &World, now: u64) {
                             };
                             npc.aggro = None;
                             let hp_max = npc.hp_max;
+                            let damage_records = npc.death_calc_exp.take_entries();
                             deaths.push(NpcDeathEvent {
                                 acct: m.acct.clone(),
                                 npc_id: npc.id,
                                 exp: npc.exp,
+                                hp_max,
                                 npc_level: npc.level,
                                 npc_elite: npc.elite,
                                 npc_name: npc.name.clone(),
@@ -2630,6 +2725,7 @@ fn tick_missiles(world: &World, now: u64) {
                                 drop_rate_file: npc.drop_rate_file.clone(),
                                 script: npc.script.clone(),
                                 prev_temps: m.prev_temps,
+                                damage_records,
                             });
                             npc.recover_gold_data();
                             caster_pushes.push((
@@ -2709,6 +2805,7 @@ fn tick_missiles(world: &World, now: u64) {
                             hit_deadly_pct(&role.stats, &m.eval_dmg),
                             tseed,
                         );
+                        npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         hit_fx.push((
                             m.world_id,
@@ -2723,10 +2820,12 @@ fn tick_missiles(world: &World, now: u64) {
                             };
                             npc.aggro = None;
                             let hp_max = npc.hp_max;
+                            let damage_records = npc.death_calc_exp.take_entries();
                             deaths.push(NpcDeathEvent {
                                 acct: m.acct.clone(),
                                 npc_id: npc.id,
                                 exp: npc.exp,
+                                hp_max,
                                 npc_level: npc.level,
                                 npc_elite: npc.elite,
                                 npc_name: npc.name.clone(),
@@ -2737,6 +2836,7 @@ fn tick_missiles(world: &World, now: u64) {
                                 drop_rate_file: npc.drop_rate_file.clone(),
                                 script: npc.script.clone(),
                                 prev_temps: m.prev_temps,
+                                damage_records,
                             });
                             npc.recover_gold_data();
                             role.pending_events
@@ -3724,6 +3824,7 @@ fn apply_mission_and_npc_ops_depth(
                         poison_caster: None,
                         curses: Vec::new(),
                         cur_camp: None,
+                        death_calc_exp: Default::default(),
                     });
                     spawned.id = next_id;
                     spawned.world = *world_id;
@@ -6231,6 +6332,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     apply_skill_element_effect(target, now, &name, skill_lv, &eval_dmg, elem, base)
                 };
 
+                let atk_key = crate::combat::party_key_from(
+                    &world.teams.lock().expect("teams").leader_map(),
+                    &name,
+                )
+                .to_string();
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
@@ -6241,6 +6347,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             hit_deadly_pct(&role.stats, &eval_dmg),
                             seed ^ 0xC817,
                         );
+                        npc.record_damage(&atk_key, dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         if npc.hp <= 0 {
                             npc.state = NpcState::Dead {
@@ -6248,6 +6355,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 revive_at: now + npc.revive_ticks,
                             };
                             npc.aggro = None;
+                            let damage_records = npc.death_calc_exp.take_entries();
                             let kill_step = CombatStep::Kill {
                                 dmg,
                                 hp_max: npc.hp_max,
@@ -6255,6 +6363,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                     acct: name.clone(),
                                     npc_id: npc.id,
                                     exp: npc.exp,
+                                    hp_max: npc.hp_max,
                                     npc_level: npc.level,
                                     npc_elite: npc.elite,
                                     npc_name: npc.name.clone(),
@@ -6265,6 +6374,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                     drop_rate_file: npc.drop_rate_file.clone(),
                                     script: npc.script.clone(),
                                     prev_temps,
+                                    damage_records,
                                 },
                             };
                             // Mirrors KNpc.cpp:1076 (`m_cGold.RecoverBackData()` on death)
@@ -6320,6 +6430,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             hit_deadly_pct(&role.stats, &eval_dmg),
                             seed ^ 0xC817 ^ (other.id as u64),
                         );
+                        other.record_damage(&atk_key, sdmg);
                         other.hp = (other.hp - sdmg).max(0);
                         role.stats
                             .apply_steal(sdmg, eval_dmg.steal_life, eval_dmg.steal_mana);
@@ -6330,10 +6441,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             };
                             other.aggro = None;
                             let hp_max = other.hp_max;
+                            let damage_records = other.death_calc_exp.take_entries();
                             splash_deaths.push(NpcDeathEvent {
                                 acct: name.clone(),
                                 npc_id: other.id,
                                 exp: other.exp,
+                                hp_max,
                                 npc_level: other.level,
                                 npc_elite: other.elite,
                                 npc_name: other.name.clone(),
@@ -6344,6 +6457,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 drop_rate_file: other.drop_rate_file.clone(),
                                 script: other.script.clone(),
                                 prev_temps,
+                                damage_records,
                             });
                             other.recover_gold_data();
                             role.pending_events
@@ -6394,9 +6508,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let was_kill = matches!(step, CombatStep::Kill { .. });
             let out = {
                 let mut accounts = world.accounts.lock().expect("accounts");
-                let party_exp = match &step {
-                    CombatStep::Kill { ev, .. } => party_kill_exp(world, &mut accounts, ev),
-                    _ => None,
+                let exp_res = match &step {
+                    CombatStep::Kill { ev, .. } => distribute_npc_death_exp(world, &mut accounts, ev),
+                    _ => DeathExpResult::default(),
                 };
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -6416,7 +6530,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             now,
                             role,
                             &ev,
-                            party_exp,
+                            &exp_res,
                             death_msgs,
                             death_skills_changed,
                             &mut out,
@@ -9275,6 +9389,70 @@ fail admin_card_denied
         world.teams.lock().unwrap().make_for_test("me", &["mate"]);
         assert!(say("say team a").ends_with("ok say\n"));
         assert_eq!(readers(), ["mate"]);
+    }
+
+    #[test]
+    fn death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner() {
+        let Some(world) = world_with_role("killer") else { return };
+        add_role(&world, "top", "少林派");
+        add_role(&world, "mate", "少林派");
+        add_role(&world, "far", "唐门");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            for (acct, x, y) in [("killer", 1000, 1000), ("top", 1500, 1000), ("mate", 1050, 1000), ("far", 1768, 1000)] {
+                let r = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+                r.world = 53;
+                r.x = x;
+                r.y = y;
+                r.stats.level = 10;
+                r.stats.exp = 0;
+                r.stats.next_exp = 10000;
+            }
+        }
+        world.teams.lock().unwrap().make_for_test("top", &["mate"]);
+
+        let ev = NpcDeathEvent {
+            acct: "killer".into(),
+            npc_id: 99,
+            exp: 1000,
+            hp_max: 1000,
+            npc_level: 10,
+            npc_elite: 0,
+            npc_name: "TestMob".into(),
+            npc_world: 53,
+            npc_x: 1000,
+            npc_y: 1000,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            script: String::new(),
+            prev_temps: [0, 0, 0],
+            damage_records: vec![
+                ("top".into(), 600),
+                ("killer".into(), 100),
+                ("far".into(), 300),
+            ],
+        };
+        let res = {
+            let mut accounts = world.accounts.lock().unwrap();
+            distribute_npc_death_exp(&world, &mut accounts, &ev)
+        };
+        // Killer (solo, in range) gets 100 EXP.
+        assert_eq!(res.killer_exp, (100, 0));
+        // Drop owner is the highest-damage party ("top"'s team) -> nearest member ("mate").
+        assert_eq!(res.drop_owner.as_deref(), Some("mate"));
+
+        let accounts = world.accounts.lock().unwrap();
+        let top_r = accounts.get("top").unwrap().role.as_ref().unwrap();
+        let mate_r = accounts.get("mate").unwrap().role.as_ref().unwrap();
+        let far_r = accounts.get("far").unwrap().role.as_ref().unwrap();
+        // Team pool = 600 EXP split equally (65% each = 390).
+        assert_eq!(top_r.stats.exp, 390);
+        assert_eq!(mate_r.stats.exp, 390);
+        assert!(top_r.pending_events.iter().any(|l| l.contains("390")));
+        assert!(mate_r.pending_events.iter().any(|l| l.contains("390")));
+        // Solo player at distance == 768 (strict <) gets nothing.
+        assert_eq!(far_r.stats.exp, 0);
+        assert!(far_r.pending_events.is_empty());
     }
 
     /// Puts plain items of the given `(uid, width, height, tab, x, y)` in a room.
