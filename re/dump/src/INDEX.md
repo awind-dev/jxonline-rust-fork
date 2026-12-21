@@ -37,6 +37,22 @@ Mục đích: đọc & đối chiếu nhanh logic gốc giống như đọc `ori
 | [KBuySell.c](KBuySell.c) | `KBuySell` | 30/30 | 3.384 | Hệ thống NPC shop, mua bán |
 | [KItemList.c](KItemList.c) | `KItemList` | 141/141 | 8.694 | Túi đồ, trang bị, kích ngũ hành, `Abrade*`, `BackupTrade`/`RecoverTrade` |
 
-## Các đợt kế tiếp (`⏳ Chờ làm`)
+## Đợt 4 — Player, Team, World, Task & AI (`✅ Hoàn thành`)
 
-- **Đợt 4 — Player, Team, World & AI:** `KPlayer.c` (chia nhóm), `KTeam.c` (25 hàm), `KNpcAI.c` (45 hàm), `KSubWorld.c` (59 hàm), `KRegion.c` (54 hàm), `KTaskValues.c` (18 hàm), `KTaskTimerList.c` (16 hàm).
+| File | Class / Nhóm | Số hàm | Dòng | Mô tả |
+|---|---|---:|---:|---|
+| [KTeam.c](KTeam.c) | `KTeam` | 23/23 | 1.013 | Toàn bộ `KTeam`: tạo/giải tán/thêm/xóa thành viên tổ đội |
+| [KNpcAI.c](KNpcAI.c) | `KNpcAI` | 45/45 | 5.860 | Toàn bộ AI quái và NPC |
+| [KSubWorld.c](KSubWorld.c) | `KSubWorld` | 55/55 | 3.083 | Quản lý bản đồ / SubWorld |
+| [KRegion.c](KRegion.c) | `KRegion` | 50/50 | 1.898 | Quản lý Region / ô bản đồ / sync |
+| [KTaskValues.c](KTaskValues.c) | `KTaskValues` | 18/18 | 847 | Lưu/đọc biến nhiệm vụ Task |
+| [KTaskTimerList.c](KTaskTimerList.c) | `KTaskTimerList` | 16/16 | 606 | Timer nhiệm vụ |
+| [KPlayer_exp.c](KPlayer_exp.c) | `KPlayer` (Exp/Level/Money) | 10/10 | 661 | `AddExp`, `DirectAddExp`, `LevelUp`, `AddLeadExp`, `Pay`, `Earn`... |
+| [KPlayer_trade.c](KPlayer_trade.c) | `KPlayer` (Trade) | 12/12 | 1.342 | Giao dịch giữa người chơi (`TradeDecision`, `c2sTradeReplyStart`, `CancelTrade`...) |
+| [KPlayer_shop.c](KPlayer_shop.c) | `KPlayer` (Shop/Stall) | 5/5 | 276 | `BuyItem`, `SellItem`, `ProcessStallProtocol`... |
+| [KPlayer_save.c](KPlayer_save.c) | `KPlayer` (Save/Load/Revive) | 17/17 | 2.468 | Lưu/tải nhân vật, skill list, hồi sinh |
+
+## Tổng kết
+
+- **Đã hoàn thành cả 4 đợt:** **24 file `.c`**, **881/881 hàm** (0 lỗi), **53.057 dòng** pseudocode C chuẩn DWARF.
+- Các phần đời sau (`KPartnerSetting`, `KFightPartner`, `KTongLogic*`, `KLeague*`, `NW_*`, phần lớn 1.109 hàm Lua chưa dùng) **cố ý không dump** theo phạm vi **SHXT** trong [AGENTS.md](../../../AGENTS.md).
