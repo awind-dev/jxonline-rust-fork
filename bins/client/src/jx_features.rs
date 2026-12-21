@@ -3002,12 +3002,14 @@ fn spawn_skill_visuals(
                     let radius = if stationary {
                         48.0
                     } else {
-                        (def.speed.max(16) as f32 * def.life_time.clamp(8, 22) as f32 * 0.45)
-                            .clamp(110.0, 210.0)
+                        (def.speed as f32 * def.life_time as f32).max(48.0)
                     };
                     for i in 0..n {
                         let angle = std::f32::consts::TAU * (i as f32 / n as f32);
-                        let ray = rotate_iso(Vec2::new(radius, 0.0), angle);
+                        let (sin_a, cos_a) = angle.sin_cos();
+                        // Pure scene-space circle matching server `spawn_ring_missiles` and
+                        // original `KSkill::CastCircle` (`g_DirCos` / `g_DirSin`).
+                        let ray = Vec2::new(radius * cos_a, radius * sin_a);
                         let start = if stationary { origin + ray } else { origin };
                         let motion = if stationary {
                             MissileMotion::Stationary
@@ -3092,11 +3094,16 @@ fn spawn_skill_visuals(
         0.45
     };
 
-    let (end_spr, end_info, end_snd) = if stationary {
+    let (end_spr, end_info, end_snd) = if stationary || meta.missles_form == 3 {
+        // For `missles_form == 3`, collision explosions (`AnimFile4`) are driven by server `mhit`
+        // events; reaching end-of-range only plays `vanish_spr` (`AnimFile3`), matching
+        // `KMissle.cpp` when `AutoExplode == 0`.
         if !def.vanish_spr.is_empty() {
             (def.vanish_spr.clone(), def.vanish_info, def.vanish_snd.clone())
-        } else {
+        } else if stationary {
             (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
+        } else {
+            (String::new(), AnimInfo::default(), String::new())
         }
     } else if !def.collide_spr.is_empty() {
         (def.collide_spr.clone(), def.collide_info, def.collide_snd.clone())
@@ -3227,16 +3234,14 @@ pub fn tick_skill_missiles(
         let Some(def) = missles.for_skill(&skills, skill_id) else {
             continue;
         };
-        if def.fly_spr.is_empty() && matches!(skill_id, 1 | 2 | 53) {
-            let (spr, info, snd) = if !def.collide_spr.is_empty() {
-                (&def.collide_spr, def.collide_info, &def.collide_snd)
-            } else {
-                (&def.vanish_spr, def.vanish_info, &def.vanish_snd)
-            };
-            if !spr.is_empty() {
-                spawn_impact_burst(&mut commands, &files, spr, info, target_scene, def.height);
-                audio.play_skill_sfx(snd);
-            }
+        let (spr, info, snd) = if !def.collide_spr.is_empty() {
+            (&def.collide_spr, def.collide_info, &def.collide_snd)
+        } else {
+            (&def.vanish_spr, def.vanish_info, &def.vanish_snd)
+        };
+        if !spr.is_empty() {
+            spawn_impact_burst(&mut commands, &files, spr, info, target_scene, def.height);
+            audio.play_skill_sfx(snd);
         }
     }
 
@@ -3427,10 +3432,12 @@ pub fn tick_player_buff_effects(
             .is_some_and(|m| m.is_aura && m.state_special_id > 0)
             && stats.skills.iter().any(|s| s.id == *sid && s.level >= 1)
     });
+    let mut despawned: Vec<Entity> = Vec::new();
     if active_right_aura != *last_right_aura {
         *last_right_aura = active_right_aura;
         for (e, _, _, _, existing) in &effects {
-            if existing.is_aura {
+            if existing.is_aura && !despawned.contains(&e) {
+                despawned.push(e);
                 commands.entity(e).despawn();
             }
         }
@@ -3453,7 +3460,10 @@ pub fn tick_player_buff_effects(
             continue;
         }
         for (e, _, _, _, existing) in &effects {
-            if (meta.is_aura && existing.is_aura) || existing.skill_id == sid {
+            if ((meta.is_aura && existing.is_aura) || existing.skill_id == sid)
+                && !despawned.contains(&e)
+            {
+                despawned.push(e);
                 commands.entity(e).despawn();
             }
         }
@@ -3521,6 +3531,9 @@ pub fn tick_player_buff_effects(
     let riding = stats.horse;
     let dead = stats.hp <= 0;
     for (e, mut tf, mut sp, mut vis, mut b) in &mut effects {
+        if despawned.contains(&e) {
+            continue;
+        }
         b.t += dt;
         if b.is_skill_state {
             if let Some(st) = stats.skill_states.iter().find(|s| s.skill_id == b.skill_id && s.remaining_secs > 0.0) {

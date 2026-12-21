@@ -207,6 +207,7 @@ pub(crate) struct NpcMark {
     x: i32,
     y: i32,
     pub(crate) render_pos: Vec2,
+    move_speed: f32,
     pub(crate) curse_state_ids: Vec<u16>,
     name: String,
 }
@@ -382,6 +383,7 @@ struct NetRemotePlayer {
     curse_state_ids: Vec<u16>,
     dir: usize,
     pk_mode: u8,
+    status_flags: u8,
 }
 
 #[derive(Resource, Default)]
@@ -394,12 +396,14 @@ pub(crate) struct RemotePlayers {
     pub(crate) render_positions: HashMap<u32, Vec2>,
     pub(crate) camps: HashMap<u32, i32>,
     pub(crate) pk_modes: HashMap<u32, u8>,
+    pub(crate) status_flags: HashMap<u32, u8>,
     pub(crate) hps: HashMap<u32, (i32, i32)>,
     pub(crate) curses: HashMap<u32, Vec<u16>>,
     pub(crate) dead: std::collections::HashSet<u32>,
     pending_moves: Vec<(u32, Vec2, String, i32, usize)>,
     pending_jumps: Vec<(u32, JumpMotion, usize)>,
     pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2)>,
+    pending_mhit: Vec<(u16, Vec2)>,
     pending_leaves: Vec<u32>,
 }
 
@@ -914,7 +918,9 @@ fn spawn_net_reader(
                         || l.starts_with("pjump ")
                         || l.starts_with("pcurse ")
                         || l.starts_with("pcast ")
+                        || l.starts_with("mhit ")
                         || l.starts_with("ppk ")
+                        || l.starts_with("pstatus ")
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
@@ -1226,7 +1232,18 @@ fn network(
                 },
                 dir: if parts.len() >= 23 { (n(22).clamp(0, 7)) as usize } else { 0 },
                 pk_mode: if parts.len() >= 24 { n(23).clamp(0, 2) as u8 } else { 0 },
+                status_flags: if parts.len() >= 25 { n(24).clamp(0, 255) as u8 } else { 0 },
             });
+            continue;
+        }
+        if parts.first() == Some(&"pstatus") && parts.len() >= 3 {
+            let id = parts[1].parse::<u32>().unwrap_or(0);
+            let flags = parts[2].parse::<u8>().unwrap_or(0);
+            if flags == 0 {
+                remote_players.status_flags.remove(&id);
+            } else {
+                remote_players.status_flags.insert(id, flags);
+            }
             continue;
         }
         if parts.first() == Some(&"ppk") && parts.len() >= 3 {
@@ -1285,6 +1302,15 @@ fn network(
             }
             continue;
         }
+        if parts.first() == Some(&"mhit") && parts.len() >= 4 {
+            let sid = parts[1].parse::<u16>().unwrap_or(0);
+            let hx = parts[2].parse::<i32>().unwrap_or(0) as f32;
+            let hy = parts[3].parse::<i32>().unwrap_or(0) as f32;
+            if sid > 0 {
+                remote_players.pending_mhit.push((sid, Vec2::new(hx, hy)));
+            }
+            continue;
+        }
         if parts.first() == Some(&"pcast") && parts.len() >= 10 {
             let id = parts[1].parse::<u32>().unwrap_or(0);
             let act = parts[2].to_string();
@@ -1316,6 +1342,13 @@ fn network(
             remote_players.names = list.iter().map(|r| (r.id, r.name.clone())).collect();
             remote_players.camps = list.iter().map(|r| (r.id, r.camp)).collect();
             remote_players.pk_modes = list.iter().map(|r| (r.id, r.pk_mode)).collect();
+            for r in &list {
+                if r.status_flags == 0 {
+                    remote_players.status_flags.remove(&r.id);
+                } else {
+                    remote_players.status_flags.insert(r.id, r.status_flags);
+                }
+            }
             remote_players.hps = list.iter().map(|r| (r.id, (r.hp, r.hp_max))).collect();
             remote_players.curses = list
                 .iter()
@@ -1520,7 +1553,7 @@ fn network(
             let _ = net.tx.send(format!("token {token}"));
             continue;
         }
-        if msg == "bye" {
+        if msg == "bye" || msg.starts_with("ok aura ") {
             continue;
         }
         if !msg.starts_with("ok move ")
@@ -1543,6 +1576,15 @@ fn network(
             && !msg.starts_with("ok use_portal")
             && !msg.starts_with("ok buy_portal")
             && !msg.starts_with("ok cast ")
+            && !msg.starts_with("ok aura ")
+            && !msg.starts_with("pmove ")
+            && !msg.starts_with("pjump ")
+            && !msg.starts_with("pcurse ")
+            && !msg.starts_with("pcast ")
+            && !msg.starts_with("mhit ")
+            && !msg.starts_with("ppk ")
+            && !msg.starts_with("pstatus ")
+            && !msg.starts_with("pleave ")
             && msg != "ok inv"
             && msg != "ok quests"
         {
@@ -1761,6 +1803,7 @@ fn network(
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
+                "fail is_exp_skill" => "Kỹ năng này phải luyện độ thông thạo bằng cách sử dụng, không thể cộng điểm trực tiếp!",
                 "fail not_learned" => "Chưa học võ công này, đạt cấp 10 hãy tìm đệ tử môn phái để nhập phái học!",
                 "fail req_level" => "Cấp độ nhân vật chưa đủ để sử dụng hoặc nâng cấp!",
                 "fail req_sex" => "Giới tính nhân vật không phù hợp để mặc trang bị này!",
@@ -2097,9 +2140,12 @@ fn handle_warp(
 }
 
 fn send_actions(
+    time: Res<Time>,
     f: Res<Form>,
-    stats: Res<hud_ui::PlayerStats>,
+    mut stats: ResMut<hud_ui::PlayerStats>,
     catalog: Res<hud_ui::SkillCatalog>,
+    mut ui_state: ResMut<hud_ui::InGameUiState>,
+    mut chat: ResMut<chat_ui::ChatState>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut inv: ResMut<inv_ui::InventoryState>,
     mut dialog: ResMut<dialog_ui::DialogState>,
@@ -2108,11 +2154,45 @@ fn send_actions(
 ) {
     if !f.in_game {
         *synced_aura = None;
+        ui_state.auto_buff = false;
+        ui_state.auto_buff_timer = 0.0;
         return;
+    }
+    if std::mem::take(&mut actions.toggle_auto_buff) {
+        ui_state.auto_buff = !ui_state.auto_buff;
+        ui_state.auto_buff_timer = 0.0;
+        if ui_state.auto_buff {
+            chat.push_sys("Auto buff bật.");
+        } else {
+            chat.push_sys("Auto buff tắt.");
+        }
     }
     if stats.hp <= 0 {
         *synced_aura = None;
+        ui_state.auto_buff = false;
     } else {
+        if ui_state.auto_buff {
+            ui_state.auto_buff_timer -= time.delta_secs();
+            if ui_state.auto_buff_timer <= 0.0 {
+                ui_state.auto_buff_timer = 0.19;
+                let mut auras: Vec<u16> = stats
+                    .skills
+                    .iter()
+                    .filter(|s| s.level >= 1 && catalog.0.get(&s.id).is_some_and(|m| m.is_aura))
+                    .map(|s| s.id)
+                    .collect();
+                auras.sort_unstable();
+                auras.dedup();
+                if !auras.is_empty() {
+                    let next_idx = stats
+                        .right_skill
+                        .and_then(|cur| auras.iter().position(|&id| id == cur))
+                        .map(|i| (i + 1) % auras.len())
+                        .unwrap_or(0);
+                    stats.right_skill = Some(auras[next_idx]);
+                }
+            }
+        }
         let want_aura = stats.right_skill.filter(|sid| {
             catalog.0.get(sid).is_some_and(|m| m.is_aura)
                 && stats.skills.iter().any(|s| s.id == *sid && s.level >= 1)
@@ -2770,16 +2850,33 @@ fn walk(
                     if sid == 713 {
                         p.stealth_t = 15.0;
                     }
-                    let cd_s = nav
+                    let (cd_s, is_ring_attack) = nav
                         .catalog
                         .0
                         .get(&sid)
-                        .map(|m| m.cooldown_secs(stats.horse))
-                        .unwrap_or(0.0);
+                        .map(|m| {
+                            (
+                                m.cooldown_secs(stats.horse),
+                                m.missles_form == 3 && m.target_enemy,
+                            )
+                        })
+                        .unwrap_or((0.0, false));
                     if cd_s > 0.0 {
                         p.skill_cds.insert(sid, cd_s);
                     }
-                    actions.pending_buffs.push(sid);
+                    if is_ring_attack {
+                        p.sitting = false;
+                        p.target = None;
+                        p.path.clear();
+                        p.path_goal = None;
+                        p.last_click_cell = None;
+                        p.pickup_target = None;
+                        p.talk_target = None;
+                        p.obj_target = None;
+                        p.moving = false;
+                    } else {
+                        actions.pending_buffs.push(sid);
+                    }
                     let _ = net.tx.send(format!("cast {sid}"));
                 }
             } else {
@@ -3085,6 +3182,10 @@ fn walk(
             p.anim_t = 0.0;
             let _ = net.tx.send(format!("move {} {} stand", p.pos.x as i32, p.pos.y as i32));
         }
+    } else if p.attack_anim_t > 0.0 {
+        // Authentic JX1 behavior (`KNpc::OnSkill` / `m_ProcessAI`): lock movement
+        // across all sects while an attack/magic/hurt animation is playing.
+        p.moving = false;
     } else {
         let cur_speed = if p.running { stats.run_speed } else { stats.walk_speed };
         let mut delta = Vec2::ZERO; // scene units
@@ -3638,6 +3739,7 @@ fn animate_player(
     inv: Res<inv_ui::InventoryState>,
     dialog: Res<dialog_ui::DialogState>,
     audio: Res<audio::Audio>,
+    remote: Res<RemotePlayers>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut player: Query<&mut Player>,
@@ -3654,10 +3756,15 @@ fn animate_player(
     if let Some(sfx) = p.pending_oneshot_sfx.take() {
         audio.play_player_oneshot_for(sfx, stats.sex, stats.horse);
     }
+    let my_sflags = remote.status_flags.get(&fnv1a_acct(&f.account)).copied().unwrap_or(0);
     let hurt_tint = if p.hurt_flash_t > 0.0 {
         Color::srgb(1.0, 0.42, 0.42)
     } else if p.stealth_t > 0.0 {
         Color::srgba(0.84, 0.94, 1.0, 0.38)
+    } else if (my_sflags & 1) != 0 {
+        Color::srgb(0.18, 0.24, 0.18)
+    } else if (my_sflags & 2) != 0 {
+        Color::srgb(0.65, 0.85, 1.0)
     } else {
         Color::WHITE
     };
@@ -3872,7 +3979,7 @@ fn report(
     let need_npcs = sync.last_npcs_rx != rx
         || sync.last_npcs_ry != ry
         || (p.pos - sync.last_npcs_pos).length() >= 96.0
-        || sync.since_report >= 0.25;
+        || sync.since_report >= 0.10;
 
     if need_npcs {
         sync.since_report = 0.0;
@@ -3958,9 +4065,15 @@ fn show_npcs(
                 mark.x = n.x;
                 mark.y = n.y;
                 let target = Vec2::new(n.x as f32, n.y as f32);
-                if (target - mark.render_pos).length() > 384.0 {
+                let move_dist = (target - mark.render_pos).length();
+                if move_dist > 384.0 {
                     mark.render_pos = target;
                     tf.translation = Vec3::new(target.x, -target.y * 0.5, world::depth(target.y * 0.5));
+                } else if dx != 0 || dy != 0 {
+                    // Estimate constant travel speed (scene px/s) to match `KNpc::ServeMove`
+                    // over the 0.10s sync cadence without exponential "dash-then-brake" jitter.
+                    let est = ((dx as f32).hypot(dy as f32) / 0.10).clamp(50.0, 320.0);
+                    mark.move_speed = mark.move_speed * 0.5 + est * 0.5;
                 }
                 mark.level = n.level;
                 mark.hp = n.hp;
@@ -4046,6 +4159,7 @@ fn show_npcs(
                         x: n.x,
                         y: n.y,
                         render_pos: Vec2::new(n.x as f32, n.y as f32),
+                        move_speed: 110.0,
                         curse_state_ids: n.curse_state_ids.clone(),
                         name: n.name.clone(),
                     },
@@ -4288,14 +4402,22 @@ fn show_npcs(
 
 fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)>) {
     let dt = time.delta_secs().min(0.05);
-    let alpha = 1.0 - (-14.0 * dt).exp();
     for (mut mark, mut tf) in &mut q {
         let target = Vec2::new(mark.x as f32, mark.y as f32);
         let delta = target - mark.render_pos;
-        if delta.length_squared() < 0.25 {
+        let dist = delta.length();
+        if dist <= 0.5 {
             mark.render_pos = target;
         } else {
-            mark.render_pos += delta * alpha;
+            // Mirror `KNpc::ServeMove`: steady constant-velocity step toward destination
+            // (with gentle catch-up only if far behind), eliminating rubbery ease-out stops.
+            let catchup = if dist > 48.0 { (dist / 48.0).min(2.5) } else { 1.0 };
+            let max_step = mark.move_speed.max(50.0) * catchup * dt;
+            if max_step >= dist {
+                mark.render_pos = target;
+            } else {
+                mark.render_pos += (delta / dist) * max_step;
+            }
         }
         tf.translation = Vec3::new(
             mark.render_pos.x,
@@ -4780,6 +4902,7 @@ fn sync_remote_players(
         remote.render_positions.remove(&id);
         remote.camps.remove(&id);
         remote.pk_modes.remove(&id);
+        remote.status_flags.remove(&id);
         remote.hps.remove(&id);
         remote.curses.remove(&id);
         remote.dead.remove(&id);
@@ -4820,6 +4943,9 @@ fn sync_remote_players(
                 m.action_anim = None;
             }
         }
+    }
+    for (sid, pos) in std::mem::take(&mut remote.pending_mhit) {
+        actions.pending_hit_impacts.push((sid, pos));
     }
     let casts = std::mem::take(&mut remote.pending_casts);
     let my_id = fnv1a_acct(&f.account);
@@ -5030,6 +5156,7 @@ fn sync_remote_players(
         remote.render_positions.remove(&id);
         remote.camps.remove(&id);
         remote.pk_modes.remove(&id);
+        remote.status_flags.remove(&id);
         remote.hps.remove(&id);
         remote.curses.remove(&id);
         remote.dead.remove(&id);
@@ -5277,6 +5404,14 @@ fn animate_remote_players(
         let fpd = (spr.frames.len() / dirs).max(1);
         let frame_idx = (dir % dirs) * fpd + (((frac * f32::from(fpd as u16)) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, z, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
+        let sflags = remote.status_flags.get(&part.0).copied().unwrap_or(0);
+        sp.color = if (sflags & 1) != 0 {
+            Color::srgb(0.18, 0.24, 0.18)
+        } else if (sflags & 2) != 0 {
+            Color::srgb(0.65, 0.85, 1.0)
+        } else {
+            Color::WHITE
+        };
     }
 }
 

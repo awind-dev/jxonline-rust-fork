@@ -252,7 +252,10 @@ impl SkillMeta {
     }
 
     pub fn is_self_cast(&self) -> bool {
-        self.skill_style == 2 || self.is_aura || ((self.target_self || self.target_ally) && !self.target_enemy)
+        self.skill_style == 2
+            || self.is_aura
+            || self.missles_form == 3
+            || ((self.target_self || self.target_ally) && !self.target_enemy)
     }
 
     /// Authentic VLOFFLINE per-skill cooldown in seconds (`TimePerCast` / `TimePerCastOnHorse` at 18 FPS).
@@ -1216,6 +1219,8 @@ pub struct InGameUiState {
     pub target: Option<TargetInfo>,
     pub map_name: String,
     pub player_coords: (i32, i32),
+    pub auto_buff: bool,
+    pub auto_buff_timer: f32,
 }
 
 impl InGameUiState {
@@ -1248,6 +1253,7 @@ pub struct HudActions {
     pub add_exp: Option<i32>,
     pub toggle_pk: bool,
     pub set_pk_mode: Option<u8>,
+    pub toggle_auto_buff: bool,
 }
 
 #[derive(Component)]
@@ -2159,6 +2165,9 @@ pub fn update_ui_input(
         }
         if keys.just_pressed(KeyCode::F11) {
             actions.set_pk_mode = Some(0);
+        }
+        if keys.just_pressed(KeyCode::KeyB) {
+            actions.toggle_auto_buff = true;
         }
     }
 
