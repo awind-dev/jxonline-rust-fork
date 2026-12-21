@@ -24,7 +24,19 @@ Mục đích: đọc & đối chiếu nhanh logic gốc giống như đọc `ori
 | [KSkillList.c](KSkillList.c) | `KSkillList` | 34/34 | 1.609 | Quản lý danh sách kỹ năng nhân vật, cộng/xóa/tăng cấp skill |
 | [KNpcAttribModify.c](KNpcAttribModify.c) | `KNpcAttribModify` | 170/170 | 4.777 | Toàn bộ handler `MagicAttrib` (kháng, tốc đánh, độc nội/ngoại, trộn độc `MixPoisonDamage`, may mắn...) |
 
+## Đợt 3 — Trang bị, rơi đồ, shop & giao dịch (`✅ Hoàn thành`)
+
+> Lưu ý phạm vi **SHXT** (xem `AGENTS.md`): `jx_linux_y` là bản 6.0 Bạch Kim nên một số hàm trong `KItemGenerator.c` / `KItemList.c` có nhánh đồ Bạch Kim / tính năng đời sau — chỉ lấy phần **core & đồ Hoàng Kim Môn Phái (HKMP)**, lược bỏ phần đời sau.
+
+| File | Class / Nhóm | Số hàm | Dòng | Mô tả |
+|---|---|---:|---:|---|
+| [KItemDrop.c](KItemDrop.c) | `gGenRandomItem` / `DropRate` | 4/4 | 492 | `gGenRandomItem`, `g_LoseSingleItemFromSpecifyDropRate`, `g_GenItemDropRate`, `g_GetItemDropRate` |
+| [KItem.c](KItem.c) | `KItem` | 47/47 | 1.814 | Thuộc tính, độ bền, `Abrade`, `AbradePercent` của từng vật phẩm |
+| [KItemSet.c](KItemSet.c) | `KItemSet` | 18/18 | 969 | Quản lý mảng `Item[]`, `GetAbradeRange`, `CheckTradeLogFilter` |
+| [KItemGenerator.c](KItemGenerator.c) | `KItemGenerator` | 36/36 | 2.374 | Sinh đồ thường/xanh/hoàng kim & random thuộc tính |
+| [KBuySell.c](KBuySell.c) | `KBuySell` | 30/30 | 3.384 | Hệ thống NPC shop, mua bán |
+| [KItemList.c](KItemList.c) | `KItemList` | 141/141 | 8.694 | Túi đồ, trang bị, kích ngũ hành, `Abrade*`, `BackupTrade`/`RecoverTrade` |
+
 ## Các đợt kế tiếp (`⏳ Chờ làm`)
 
-- **Đợt 3 — Trang bị, rơi đồ, shop & giao dịch:** `KItemDrop.c`, `KItem.c` (57 hàm), `KItemSet.c` (18 hàm), `KItemGenerator.c` (36 hàm), `KBuySell.c` (30 hàm), `KItemList.c` (nhóm cốt lõi).
 - **Đợt 4 — Player, Team, World & AI:** `KPlayer.c` (chia nhóm), `KTeam.c` (25 hàm), `KNpcAI.c` (45 hàm), `KSubWorld.c` (59 hàm), `KRegion.c` (54 hàm), `KTaskValues.c` (18 hàm), `KTaskTimerList.c` (16 hàm).
