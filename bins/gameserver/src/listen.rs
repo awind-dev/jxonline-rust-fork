@@ -789,6 +789,7 @@ pub(crate) struct ActiveMissile {
     pub col_follow_target: bool,
     pub auto_explode: bool,
     pub fly_event_time: u32,
+    pub client_send: bool,
     pub by_missle: bool,
     pub event_depth: u8,
     pub hit_ids: Vec<u32>,
@@ -2204,6 +2205,7 @@ fn spawn_skill_missiles(
             col_follow_target: sdef.missle_col_follow_target,
             auto_explode: sdef.missle_auto_explode,
             fly_event_time: sdef.fly_event_time.max(0) as u32,
+            client_send: sdef.client_send,
             by_missle: sdef.by_missle,
             event_depth,
             hit_ids: Vec::new(),
@@ -2313,7 +2315,7 @@ fn tick_missiles(world: &World, now: u64) {
         let Some(sdef) = world.player_tables.skill_def(m.skill_id) else {
             return;
         };
-        let Some((esid, elv)) = sdef.event_skill_for(kind) else {
+        let Some((esid, elv)) = sdef.event_skill_for(kind, m.skill_lv) else {
             return;
         };
         let (ox, oy) = if m.by_missle {
@@ -2487,7 +2489,9 @@ fn tick_missiles(world: &World, now: u64) {
             }
 
             let mut collided_npc: Option<u32> = None;
-            if !vanished {
+            // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
+            // when `m_byClientSend == 0`.
+            if !vanished && !m.client_send {
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;

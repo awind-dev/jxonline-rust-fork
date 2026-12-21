@@ -348,15 +348,20 @@ impl SkillDef {
         }
     }
 
-    /// Mirrors `KSkill::OnMissleEvent` (`KSkills.cpp:470-564`).
-    /// Returns `Some((event_skill_id, event_skill_level))` when the given event is enabled.
-    pub fn event_skill_for(&self, kind: MissleEventKind) -> Option<(u16, i32)> {
-        let lv = self.event_skill_level;
-        if lv <= 0 {
+    /// Mirrors `KSkill::OnMissleEvent` (`0x081057e0` in `jx_linux_y`, 6.0 Bạch Kim).
+    /// - When `EventSkillLevel == -1`, inherits `parent_lv` (`this->m_ulLevel`).
+    /// - `StartEvent` (`usEvent == 1`) returns `None` in `jx_linux_y::OnMissleEvent`.
+    pub fn event_skill_for(&self, kind: MissleEventKind, parent_lv: i32) -> Option<(u16, i32)> {
+        let lv = if self.event_skill_level == -1 {
+            parent_lv
+        } else {
+            self.event_skill_level
+        };
+        if lv < 1 {
             return None;
         }
         let sid = match kind {
-            MissleEventKind::Start if self.start_event && self.start_skill_id > 0 => self.start_skill_id,
+            MissleEventKind::Start => return None,
             MissleEventKind::Fly if self.fly_event && self.fly_skill_id > 0 => self.fly_skill_id,
             MissleEventKind::Collide if self.collide_event && self.collide_skill_id > 0 => self.collide_skill_id,
             MissleEventKind::Vanish if self.vanished_event && self.vanished_skill_id > 0 => self.vanished_skill_id,
@@ -5136,13 +5141,19 @@ mod tests {
         assert_eq!(s.missle_generate_time(1, 42), 9);
         assert_eq!(s.missle_generate_time(4, 42), 13);
 
-        // Verify event_skill_for
+        // Verify event_skill_for (including EventSkillLevel == -1 inheriting parent level
+        // and StartEvent returning None per `jx_linux_y::KSkill::OnMissleEvent` at 0x081057e0)
         s.event_skill_level = 10;
+        s.start_event = true;
+        s.start_skill_id = 145;
         s.collide_event = true;
         s.collide_skill_id = 145;
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide), Some((145, 10)));
-        assert_eq!(s.event_skill_for(MissleEventKind::Fly), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Start, 18), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 10)));
+        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 18), None);
+        s.event_skill_level = -1;
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 18)));
         s.event_skill_level = 0;
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), None);
     }
 }
