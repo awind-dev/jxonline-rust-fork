@@ -2156,7 +2156,7 @@ lua_cb!(cb_get_fight_state, |ctx, lib, l| {
 });
 
 lua_cb!(cb_set_fight_state, |ctx, lib, l| {
-    ctx.player.stats.fight_state = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.set_fight_state((lib.tointegerx)(l, 1, ptr::null_mut()) as i32);
     0
 });
 
@@ -2590,6 +2590,7 @@ fn register_jx_api(st: &LuaState) {
         ("TabFile_GetRowCount", cb_tabfile_get_row_count),
         ("GetExp", cb_get_exp),
         ("GetPK", cb_get_pk),
+        ("SetPK", cb_set_pk),
         ("GetLucky", cb_get_lucky),
         ("HaveCommonItem", cb_have_common_item),
         ("AddVerItem", cb_add_ver_item),
@@ -3028,8 +3029,14 @@ lua_cb!(cb_get_exp, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_pk, |ctx, lib, l| {
-    (lib.pushnumber)(l, ctx.player.stats.tasks.get(&9990).copied().unwrap_or(0) as f64);
+    (lib.pushnumber)(l, ctx.player.stats.pk_value as f64);
     1
+});
+
+// SetPK(n): KPlayerPK::SetPKValue.
+lua_cb!(cb_set_pk, |ctx, lib, l| {
+    ctx.player.stats.set_pk_value((lib.tointegerx)(l, 1, ptr::null_mut()) as i32);
+    0
 });
 
 lua_cb!(cb_get_lucky, |ctx, lib, l| {
@@ -3212,7 +3219,7 @@ mod tests {
             dir.join("script").join("team_probe.lua"),
             "function main()\n\
              Msg2Player(GetTeamSize()..\" \"..IsCaptain()..\" \"..GetTeam()..\" \"..GetTeamMember(1)..\" \"..GetTeamMember(3)..\" \"..GetLeadLevel())\n\
-             LeaveTeam()\n\
+             SetPK(12) SetTaskTemp(1, GetPK()) LeaveTeam()\n\
              Msg2Player(GetTeamSize())\n\
              end\n",
         )
@@ -3237,6 +3244,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out.messages, vec!["2 1 7 11 0 6".to_string(), "0".to_string()]);
         assert!(out.leave_team);
+        assert_eq!((pv.stats.pk_value, pv.stats.task_temps.get(&1)), (10, Some(&10)), "SetPK is limited to 10");
         assert_eq!(pv.stats.cur_camp, 1, "LeaveTeam restores the own camp in the view");
     }
 

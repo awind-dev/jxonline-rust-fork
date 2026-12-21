@@ -62,6 +62,11 @@ fn side_of(session: &TradeSession, account: &str) -> Option<usize> {
     }
 }
 
+/// `CheckTrading`: `account` is in an open trade.
+pub fn is_trading(trades: &TradeManager, account: &str) -> bool {
+    trades.sessions.iter().any(|s| s.accepted && side_of(s, account).is_some())
+}
+
 fn find_player_hash(accounts: &HashMap<String, Account>, hash: u32) -> Option<String> {
     accounts
         .iter()

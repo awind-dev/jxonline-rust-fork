@@ -140,7 +140,7 @@ pub fn apply(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables
 }
 
 /// `FindAroundPlayer`: same world and within the 3x3 regions around the inviter.
-fn around(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+pub(crate) fn around(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
     let ((ax, ay), ..) = jx_data::locate_with_offset(a.1, a.2);
     let ((bx, by), ..) = jx_data::locate_with_offset(b.1, b.2);
     a.0 == b.0 && (ax - bx).abs() <= 1 && (ay - by).abs() <= 1
@@ -471,6 +471,7 @@ mod glue_tests {
             last_move_at: None,
             last_attack_at: None,
             pk_switch_at: None,
+            revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,

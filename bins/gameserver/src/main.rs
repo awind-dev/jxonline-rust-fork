@@ -11,6 +11,7 @@ mod listen;
 mod lua_vm;
 mod map_spawns;
 mod pak_overlay;
+mod pk;
 mod player;
 mod quest_guide;
 mod team;
