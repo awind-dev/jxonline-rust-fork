@@ -2151,6 +2151,18 @@ pub struct MissleDef {
     pub z_acc: i32,
     pub life_time: i32,
     pub loop_play: bool,
+    #[allow(dead_code)]
+    pub multi_show: bool,
+    #[allow(dead_code)]
+    pub col_follow_target: bool,
+    #[allow(dead_code)]
+    pub red_lum: u8,
+    #[allow(dead_code)]
+    pub green_lum: u8,
+    #[allow(dead_code)]
+    pub blue_lum: u8,
+    #[allow(dead_code)]
+    pub light_radius: i32,
     pub start_spr: String,
     pub start_info: AnimInfo,
     pub start_snd: String,
@@ -2205,6 +2217,12 @@ impl MissleCatalog {
         let c_a4 = col("AnimFile4");
         let c_i4 = col("AnimFileInfo4");
         let c_s4 = col("SndFile4");
+        let c_multi_show = col("MultiShow");
+        let c_col_follow = col("ColFollowTarget");
+        let c_red_lum = col("RedLum");
+        let c_green_lum = col("GreenLum");
+        let c_blue_lum = col("BlueLum");
+        let c_light_radius = col("LightRadius");
 
         let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
             idx.and_then(|i| cells.get(i))
@@ -2235,6 +2253,12 @@ impl MissleCatalog {
                     z_acc: cell_i32(&cells, c_zacc),
                     life_time: cell_i32(&cells, c_lt),
                     loop_play: cell_i32(&cells, c_loop) != 0,
+                    multi_show: cell_i32(&cells, c_multi_show) != 0,
+                    col_follow_target: cell_i32(&cells, c_col_follow) != 0,
+                    red_lum: cell_i32(&cells, c_red_lum).clamp(0, 255) as u8,
+                    green_lum: cell_i32(&cells, c_green_lum).clamp(0, 255) as u8,
+                    blue_lum: cell_i32(&cells, c_blue_lum).clamp(0, 255) as u8,
+                    light_radius: cell_i32(&cells, c_light_radius).max(0),
                     start_spr: clean_asset_path(&cell_str(&cells, c_a1)),
                     start_info: AnimInfo::parse(&cell_str(&cells, c_i1)),
                     start_snd: clean_asset_path(&cell_str(&cells, c_s1)),

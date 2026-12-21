@@ -9,3 +9,4 @@ docs/
 .idea/
 plans/
 __pycache__/
+data/client/skill_binds/

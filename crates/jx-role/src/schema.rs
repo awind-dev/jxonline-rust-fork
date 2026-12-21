@@ -226,6 +226,12 @@ pub struct RoleData {
     /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
     #[serde(default)]
     pub skill_states: Vec<SkillStateData>,
+    /// Active player `KTimerTaskFun` id (0 = none).
+    #[serde(default)]
+    pub timer_task_id: u32,
+    /// Remaining frames (18 FPS) for the active player timer task.
+    #[serde(default)]
+    pub timer_rest_frames: u64,
     /// Place in the level ranking of all characters (`BaseInfo.nWorldStat`), 0 when not ranked.
     /// Goddess sets it when it starts.
     #[serde(default)]
@@ -379,6 +385,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         lead_level: 1,
         lead_exp: 0,
         skill_states: Vec::new(),
+        timer_task_id: 0,
+        timer_rest_frames: 0,
         world_stat: 0,
         saved_at_unix: 0,
     }
