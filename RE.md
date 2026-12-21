@@ -285,6 +285,25 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
+### Feature 7: Giao dịch (`Trade`) & chống tràn ngân lượng — `ĐÃ RE`
+
+**Hàm liên quan:**
+- `KItemList::TradeCheckCanPlace` (`0x08076930`)
+- `KPlayer::TradeMoveMoney` (`0x080c28d0`)
+- `KPlayer::CancelTrade` (`0x080c2740`)
+- `KProtocolProcess::IsPermitedInTrade` (`0x080f0550`)
+- `KInventory::AddMoney` (`0x08203a70`)
+- `KItemList::AddMoney` (`0x08076f00`)
+
+**Ghi nhận thực tế từ bản 6.0 Bạch Kim (`jx_linux_y`):**
+- **`KInventory::AddMoney` (`0x08203a70`):** kiểm tra `iVar1 = nMoney + m_nMoney; if (-1 < iVar1) { m_nMoney = iVar1; return 1; } return 0;` — từ chối mọi giao dịch làm tổng tiền âm hoặc tràn `i32`. `KItemList::AddMoney` (`0x08076f00`) gọi thẳng xuống hàm này.
+- **`KPlayer::TradeMoveMoney` (`0x080c28d0`):** thoát ngay nếu `m_cTrade.m_nTradeLock != 0`; đặt lại tiền giao dịch về `0` nếu số tiền `< 0` hoặc `> GetEquipmentMoney()`.
+- **`KPlayer::CancelTrade` (`0x080c2740`):** gọi `RecoverTrade`, dọn ô giao dịch, giải phóng trạng thái giao dịch và khôi phục trạng thái menu.
+- **`KProtocolProcess::IsPermitedInTrade` (`0x080f0550`):** danh sách trắng các gói tin được phép gửi trong lúc đang giao dịch (chặn dùng vật phẩm, nhặt đồ, mua/bán, vứt đồ).
+- **`KItemList::TradeCheckCanPlace` (`0x08076930`):** kiểm tra túi đồ có đủ chỗ trống trước khi commit; nếu không đủ chỗ thì giữ phiên giao dịch mở và hủy trạng thái xác nhận để hai bên sắp xếp lại túi.
+
+---
+
 ## Phần 3 — Ghi chú đối chiếu `jx_linux_y` (6.0)
 - Đầy đủ DWARF type info nên **không cần dò thủ công Struct Offsets** — mở `re/dump/jx_linux_y` trong Ghidra 12.2 là hiện trực tiếp tên trường (`m_nNormalPKFlag`, `m_CurrentCamp`, `m_FightMode`, `m_MagicPoisonDamage`, `m_CurrentPoisonDamage`, `m_CurrentPoisonEnhance`, ...).
 - Khi cần RE bất kỳ feature nào mới, chỉ cần `grep` tên hàm trong [re/dump/core_functions.txt](re/dump/core_functions.txt) để lấy địa chỉ chính xác rồi decompile bằng REA.
