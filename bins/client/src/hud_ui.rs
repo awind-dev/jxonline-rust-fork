@@ -737,6 +737,8 @@ pub struct PlayerStats {
     pub fight_state: i32,
     /// `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
+    /// PK value, 0 to 10.
+    pub pk_value: i32,
     pub sex: i32,
     pub synced: bool,
     pub faction: String,
@@ -802,6 +804,7 @@ impl Default for PlayerStats {
             server_sit: false,
             fight_state: 0,
             pk_mode: 0,
+            pk_value: 0,
             sex: 0,
             synced: false,
             faction: String::new(),
@@ -962,6 +965,7 @@ impl PlayerStats {
                 "sit" => self.server_sit = val != 0,
                 "fight" => self.fight_state = val,
                 "pk" => self.pk_mode = val.clamp(0, 2) as u8,
+                "pkv" => self.pk_value = val.max(0),
                 "sex" => self.sex = val,
                 "cash" => self.cash = val.max(0),
                 "camp" => self.camp = val,
@@ -1468,6 +1472,7 @@ pub enum StatusField {
     RLight,
     RFire,
     RPois,
+    PkValue,
 }
 
 #[derive(Component)]
@@ -2634,6 +2639,7 @@ pub fn sync_status_panel(
             StatusField::RPhy => t.text = format!("{}%", stats.rphy),
             StatusField::RCold => t.text = format!("{}%", stats.rcold),
             StatusField::RLight => t.text = format!("{}%", stats.rlight),
+            StatusField::PkValue => t.text = stats.pk_value.to_string(),
             StatusField::RFire => t.text = format!("{}%", stats.rfire),
             StatusField::RPois => t.text = format!("{}%", stats.rpois),
         }

@@ -1,0 +1,377 @@
+use super::*;
+use crate::combat::CombatStatus;
+use crate::item::ItemInstance;
+use std::path::Path;
+
+fn tables() -> PlayerTables {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    PlayerTables::load(&DataRoot::open(path).expect("server data"))
+}
+
+fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
+    let mut stats = CharacterStats::new_wood(tables);
+    stats.camp = camp;
+    stats.cur_camp = camp;
+    stats.pk_mode = pk_mode;
+    stats.fight_state = 1;
+    stats.life_max = 10_000;
+    stats.life = 10_000;
+    Role {
+        name: name.into(),
+        world: 20,
+        x: 50_000,
+        y: 100_000,
+        stats,
+        stat_dirty: false,
+        inv_dirty: false,
+        last_combat_tick: 0,
+        last_trap_id: 0,
+        dialog: None,
+        pending_events: Vec::new(),
+        pending_msgs: Vec::new(),
+        pending_warp: None,
+        open_box_at: None,
+        open_shop_at: None,
+        open_shop_id: 0,
+        open_ktc: false,
+        active_aura: None,
+        status: CombatStatus::default(),
+        last_move_at: None,
+        last_attack_at: None,
+        pk_switch_at: None,
+        revenge: None,
+        dir: 0,
+        last_pushed_sflags: 0,
+        team_id: 0,
+    }
+}
+
+fn accounts(roles: Vec<(&str, Role)>) -> HashMap<String, Account> {
+    roles
+        .into_iter()
+        .map(|(k, r)| (k.to_string(), Account { password: String::new(), role: Some(r), active_session: None }))
+        .collect()
+}
+
+fn r<'a>(acc: &'a mut HashMap<String, Account>, k: &str) -> &'a mut Role {
+    acc.get_mut(k).unwrap().role.as_mut().unwrap()
+}
+
+
+fn item(uid: u32, genre: u8) -> ItemInstance {
+    ItemInstance {
+        uid,
+        name: format!("Item{uid}"),
+        genre,
+        count: 1,
+        detail: 2,
+        particular: 0,
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_faction: None,
+        quality: 0,
+        price: 100,
+        icon: String::new(),
+        obj_idx: 22,
+        min_dmg: 0,
+        max_dmg: 0,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: -1,
+        max_durability: 0,
+        width: 1,
+        height: 1,
+        grid_x: 0,
+        grid_y: 0,
+        grid_tab: 0,
+        gold_id: 0,
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic: Vec::new(),
+        magic_times: Vec::new(),
+    }
+}
+
+fn blow(eval: &EvaluatedSkillDamage) -> Blow<'_> {
+    Blow { eval, is_melee: true, uses_ar: false, now: 100, seed: 7 }
+}
+
+#[test]
+fn camp_relation_matches_gen_one_relation() {
+    use Relation::*;
+    for a in 0..=6 {
+        for b in 0..=6 {
+            let want = if a == 6 || b == 6 {
+                None
+            } else if a == 0 || b == 0 {
+                Ally
+            } else if a == 4 || b == 4 {
+                Enemy
+            } else if a == b {
+                Ally
+            } else {
+                Enemy
+            };
+            assert_eq!(camp_relation(a, b), want, "{a} {b}");
+        }
+    }
+}
+
+#[test]
+fn only_do_sat_attacks_people_in_luyen_cong() {
+    let t = tables();
+    let rel = |ca, ma, cb, mb| relation(&person(&t, "A", ca, ma), &person(&t, "B", cb, mb), "b");
+    for a in 0..=2 {
+        for b in 0..=2 {
+            let want = if a == 2 || (a == 1 && b != 0) { Relation::Enemy } else { Relation::None };
+            assert_eq!(rel(1, a, 2, b), want, "other camp, mode {a} on mode {b}");
+            assert_eq!(rel(1, a, 1, b), Relation::Ally, "own camp, mode {a} on mode {b}");
+            assert_eq!((rel(1, a, 0, b), rel(0, a, 1, b)), (Relation::Ally, Relation::Ally), "newbie");
+        }
+    }
+    // The free camp fights itself, but Luyện công still protects there.
+    assert_eq!((rel(4, 1, 4, 1), rel(4, 2, 4, 0)), (Relation::Enemy, Relation::None));
+    assert_eq!(
+        can_attack(&person(&t, "A", 1, 1), &person(&t, "B", 2, 0), "b"),
+        Err("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
+    );
+    let mut safe = person(&t, "B", 2, 1);
+    safe.stats.fight_state = 0;
+    assert_eq!(relation(&person(&t, "A", 1, 2), &safe, "b"), Relation::None);
+}
+
+#[test]
+fn party_members_are_allies_also_in_mode_2_and_in_the_free_camp() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 2), person(&t, "B", 1, 1));
+    (a.team_id, b.team_id) = (5, 5);
+    assert_eq!(relation(&a, &b, "b"), Relation::Ally);
+    assert_eq!(can_attack(&a, &b, "b"), Err("Không thể tấn công đồng đội!"));
+    (a.stats.cur_camp, b.stats.cur_camp) = (4, 4);
+    assert_eq!(relation(&a, &b, "b"), Relation::Ally);
+}
+
+#[test]
+fn config_comes_from_the_data_files() {
+    let pk = tables().pk;
+    assert_eq!((pk.rate, pk.faction_add, pk.killer_add, pk.enmity_add, pk.be_killed_add), (20, 1, 1, 2, -1));
+    assert_eq!(pk.punish[0], Punish { exp: 10, money: 50, item: 0, equip: 0 });
+    assert_eq!(pk.punish[5], Punish { exp: 100, money: 500, item: 300, equip: 50 });
+    assert_eq!(pk.punish[10], Punish { exp: 350, money: 1000, item: 800, equip: 1000 });
+}
+
+#[test]
+fn strike_takes_the_resisted_damage_times_the_rate() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    let res = b.stats.resistances(&t).0;
+    let eval = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
+    let dmg = strike(&t, &mut a, "a", &mut b, "b", &blow(&eval)).unwrap();
+    assert_eq!(dmg, 1000 * (100 - res) / 100 * 20 / 100);
+    assert_eq!(b.stats.life, 10_000 - dmg);
+    // A hit always takes 1.
+    let eval = EvaluatedSkillDamage { phys_dmg: 1, ..Default::default() };
+    assert_eq!(strike(&t, &mut a, "a", &mut b, "b", &blow(&eval)), Some(1));
+}
+
+#[test]
+fn a_miss_takes_nothing() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    b.stats.dexterity = 100_000;
+    let eval = EvaluatedSkillDamage { phys_dmg: 1000, poison_dmg: 50, ..Default::default() };
+    let missed = (0..200).any(|seed| {
+        b.status.clear();
+        b.stats.life = 10_000;
+        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, seed: seed * 7919, ..blow(&eval) });
+        hit.is_none() && b.stats.life == 10_000 && b.status.poison_ticks == 0
+    });
+    assert!(missed);
+}
+
+#[test]
+fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
+    let t = tables();
+    let mut people = vec![("a", person(&t, "A", 1, 2)), ("main", person(&t, "M", 2, 0)), ("ally", person(&t, "Y", 1, 1))];
+    let mut safe = person(&t, "S", 2, 1);
+    safe.stats.fight_state = 0;
+    people.push(("safe", safe));
+    let mut far = person(&t, "F", 2, 1);
+    far.x += 2_000;
+    people.push(("far", far));
+    for k in ["e1", "e2", "e3", "e4", "e5", "e6", "e7"] {
+        people.push((k, person(&t, k, 2, 0)));
+    }
+    let mut acc = accounts(people);
+    let eval = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
+    let hit = splash(&t, &mut acc, "a", "main", 150.0, &blow(&eval));
+    assert_eq!(hit.len(), 6);
+    assert!(hit.iter().all(|k| k.starts_with('e')), "{hit:?}");
+    for k in ["a", "main", "ally", "safe", "far"] {
+        assert_eq!(r(&mut acc, k).stats.life, 10_000, "{k}");
+    }
+    let res = r(&mut acc, "e1").stats.resistances(&t).0;
+    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 750 * (100 - res) / 100 * 20 / 100);
+}
+
+#[test]
+fn killer_gain_follows_death_calc_pk_value() {
+    let t = tables();
+    let gain = |v_lv, v_mode, k_lv| {
+        let (mut v, mut k) = (person(&t, "V", 2, v_mode), person(&t, "K", 1, 1));
+        v.stats.level = v_lv;
+        k.stats.level = k_lv;
+        killer_gain(&t.pk, &v, &k, "k")
+    };
+    assert_eq!(gain(50, 0, 75), 1);
+    assert_eq!(gain(51, 0, 100), 0, "over level 50");
+    assert_eq!(gain(50, 0, 74), 0, "under 3:2");
+    assert_eq!(gain(50, 1, 75), 0, "victim had PK on");
+}
+
+#[test]
+fn punish_uses_the_row_and_the_exp_floor() {
+    let t = tables();
+    let mut v = person(&t, "V", 2, 1);
+    (v.stats.exp, v.stats.next_exp, v.stats.cash, v.stats.level) = (50, 1000, 1000, 30);
+    let (exp, money, ground) = punish(&mut v, t.pk.punish[5], false, 1);
+    assert_eq!((exp, money, v.stats.exp, v.stats.cash, v.stats.level), (100, 500, -50, 500, 30));
+    assert!(matches!(ground[0], GroundKind::Money(250)));
+    v.stats.exp = -900;
+    assert_eq!(punish(&mut v, t.pk.punish[10], false, 1).0, 100);
+    assert_eq!(v.stats.exp, -1000);
+}
+
+#[test]
+fn quest_items_a_trade_and_the_horse_are_safe() {
+    let t = tables();
+    let all = Punish { item: 1000, equip: 1000, ..Default::default() };
+    let mut v = person(&t, "V", 2, 1);
+    v.stats.bag = vec![item(1, ITEM_GENRE_QUEST), item(2, 1), item(3, 0)];
+    v.stats.equipped = Default::default();
+    v.stats.equipped[10] = Some(item(4, 0));
+    assert!(punish(&mut v, all, true, 1).2.is_empty(), "trading keeps the bag");
+    let ground = punish(&mut v, all, false, 1).2;
+    assert_eq!(ground.len(), 2);
+    assert_eq!(v.stats.bag.iter().map(|i| i.uid).collect::<Vec<_>>(), [1]);
+    assert!(v.stats.equipped[10].is_some());
+    assert!(v.inv_dirty);
+    assert_eq!(v.pending_msgs, ["Bạn đã đánh rơi [Item2]!", "Bạn đã đánh rơi [Item3]!"]);
+
+    // One worn item falls, by weight: weapon 4, necklace 1.
+    let mut weapon = 0;
+    for seed in 0..2000 {
+        v.stats.equipped[1] = Some(item(5, 0));
+        v.stats.equipped[2] = Some(item(6, 0));
+        assert_eq!(punish(&mut v, all, false, seed).2.len(), 1);
+        weapon += i32::from(v.stats.equipped[2].is_none());
+    }
+    assert!((1500..1700).contains(&weapon), "{weapon}");
+}
+
+#[test]
+fn settle_uses_the_pk_value_before_the_decrease() {
+    let t = tables();
+    let mut acc = accounts(vec![("k", person(&t, "K", 1, 1)), ("v", person(&t, "V", 2, 0))]);
+    r(&mut acc, "k").stats.level = 60;
+    let v = r(&mut acc, "v");
+    (v.stats.level, v.stats.pk_value, v.stats.cash, v.stats.life) = (40, 5, 1000, 0);
+    settle(&mut acc, &t, "v", "k", false, 1);
+    assert_eq!(r(&mut acc, "k").stats.pk_value, 1);
+    let v = r(&mut acc, "v");
+    assert_eq!((v.stats.pk_value, v.stats.cash), (4, 500));
+    assert!(v.pending_events.iter().any(|l| l.starts_with("pdead ") && l.ends_with(" 500 250")));
+
+    // Outside fight mode it is a death by a monster.
+    (v.stats.fight_state, v.stats.pk_value, v.stats.cash) = (0, 10, 1000);
+    settle(&mut acc, &t, "v", "k", false, 1);
+    assert_eq!(r(&mut acc, "k").stats.pk_value, 1);
+    let v = r(&mut acc, "v");
+    assert_eq!((v.stats.pk_value, v.stats.cash), (10, 500));
+}
+
+#[test]
+fn revenge_checks_run_in_the_original_order() {
+    let t = tables();
+    let mut acc = accounts(vec![("a", person(&t, "A", 0, 0)), ("b", person(&t, "B", 0, 0)), ("c", person(&t, "C", 1, 0))]);
+    r(&mut acc, "a").stats.fight_state = 0;
+    r(&mut acc, "b").stats.fight_state = 0;
+    let expect = |acc: &mut HashMap<String, Account>, msg| assert_eq!(open_revenge(acc, "a", "b", 0), Err(msg));
+    expect(&mut acc, "Bạn đang ở trạng thái phi chiến đấu!");
+    r(&mut acc, "a").stats.fight_state = 1;
+    expect(&mut acc, "Đối phương đang ở trạng thái phi chiến đấu!");
+    r(&mut acc, "b").stats.fight_state = 1;
+    expect(&mut acc, "Người mới không thể cừu sát!");
+    r(&mut acc, "a").stats.camp = 1;
+    open_revenge(&mut acc, "a", "c", 0).unwrap();
+    expect(&mut acc, "Bạn đang cừu sát với người khác!");
+    close_revenge(&mut acc, "a");
+    expect(&mut acc, "Bạn không thể cừu sát người mới!");
+    r(&mut acc, "b").x += 10_000;
+    expect(&mut acc, "Người chơi đó ở quá xa.");
+}
+
+#[test]
+fn revenge_starts_after_180_ticks_and_ignores_camp_and_mode() {
+    let t = tables();
+    let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
+    let rel = |acc: &HashMap<String, Account>, x: &str, y: &str| relation(role(acc, x).unwrap(), role(acc, y).unwrap(), y);
+    open_revenge(&mut acc, "a", "b", 1000).unwrap();
+    tick(&mut acc, 1179);
+    assert_eq!(rel(&acc, "a", "b"), Relation::Ally);
+    tick(&mut acc, 1180);
+    assert_eq!((rel(&acc, "a", "b"), rel(&acc, "b", "a")), (Relation::Enemy, Relation::Enemy));
+    assert!(r(&mut acc, "b").pending_events.contains(&format!("pk_revenge 2 {} A", fnv1a("a"))));
+    // No time limit.
+    tick(&mut acc, 1_000_000);
+    assert!(r(&mut acc, "a").revenge.is_some());
+}
+
+#[test]
+fn revenge_closes_for_both() {
+    let t = tables();
+    let open = || {
+        let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0)), ("c", person(&t, "C", 1, 0))]);
+        open_revenge(&mut acc, "a", "b", 0).unwrap();
+        tick(&mut acc, 180);
+        acc
+    };
+    let closed = |acc: &mut HashMap<String, Account>| {
+        tick(acc, 181);
+        acc.values().all(|a| a.role.as_ref().is_none_or(|r| r.revenge.is_none()))
+    };
+    let mut acc = open();
+    assert!(!closed(&mut acc));
+    r(&mut acc, "b").stats.life = 0;
+    assert!(closed(&mut acc), "death, also by a monster");
+    let mut acc = open();
+    r(&mut acc, "a").stats.set_fight_state(1);
+    assert!(closed(&mut acc), "SetFightMode with the same value");
+    let mut acc = open();
+    acc.get_mut("b").unwrap().role = None;
+    assert!(closed(&mut acc), "logout");
+
+    // The old revenge of the target closes for the third person.
+    let mut acc = open();
+    open_revenge(&mut acc, "c", "b", 200).unwrap();
+    assert!(r(&mut acc, "a").revenge.is_none());
+    assert_eq!(r(&mut acc, "b").revenge.as_ref().unwrap().aim, "c");
+}
+
+#[test]
+fn only_the_launcher_pays_for_a_revenge_kill() {
+    let t = tables();
+    for (victim, killer, want) in [("b", "a", 2), ("a", "b", 0)] {
+        let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
+        open_revenge(&mut acc, "a", "b", 0).unwrap();
+        tick(&mut acc, 180);
+        r(&mut acc, victim).stats.life = 0;
+        settle(&mut acc, &t, victim, killer, false, 1);
+        assert_eq!(r(&mut acc, killer).stats.pk_value, want);
+        assert!(r(&mut acc, killer).revenge.is_none() && r(&mut acc, victim).revenge.is_none());
+    }
+}

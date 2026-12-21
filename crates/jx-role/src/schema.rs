@@ -195,6 +195,9 @@ pub struct RoleData {
     pub fight_state: i32,
     #[serde(default)]
     pub pk_mode: u8,
+    /// PK value (`KPlayerPK::m_nPKValue`), 0 to 10.
+    #[serde(default)]
+    pub pk_value: i32,
     #[serde(default)]
     pub horse: bool,
     pub skills: Vec<SkillData>,
@@ -362,6 +365,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         cash: 0,
         fight_state: 0,
         pk_mode: 0,
+        pk_value: 0,
         horse: false,
         skills: vec![
             SkillData { id: 53, level: 1, exp: 0 },

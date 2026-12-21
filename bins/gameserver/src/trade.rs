@@ -857,6 +857,7 @@ mod tests {
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            revenge: Default::default(),
         }
     }
 

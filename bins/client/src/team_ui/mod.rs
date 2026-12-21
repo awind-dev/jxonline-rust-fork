@@ -66,6 +66,31 @@ impl TeamMember {
 pub struct PeopleMenu {
     pub target: u32,
     pub pos: Vec2,
+    /// Show "Mời vào nhóm" ([`TeamState::can_invite`]).
+    pub invite: bool,
+}
+
+/// Items of the player menu (`ACTION_INVITETEAM`, `ACTION_REVENGE`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeopleItem {
+    Invite,
+    Revenge,
+}
+
+impl PeopleItem {
+    fn label(self) -> &'static str {
+        match self {
+            PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Revenge => "Cừu sát",
+        }
+    }
+
+    fn command(self, target: u32) -> String {
+        match self {
+            PeopleItem::Invite => format!("team_invite {target}"),
+            PeopleItem::Revenge => format!("pk_revenge {target}"),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -85,7 +110,7 @@ pub struct TeamState {
     /// Open invite prompt: (leader id, display name).
     pub invite: Option<(u32, String)>,
     pub menu: Option<PeopleMenu>,
-    menu_hovered: bool,
+    menu_hovered: Option<PeopleItem>,
     /// Hovered invite button: `true` = "Đồng ý".
     invite_hovered: Option<bool>,
     /// Party panel (`P`).
@@ -186,6 +211,11 @@ impl TeamState {
         self.id != 0 && self.members.first().is_some_and(|m| m.leader && m.name == wire_name(my_name))
     }
 
+    /// `id` is in my party.
+    pub fn has_member(&self, id: u32) -> bool {
+        self.id != 0 && self.members.iter().any(|m| m.id == id)
+    }
+
     /// The "Mời vào nhóm" item shows with no party, or for the leader of a party that is not full.
     pub fn can_invite(&self, my_name: &str) -> bool {
         self.id == 0 || (self.is_leader(my_name) && (self.members.len() as i32 - 1) < self.cap)
@@ -194,9 +224,6 @@ impl TeamState {
 
 #[derive(Component)]
 pub struct TeamMenuRoot;
-
-#[derive(Component)]
-pub struct TeamMenuItem;
 
 #[derive(Component)]
 pub struct TeamInviteRoot;
@@ -216,6 +243,7 @@ pub fn spawn_team_ui(commands: &mut Commands) {
                 position_type: PositionType::Absolute,
                 padding: UiRect::all(Val::Px(3.0)),
                 border: UiRect::all(Val::Px(1.0)),
+                flex_direction: FlexDirection::Column,
                 display: Display::None,
                 ..default()
             },
@@ -226,14 +254,16 @@ pub fn spawn_team_ui(commands: &mut Commands) {
             TeamMenuRoot,
         ))
         .with_children(|menu| {
-            menu.spawn((
-                Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), ..default() },
-                BackgroundColor(Color::NONE),
-                TeamMenuItem,
-            ))
-            .with_children(|item| {
-                item.spawn(BitmapText::label("Mời vào nhóm", 15.0, TEXT_MAIN));
-            });
+            for item in [PeopleItem::Invite, PeopleItem::Revenge] {
+                menu.spawn((
+                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), ..default() },
+                    BackgroundColor(Color::NONE),
+                    item,
+                ))
+                .with_children(|node| {
+                    node.spawn(BitmapText::label(item.label(), 15.0, TEXT_MAIN));
+                });
+            }
         });
 
     commands
@@ -298,7 +328,7 @@ pub fn update_team_ui(
     remote: Res<RemotePlayers>,
     mut team: ResMut<TeamState>,
     mut pointer: ResMut<UiPointerState>,
-    item_q: Query<(&ComputedNode, &UiGlobalTransform), With<TeamMenuItem>>,
+    item_q: Query<(&PeopleItem, &ComputedNode, &UiGlobalTransform)>,
     btn_q: Query<(&TeamInviteBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
     if !f.in_game {
@@ -308,13 +338,16 @@ pub fn update_team_ui(
 
     if let Some(menu) = team.menu.clone() {
         let over_menu = pointer.allows(UiSurfaceKind::TeamMenu);
-        team.menu_hovered = over_menu && item_q.iter().any(|(cn, tf)| under_cursor(&pointer, cn, tf));
+        team.menu_hovered = item_q
+            .iter()
+            .find(|(_, cn, tf)| over_menu && under_cursor(&pointer, cn, tf))
+            .map(|(item, ..)| *item);
         if !remote.positions.contains_key(&menu.target) {
             team.menu = None;
         } else if mouse.just_released(MouseButton::Left) {
-            if team.menu_hovered && pointer.allows_left(UiSurfaceKind::TeamMenu) {
+            if let Some(item) = team.menu_hovered.filter(|_| pointer.allows_left(UiSurfaceKind::TeamMenu)) {
                 pointer.consume_left();
-                let _ = net.tx.send(format!("team_invite {}", menu.target));
+                let _ = net.tx.send(item.command(menu.target));
                 audio.play_ui(UiSound::WndOpenClose);
             }
             team.menu = None;
@@ -324,7 +357,7 @@ pub fn update_team_ui(
         }
     }
     if team.menu.is_none() {
-        team.menu_hovered = false;
+        team.menu_hovered = None;
     }
 
     let Some((leader, _)) = team.invite.clone() else {
@@ -353,11 +386,11 @@ pub fn update_team_ui(
 
 pub fn sync_team_ui(
     team: Res<TeamState>,
-    mut menu_q: Query<&mut Node, (With<TeamMenuRoot>, Without<TeamInviteRoot>)>,
-    mut item_q: Query<&mut BackgroundColor, (With<TeamMenuItem>, Without<TeamInviteBtn>)>,
-    mut invite_q: Query<&mut Node, (With<TeamInviteRoot>, Without<TeamMenuRoot>)>,
+    mut menu_q: Query<&mut Node, (With<TeamMenuRoot>, Without<TeamInviteRoot>, Without<PeopleItem>)>,
+    mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor), Without<TeamInviteBtn>>,
+    mut invite_q: Query<&mut Node, (With<TeamInviteRoot>, Without<TeamMenuRoot>, Without<PeopleItem>)>,
     mut text_q: Query<&mut BitmapText, With<TeamInviteText>>,
-    mut btn_q: Query<(&TeamInviteBtn, &mut BackgroundColor), Without<TeamMenuItem>>,
+    mut btn_q: Query<(&TeamInviteBtn, &mut BackgroundColor), Without<PeopleItem>>,
 ) {
     for mut n in &mut menu_q {
         match &team.menu {
@@ -369,8 +402,10 @@ pub fn sync_team_ui(
             None => set_if_neq!(n.display, Display::None),
         }
     }
-    for mut bg in &mut item_q {
-        set_if_neq!(bg.0, if team.menu_hovered { HOVER_BG } else { Color::NONE });
+    for (item, mut n, mut bg) in &mut item_q {
+        let shown = *item != PeopleItem::Invite || team.menu.as_ref().is_some_and(|m| m.invite);
+        set_if_neq!(n.display, if shown { Display::Flex } else { Display::None });
+        set_if_neq!(bg.0, if team.menu_hovered == Some(*item) { HOVER_BG } else { Color::NONE });
     }
     for mut n in &mut invite_q {
         set_if_neq!(n.display, if team.invite.is_some() { Display::Flex } else { Display::None });
@@ -413,6 +448,12 @@ mod tests {
         assert_eq!(t.members[0].display_name(), "Tieu Phong");
         assert!(t.is_leader("Tieu Phong"));
         assert!(!t.is_leader("Nhac"));
+    }
+
+    #[test]
+    fn people_menu_items_send_their_command() {
+        assert_eq!(PeopleItem::Invite.command(7), "team_invite 7");
+        assert_eq!(PeopleItem::Revenge.command(7), "pk_revenge 7");
     }
 
     #[test]
