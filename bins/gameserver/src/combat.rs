@@ -410,6 +410,7 @@ pub struct NpcInstance {
     pub vision_radius: i32,
     pub active_radius: i32,
     pub phys_res: i32,
+    pub series: i32,
     pub fire_res: i32,
     pub cold_res: i32,
     pub light_res: i32,
@@ -601,6 +602,71 @@ impl NpcInstance {
         ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
     }
 
+    /// Applies resistance with an extra delta (e.g. `seriesdamage_p` five-element counter reduction).
+    pub fn apply_resist_with_delta(
+        &self,
+        raw_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        extra_res_delta: i32,
+    ) -> i32 {
+        let curse_delta: i32 = self
+            .curses
+            .iter()
+            .map(|c| {
+                c.all_res_p
+                    + match elem {
+                        Some(crate::player::SkillElement::Fire) => c.fire_res_p,
+                        Some(crate::player::SkillElement::Cold) => c.cold_res_p,
+                        Some(crate::player::SkillElement::Light) => c.light_res_p,
+                        Some(crate::player::SkillElement::Poison) => c.poison_res_p,
+                        None => c.phys_res_p,
+                    }
+            })
+            .sum();
+        let base_res = match elem {
+            Some(crate::player::SkillElement::Fire) => self.fire_res,
+            Some(crate::player::SkillElement::Cold) => self.cold_res,
+            Some(crate::player::SkillElement::Light) => self.light_res,
+            Some(crate::player::SkillElement::Poison) => self.poison_res,
+            None => self.phys_res,
+        };
+        let res = (base_res + curse_delta + extra_res_delta).clamp(-150, 90);
+        ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+    }
+
+    /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
+    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
+    pub fn apply_split_resist_channels(
+        &self,
+        phys_dmg: i32,
+        elem_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        atk_series: i32,
+        series_damage_p: i32,
+    ) -> (i32, i32) {
+        let series_delta = if series_damage_p > 0
+            && crate::player::series_counters(atk_series, self.series)
+        {
+            -series_damage_p
+        } else {
+            0
+        };
+        let m_phys = if phys_dmg > 0 {
+            self.apply_resist_with_delta(phys_dmg, None, series_delta)
+        } else {
+            0
+        };
+        let m_elem = if elem_dmg > 0 {
+            match elem {
+                Some(_) => self.apply_resist_with_delta(elem_dmg, elem, series_delta),
+                None => self.apply_resist_with_delta(elem_dmg, None, series_delta),
+            }
+        } else {
+            0
+        };
+        (m_phys, m_elem)
+    }
+
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel: evaluates physical
     /// damage against `phys_res` and elemental damage against the skill's element resistance.
     pub fn apply_split_resist(
@@ -609,17 +675,8 @@ impl NpcInstance {
         elem_dmg: i32,
         elem: Option<crate::player::SkillElement>,
     ) -> i32 {
-        let mut total = 0i32;
-        if phys_dmg > 0 {
-            total += self.apply_resist(phys_dmg, None);
-        }
-        if elem_dmg > 0 {
-            total += match elem {
-                Some(_) => self.apply_resist(elem_dmg, elem),
-                None => self.apply_resist(elem_dmg, None),
-            };
-        }
-        total.max(1)
+        let (mp, me) = self.apply_split_resist_channels(phys_dmg, elem_dmg, elem, -1, 0);
+        (mp + me).max(1)
     }
 
     /// Mirrors `KNpcGold::RecoverBackData()` (`KNpc.cpp:1076`): revert elite/gold monster back to base stats on death.
@@ -799,6 +856,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 vision_radius,
                 active_radius,
                 phys_res: 0,
+                series: tpl.map(|t| t.series).unwrap_or(-1),
                 fire_res: 0,
                 cold_res: 0,
                 light_res: 0,
@@ -1463,6 +1521,7 @@ mod tests {
             elite: 0,
             gold_type: None,
             phys_res: 0,
+            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
@@ -1628,6 +1687,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             elite: 0,
             gold_type: None,
             phys_res: 0,
+            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
@@ -1744,6 +1804,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             vision_radius: 400,
             active_radius: 700,
             phys_res: 0,
+            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,

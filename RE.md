@@ -462,3 +462,18 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `OB_*` | 14 | ❌ Chưa có | Thao tác đối tượng (`Object` trên map) |
 
 *(Tra cứu đầy đủ tên + địa chỉ + symbol của cả 1.244 hàm tại [re/dump/lua_functions.txt](re/dump/lua_functions.txt).)*
+
+---
+
+## Phần 5 — Đối chiếu công thức sát thương & skill 90 Cái Bang (Issue #91)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~/jxser_6_bachkim/server1/settings/skills.txt`, `script/skill/gaibang.lua`, `settings/npc/pkrate.ini`:
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận từ 6.0 Bạch Kim | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::GetEngergyDamage()` | `0x080bf2a0` | `return this->m_nCurEngergy;` — cộng điểm Nội công trực tiếp vào sát thương lửa nội công | `player.rs` (`evaluate_skill_damage_with_passives_and_energy`) |
+| `KNpc::CalcFireAttribDamage(...)` | `0x08092c10` | `synergy_pct` (`nAddDamagePercent`) chỉ nhân lên `firedamage_v` gốc của skill. Sau đó: nội công (`bIsPhysical == 0`) cộng `m_MagicFireDamage` (`addfiremagic_v`) + `GetEngergyDamage()`; ngoại công (`bIsPhysical != 0`) cộng `m_CurrentFireDamage` (`addfiredamage_v`), **không** cộng `addfiremagic_v` hay Nội công | `player.rs` |
+| `KNpc::CalcPhysicsAttribDamage(...)` | `0x080925f0` | `base = (weapon_phys + add_phys_v) * (100 + enh_pct) / 100`, nhân `synergy_pct`, **rồi mới** cộng `GetWeaponEnhance()` (`addphysicsdamage_p`, ví dụ Bổng pháp) — không bị nhân chồng `synergy_pct` | `player.rs` |
+| `KNpc::ReceiveDamage(...)` | `0x080a1dd0` | Không có hệ số +25% cho hệ Hỏa; áp giảm kháng ngũ hành tương khắc (`seriesdamage_p`, bảng `0x0808b420`: Kim→Mộc→Thổ→Thủy→Hỏa→Kim); chí mạng chỉ nhân đôi phần vật lý (bỏ cho nội công) | `combat.rs` (`apply_split_resist_channels`), `listen.rs` (`compute_npc_hit_damage`, `hit_deadly_pct`) |
+| `KNpc::CalcDamage(...)` | `0x0809e790` | Nhân `m_nPKDamageRate` (`pkrate.ini` `rate=20`) cho mọi đòn giữa người chơi | `player.rs` (`pk_damage_rate`), `listen.rs` (`attack_player_target`) |
+| `skills.txt` (357, 359, 389) | — | `ReqLevel = 80` cho cả 357/359/389; `ChildSkillNum` gốc là 3 (357) và 16 (359); `MisslesForm` trống mặc định = `0` (`Wall`); `Param2 = 65537` là 2 cờ 16-bit chứ không phải khoảng cách px; `addskillexp1` = `1` điểm/lần trúng; sát thương 357/389 = 100% (không có hệ số 80% của VLOFFLINE) | `data/*/settings/Skills.txt`, `player.rs` (`1..=20`, `resolved_at_level`, `mana_cost_at_level`, `skill_exp_gain_at_level`, `skill_exp_to_next_at_level`), `listen.rs` (`spawn_skill_missiles`, `attack`) |

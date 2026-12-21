@@ -678,6 +678,7 @@ mod tests {
             vision_radius: 400,
             active_radius: 700,
             phys_res: 0,
+            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
