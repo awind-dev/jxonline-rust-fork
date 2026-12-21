@@ -33,6 +33,9 @@ Tài liệu chung ghi lại bản dump RAM, danh sách hàm/địa chỉ đã đ
 | `KNpcAttribModify::AddFireMagicV` (`FUN_08094400`) | `0x08094400` | Handler `addfiremagic_v` (id `171`), hỏa sát nội công |
 | `ApplyPoisonDamage` (`FUN_08079470`) | `0x08079470` | Áp `poisonenhance_p` và trộn độc nội/ngoại công |
 | `MixPoisonDamage` (`FUN_08097860`) | `0x08097860` | Công thức trộn 2 luồng độc `(dmg, time, interval)` |
+| `KMissle::InitFromTabFile` (`FUN_08071af0`) | `0x08071af0` | Nạp `Missles.txt` (thêm `MissRate`, `DmgInterval`) |
+| `KMissle::ProcessCollision` (`FUN_08072cf0`) | `0x08072cf0` | Va chạm đạn: `MissRate`, `ReceiveDamage`, `nRestHitCount` |
+| `KSkill::InitFromTabFile` (`FUN_080ea4e0`) | `0x080ea4e0` | Nạp `Skills.txt` (`MisslesForm`, `MslsGenerate`, `CollideEvent`, ...) |
 
 ### 1.2 Lua Binding tiêu biểu theo nhóm *(đầy đủ 1.345 hàm trong [lua_bindings.txt](re/dump/lua_bindings.txt))*
 
@@ -230,10 +233,45 @@ if (f1 == 0 || d1 == 0) {
 
 ---
 
-### Feature 3: `KMissle` & `KSkills` — `CHỜ RE`
-- Mục tiêu: `CastCircle` (`141` Liệt Hỏa Tình Thiên), `CastWall`, `CastLine`, `CastSpread`, `IsUseAR`, `DmgInterval`, `StartEvent`/`FlyEvent`/`CollideEvent`/`VanishedEvent`.
-- Code gốc đã RE: *(chưa)*
-- Phân tích: *(chưa)*
+### Feature 3: `KMissle` & `KSkills` — `ĐÃ RE`
+
+**Hàm liên quan:** `0x08071af0` (`KMissle::InitFromTabFile`), `0x08072cf0` (`KMissle::ProcessCollision`), `0x080ea4e0` (`KSkill::InitFromTabFile`).
+
+**Code gốc đã RE (Ghidra 12.2, `0x08072cf0`):**
+```c
+// missle + 0x150 = MissRate (từ Missles.txt, 0..100)
+// missle + 0x154 = nRestHitCount (số lần trúng tối đa trước khi tự hủy)
+int missRate = *(int *)(missle + 0x150);
+if (missRate != 0 && Random(100) < missRate) {
+    // log: "Missle nMissRate = %d ... Miss"
+    return 0;
+}
+// Lặp danh sách magic attribs (missle + 0x17c):
+//   ReceiveDamage(target, ..., useAR = missle+0x0f, ...);
+//   nếu trúng: áp state/duration (FUN_08085ed0) & hiệu ứng phụ (FUN_08079cc0)
+if (*(int *)(missle + 0x154) != 0) {
+    *(int *)(missle + 0x154) -= 1;
+    if (*(int *)(missle + 0x154) == 0) {
+        DoVanish(missle, 1); // FUN_08072b10
+    }
+    // log: "Missle nRestHitCount = %d"
+}
+return 1;
+```
+
+**Đối chiếu PR `feat/server-kmissle-simulation` vs Minh Phụng gốc vs `server_start` (VNG):**
+
+- **Phần KHỚP hoàn toàn:**
+  - `KMissle::InitFromTabFile` (`0x08071af0`): khớp các cột `MissleHeight` (`<< 10`), `MoveKind`, `FollowKind`, `LifeTime`, `Speed`, `ResponseSkill`, `CollidRange`, `ColVanish`, `IsRangeDmg`, `DmgRange`, `Zspeed`, `Param1..3`, `AutoExplode`, `DmgInterval`.
+  - `KSkill::InitFromTabFile` (`0x080ea4e0`): khớp `MisslesForm`, `MslsGenerate`, `MslsGenerateData`, `ChildSkillNum`, `ChildSkillId`, `ChildSkillLevel`, `EventSkillLevel`, `IsUseAR`, `ByMissle`, `StartEvent`/`StartSkillId`, `FlyEvent`/`FlySkillId`/`FlyEventTime`, `CollideEvent`/`CollidSkillId` (đúng chính tả `CollideEvent`), `VanishedEvent`/`VanishedSkillId`, `WaitTime`, `ClientSend`, `StopWhenMove`, `HeelAtParent`, `PeaceCanUse`, `StateSpecialId`, `RelativePosType`, `IsExpSkill`.
+  - Cờ `IsUseAR`: cả `server_start` lẫn Minh Phụng chỉ truyền đúng `m_bUseAttackRating` vào `ReceiveDamage` (không ép roll né tránh theo `is_outer`).
+  - Không có cột `MaxTimes` trong `KSkill::InitFromTabFile` (`0x080ea4e0`) — khớp với `data/server/settings/Skills.txt` hiện tại.
+
+- **Phần KHÔNG KHỚP (mới trong VNG `server_start`, chưa có ở cả Minh Phụng lẫn PR `feat/server-kmissle-simulation`):**
+  1. **`MissRate` (`missle + 0x150`):** `server_start` đọc thêm cột `MissRate` từ `Missles.txt`; nếu `Random(100) < MissRate` thì hủy va chạm ngay (`return 0`, không tính `ReceiveDamage`).
+  2. **`nRestHitCount` (`missle + 0x154`):** sau mỗi va chạm thành công, nếu `nRestHitCount != 0` thì giảm `1`, về `0` sẽ gọi `DoVanish` (`FUN_08072b10`).
+  3. **Trường mới trong `Skills.txt` (`0x080ea4e0`):** `TargetOther` (`+0x78`), `StatePriority` (`+0x64`), `AuraSkillId` (`+0x20`).
+  4. **Chênh lệch còn lại trong PR `feat/server-kmissle-simulation`:** đường `"attack"` có target vẫn giữ nhánh `PendingProjectile` cũ (chưa chuyển hết sang `spawn_skill_missiles`); `tick_missiles` hiện mới nối `spawn_skill_missiles` cho nhánh `"cast"` (`missles_form == 3`) và các sự kiện con.
 
 ---
 
