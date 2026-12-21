@@ -318,7 +318,7 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 | `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | 1538 | Bản 6.0 nhận thêm tham số `nAttacker`; ngưỡng khoảng cách **`0x100001`** (`dist^2 <= 1024^2`), thành viên không phải `nAttacker` dùng hệ số `sqrt(n)` (tối đa `60%`) |
 
 **Khác biệt quan trọng giữa `jx_linux_y` (6.0) và `original-jxonline-minhphung/`:**
-- **Ngưỡng khoảng cách chia EXP:** `jx_linux_y` dùng `1024` (`0x100000` / `0x100001`), còn `original-jxonline-minhphung/GameDataDef.h:37` dùng `PLAYER_SHARE_EXP_DISTANCE = 768`. Hiện bản Rust (`team/share.rs`, `listen.rs`) giữ **`768`** theo đúng spec tổ đội hiện tại và mô tả issue #77; nếu sau này chuyển toàn bộ sang chuẩn 6.0 thì cập nhật `SHARE_EXP_DISTANCE = 1024` đồng bộ cả solo & tổ đội.
+- **Ngưỡng khoảng cách chia EXP:** đã cập nhật `SHARE_EXP_DISTANCE = 1024` (`0x100000` / `0x100001`) theo đúng `jx_linux_y` (6.0 Bạch Kim) ở cả solo & tổ đội (trước đó giữ `768` theo `original-jxonline-minhphung/GameDataDef.h:37` và spec cũ của issue #77).
 - **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot như `original-jxonline-minhphung/KNpcDeathCalcExp.cpp` (`continue;`).
 - **Sát thương kẹp máu còn lại:** `original-jxonline-minhphung/KNpc.cpp:2340` kẹp `min(nDamage, m_CurrentLife)` trước khi trừ máu; bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
 

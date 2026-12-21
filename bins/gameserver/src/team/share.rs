@@ -1,7 +1,8 @@
 //! Kill EXP share (spec R6): `KNpcDeathCalcExp::CalcExp` + `KPlayer::AddExp`.
 
-/// `PLAYER_SHARE_EXP_DISTANCE` in `GameDataDef.h`, in scene units.
-pub const SHARE_EXP_DISTANCE: i64 = 768;
+/// `jx_linux_y` (6.0 Bạch Kim): `0x100000` / `0x100001` (`1024^2`) in `CalcExp` (`0x080b28c0`)
+/// and `KPlayer::AddExp` (`0x080c9ba0`).
+pub const SHARE_EXP_DISTANCE: i64 = 1024;
 
 /// One party person as the EXP split sees it.
 #[derive(Clone, Debug)]
@@ -63,11 +64,11 @@ pub fn split_kill_exp(exp: i32, npc: (i32, i32, i32), people: &[Sharer], leader:
         })
     };
     let max2 = SHARE_EXP_DISTANCE * SHARE_EXP_DISTANCE;
-    // CalcExp: nearest person to the NPC with distance < 768 (strict; first found wins a tie).
+    // CalcExp: nearest person to the NPC with distance < 1024 (strict; first found wins a tie).
     let Some(anchor) = nearest_in_range(npc, people) else {
         return ShareResult::default();
     };
-    // AddExp: everyone in the anchor's world within 768 (inclusive) of the anchor.
+    // AddExp: everyone in the anchor's world within 1024 (inclusive) of the anchor.
     let sharers: Vec<&Sharer> = people
         .iter()
         .filter(|p| dist2(anchor.world, anchor.x, anchor.y, p).is_some_and(|d| d <= max2))
@@ -128,8 +129,8 @@ mod share_tests {
     }
 
     #[test]
-    fn share_range_is_inclusive_768_from_anchor() {
-        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 10, 767), p("c", 10, 768), p("d", 10, 769)], "a", &SHARE);
+    fn share_range_is_inclusive_1024_from_anchor() {
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 0), p("b", 10, 1023), p("c", 10, 1024), p("d", 10, 1025)], "a", &SHARE);
         // n = 3 (a, b, c): k = 145, each 145 * 10 / 30 = 48%.
         assert_eq!(exp_of(&r, "a"), Some(480));
         assert_eq!(exp_of(&r, "b"), Some(480));
@@ -148,14 +149,14 @@ mod share_tests {
 
     #[test]
     fn nobody_near_the_npc_gets_nothing() {
-        let r = split_kill_exp(1000, NPC, &[p("a", 10, 768), p("b", 10, 900)], "a", &SHARE);
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, 1024), p("b", 10, 1200)], "a", &SHARE);
         assert_eq!(r, ShareResult::default());
     }
 
     #[test]
     fn anchor_is_the_member_nearest_to_the_npc() {
-        // b is nearest; a is 700 from b (shares), c is 800 from b but 100 from a (does not share).
-        let r = split_kill_exp(1000, NPC, &[p("a", 10, -650), p("b", 10, 50), p("c", 10, -750)], "a", &SHARE);
+        // b is nearest; a is 950 from b (shares), c is 1050 from b but 100 from a (does not share).
+        let r = split_kill_exp(1000, NPC, &[p("a", 10, -900), p("b", 10, 50), p("c", 10, -1000)], "a", &SHARE);
         assert!(exp_of(&r, "a").is_some());
         assert!(exp_of(&r, "b").is_some());
         assert_eq!(exp_of(&r, "c"), None);
