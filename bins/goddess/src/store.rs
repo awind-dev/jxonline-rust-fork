@@ -608,7 +608,7 @@ mod tests {
             fight_state: 0,
             pk_mode: 0,
             horse: false,
-            skills: vec![SkillData { id: 53, level: 1 }],
+            skills: vec![SkillData { id: 53, level: 1, exp: 0 }],
             tasks: BTreeMap::new(),
             task_temps: BTreeMap::new(),
             event_items: BTreeMap::new(),

@@ -120,6 +120,8 @@ pub struct ItemData {
 pub struct SkillData {
     pub id: u16,
     pub level: i32,
+    #[serde(default)]
+    pub exp: i64,
 }
 
 /// Leadership level of a new role (`KPlayer::m_dwLeadLevel` starts at 1).
@@ -356,9 +358,9 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         pk_mode: 0,
         horse: false,
         skills: vec![
-            SkillData { id: 53, level: 1 },
-            SkillData { id: 1, level: 1 },
-            SkillData { id: 2, level: 1 },
+            SkillData { id: 53, level: 1, exp: 0 },
+            SkillData { id: 1, level: 1, exp: 0 },
+            SkillData { id: 2, level: 1, exp: 0 },
         ],
         tasks: BTreeMap::new(),
         task_temps: BTreeMap::new(),
