@@ -57,7 +57,9 @@ pub struct Mission {
     pub mission_id: u32,
     pub values: [i32; MAX_MISSION_VALUE_COUNT],
     pub strings: HashMap<i32, String>,
-    pub members: Vec<MissionMember>,
+    /// Slot-stable member list mirroring `KLinkArrayTemplate<TMissionPlayerInfo, 1200u>`:
+    /// removing a member frees its slot (`None`) without shifting other members' `MSDIdx`.
+    pub members: Vec<Option<MissionMember>>,
     pub timers: [Option<MissionTimer>; MAX_TIMER_PERMISSION],
 }
 
@@ -93,23 +95,38 @@ impl Mission {
     /// Adds a participant (or updates its group if already present).
     /// Returns the 1-based member slot index (`MSDIdx`).
     pub fn add_member(&mut self, participant: ParticipantId, group: u8, now: u64) -> usize {
-        if let Some(pos) = self.members.iter().position(|m| m.participant == participant) {
-            self.members[pos].group = group;
+        if let Some(pos) = self
+            .members
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|m| m.participant == participant))
+        {
+            if let Some(m) = self.members[pos].as_mut() {
+                m.group = group;
+            }
             return pos + 1;
         }
-        self.members.push(MissionMember {
+        let member = MissionMember {
             participant,
             group,
             join_time: now,
             param1: 0,
             param2: 0,
-        });
+        };
+        if let Some(hole) = self.members.iter().position(|slot| slot.is_none()) {
+            self.members[hole] = Some(member);
+            return hole + 1;
+        }
+        self.members.push(Some(member));
         self.members.len()
     }
 
     pub fn remove_member(&mut self, participant: &ParticipantId) -> bool {
-        if let Some(pos) = self.members.iter().position(|m| &m.participant == participant) {
-            self.members.remove(pos);
+        if let Some(pos) = self
+            .members
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|m| &m.participant == participant))
+        {
+            self.members[pos] = None;
             true
         } else {
             false
@@ -120,26 +137,28 @@ impl Mission {
     pub fn find_member(&self, participant: &ParticipantId) -> usize {
         self.members
             .iter()
-            .position(|m| &m.participant == participant)
+            .position(|slot| slot.as_ref().is_some_and(|m| &m.participant == participant))
             .map(|i| i + 1)
             .unwrap_or(0)
     }
 
     /// Mirrors `GetMSPlayerCount(nMissionId, nGroupId)`. `group == 0` counts everyone.
     pub fn count_members(&self, group: u8) -> usize {
-        if group == 0 {
-            self.members.len()
-        } else {
-            self.members.iter().filter(|m| m.group == group).count()
-        }
+        self.members
+            .iter()
+            .flatten()
+            .filter(|m| group == 0 || m.group == group)
+            .count()
     }
 
     /// Mirrors `GetNextPlayer(nMissionId, nIdx, nGroupId)`.
     /// Takes 0-based/previous 1-based index `after_idx`, returns `(next_1based_idx, participant)`.
     pub fn next_member(&self, after_idx: usize, group: u8) -> Option<(usize, &MissionMember)> {
-        for (i, m) in self.members.iter().enumerate().skip(after_idx) {
-            if group == 0 || m.group == group {
-                return Some((i + 1, m));
+        for (i, slot) in self.members.iter().enumerate().skip(after_idx) {
+            if let Some(m) = slot.as_ref() {
+                if group == 0 || m.group == group {
+                    return Some((i + 1, m));
+                }
             }
         }
         None
@@ -148,23 +167,26 @@ impl Mission {
     pub fn members_in_group(&self, group: u8) -> Vec<ParticipantId> {
         self.members
             .iter()
+            .flatten()
             .filter(|m| group == 0 || m.group == group)
             .map(|m| m.participant.clone())
             .collect()
     }
 
-    /// Mirrors `StartMissionTimer(nMissionId, nTimerId, nTimeInterval)`.
+    /// Mirrors `StartMissionTimer(nMissionId, nTimerId, nTimeInterval)` (`0x08149e30`).
+    /// `timer_id` is masked with `0xffff` matching `jx_linux_y`.
     pub fn start_timer(&mut self, timer_id: u32, interval_frames: u64) -> bool {
+        let tid = timer_id & 0xffff;
         if interval_frames == 0 {
-            return self.stop_timer(timer_id);
+            return self.stop_timer(tid);
         }
         if let Some(slot) = self
             .timers
             .iter_mut()
-            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == timer_id))
+            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == tid))
         {
             *slot = Some(MissionTimer {
-                timer_id,
+                timer_id: tid,
                 interval_frames,
                 rest_frames: interval_frames,
             });
@@ -172,7 +194,7 @@ impl Mission {
         }
         if let Some(slot) = self.timers.iter_mut().find(|t| t.is_none()) {
             *slot = Some(MissionTimer {
-                timer_id,
+                timer_id: tid,
                 interval_frames,
                 rest_frames: interval_frames,
             });
@@ -181,11 +203,13 @@ impl Mission {
         false
     }
 
+    /// Mirrors `StopMissionTimer` (`0x0814a170`). `timer_id` masked with `0xffff`.
     pub fn stop_timer(&mut self, timer_id: u32) -> bool {
+        let tid = timer_id & 0xffff;
         if let Some(slot) = self
             .timers
             .iter_mut()
-            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == timer_id))
+            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == tid))
         {
             *slot = None;
             true
@@ -194,11 +218,13 @@ impl Mission {
         }
     }
 
+    /// Mirrors `LuaGetMissionRestTime` (`0x081467e0`). `timer_id` masked with `0xff`.
     pub fn rest_time(&self, timer_id: u32) -> u64 {
+        let tid = timer_id & 0xff;
         self.timers
             .iter()
             .flatten()
-            .find(|t| t.timer_id == timer_id)
+            .find(|t| t.timer_id == tid)
             .map(|t| t.rest_frames)
             .unwrap_or(0)
     }
@@ -210,6 +236,9 @@ pub struct MissionManager {
     pub active: HashMap<(i32, u32), Mission>,
     /// Map-level `SubWorld.m_MissionArray.m_MissionValue[100]` (`LuaGetMissionValue`, `0x0811d730`).
     pub world_values: HashMap<i32, [i32; MAX_MISSION_VALUE_COUNT]>,
+    /// Map-level `SubWorld.m_MissionArray.m_szMissionString[100][200]` (`LuaGetMissionString`, `0x0811d5a0`).
+    /// Indices are 1-based (`1..=100`).
+    pub world_strings: HashMap<i32, HashMap<i32, String>>,
     pub timer_scripts: HashMap<u32, String>,
     pub mission_scripts: HashMap<u32, String>,
 }
@@ -219,6 +248,7 @@ impl MissionManager {
         Self {
             active: HashMap::new(),
             world_values: HashMap::new(),
+            world_strings: HashMap::new(),
             timer_scripts: load_id_script_table(root, r"\settings\TimerTask.txt"),
             mission_scripts: load_id_script_table(root, r"\settings\task\missions.txt"),
         }
@@ -235,8 +265,9 @@ impl MissionManager {
         true
     }
 
+    /// Mirrors `LuaSetMissionValue` (`0x0811d7c0`): allows `0 <= idx < 100`.
     pub fn set_world_value(&mut self, world_id: i32, idx: usize, val: i32) {
-        if idx == 0 || idx >= MAX_MISSION_VALUE_COUNT {
+        if idx >= MAX_MISSION_VALUE_COUNT {
             return;
         }
         let arr = self
@@ -246,6 +277,7 @@ impl MissionManager {
         arr[idx] = val;
     }
 
+    /// Mirrors `LuaGetMissionValue` (`0x0811d730`): returns `0` for `idx == 0` or `idx >= 100`.
     pub fn get_world_value(&self, world_id: i32, idx: usize) -> i32 {
         if idx == 0 || idx >= MAX_MISSION_VALUE_COUNT {
             return 0;
@@ -254,6 +286,37 @@ impl MissionManager {
             .get(&world_id)
             .map(|a| a[idx])
             .unwrap_or(0)
+    }
+
+    /// Mirrors `LuaSetMissionString` (`0x0811d650`): 1-based `1..=100`, max 200 bytes.
+    pub fn set_world_string(&mut self, world_id: i32, idx: i32, val: String) {
+        if !(1..=MAX_MISSION_VALUE_COUNT as i32).contains(&idx) {
+            return;
+        }
+        let mut s = val;
+        if s.len() > 200 {
+            let mut end = 200;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+        }
+        self.world_strings
+            .entry(world_id)
+            .or_default()
+            .insert(idx, s);
+    }
+
+    /// Mirrors `LuaGetMissionString` (`0x0811d5a0`): 1-based `1..=100`.
+    pub fn get_world_string(&self, world_id: i32, idx: i32) -> &str {
+        if !(1..=MAX_MISSION_VALUE_COUNT as i32).contains(&idx) {
+            return "";
+        }
+        self.world_strings
+            .get(&world_id)
+            .and_then(|m| m.get(&idx))
+            .map(|s| s.as_str())
+            .unwrap_or("")
     }
 
     pub fn close(&mut self, world_id: i32, mission_id: u32) -> Option<Mission> {
@@ -389,6 +452,26 @@ mod tests {
 
         mgr.remove_player_everywhere("b");
         assert_eq!(mgr.get(53, 10).unwrap().count_members(0), 2);
+        // Slot-stable MSDIdx (`KLinkArrayTemplate`): removing "b" (slot 2) keeps "c" at slot 3.
+        assert_eq!(
+            mgr.get(53, 10)
+                .unwrap()
+                .find_member(&ParticipantId::Player("c".into())),
+            3
+        );
+        // Next added member reuses freed slot 2.
+        let idx4 = mgr
+            .get_mut(53, 10)
+            .unwrap()
+            .add_member(ParticipantId::Player("d".into()), 2, 103);
+        assert_eq!(idx4, 2);
+
+        mgr.set_world_string(53, 1, "hello".into());
+        assert_eq!(mgr.get_world_string(53, 1), "hello");
+        mgr.set_world_string(53, 0, "ignored".into());
+        assert_eq!(mgr.get_world_string(53, 0), "");
+        mgr.set_world_string(53, 101, "ignored".into());
+        assert_eq!(mgr.get_world_string(53, 101), "");
         assert!(mgr.close(53, 10).is_some());
         assert!(mgr.get(53, 10).is_none());
     }

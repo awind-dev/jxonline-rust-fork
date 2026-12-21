@@ -1294,6 +1294,8 @@ pub struct LuaWorldSnapshot {
     pub missions: HashMap<(i32, u32), MissionSnapshot>,
     /// Map-level `SubWorld.m_MissionArray.m_MissionValue[100]` (`LuaGetMissionValue`, `0x0811d730`).
     pub world_mission_values: HashMap<i32, Vec<i32>>,
+    /// Map-level `SubWorld.m_MissionArray.m_szMissionString[100][200]` (`LuaGetMissionString`, `0x0811d5a0`).
+    pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1304,6 +1306,7 @@ impl Default for LuaWorldSnapshot {
             self_player_id: 0,
             missions: HashMap::new(),
             world_mission_values: HashMap::new(),
+            world_mission_strings: HashMap::new(),
         }
     }
 }
@@ -2850,15 +2853,27 @@ lua_cb!(cb_get_mission_s, |ctx, lib, l| {
     let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let mission_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
     let world_id = ctx.player.world;
-    let val = LUA_WORLD_SNAPSHOT.with(|cell| {
-        let snap = cell.borrow();
-        let ms = if mission_id > 0 {
-            snap.missions.get(&(world_id, mission_id))
-        } else {
-            snap.missions.iter().find(|((w, _), _)| *w == world_id).map(|(_, v)| v)
-        };
-        ms.and_then(|m| m.strings.get(&idx).cloned()).unwrap_or_default()
-    });
+    let val = if !(1..=100).contains(&idx) {
+        String::new()
+    } else {
+        LUA_WORLD_SNAPSHOT.with(|cell| {
+            let snap = cell.borrow();
+            // `LuaGetMissionString` (`0x0811d5a0`) reads map-level `m_szMissionString[idx - 1]` (1..=100).
+            snap.world_mission_strings
+                .get(&world_id)
+                .and_then(|m| m.get(&idx))
+                .cloned()
+                .or_else(|| {
+                    let ms = if mission_id > 0 {
+                        snap.missions.get(&(world_id, mission_id))
+                    } else {
+                        None
+                    };
+                    ms.and_then(|m| m.strings.get(&idx).cloned())
+                })
+                .unwrap_or_default()
+        })
+    };
     (lib.pushlstring)(l, val.as_ptr() as *const c_char, val.len());
     1
 });
@@ -2878,7 +2893,7 @@ lua_cb!(cb_set_mission_s, |ctx, lib, l| {
 
 lua_cb!(cb_get_ms_rest_time, |ctx, lib, l| {
     let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
-    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32 & 0xff;
     let world_id = ctx.player.world;
     let rest = LUA_WORLD_SNAPSHOT.with(|cell| {
         let snap = cell.borrow();
@@ -5538,6 +5553,7 @@ mod tests {
             self_player_id: 222,
             missions: HashMap::from([((53, 10), ms)]),
             world_mission_values: HashMap::new(),
+            world_mission_strings: HashMap::new(),
         };
         let _guard = push_world_snapshot(snap);
 

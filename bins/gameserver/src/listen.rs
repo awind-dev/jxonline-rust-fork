@@ -3341,7 +3341,7 @@ fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::Lu
     } else {
         crate::team::fnv1a(acct_name)
     };
-    let (missions, world_mission_values) = {
+    let (missions, world_mission_values, world_mission_strings) = {
         let mgr = world.missions.lock().expect("missions");
         let missions = mgr
             .active
@@ -3351,13 +3351,14 @@ fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::Lu
                     .members
                     .iter()
                     .enumerate()
-                    .map(|(i, mem)| {
+                    .filter_map(|(i, slot)| {
+                        let mem = slot.as_ref()?;
                         let pid = mem
                             .participant
                             .as_player()
                             .map(crate::team::fnv1a)
                             .unwrap_or(0);
-                        (i + 1, pid, mem.group)
+                        Some((i + 1, pid, mem.group))
                     })
                     .collect();
                 let timers = m
@@ -3383,7 +3384,8 @@ fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::Lu
             .iter()
             .map(|(&w, arr)| (w, arr.to_vec()))
             .collect();
-        (missions, world_mission_values)
+        let world_mission_strings = mgr.world_strings.clone();
+        (missions, world_mission_values, world_mission_strings)
     };
     crate::lua_vm::LuaWorldSnapshot {
         player_count,
@@ -3391,6 +3393,7 @@ fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::Lu
         self_player_id,
         missions,
         world_mission_values,
+        world_mission_strings,
     }
 }
 
@@ -3526,13 +3529,9 @@ fn apply_mission_and_npc_ops_depth(
                         idx,
                         val,
                     } => {
-                        let key = if *mission_id > 0 {
-                            Some((*world_id, *mission_id))
-                        } else {
-                            mgr.active.keys().find(|(w, _)| w == world_id).copied()
-                        };
-                        if let Some(k) = key {
-                            if let Some(m) = mgr.active.get_mut(&k) {
+                        mgr.set_world_string(*world_id, *idx, val.clone());
+                        if *mission_id > 0 {
+                            if let Some(m) = mgr.active.get_mut(&(*world_id, *mission_id)) {
                                 m.set_string(*idx, val.clone());
                             }
                         }
