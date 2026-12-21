@@ -185,8 +185,50 @@ LAB_0809e6c5:
 
 ---
 
-## Phần 3 — Gợi ý các mục nên bổ sung thêm
+## Phần 3 — Bảng tham chiếu nhanh
 
-1. **Struct Offsets chính** (`KPlayer`, `KNpc`, `KPlayerPK`, `KMissle`, `KSkill`) — gom 1 bảng để khi RE feature mới tra nhanh không phải dò lại stride/offset.
-2. **Danh sách Packet / Protocol ID** (`c2s_*` / `s2c_*`, ví dụ `0x90` sync PK flag) — tiện đối chiếu đồng bộ client-server.
-3. **Bảng Magic Attribute ID** (`magic_*` / `addpoisonmagic_v` / `pk_punish_*`) — giúp port chính xác thuộc tính trang bị và kỹ năng.
+### 3.1 Struct Offsets chính *(đo từ `server_start` qua Ghidra 12.2)*
+
+| Struct | Stride / Base | Offset | Trường (suy luận) | Trạng thái |
+|---|---|---|---|---|
+| `KPlayer` | `stride = 0x284d8`, array `*_DAT_08b64860` | `+0x20404` | `m_nIndex` (chỉ số `Npc[]`) | Đã xác nhận |
+| `KPlayer` | | `+0x2591c` | `m_cTeam` / team index | Đã xác nhận |
+| `KPlayer` | | `+0x259d4` | `m_cPK` (`KPlayerPK`) | Đã xác nhận |
+| `KPlayer` | | `+0x25a14` | `m_cTong` (bang hội) | Đã xác nhận |
+| `KPlayer` | | `+0x25a40` | cờ liên minh / tham gia bang chiến | Đã xác nhận |
+| `KPlayerPK` | `KPlayer + 0x259d4` | `+0x00` (`[0]`) | `m_nNormalPKFlag` (`0`/`1`/`2`) | Đã xác nhận |
+| `KPlayerPK` | | `+0x04` (`[1]`) | `m_nPlayerIndex` | Đã xác nhận |
+| `KPlayerPK` | | `+0x08` (`[2]`) | cờ khóa đổi PK (`ForbidChangePK`) | Đã xác nhận |
+| `KPlayerPK` | | `+0x10` (`[4]`) | timestamp hết cooldown về Luyện công | Đã xác nhận |
+| `KNpc` | `stride = 0x19d0`, array `*_DAT_083245a0` | `+0x24` | `m_Kind` | Đã xác nhận |
+| `KNpc` | | `+0x210` | `m_CurrentCamp` (`0` tân thủ, `1..3` phe, `4` tự do) | Đã xác nhận |
+| `KNpc` | | `+0x1170` | `m_SubWorldIndex` | Đã xác nhận |
+| `KNpc` | | `+0x1610` | `m_FightMode` (`0` phi chiến đấu, `!=0` chiến đấu) | Đã xác nhận |
+| `KNpcSet` | global | `+0x176c` | `m_RelationTable[kind1][kind2][camp1][camp2]` | Đã xác nhận |
+| `KMissle` | — | — | *(chưa RE trên `server_start`)* | Chờ RE |
+| `KSkill` | — | — | *(chưa RE trên `server_start`)* | Chờ RE |
+
+### 3.2 Packet / Protocol ID đã ghi nhận
+
+| ID (hex) | Hướng | Nguồn xác nhận | Ý nghĩa |
+|---|---|---|---|
+| `0x86` | `S -> C` | `FUN_080c34a0` (size 5, `sub = 0x23`) | Thông báo lỗi / hệ thống (chưa hết cooldown đổi về Luyện công) |
+| `0x90` | `S -> C` | `FUN_080c34a0` (size 2) | Đồng bộ `m_nNormalPKFlag` (`0`/`1`/`2`) xuống client |
+
+*(Sẽ bổ sung tiếp các `c2s_*` / `s2c_*` khác khi RE các hàm xử lý mạng.)*
+
+### 3.3 Bảng Magic Attribute trong `.rodata` (`server_start` VNG)
+
+Trích trực tiếp **100 tên thuộc tính** từ `.rodata` (`0x08250780`):
+
+- **Kỹ năng & Missle (`skill_*`, `missle_*`):**
+  `skill_begin`, `skill_cost_v`, `skill_costtype_v`, `skill_mintimepercast_v`, `skill_mintimepercastonhorse_v`, `skill_misslenum_v`, `skill_misslesform_v`, `skill_end`, `missle_begin`, `missle_damagerange_v`, `missle_height_v`, `missle_lifetime_v`, `missle_movekind_v`, `missle_param`, `missle_radius_v`, `missle_speed_v`, `missle_vanish`, `missle_exp_begin`, `missle_exp_end`, `missle_end`.
+- **Sát thương ngoại/nội công (`add*`, `physics*`, `*enhance_p`):**
+  `add_damage_p`, `addphysicsdamage_v`, `addphysicsdamage_p`, `addphysicsmagic_v`, `addcolddamage_v`, `addcoldmagic_v`, `addfiredamage_v`, `addfiremagic_v`, `addlightingdamage_v`, `addlightingmagic_v`, `addpoisondamage_v`, `addpoisonmagic_v`, `physicsenhance_p`, `coldenhance_p`, `fireenhance_p`, `lightingenhance_p`, `poisonenhance_p`, `deadlystrike_p`, `deadlystrikeenhance_p`, `fireskill_v`.
+- **Độc sát & phản/giảm độc:**
+  `poison2decmana_p`, `poisonarmor_v`, `poisondamagereduce_v`, `poisondamagereturn_p`, `poisondamagereturn_v`, `poisonresmax_p`, `anti_poisonres_p`, `anti_poisonres_yan_p`, `anti_poisontimereduce_p`.
+- **Tốc độ, chính xác, phòng thủ, kháng & may mắn:**
+  `attackspeed_v`, `attackspeed_yan_v`, `castspeed_v`, `castspeed_yan_v`, `fastwalkrun_p`, `fastwalkrun_yan_p`, `attackrating_v`, `attackrating_p`, `attackratingenhance_v`, `attackratingenhance_p`, `adddefense_v`, `adddefense_p`, `allres_p`, `allresmax_p`, `physicsarmor_v`, `physicsresmax_p`, `coldarmor_v`, `coldresmax_p`, `firearmor_v`, `fireresmax_p`, `lightingarmor_v`, `lightingresmax_p`, `lucky_v`, `lucky_v_partner`.
+- **Xuyên kháng / đặc biệt VNG (`anti_*`, `pk_*`, `add120*`):**
+  `anti_allres_yan_p`, `anti_coldres_p`, `anti_coldres_yan_p`, `anti_fireres_p`, `anti_fireres_yan_p`, `anti_lightingres_p`, `anti_lightingres_yan_p`, `anti_physicsres_p`, `anti_physicsres_yan_p`, `anti_maxres_p`, `anti_do_hurt_p`, `anti_do_stun_p`, `anti_sorbdamage_yan_p`, `anti_stuntimereduce_p`, `pk_punish_enhance`, `pk_punish_weaken`, `add120skillexpenhance_p`.
+
