@@ -10,6 +10,7 @@ mod item;
 mod listen;
 mod lua_vm;
 mod map_spawns;
+mod mission;
 mod pak_overlay;
 mod player;
 mod quest_guide;

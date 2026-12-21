@@ -150,6 +150,8 @@ mod tests {
             lead_level: 1,
             lead_exp: 0,
             skill_states: Vec::new(),
+            timer_task_id: 0,
+            timer_rest_frames: 0,
             world_stat: 0,
             saved_at_unix: 1700000000,
         }

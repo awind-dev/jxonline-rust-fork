@@ -1387,6 +1387,14 @@ pub struct CharacterStats {
     pub aura_bonuses: Vec<(u16, AuraStateBonus)>,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
     pub disabled_use_town_p: bool,
+    /// Active player `KTimerTaskFun` id (0 = none).
+    pub timer_task_id: u32,
+    /// Remaining frames (18 FPS) for the active player timer task.
+    pub timer_rest_frames: u64,
+    /// `SetLogoutRV(flag)`: whether disconnecting should send player back to revive point.
+    pub logout_rv: bool,
+    /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
+    pub death_script: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1539,6 +1547,10 @@ impl CharacterStats {
             skill_states: Vec::new(),
             aura_bonuses: Vec::new(),
             disabled_use_town_p: false,
+            timer_task_id: 0,
+            timer_rest_frames: 0,
+            logout_rv: false,
+            death_script: String::new(),
         }
     }
 

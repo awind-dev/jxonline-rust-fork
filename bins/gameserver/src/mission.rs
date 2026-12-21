@@ -1,0 +1,377 @@
+//! Mission & TimerTask engine mirroring:
+//! - `original-jxonline-minhphung/shared/Core/Src/KTaskFuns.cpp` (`KTimerTaskFun`)
+//! - `original-jxonline-minhphung/shared/Core/Src/KMission.{h,cpp}` (`KMission`)
+//! - `original-jxonline-minhphung/shared/Core/Src/KMissionArray.h` (`KMissionArray`)
+
+use std::collections::HashMap;
+
+use jx_data::DataRoot;
+
+pub const MAX_MISSION_VALUE_COUNT: usize = 100;
+pub const MAX_TIMER_PERMISSION: usize = 3;
+
+/// Identifier for a participant inside a `Mission`.
+/// Extensible to `Bot(u32)` when the bot subsystem is re-introduced.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ParticipantId {
+    Player(String),
+}
+
+impl ParticipantId {
+    pub fn as_player(&self) -> Option<&str> {
+        match self {
+            Self::Player(acct) => Some(acct.as_str()),
+        }
+    }
+}
+
+/// Mirrors `TMissionPlayerInfo` in `KMission.h`.
+#[derive(Clone, Debug)]
+pub struct MissionMember {
+    pub participant: ParticipantId,
+    pub group: u8,
+    pub join_time: u64,
+    pub param1: i32,
+    pub param2: i32,
+}
+
+/// One active timer slot inside a `Mission` (up to `MAX_TIMER_PERMISSION = 3`).
+#[derive(Clone, Debug)]
+pub struct MissionTimer {
+    pub timer_id: u32,
+    pub interval_frames: u64,
+    pub rest_frames: u64,
+}
+
+/// Emitted when a mission timer hits 0 frames and needs its `OnTimer()` Lua callback invoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissionTimerFire {
+    pub world_id: i32,
+    pub mission_id: u32,
+    pub timer_id: u32,
+}
+
+/// Mirrors `KMission` in `KMission.{h,cpp}`.
+#[derive(Clone, Debug)]
+pub struct Mission {
+    pub mission_id: u32,
+    pub values: [i32; MAX_MISSION_VALUE_COUNT],
+    pub strings: HashMap<i32, String>,
+    pub members: Vec<MissionMember>,
+    pub timers: [Option<MissionTimer>; MAX_TIMER_PERMISSION],
+}
+
+impl Mission {
+    pub fn new(mission_id: u32) -> Self {
+        Self {
+            mission_id,
+            values: [0; MAX_MISSION_VALUE_COUNT],
+            strings: HashMap::new(),
+            members: Vec::new(),
+            timers: [None, None, None],
+        }
+    }
+
+    pub fn get_value(&self, idx: usize) -> i32 {
+        self.values.get(idx).copied().unwrap_or(0)
+    }
+
+    pub fn set_value(&mut self, idx: usize, val: i32) {
+        if let Some(slot) = self.values.get_mut(idx) {
+            *slot = val;
+        }
+    }
+
+    pub fn get_string(&self, idx: i32) -> &str {
+        self.strings.get(&idx).map(|s| s.as_str()).unwrap_or("")
+    }
+
+    pub fn set_string(&mut self, idx: i32, val: String) {
+        self.strings.insert(idx, val);
+    }
+
+    /// Adds a participant (or updates its group if already present).
+    /// Returns the 1-based member slot index (`MSDIdx`).
+    pub fn add_member(&mut self, participant: ParticipantId, group: u8, now: u64) -> usize {
+        if let Some(pos) = self.members.iter().position(|m| m.participant == participant) {
+            self.members[pos].group = group;
+            return pos + 1;
+        }
+        self.members.push(MissionMember {
+            participant,
+            group,
+            join_time: now,
+            param1: 0,
+            param2: 0,
+        });
+        self.members.len()
+    }
+
+    pub fn remove_member(&mut self, participant: &ParticipantId) -> bool {
+        if let Some(pos) = self.members.iter().position(|m| &m.participant == participant) {
+            self.members.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns 1-based `MSDIdx` or 0 if not in the mission.
+    pub fn find_member(&self, participant: &ParticipantId) -> usize {
+        self.members
+            .iter()
+            .position(|m| &m.participant == participant)
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    }
+
+    /// Mirrors `GetMSPlayerCount(nMissionId, nGroupId)`. `group == 0` counts everyone.
+    pub fn count_members(&self, group: u8) -> usize {
+        if group == 0 {
+            self.members.len()
+        } else {
+            self.members.iter().filter(|m| m.group == group).count()
+        }
+    }
+
+    /// Mirrors `GetNextPlayer(nMissionId, nIdx, nGroupId)`.
+    /// Takes 0-based/previous 1-based index `after_idx`, returns `(next_1based_idx, participant)`.
+    pub fn next_member(&self, after_idx: usize, group: u8) -> Option<(usize, &MissionMember)> {
+        for (i, m) in self.members.iter().enumerate().skip(after_idx) {
+            if group == 0 || m.group == group {
+                return Some((i + 1, m));
+            }
+        }
+        None
+    }
+
+    pub fn members_in_group(&self, group: u8) -> Vec<ParticipantId> {
+        self.members
+            .iter()
+            .filter(|m| group == 0 || m.group == group)
+            .map(|m| m.participant.clone())
+            .collect()
+    }
+
+    /// Mirrors `StartMissionTimer(nMissionId, nTimerId, nTimeInterval)`.
+    pub fn start_timer(&mut self, timer_id: u32, interval_frames: u64) -> bool {
+        if interval_frames == 0 {
+            return self.stop_timer(timer_id);
+        }
+        if let Some(slot) = self
+            .timers
+            .iter_mut()
+            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == timer_id))
+        {
+            *slot = Some(MissionTimer {
+                timer_id,
+                interval_frames,
+                rest_frames: interval_frames,
+            });
+            return true;
+        }
+        if let Some(slot) = self.timers.iter_mut().find(|t| t.is_none()) {
+            *slot = Some(MissionTimer {
+                timer_id,
+                interval_frames,
+                rest_frames: interval_frames,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn stop_timer(&mut self, timer_id: u32) -> bool {
+        if let Some(slot) = self
+            .timers
+            .iter_mut()
+            .find(|t| t.as_ref().is_some_and(|x| x.timer_id == timer_id))
+        {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn rest_time(&self, timer_id: u32) -> u64 {
+        self.timers
+            .iter()
+            .flatten()
+            .find(|t| t.timer_id == timer_id)
+            .map(|t| t.rest_frames)
+            .unwrap_or(0)
+    }
+}
+
+/// Manages all active missions keyed by `(world_id, mission_id)` plus loaded mapping tables.
+#[derive(Debug, Default)]
+pub struct MissionManager {
+    pub active: HashMap<(i32, u32), Mission>,
+    pub timer_scripts: HashMap<u32, String>,
+    pub mission_scripts: HashMap<u32, String>,
+}
+
+impl MissionManager {
+    pub fn load(root: &mut DataRoot) -> Self {
+        Self {
+            active: HashMap::new(),
+            timer_scripts: load_id_script_table(root, r"\settings\TimerTask.txt"),
+            mission_scripts: load_id_script_table(root, r"\settings\task\missions.txt"),
+        }
+    }
+
+    pub fn open(&mut self, world_id: i32, mission_id: u32) -> &mut Mission {
+        let entry = self
+            .active
+            .entry((world_id, mission_id))
+            .or_insert_with(|| Mission::new(mission_id));
+        *entry = Mission::new(mission_id);
+        entry
+    }
+
+    pub fn close(&mut self, world_id: i32, mission_id: u32) -> Option<Mission> {
+        self.active.remove(&(world_id, mission_id))
+    }
+
+    pub fn get(&self, world_id: i32, mission_id: u32) -> Option<&Mission> {
+        self.active.get(&(world_id, mission_id))
+    }
+
+    pub fn get_mut(&mut self, world_id: i32, mission_id: u32) -> Option<&mut Mission> {
+        self.active.get_mut(&(world_id, mission_id))
+    }
+
+    pub fn remove_player_everywhere(&mut self, acct: &str) {
+        let pid = ParticipantId::Player(acct.to_string());
+        for m in self.active.values_mut() {
+            m.remove_member(&pid);
+        }
+    }
+
+    /// Advances all mission timers by 1 frame (18 FPS) and returns those that fired.
+    /// Fired timers automatically re-arm to `interval_frames` (matching `KTimerTaskFun::Activate`).
+    pub fn tick(&mut self) -> Vec<MissionTimerFire> {
+        let mut fired = Vec::new();
+        for (&(world_id, mission_id), m) in &mut self.active {
+            for slot in &mut m.timers {
+                let Some(timer) = slot.as_mut() else {
+                    continue;
+                };
+                if timer.rest_frames > 0 {
+                    timer.rest_frames -= 1;
+                }
+                if timer.rest_frames == 0 {
+                    fired.push(MissionTimerFire {
+                        world_id,
+                        mission_id,
+                        timer_id: timer.timer_id,
+                    });
+                    timer.rest_frames = timer.interval_frames;
+                }
+            }
+        }
+        fired
+    }
+}
+
+/// Parses a two-column tab-separated file (`ID\tSCRIPT`), handling UTF-8 BOM or GBK bytes.
+pub fn load_id_script_table(root: &mut DataRoot, vpath: &str) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let Ok(bytes) = root.read(vpath) else {
+        return out;
+    };
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    for line in text.lines().skip(1) {
+        let mut cols = line.split('\t');
+        let Some(id_s) = cols.next().map(str::trim) else {
+            continue;
+        };
+        let Some(script_s) = cols.next().map(str::trim) else {
+            continue;
+        };
+        let Ok(id) = id_s.parse::<u32>() else {
+            continue;
+        };
+        if !script_s.is_empty() {
+            out.insert(id, script_s.replace('/', "\\"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mission_lifecycle_values_groups_and_timers() {
+        let mut mgr = MissionManager::default();
+        let m = mgr.open(53, 10);
+        m.set_value(1, 42);
+        assert_eq!(m.get_value(1), 42);
+        m.set_string(0, "test".into());
+        assert_eq!(m.get_string(0), "test");
+
+        let idx1 = m.add_member(ParticipantId::Player("a".into()), 1, 100);
+        let idx2 = m.add_member(ParticipantId::Player("b".into()), 2, 101);
+        let idx3 = m.add_member(ParticipantId::Player("c".into()), 1, 102);
+        assert_eq!((idx1, idx2, idx3), (1, 2, 3));
+        assert_eq!(m.count_members(0), 3);
+        assert_eq!(m.count_members(1), 2);
+        assert_eq!(m.count_members(2), 1);
+
+        let (n1, p1) = m.next_member(0, 1).unwrap();
+        assert_eq!(n1, 1);
+        assert_eq!(p1.participant.as_player(), Some("a"));
+        let (n2, p2) = m.next_member(n1, 1).unwrap();
+        assert_eq!(n2, 3);
+        assert_eq!(p2.participant.as_player(), Some("c"));
+        assert!(m.next_member(n2, 1).is_none());
+
+        assert!(m.start_timer(20, 3));
+        assert!(m.start_timer(21, 5));
+        assert!(m.start_timer(22, 7));
+        assert!(!m.start_timer(23, 9)); // MAX_TIMER_PERMISSION = 3
+        assert_eq!(m.rest_time(20), 3);
+
+        assert!(mgr.tick().is_empty());
+        assert!(mgr.tick().is_empty());
+        let fired = mgr.tick();
+        assert_eq!(
+            fired,
+            vec![MissionTimerFire {
+                world_id: 53,
+                mission_id: 10,
+                timer_id: 20,
+            }]
+        );
+        // Re-armed automatically.
+        assert_eq!(mgr.get(53, 10).unwrap().rest_time(20), 3);
+
+        mgr.remove_player_everywhere("b");
+        assert_eq!(mgr.get(53, 10).unwrap().count_members(0), 2);
+        assert!(mgr.close(53, 10).is_some());
+        assert!(mgr.get(53, 10).is_none());
+    }
+
+    #[test]
+    fn loads_real_timer_task_and_missions_tables() {
+        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data")
+            .join("server");
+        if !root_dir.exists() {
+            return;
+        }
+        let mut root = DataRoot::open(&root_dir).expect("open data/server");
+        let mgr = MissionManager::load(&mut root);
+        assert!(mgr.timer_scripts.contains_key(&1));
+        assert!(mgr.timer_scripts.contains_key(&20));
+        assert!(mgr.mission_scripts.contains_key(&1));
+        assert!(mgr.mission_scripts.contains_key(&10));
+    }
+}

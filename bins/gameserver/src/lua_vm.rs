@@ -1229,6 +1229,99 @@ pub struct ScriptOutcome {
     pub minimap_objs: Vec<(i32, i32, i32, i32, String)>,
     /// Optional integer return value from calling a Lua function (e.g. `PickUp` returning `0`).
     pub return_int: Option<i64>,
+    /// `PutMessage(msg)` global/local banner messages.
+    pub put_messages: Vec<String>,
+    /// True if `SetTimer` or `StopTimer` modified the player's `timer_task_id` / `timer_rest_frames`.
+    pub timer_changed: bool,
+    /// Deferred mission operations queued by Lua (`OpenMission`, `StartMissionTimer`, ...).
+    pub mission_ops: Vec<MissionOp>,
+    /// Deferred NPC operations queued by Lua (`AddNpc`, `DelNpc`, `RevivalAllNpc`, ...).
+    pub npc_ops: Vec<NpcOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissionOp {
+    Open { world_id: i32, mission_id: u32 },
+    Close { world_id: i32, mission_id: u32 },
+    Run { world_id: i32, mission_id: u32 },
+    StartTimer { world_id: i32, mission_id: u32, timer_id: u32, interval_frames: u64 },
+    StopTimer { world_id: i32, mission_id: u32, timer_id: u32 },
+    SetV { world_id: i32, mission_id: u32, idx: usize, val: i32 },
+    SetS { world_id: i32, mission_id: u32, idx: i32, val: String },
+    AddPlayer { world_id: i32, mission_id: u32, group: u8 },
+    DelPlayer { world_id: i32, mission_id: u32, group: u8 },
+    MsgAll { world_id: i32, mission_id: u32, msg: String },
+    MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
+    MsgPlayer { world_id: i32, mission_id: u32, msg: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NpcOp {
+    Add {
+        template_id: i32,
+        level: i32,
+        world_id: i32,
+        mps_x: i32,
+        mps_y: i32,
+        is_boss: i32,
+        name: String,
+    },
+    Del { npc_id: u32 },
+    RevivalAll { world_id: i32 },
+    SetCurCamp { npc_id: u32, camp: i32 },
+    SetScript { npc_id: u32, script: String },
+}
+
+/// Read-only mission snapshot supplied to Lua callbacks during script execution.
+#[derive(Clone, Debug, Default)]
+pub struct MissionSnapshot {
+    pub mission_id: u32,
+    pub values: Vec<i32>,
+    pub strings: HashMap<i32, String>,
+    /// `(1-based_msd_idx, player_id_fnv1a, group)`.
+    pub members: Vec<(usize, u32, u8)>,
+    /// `(timer_id, rest_frames)`.
+    pub timers: Vec<(u32, u64)>,
+}
+
+/// World-level snapshot supplied to Lua callbacks (`GetPlayerCount`, `GetServerName`, mission queries).
+#[derive(Clone, Debug)]
+pub struct LuaWorldSnapshot {
+    pub player_count: usize,
+    pub server_name: String,
+    pub self_player_id: u32,
+    /// `(world_id, mission_id) -> snapshot`
+    pub missions: HashMap<(i32, u32), MissionSnapshot>,
+}
+
+impl Default for LuaWorldSnapshot {
+    fn default() -> Self {
+        Self {
+            player_count: 1,
+            server_name: "JXOnline".to_string(),
+            self_player_id: 0,
+            missions: HashMap::new(),
+        }
+    }
+}
+
+thread_local! {
+    static LUA_WORLD_SNAPSHOT: RefCell<LuaWorldSnapshot> = RefCell::new(LuaWorldSnapshot::default());
+}
+
+pub struct LuaWorldSnapshotGuard(LuaWorldSnapshot);
+
+impl Drop for LuaWorldSnapshotGuard {
+    fn drop(&mut self) {
+        LUA_WORLD_SNAPSHOT.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_world_snapshot(snap: LuaWorldSnapshot) -> LuaWorldSnapshotGuard {
+    let prev = LUA_WORLD_SNAPSHOT.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), snap));
+    LuaWorldSnapshotGuard(prev)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2467,6 +2560,449 @@ lua_cb!(cb_include, |ctx, lib, l| {
     0
 });
 
+// --- Player Timer (`KTimerTaskFun`) ---
+
+unsafe fn arg_string(lib: &LuaLib, l: *mut c_void, idx: c_int) -> String {
+    let mut len: usize = 0;
+    let ptr = (lib.tolstring)(l, idx, &mut len);
+    if ptr.is_null() || len == 0 {
+        return String::new();
+    }
+    let slice = std::slice::from_raw_parts(ptr as *const u8, len);
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+lua_cb!(cb_set_timer, |ctx, lib, l| {
+    let frames = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u64;
+    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    if timer_id == 0 || frames == 0 {
+        ctx.player.stats.timer_task_id = 0;
+        ctx.player.stats.timer_rest_frames = 0;
+    } else {
+        ctx.player.stats.timer_task_id = timer_id;
+        ctx.player.stats.timer_rest_frames = frames;
+    }
+    ctx.outcome.timer_changed = true;
+    0
+});
+
+lua_cb!(cb_stop_timer, |ctx, _lib, _l| {
+    ctx.player.stats.timer_task_id = 0;
+    ctx.player.stats.timer_rest_frames = 0;
+    ctx.outcome.timer_changed = true;
+    0
+});
+
+lua_cb!(cb_get_rest_time, |ctx, lib, l| {
+    let arg_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let rest = if arg_id == 0 || arg_id == ctx.player.stats.timer_task_id {
+        ctx.player.stats.timer_rest_frames
+    } else {
+        0
+    };
+    (lib.pushinteger)(l, rest as i64);
+    1
+});
+
+lua_cb!(cb_get_timer_id, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.stats.timer_task_id as i64);
+    1
+});
+
+// --- Missing core player/world/NPC Lua APIs ---
+
+lua_cb!(cb_restore_life, |ctx, _lib, _l| {
+    ctx.player.stats.life = ctx.player.stats.life_max;
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_restore_mana, |ctx, _lib, _l| {
+    ctx.player.stats.mana = ctx.player.stats.mana_max;
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_restore_stamina, |ctx, _lib, _l| {
+    ctx.player.stats.stamina = ctx.player.stats.stamina_max;
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_add_prop, |ctx, lib, l| {
+    let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.attr_points = ctx.player.stats.attr_points.saturating_add(n).max(0);
+    ctx.outcome.skills_changed = true;
+    0
+});
+
+lua_cb!(cb_put_message, |ctx, lib, l| {
+    let msg = arg_string(lib, l, 1);
+    if !msg.is_empty() {
+        ctx.outcome.put_messages.push(msg.clone());
+        ctx.outcome.messages.push(msg);
+    }
+    0
+});
+
+lua_cb!(cb_get_pos, |ctx, lib, l| {
+    (lib.pushinteger)(l, ctx.player.x as i64);
+    (lib.pushinteger)(l, ctx.player.y as i64);
+    (lib.pushinteger)(l, ctx.player.world as i64);
+    3
+});
+
+lua_cb!(cb_get_player_count, |_ctx, lib, l| {
+    let count = LUA_WORLD_SNAPSHOT.with(|s| s.borrow().player_count);
+    (lib.pushinteger)(l, count as i64);
+    1
+});
+
+lua_cb!(cb_get_server_name, |_ctx, lib, l| {
+    let name = LUA_WORLD_SNAPSHOT.with(|s| s.borrow().server_name.clone());
+    (lib.pushlstring)(l, name.as_ptr() as *const c_char, name.len());
+    1
+});
+
+lua_cb!(cb_set_logout_rv, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.logout_rv = flag != 0;
+    0
+});
+
+lua_cb!(cb_set_death_script, |ctx, lib, l| {
+    let script = arg_string(lib, l, 1);
+    ctx.player.stats.death_script = script.replace('/', "\\");
+    0
+});
+
+lua_cb!(cb_add_npc, |ctx, lib, l| {
+    let template_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 2, ptr::null_mut()).max(1) as i32;
+    let world_id = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let mps_x = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    let mps_y = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
+    let is_boss = (lib.tointegerx)(l, 7, ptr::null_mut()) as i32;
+    let name = arg_string(lib, l, 8);
+    ctx.outcome.npc_ops.push(NpcOp::Add {
+        template_id,
+        level,
+        world_id: if world_id > 0 { world_id } else { ctx.player.world },
+        mps_x,
+        mps_y,
+        is_boss,
+        name,
+    });
+    (lib.pushinteger)(l, 0);
+    1
+});
+
+lua_cb!(cb_del_npc, |ctx, lib, l| {
+    let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    if npc_id > 0 {
+        ctx.outcome.npc_ops.push(NpcOp::Del { npc_id });
+    }
+    0
+});
+
+lua_cb!(cb_revival_all_npc, |ctx, _lib, _l| {
+    ctx.outcome.npc_ops.push(NpcOp::RevivalAll {
+        world_id: ctx.player.world,
+    });
+    0
+});
+
+lua_cb!(cb_set_npc_cur_camp, |ctx, lib, l| {
+    let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let camp = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    if npc_id > 0 {
+        ctx.outcome.npc_ops.push(NpcOp::SetCurCamp { npc_id, camp });
+    }
+    0
+});
+
+lua_cb!(cb_set_npc_script, |ctx, lib, l| {
+    let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let script = arg_string(lib, l, 2).replace('/', "\\");
+    if npc_id > 0 {
+        ctx.outcome.npc_ops.push(NpcOp::SetScript { npc_id, script });
+    }
+    0
+});
+
+// --- Mission (`KMission` / `KMissionArray`) Lua APIs ---
+
+lua_cb!(cb_open_mission, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    if mission_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::Open {
+            world_id: ctx.player.world,
+            mission_id,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_close_mission, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    if mission_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::Close {
+            world_id: ctx.player.world,
+            mission_id,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_run_mission, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    if mission_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::Run {
+            world_id: ctx.player.world,
+            mission_id,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_start_mission_timer, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    let interval_frames = (lib.tointegerx)(l, 3, ptr::null_mut()).max(0) as u64;
+    if mission_id > 0 && timer_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::StartTimer {
+            world_id: ctx.player.world,
+            mission_id,
+            timer_id,
+            interval_frames,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_stop_mission_timer, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    if mission_id > 0 && timer_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::StopTimer {
+            world_id: ctx.player.world,
+            mission_id,
+            timer_id,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_get_mission_v, |ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as usize;
+    let mission_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    let world_id = ctx.player.world;
+    let val = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        let ms = if mission_id > 0 {
+            snap.missions.get(&(world_id, mission_id))
+        } else {
+            snap.missions.iter().find(|((w, _), _)| *w == world_id).map(|(_, v)| v)
+        };
+        ms.and_then(|m| m.values.get(idx).copied()).unwrap_or(0)
+    });
+    (lib.pushinteger)(l, val as i64);
+    1
+});
+
+lua_cb!(cb_set_mission_v, |ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as usize;
+    let val = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let mission_id = (lib.tointegerx)(l, 3, ptr::null_mut()).max(0) as u32;
+    ctx.outcome.mission_ops.push(MissionOp::SetV {
+        world_id: ctx.player.world,
+        mission_id,
+        idx,
+        val,
+    });
+    0
+});
+
+lua_cb!(cb_get_mission_s, |ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let mission_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    let world_id = ctx.player.world;
+    let val = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        let ms = if mission_id > 0 {
+            snap.missions.get(&(world_id, mission_id))
+        } else {
+            snap.missions.iter().find(|((w, _), _)| *w == world_id).map(|(_, v)| v)
+        };
+        ms.and_then(|m| m.strings.get(&idx).cloned()).unwrap_or_default()
+    });
+    (lib.pushlstring)(l, val.as_ptr() as *const c_char, val.len());
+    1
+});
+
+lua_cb!(cb_set_mission_s, |ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let val = arg_string(lib, l, 2);
+    let mission_id = (lib.tointegerx)(l, 3, ptr::null_mut()).max(0) as u32;
+    ctx.outcome.mission_ops.push(MissionOp::SetS {
+        world_id: ctx.player.world,
+        mission_id,
+        idx,
+        val,
+    });
+    0
+});
+
+lua_cb!(cb_get_ms_rest_time, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
+    let world_id = ctx.player.world;
+    let rest = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        snap.missions
+            .get(&(world_id, mission_id))
+            .and_then(|m| m.timers.iter().find(|(t, _)| *t == timer_id).map(|(_, r)| *r))
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, rest as i64);
+    1
+});
+
+lua_cb!(cb_add_ms_player, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let group = (lib.tointegerx)(l, 2, ptr::null_mut()).clamp(0, 255) as u8;
+    if mission_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::AddPlayer {
+            world_id: ctx.player.world,
+            mission_id,
+            group,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_del_ms_player, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let group = (lib.tointegerx)(l, 2, ptr::null_mut()).clamp(0, 255) as u8;
+    if mission_id > 0 {
+        ctx.outcome.mission_ops.push(MissionOp::DelPlayer {
+            world_id: ctx.player.world,
+            mission_id,
+            group,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_get_ms_player_count, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let group = (lib.tointegerx)(l, 2, ptr::null_mut()).clamp(0, 255) as u8;
+    let world_id = ctx.player.world;
+    let cnt = LUA_WORLD_SNAPSHOT.with(|cell| {
+        cell.borrow()
+            .missions
+            .get(&(world_id, mission_id))
+            .map(|m| m.members.iter().filter(|(_, _, g)| group == 0 || *g == group).count())
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, cnt as i64);
+    1
+});
+
+lua_cb!(cb_get_next_player, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let prev_idx = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as usize;
+    let group = (lib.tointegerx)(l, 3, ptr::null_mut()).clamp(0, 255) as u8;
+    let world_id = ctx.player.world;
+    let (next_idx, pid) = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        let Some(m) = snap.missions.get(&(world_id, mission_id)) else {
+            return (0usize, 0u32);
+        };
+        for &(idx, pid, g) in &m.members {
+            if idx > prev_idx && (group == 0 || g == group) {
+                return (idx, pid);
+            }
+        }
+        (0, 0)
+    });
+    (lib.pushinteger)(l, next_idx as i64);
+    (lib.pushinteger)(l, pid as i64);
+    2
+});
+
+lua_cb!(cb_pidx2msdidx, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let pid = (lib.tointegerx)(l, 2, ptr::null_mut()) as u32;
+    let world_id = ctx.player.world;
+    let idx = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        let target_pid = if pid > 0 { pid } else { snap.self_player_id };
+        snap.missions
+            .get(&(world_id, mission_id))
+            .and_then(|m| m.members.iter().find(|(_, p, _)| *p == target_pid).map(|(i, _, _)| *i))
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, idx as i64);
+    1
+});
+
+lua_cb!(cb_msdidx2pidx, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msd_idx = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as usize;
+    let world_id = ctx.player.world;
+    let pid = LUA_WORLD_SNAPSHOT.with(|cell| {
+        cell.borrow()
+            .missions
+            .get(&(world_id, mission_id))
+            .and_then(|m| m.members.iter().find(|(i, _, _)| *i == msd_idx).map(|(_, p, _)| *p))
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, pid as i64);
+    1
+});
+
+lua_cb!(cb_msg2ms_all, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msg = arg_string(lib, l, 2);
+    if mission_id > 0 && !msg.is_empty() {
+        ctx.outcome.mission_ops.push(MissionOp::MsgAll {
+            world_id: ctx.player.world,
+            mission_id,
+            msg,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_msg2ms_group, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msg = arg_string(lib, l, 2);
+    let group = (lib.tointegerx)(l, 3, ptr::null_mut()).clamp(0, 255) as u8;
+    if mission_id > 0 && !msg.is_empty() {
+        ctx.outcome.mission_ops.push(MissionOp::MsgGroup {
+            world_id: ctx.player.world,
+            mission_id,
+            group,
+            msg,
+        });
+    }
+    0
+});
+
+lua_cb!(cb_msg2ms_player, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msg = arg_string(lib, l, 2);
+    if mission_id > 0 && !msg.is_empty() {
+        ctx.outcome.mission_ops.push(MissionOp::MsgPlayer {
+            world_id: ctx.player.world,
+            mission_id,
+            msg,
+        });
+    }
+    0
+});
+
 fn register_jx_api(st: &LuaState) {
     let funcs: &[(&str, unsafe extern "C" fn(*mut c_void) -> c_int)] = &[
         ("Include", cb_include),
@@ -2516,7 +3052,7 @@ fn register_jx_api(st: &LuaState) {
         ("DisabledUseHeart", cb_noop_zero),
         ("DisabledStall", cb_noop_zero),
         ("SetPunish", cb_noop_zero),
-        ("SetLogoutRV", cb_noop_zero),
+        ("SetLogoutRV", cb_set_logout_rv),
         ("SetPKFlag", cb_noop_zero),
         ("ForbidChangePK", cb_noop_zero),
         ("AskClientForNumber", cb_ask_client_for_number),
@@ -2563,9 +3099,43 @@ fn register_jx_api(st: &LuaState) {
         ("Sale", cb_sale),
         ("OpenBox", cb_open_box),
         ("OpenDaTau", cb_open_datau),
-        ("SetTimer", cb_noop_zero),
-        ("StopTimer", cb_noop_zero),
-        ("GetRestTime", cb_noop_zero),
+        ("SetTimer", cb_set_timer),
+        ("StopTimer", cb_stop_timer),
+        ("GetRestTime", cb_get_rest_time),
+        ("GetTimerId", cb_get_timer_id),
+        ("RestoreLife", cb_restore_life),
+        ("RestoreMana", cb_restore_mana),
+        ("RestoreStamina", cb_restore_stamina),
+        ("AddProp", cb_add_prop),
+        ("PutMessage", cb_put_message),
+        ("GetPos", cb_get_pos),
+        ("GetPlayerCount", cb_get_player_count),
+        ("GetServerName", cb_get_server_name),
+        ("SetDeathScript", cb_set_death_script),
+        ("AddNpc", cb_add_npc),
+        ("DelNpc", cb_del_npc),
+        ("RevivalAllNpc", cb_revival_all_npc),
+        ("SetNpcCurCamp", cb_set_npc_cur_camp),
+        ("SetNpcScript", cb_set_npc_script),
+        ("OpenMission", cb_open_mission),
+        ("CloseMission", cb_close_mission),
+        ("RunMission", cb_run_mission),
+        ("StartMissionTimer", cb_start_mission_timer),
+        ("StopMissionTimer", cb_stop_mission_timer),
+        ("GetMissionV", cb_get_mission_v),
+        ("SetMissionV", cb_set_mission_v),
+        ("GetMissionS", cb_get_mission_s),
+        ("SetMissionS", cb_set_mission_s),
+        ("GetMSRestTime", cb_get_ms_rest_time),
+        ("AddMSPlayer", cb_add_ms_player),
+        ("DelMSPlayer", cb_del_ms_player),
+        ("GetMSPlayerCount", cb_get_ms_player_count),
+        ("GetNextPlayer", cb_get_next_player),
+        ("PIdx2MSDIdx", cb_pidx2msdidx),
+        ("MSDIdx2PIdx", cb_msdidx2pidx),
+        ("Msg2MSAll", cb_msg2ms_all),
+        ("Msg2MSGroup", cb_msg2ms_group),
+        ("Msg2MSPlayer", cb_msg2ms_player),
         ("SetPropState", cb_noop_zero),
         ("IncludeLib", cb_noop_zero),
         ("AddNote", cb_add_note),
@@ -4901,6 +5471,248 @@ mod tests {
                 pv.world
             );
             assert_eq!(o_enter.warped, Some((expected_island_w, 1615 * 32, 3200 * 32)));
+        }
+    }
+
+    #[test]
+    fn player_timer_mission_and_missing_lua_apis_work() {
+        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data")
+            .join("server");
+        if !root_dir.exists() {
+            return;
+        }
+        let root = DataRoot::open(&root_dir).expect("open data/server");
+        let tables = PlayerTables::load(&root);
+        let loaded_worlds = HashMap::from([(53, (1600 * 32, 3200 * 32))]);
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.life = 1;
+        stats.mana = 1;
+        stats.stamina = 1;
+        let base_attr = stats.attr_points;
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 1600 * 32,
+            y: 3200 * 32,
+            stats,
+        };
+
+        let mut ms = MissionSnapshot {
+            mission_id: 10,
+            values: vec![0; 10],
+            strings: HashMap::new(),
+            members: vec![(1, 111, 1), (2, 222, 2), (3, 333, 1)],
+            timers: vec![(20, 180)],
+        };
+        ms.values[2] = 77;
+        ms.strings.insert(1, "tong_kim".into());
+        let snap = LuaWorldSnapshot {
+            player_count: 9,
+            server_name: "TestServer".into(),
+            self_player_id: 222,
+            missions: HashMap::from([((53, 10), ms)]),
+        };
+        let _guard = push_world_snapshot(snap);
+
+        let st = LuaState::new().expect("lua state");
+        register_jx_api(&st);
+        let src = r#"
+function main()
+    SetTimer(180, 1)
+    assert(GetTimerId() == 1)
+    assert(GetRestTime() == 180)
+    assert(GetRestTime(1) == 180)
+    assert(GetRestTime(2) == 0)
+
+    RestoreLife()
+    RestoreMana()
+    RestoreStamina()
+    AddProp(5)
+    SetLogoutRV(1)
+    SetDeathScript("\\script\\death.lua")
+    PutMessage("hello_banner")
+
+    local px, py, pw = GetPos()
+    assert(px == 51200 and py == 102400 and pw == 53)
+    assert(GetPlayerCount() == 9)
+    assert(GetServerName() == "TestServer")
+
+    AddNpc(100, 10, 53, 1000, 2000, 0, 1, "Boss")
+    DelNpc(55)
+    RevivalAllNpc()
+    SetNpcCurCamp(55, 2)
+    SetNpcScript(55, "\\script\\npc.lua")
+
+    OpenMission(10)
+    SetMissionV(2, 88, 10)
+    assert(GetMissionV(2, 10) == 77)
+    SetMissionS(1, "abc", 10)
+    assert(GetMissionS(1, 10) == "tong_kim")
+    StartMissionTimer(10, 20, 90)
+    assert(GetMSRestTime(10, 20) == 180)
+    AddMSPlayer(10, 1)
+    assert(GetMSPlayerCount(10, 0) == 3)
+    assert(GetMSPlayerCount(10, 1) == 2)
+    local idx, pid = GetNextPlayer(10, 0, 1)
+    assert(idx == 1 and pid == 111)
+    local idx2, pid2 = GetNextPlayer(10, idx, 1)
+    assert(idx2 == 3 and pid2 == 333)
+    assert(PIdx2MSDIdx(10, 222) == 2)
+    assert(MSDIdx2PIdx(10, 2) == 222)
+    Msg2MSAll(10, "all")
+    Msg2MSGroup(10, "grp", 1)
+    CloseMission(10)
+    StopTimer()
+    assert(GetTimerId() == 0 and GetRestTime() == 0)
+end
+"#;
+        let mut ctx = ScriptCtx {
+            lib: lua_lib().expect("lib"),
+            root: &root,
+            tables: &tables,
+            loaded_worlds: &loaded_worlds,
+            included: HashSet::new(),
+            tab_files: HashMap::new(),
+            player: &mut pv,
+            outcome: ScriptOutcome::default(),
+            str_stack: Vec::new(),
+        };
+        unsafe {
+            let lib = ctx.lib;
+            (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
+            (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
+            st.exec_chunk("test_timer_mission", src).expect("load chunk");
+            let rc = (lib.getglobal)(st.ptr, b"main\0".as_ptr() as *const c_char);
+            let _ = rc;
+            let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
+            if call_rc != 0 {
+                panic!("lua error: {}", pop_err(lib, st.ptr));
+            }
+        }
+        assert_eq!(ctx.player.stats.life, ctx.player.stats.life_max);
+        assert_eq!(ctx.player.stats.mana, ctx.player.stats.mana_max);
+        assert_eq!(ctx.player.stats.stamina, ctx.player.stats.stamina_max);
+        assert_eq!(ctx.player.stats.attr_points, base_attr + 5);
+        assert!(ctx.player.stats.logout_rv);
+        assert_eq!(ctx.player.stats.death_script, r"\script\death.lua");
+        assert!(ctx.outcome.timer_changed);
+        assert_eq!(ctx.outcome.put_messages, vec!["hello_banner".to_string()]);
+        assert_eq!(ctx.outcome.npc_ops.len(), 5);
+        assert_eq!(ctx.outcome.mission_ops.len(), 8);
+    }
+
+    #[test]
+    fn scan_scripts_reports_unregistered_original_lua_calls() {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let lua_list_path = repo.join("re").join("dump").join("lua_functions.txt");
+        let scripts_dir = repo.join("data").join("server").join("script").join("missions");
+        if !lua_list_path.exists() || !scripts_dir.exists() {
+            return;
+        }
+        let known_orig: HashSet<String> = std::fs::read_to_string(&lua_list_path)
+            .expect("read lua_functions.txt")
+            .lines()
+            .filter_map(|l| l.split('\t').nth(1).map(str::to_string))
+            .collect();
+
+        let self_src = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join("lua_vm.rs"),
+        )
+        .expect("read lua_vm.rs");
+        let mut registered: HashSet<String> = HashSet::new();
+        if let Some(start) = self_src.find("fn register_jx_api") {
+            let tail = &self_src[start..];
+            if let Some(end) = tail.find("];") {
+                let block = &tail[..end];
+                for part in block.split("(\"") {
+                    if let Some((name, _)) = part.split_once("\",") {
+                        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            registered.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut stack = vec![scripts_dir];
+        let mut missing_counts: HashMap<String, usize> = HashMap::new();
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("lua") {
+                    let bytes = std::fs::read(&p).unwrap_or_default();
+                    let text = String::from_utf8_lossy(&bytes);
+                    let chars: Vec<char> = text.chars().collect();
+                    let mut i = 0;
+                    while i < chars.len() {
+                        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+                            let s = i;
+                            while i < chars.len()
+                                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_')
+                            {
+                                i += 1;
+                            }
+                            let word: String = chars[s..i].iter().collect();
+                            let mut j = i;
+                            while j < chars.len() && chars[j] == ' ' {
+                                j += 1;
+                            }
+                            if j < chars.len()
+                                && chars[j] == '('
+                                && known_orig.contains(&word)
+                                && !registered.contains(&word)
+                            {
+                                *missing_counts.entry(word).or_insert(0) += 1;
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut missing: Vec<(String, usize)> = missing_counts.into_iter().collect();
+        missing.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!(
+            "script/missions scan: {} registered, {} missing original Lua APIs called",
+            registered.len(),
+            missing.len()
+        );
+        for (name, cnt) in missing.iter().take(25) {
+            println!("  MISSING {name}: {cnt} calls");
+        }
+        // Assert core timer & mission APIs are all registered.
+        for req in [
+            "SetTimer",
+            "StopTimer",
+            "GetRestTime",
+            "GetTimerId",
+            "OpenMission",
+            "CloseMission",
+            "RunMission",
+            "StartMissionTimer",
+            "StopMissionTimer",
+            "GetMissionV",
+            "SetMissionV",
+            "AddMSPlayer",
+            "GetNextPlayer",
+            "GetMSPlayerCount",
+            "Msg2MSAll",
+        ] {
+            assert!(registered.contains(req), "{req} should be registered");
         }
     }
 }
