@@ -16,6 +16,12 @@
   - Many of its files use GBK encoding. Read them with `iconv -f GBK -t UTF-8 -c <file>`.
 - Game behavior must follow the original logic. Verify against `re/dump/jx_linux_y` (and `original-jxonline-minhphung/` when relevant) before you write or change a behavior — do not guess.
 
+## Issue workflow
+
+1. Create a new branch from `main` for each issue.
+2. Implement the fix/feature, cross-referencing both `original-jxonline-minhphung/` and `re/dump/jx_linux_y` (6.0 Bạch Kim), prioritizing `jx_linux_y` (6.0 Bạch Kim). Update `RE.md` with newly RE'd functions/addresses.
+3. Commit, push the branch, create a PR in Vietnamese via `gh pr create`, and tick completed checkboxes in the GitHub issue via `gh issue edit`.
+
 ## Runtime data
 
 - Do not commit runtime data such as `data/client/skill_binds/` (already in `.gitignore`).
