@@ -3548,16 +3548,108 @@ fn apply_mission_and_npc_ops(
                         }
                     }
                 }
-                crate::lua_vm::NpcOp::SetCurCamp { .. } => {
-                    // `NpcInstance` does not yet carry a per-instance camp override.
+                crate::lua_vm::NpcOp::SetCurCamp { npc_id, camp } => {
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                        n.cur_camp = Some(*camp);
+                    }
                 }
                 crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
                     if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
                         n.script = script.clone();
                     }
                 }
-                crate::lua_vm::NpcOp::Add { .. } => {
-                    // Runtime template spawning hooks into map_spawns when template lookup is requested.
+                crate::lua_vm::NpcOp::Add {
+                    template_id,
+                    level,
+                    world_id,
+                    mps_x,
+                    mps_y,
+                    is_boss,
+                    name,
+                } => {
+                    let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
+                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
+                    let proto = npcs
+                        .iter()
+                        .find(|n| n.template == *template_id)
+                        .cloned();
+                    let mut spawned = proto.unwrap_or_else(|| NpcInstance {
+                        id: next_id,
+                        world: *world_id,
+                        template: *template_id,
+                        name: name.clone(),
+                        base_name: name.clone(),
+                        script: String::new(),
+                        kind: 0,
+                        level: lv,
+                        elite: if *is_boss != 0 { 1 } else { 0 },
+                        can_be_gold: false,
+                        gold_type: None,
+                        cur_frame: 0,
+                        spawn_x: *mps_x,
+                        spawn_y: *mps_y,
+                        x: *mps_x,
+                        y: *mps_y,
+                        hp: (lv as i32).saturating_mul(100).max(100),
+                        hp_max: (lv as i32).saturating_mul(100).max(100),
+                        exp: (lv as i32).saturating_mul(10),
+                        ar: 100,
+                        def: 20,
+                        min_dmg: 10,
+                        max_dmg: 20,
+                        walk_speed: 6,
+                        attack_frame: 18,
+                        ai_mode: 1,
+                        vision_radius: 256,
+                        active_radius: 512,
+                        phys_res: 0,
+                        fire_res: 0,
+                        cold_res: 0,
+                        light_res: 0,
+                        poison_res: 0,
+                        base_hp_max: (lv as i32).saturating_mul(100).max(100),
+                        base_exp: (lv as i32).saturating_mul(10),
+                        base_ar: 100,
+                        base_def: 20,
+                        base_min_dmg: 10,
+                        base_max_dmg: 20,
+                        base_walk_speed: 6,
+                        base_has_drops: false,
+                        revive_ticks: 0,
+                        has_drops: false,
+                        drop_rate_file: String::new(),
+                        state: NpcState::Stand,
+                        aggro: None,
+                        next_attack_tick: 0,
+                        patrol_target: None,
+                        next_patrol_tick: now + 18,
+                        slow_until: 0,
+                        stun_until: 0,
+                        poison_ticks: 0,
+                        poison_dmg: 0,
+                        next_poison_tick: 0,
+                        poison_interval: 10,
+                        poison_caster: None,
+                        curses: Vec::new(),
+                        cur_camp: None,
+                    });
+                    spawned.id = next_id;
+                    spawned.world = *world_id;
+                    spawned.template = *template_id;
+                    spawned.level = lv;
+                    if !name.is_empty() {
+                        spawned.name = name.clone();
+                        spawned.base_name = name.clone();
+                    }
+                    spawned.spawn_x = *mps_x;
+                    spawned.spawn_y = *mps_y;
+                    spawned.x = *mps_x;
+                    spawned.y = *mps_y;
+                    spawned.hp = spawned.hp_max;
+                    spawned.state = NpcState::Stand;
+                    spawned.aggro = None;
+                    spawned.elite = if *is_boss != 0 { 1 } else { 0 };
+                    npcs.push(spawned);
                 }
             }
         }
