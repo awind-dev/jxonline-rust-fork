@@ -1408,8 +1408,14 @@ pub struct EquipBonuses {
     pub base_max_dmg: i32,
     pub base_defense: i32,
     pub hp: i32,
+    /// `86` (`magic_lifemax_p`): max life `+%`.
+    pub hp_pct: i32,
     pub mp: i32,
+    /// `90` (`magic_manamax_p`): max mana `+%`.
+    pub mp_pct: i32,
     pub sp: i32,
+    /// `94` (`magic_staminamax_p`): max stamina `+%`.
+    pub sp_pct: i32,
     pub hp_regen: i32,
     pub mp_regen: i32,
     pub sp_regen: i32,
@@ -1435,25 +1441,53 @@ pub struct EquipBonuses {
     pub in_light_dmg: i32,
     pub in_poison_dmg: i32,
     pub def_flat: i32,
+    /// `151` (`magic_adddefense_p`): defense `+%`.
+    pub def_pct: i32,
     pub rphy: i32,
     pub rcold: i32,
     pub rlight: i32,
     pub rfire: i32,
     pub rpois: i32,
+    /// `155..=160` (`magic_*resmax_p` / `magic_allresmax_p`): raise resist caps above 75%.
+    pub rphy_max: i32,
+    pub rcold_max: i32,
+    pub rlight_max: i32,
+    pub rfire_max: i32,
+    pub rpois_max: i32,
     pub steal_life_pct: i32,
     pub steal_mana_pct: i32,
+    /// `68` / `138` (`magic_stealstamina*_p`): steal stamina `+%`.
+    pub steal_stamina_pct: i32,
     pub freeze_reduce: i32,
+    /// `107` (`magic_burntimereduce_p`): burn duration reduction `+%`.
+    pub burn_reduce: i32,
     pub poison_reduce: i32,
+    /// `109` (`magic_poisondamagereduce_v`): flat poison tick damage reduction.
+    pub poison_dmg_reduce: i32,
     pub stun_reduce: i32,
+    /// `148` (`magic_badstatustimereduce_v`): general bad status time reduction.
+    pub bad_status_reduce: i32,
     pub hit_recover: i32,
     pub dmg_to_mana: i32,
+    /// `149` (`magic_manashield_p`): mana shield `%`.
+    pub mana_shield_pct: i32,
     pub melee_ret: i32,
     pub melee_ret_pct: i32,
     pub range_ret_pct: i32,
+    /// `161..=163`: cold/fire/light enhance `+%`.
+    pub cold_enhance: i32,
+    pub fire_enhance: i32,
+    pub light_enhance: i32,
     pub poison_enhance: i32,
     pub exp_pct: i32,
     pub range_ret: i32,
+    /// `69` / `145` (`magic_knockback*_p`): knockback chance `+%`.
+    pub knockback_pct: i32,
     pub deadly_strike: i32,
+    /// `152` (`magic_fatallystrikeenhance_p`): fatal strike chance `+%`.
+    pub fatally_strike: i32,
+    /// `72` / `147` (`magic_stun*_p`): stun chance `+%`.
+    pub stun_pct: i32,
     /// `58` (`magic_ignoredefense_p`): ignore target defense `+%`.
     pub ignore_def: i32,
     /// `135` (`magic_lucky_v`): flat lucky points (`m_CurrentLucky`, capped at 100).
@@ -1673,7 +1707,7 @@ impl CharacterStats {
             .collect()
     }
 
-    /// Equipment steal (`136`/`137`) plus any skill steal on this hit.
+    /// Equipment steal (`136`/`137`/`138` and aliases `66`/`67`/`68`) plus any skill steal on this hit.
     pub fn apply_steal(&mut self, dmg: i32, skill_life_pct: i32, skill_mana_pct: i32) {
         if dmg <= 0 {
             return;
@@ -1681,6 +1715,7 @@ impl CharacterStats {
         let eb = self.compute_equip_bonuses();
         let life_pct = eb.steal_life_pct + skill_life_pct.max(0);
         let mana_pct = eb.steal_mana_pct + skill_mana_pct.max(0);
+        let stamina_pct = eb.steal_stamina_pct;
         if life_pct > 0 && self.life > 0 {
             let leech = (dmg * life_pct / 100).max(1);
             self.life = (self.life + leech).min(self.life_max);
@@ -1688,6 +1723,10 @@ impl CharacterStats {
         if mana_pct > 0 {
             let leech = (dmg * mana_pct / 100).max(1);
             self.mana = (self.mana + leech).min(self.mana_max);
+        }
+        if stamina_pct > 0 {
+            let leech = (dmg * stamina_pct / 100).max(1);
+            self.stamina = (self.stamina + leech).min(self.stamina_max);
         }
     }
 
@@ -1744,11 +1783,23 @@ impl CharacterStats {
                     continue;
                 }
                 match line.attr_id {
+                    56 | 166 => b.ar += line.val,
+                    57 | 167 => b.ar_pct += line.val,
+                    58 => b.ignore_def += line.val,
+                    66 | 136 => b.steal_life_pct += line.val,
+                    67 | 137 => b.steal_mana_pct += line.val,
+                    68 | 138 => b.steal_stamina_pct += line.val,
+                    69 | 145 => b.knockback_pct += line.val,
+                    70 | 146 => b.deadly_strike += line.val,
+                    72 | 147 => b.stun_pct += line.val,
                     85 => b.hp += line.val,
+                    86 => b.hp_pct += line.val,
                     88 => b.hp_regen += line.val,
                     89 => b.mp += line.val,
+                    90 => b.mp_pct += line.val,
                     92 => b.mp_regen += line.val,
                     93 => b.sp += line.val,
+                    94 => b.sp_pct += line.val,
                     96 => b.sp_regen += line.val,
                     97 => b.str_b += line.val,
                     98 => b.dex_b += line.val,
@@ -1759,17 +1810,13 @@ impl CharacterStats {
                     103 => b.rlight += line.val,
                     104 => b.rphy += line.val,
                     105 => b.rcold += line.val,
-                    111 => b.speed_pct += line.val,
                     106 => b.freeze_reduce += line.val,
+                    107 => b.burn_reduce += line.val,
                     108 => b.poison_reduce += line.val,
+                    109 => b.poison_dmg_reduce += line.val,
                     110 => b.stun_reduce += line.val,
+                    111 => b.speed_pct += line.val,
                     113 => b.hit_recover += line.val,
-                    117 => b.melee_ret += line.val,
-                    118 => b.melee_ret_pct += line.val,
-                    120 => b.range_ret_pct += line.val,
-                    134 => b.dmg_to_mana += line.val,
-                    164 => b.poison_enhance += line.val,
-                    176 => b.exp_pct += line.val,
                     114 => {
                         b.rphy += line.val;
                         b.rcold += line.val;
@@ -1779,20 +1826,18 @@ impl CharacterStats {
                     }
                     115 => b.attack_speed += line.val,
                     116 => b.cast_speed += line.val,
+                    117 => b.melee_ret += line.val,
+                    118 => b.melee_ret_pct += line.val,
+                    119 => b.range_ret += line.val,
+                    120 => b.range_ret_pct += line.val,
                     121 => b.flat_dmg += line.val,
                     122 => b.fire_dmg += line.val,
                     123 => b.cold_dmg += line.val,
                     124 => b.light_dmg += line.val,
                     125 => b.poison_dmg += line.val,
-                    168 => b.in_phys_dmg += line.val,
-                    169 => b.in_cold_dmg += line.val,
-                    170 => b.in_fire_dmg += line.val,
-                    171 => b.in_light_dmg += line.val,
-                    172 => b.in_poison_dmg += line.val,
                     126 => b.dmg_pct += line.val,
-                    119 => b.range_ret += line.val,
-                    136 => b.steal_life_pct += line.val,
-                    137 => b.steal_mana_pct += line.val,
+                    134 => b.dmg_to_mana += line.val,
+                    135 => b.lucky += line.val,
                     139 => {
                         if line.param3 > 0 {
                             b.specific_skills.push((line.param3 as u16, line.val));
@@ -1805,11 +1850,33 @@ impl CharacterStats {
                     142 => b.series_skill[2] += line.val,
                     143 => b.series_skill[3] += line.val,
                     144 => b.series_skill[4] += line.val,
-                    58 => b.ignore_def += line.val,
-                    135 => b.lucky += line.val,
-                    146 => b.deadly_strike += line.val,
+                    148 => b.bad_status_reduce += line.val,
+                    149 => b.mana_shield_pct += line.val,
                     150 => b.def_flat += line.val,
-                    166 => b.ar += line.val,
+                    151 => b.def_pct += line.val,
+                    152 => b.fatally_strike += line.val,
+                    155 => b.rphy_max += line.val,
+                    156 => b.rcold_max += line.val,
+                    157 => b.rfire_max += line.val,
+                    158 => b.rlight_max += line.val,
+                    159 => b.rpois_max += line.val,
+                    160 => {
+                        b.rphy_max += line.val;
+                        b.rcold_max += line.val;
+                        b.rfire_max += line.val;
+                        b.rlight_max += line.val;
+                        b.rpois_max += line.val;
+                    }
+                    161 => b.cold_enhance += line.val,
+                    162 => b.fire_enhance += line.val,
+                    163 => b.light_enhance += line.val,
+                    164 => b.poison_enhance += line.val,
+                    168 => b.in_phys_dmg += line.val,
+                    169 => b.in_cold_dmg += line.val,
+                    170 => b.in_fire_dmg += line.val,
+                    171 => b.in_light_dmg += line.val,
+                    172 => b.in_poison_dmg += line.val,
+                    176 => b.exp_pct += line.val,
                     _ => {}
                 }
             }
@@ -1830,34 +1897,6 @@ impl CharacterStats {
             b.cast_speed += ab.cast_speed;
             b.fire_dmg += ab.add_fire_dmg;
             b.in_fire_dmg += ab.add_fire_magic;
-        }
-        for s in &self.skills {
-            if s.level <= 0 {
-                continue;
-            }
-            let lv = s.level;
-            match s.id {
-                // Weapon masteries across all 10 sects
-                3..=12 | 21 | 29 | 34 | 36 | 43 | 44 | 77 | 79 | 95 | 97 | 114 | 132 | 151 | 167 | 168 => {
-                    b.dmg_pct += lv * 3;
-                    b.ar += lv * 10;
-                }
-                // Heart / Defense / 120x Passive skills (Tâm Nhãn, Kim Chung Tráo, Dịch Cân, Băng Tâm, 120x)
-                20 | 42 | 48 | 51 | 55 | 87 | 92 | 252..=254 | 708 | 709 | 711 | 714 | 717 => {
-                    b.hp += lv * 15;
-                    b.mp += lv * 10;
-                    b.rphy += lv / 2;
-                    b.rcold += lv / 2;
-                    b.rfire += lv / 2;
-                    b.rlight += lv / 2;
-                    b.rpois += lv / 2;
-                }
-                // Movement passives / auras (Lưu Thủy, Thê Vân Tung, Thanh Phong Phù, Mê Ảnh Tung)
-                86 | 160 | 172 | 710 => {
-                    b.speed_pct += lv * 2;
-                }
-                _ => {}
-            }
         }
         b
     }
@@ -1909,7 +1948,8 @@ impl CharacterStats {
             eval.poison_interval = c_new;
             eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
         }
-        let fire_enh: i32 = self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum();
+        let fire_enh: i32 =
+            eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2012,7 +2052,12 @@ impl CharacterStats {
         let eff_dex = self.dexterity + eb.dex_b;
         let eq_def = eb.base_defense + eb.def_flat;
         let baiguolu = if self.has_skill_state(442) { 15 } else { 0 };
-        eff_dex / 4 + eq_def + baiguolu
+        let base = eff_dex / 4 + eq_def + baiguolu;
+        if eb.def_pct != 0 {
+            (base * (100 + eb.def_pct).max(0) / 100).max(0)
+        } else {
+            base
+        }
     }
 
     /// Authentic `KNpc::SetStateSkillEffect` semantics:
@@ -2103,11 +2148,11 @@ impl CharacterStats {
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();
         (
-            (g.physics_res + eb.rphy).clamp(-100, 75),
-            (g.cold_res + eb.rcold).clamp(-100, 75),
-            (g.light_res + eb.rlight).clamp(-100, 75),
-            (g.fire_res + eb.rfire).clamp(-100, 75),
-            (g.poison_res + eb.rpois).clamp(-100, 75),
+            (g.physics_res + eb.rphy).clamp(-100, (75 + eb.rphy_max).clamp(0, 100)),
+            (g.cold_res + eb.rcold).clamp(-100, (75 + eb.rcold_max).clamp(0, 100)),
+            (g.light_res + eb.rlight).clamp(-100, (75 + eb.rlight_max).clamp(0, 100)),
+            (g.fire_res + eb.rfire).clamp(-100, (75 + eb.rfire_max).clamp(0, 100)),
+            (g.poison_res + eb.rpois).clamp(-100, (75 + eb.rpois_max).clamp(0, 100)),
         )
     }
 
@@ -2122,9 +2167,13 @@ impl CharacterStats {
         }
         let base_life_no_eq = (self.life_max - self.equip_hp_bonus).max(1);
         let eq_hp = eb.hp + eb.vit_b * g.life_per_vitality;
-        let new_hp = eq_hp + (base_life_no_eq + eq_hp) * aura_life_max_pct / 100;
-        let new_mp = eb.mp + eb.eng_b * g.mana_per_energy;
-        let new_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
+        let new_hp = eq_hp + (base_life_no_eq + eq_hp) * (eb.hp_pct + aura_life_max_pct) / 100;
+        let base_mana_no_eq = (self.mana_max - self.equip_mp_bonus).max(1);
+        let eq_mp = eb.mp + eb.eng_b * g.mana_per_energy;
+        let new_mp = eq_mp + (base_mana_no_eq + eq_mp) * eb.mp_pct / 100;
+        let base_sp_no_eq = (self.stamina_max - self.equip_sp_bonus).max(1);
+        let eq_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
+        let new_sp = eq_sp + (base_sp_no_eq + eq_sp) * eb.sp_pct / 100;
         let total_speed_pct = eb.speed_pct + aura_speed_pct;
         let new_ws = if total_speed_pct > 0 {
             (tables.walk_speed * total_speed_pct / 100).max(1)
@@ -5155,5 +5204,125 @@ mod tests {
         assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 18)));
         s.event_skill_level = 0;
         assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), None);
+    }
+
+    #[test]
+    fn active_skills_do_not_grant_hardcoded_bonuses_in_compute_equip_bonuses() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        for id in [10u16, 20, 29, 172, 42, 86, 710] {
+            st.skills.push(PlayerSkill { id, level: 20, exp: 0 });
+        }
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(eb.dmg_pct, 0);
+        assert_eq!(eb.ar, 0);
+        assert_eq!(eb.hp, 0);
+        assert_eq!(eb.mp, 0);
+        assert_eq!(eb.rphy, 0);
+        assert_eq!(eb.speed_pct, 0);
+    }
+
+    #[test]
+    fn new_magic_attrib_codes_parse_and_apply() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let base_life = st.life_max;
+        let base_mana = st.mana_max;
+        let base_sp = st.stamina_max;
+        let base_def = st.defense();
+        let line = |attr_id: u16, val: i32| crate::item::MagicLine { attr_id, val, param3: 0 };
+        let make_eq = |uid: u32, defense: i32, magic: Vec<crate::item::MagicLine>| ItemInstance {
+            uid,
+            name: "Test".into(),
+            genre: ITEM_GENRE_EQUIP,
+            detail: 7,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 2,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 0,
+            width: 1,
+            height: 1,
+            count: 1,
+            durability: 100,
+            max_durability: 100,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense,
+            attack_rating_pct: 0,
+            magic,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: uid as u16,
+            gold_set_id: 1,
+            gold_set_total: 1,
+            magic_times: Vec::new(),
+        };
+        st.equipped[0] = Some(make_eq(999, 100, vec![
+            line(86, 20),  // lifemax_p +20%
+            line(90, 25),  // manamax_p +25%
+            line(94, 50),  // staminamax_p +50%
+            line(107, 30), // burntimereduce_p
+            line(109, 12), // poisondamagereduce_v
+            line(138, 10), // stealstaminaenhance_p
+        ]));
+        st.equipped[1] = Some(make_eq(1000, 0, vec![
+            line(145, 15), // knockbackenhance_p
+            line(147, 20), // stunenhance_p
+            line(148, 8),  // badstatustimereduce_v
+            line(149, 18), // manashield_p
+            line(151, 50), // adddefense_p +50%
+            line(152, 5),  // fatallystrikeenhance_p
+        ]));
+        st.equipped[3] = Some(make_eq(1001, 0, vec![
+            line(160, 10),  // allresmax_p +10 -> cap 85%
+            line(104, 100), // physicsres_p +100 -> clamped to 85%
+            line(161, 11),  // coldenhance_p
+            line(162, 12),  // fireenhance_p
+            line(163, 13),  // lightingenhance_p
+            line(56, 40),   // magic_attackrating_v alias
+        ]));
+        st.equipped[4] = Some(make_eq(1002, 0, vec![
+            line(57, 10),   // magic_attackrating_p alias
+        ]));
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(eb.hp_pct, 20);
+        assert_eq!(eb.mp_pct, 25);
+        assert_eq!(eb.sp_pct, 50);
+        assert_eq!(eb.burn_reduce, 30);
+        assert_eq!(eb.poison_dmg_reduce, 12);
+        assert_eq!(eb.steal_stamina_pct, 10);
+        assert_eq!(eb.knockback_pct, 15);
+        assert_eq!(eb.stun_pct, 20);
+        assert_eq!(eb.bad_status_reduce, 8);
+        assert_eq!(eb.mana_shield_pct, 18);
+        assert_eq!(eb.def_pct, 50);
+        assert_eq!(eb.fatally_strike, 5);
+        assert_eq!(eb.rphy_max, 10);
+        assert_eq!(eb.cold_enhance, 11);
+        assert_eq!(eb.fire_enhance, 12);
+        assert_eq!(eb.light_enhance, 13);
+        assert_eq!(eb.ar, 40);
+        assert_eq!(eb.ar_pct, 10);
+
+        st.recalc_equip_bonuses(&tables);
+        assert_eq!(st.life_max, base_life + base_life * 20 / 100);
+        assert_eq!(st.mana_max, base_mana + base_mana * 25 / 100);
+        assert_eq!(st.stamina_max, base_sp + base_sp * 50 / 100);
+        assert_eq!(st.defense(), (base_def + 100) * 150 / 100);
+        let (rphy, _, _, _, _) = st.resistances(&tables);
+        assert_eq!(rphy, 85);
+
+        st.stamina = 0;
+        st.apply_steal(100, 0, 0);
+        assert_eq!(st.stamina, 10);
     }
 }
