@@ -69,10 +69,14 @@ pub struct SkillDef {
     pub child_skill_id: i32,
     pub child_skill_num: i32,
     pub missle_dmg_range: i32,
+    pub missle_collid_range: i32,
     pub missle_is_range_dmg: bool,
     pub missle_col_vanish: bool,
+    pub missle_auto_explode: bool,
     pub missle_move_kind: i32,
     pub missle_speed: i32,
+    pub missle_life_time: i32,
+    pub param2: i32,
     pub is_physical: bool,
     pub is_melee: bool,
     pub is_use_ar: bool,
@@ -80,6 +84,7 @@ pub struct SkillDef {
     pub time_per_cast_on_horse: i32,
     pub state_special_id: u16,
     pub is_aura: bool,
+    pub is_exp_skill: bool,
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
@@ -262,12 +267,17 @@ impl SkillDef {
             _ if self.req_level >= 80 => 180.0,
             _ => 0.0,
         };
+        let ring_radius = if self.missles_form == 3 && self.missle_speed > 0 && self.missle_life_time > 0 {
+            self.param2.max(0) as f64 + (self.missle_speed as f64) * (self.missle_life_time as f64)
+        } else {
+            0.0
+        };
         let multi_bolt_bonus = if self.child_skill_num > 1 && cell_radius > 0.0 {
             32.0
         } else {
             0.0
         };
-        cell_radius.max(form_radius) + multi_bolt_bonus
+        cell_radius.max(form_radius).max(ring_radius) + multi_bolt_bonus
     }
 
     /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
@@ -744,7 +754,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, bool, bool, i32, i32)> = HashMap::new();
+        let mut missle_meta: HashMap<i32, (i32, i32, bool, bool, bool, i32, i32, i32)> = HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
             for row in 2..=tab.height() {
@@ -753,11 +763,17 @@ impl PlayerTables {
                     continue;
                 }
                 let dmg_range = tab.get_int(row, "DmgRange", 1).max(0);
+                let collid_range = tab.get_int(row, "CollidRange", 1).max(1);
                 let is_range_dmg = tab.get_int(row, "IsRangeDmg", 0) != 0;
                 let col_vanish = tab.get_int(row, "ColVanish", 1) != 0;
+                let auto_explode = tab.get_int(row, "AutoExplode", 0) != 0;
                 let move_kind = tab.get_int(row, "MoveKind", 0);
                 let speed = tab.get_int(row, "Speed", 0).max(0);
-                missle_meta.insert(mid, (dmg_range, is_range_dmg, col_vanish, move_kind, speed));
+                let life_time = tab.get_int(row, "LifeTime", 0).max(0);
+                missle_meta.insert(
+                    mid,
+                    (dmg_range, collid_range, is_range_dmg, col_vanish, auto_explode, move_kind, speed, life_time),
+                );
             }
         }
         if let Ok(txt) = root.read_text(r"\settings\Skills.txt") {
@@ -778,16 +794,20 @@ impl PlayerTables {
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
+                let param2 = tab.get_int(row, "Param2", 0);
                 let (
                     missle_dmg_range,
+                    missle_collid_range,
                     missle_is_range_dmg,
                     missle_col_vanish,
+                    missle_auto_explode,
                     missle_move_kind,
                     missle_speed,
+                    missle_life_time,
                 ) = missle_meta
                     .get(&child_skill_id)
                     .copied()
-                    .unwrap_or((1, false, true, 0, 0));
+                    .unwrap_or((1, 1, false, true, false, 0, 0, 0));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -795,6 +815,7 @@ impl PlayerTables {
                 let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
                 let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
+                let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
                 let series = tab.get_int(row, "Series", -1);
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
@@ -827,10 +848,14 @@ impl PlayerTables {
                         child_skill_id,
                         child_skill_num,
                         missle_dmg_range,
+                        missle_collid_range,
                         missle_is_range_dmg,
                         missle_col_vanish,
+                        missle_auto_explode,
                         missle_move_kind,
                         missle_speed,
+                        missle_life_time,
+                        param2,
                         is_physical,
                         is_melee,
                         is_use_ar,
@@ -838,6 +863,7 @@ impl PlayerTables {
                         time_per_cast_on_horse,
                         state_special_id,
                         is_aura,
+                        is_exp_skill,
                         target_self,
                         target_ally,
                         target_enemy,
@@ -1049,6 +1075,15 @@ impl StatKind {
 pub struct PlayerSkill {
     pub id: u16,
     pub level: i32,
+    pub exp: i64,
+}
+
+pub fn skill_exp_to_next(level: i32) -> i64 {
+    if level <= 0 || level >= 20 {
+        0
+    } else {
+        (level as i64) * 100
+    }
 }
 
 pub const GAME_UPDATE_TIME: i32 = 10;
@@ -1141,6 +1176,24 @@ pub struct SkillStateEntry {
     pub remaining_frames: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuraStateBonus {
+    pub speed_pct: i32,
+    pub life_max_pct: i32,
+    pub all_res_p: i32,
+    pub hit_recover: i32,
+    pub freeze_reduce: i32,
+    pub poison_reduce: i32,
+    pub stun_reduce: i32,
+    pub add_def: i32,
+    pub ar_pct: i32,
+    pub attack_speed: i32,
+    pub cast_speed: i32,
+    pub add_fire_dmg: i32,
+    pub add_fire_magic: i32,
+    pub fire_enhance_p: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1204,6 +1257,8 @@ pub struct CharacterStats {
     pub stamina_potion: PotionState,
     /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
     pub skill_states: Vec<SkillStateEntry>,
+    /// Runtime stat bonuses evaluated from skill Lua scripts (e.g. `emei.lua`), keyed by `skill_id`.
+    pub aura_bonuses: Vec<(u16, AuraStateBonus)>,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
     pub disabled_use_town_p: bool,
 }
@@ -1319,9 +1374,9 @@ impl CharacterStats {
             move_state: MoveState::Stand,
             pk_mode: 0,
             skills: vec![
-                PlayerSkill { id: 53, level: 1 }, // 短兵物理攻击
-                PlayerSkill { id: 1, level: 1 },  // 长兵物理攻击
-                PlayerSkill { id: 2, level: 1 },  // 远程物理攻击
+                PlayerSkill { id: 53, level: 1, exp: 0 }, // 短兵物理攻击
+                PlayerSkill { id: 1, level: 1, exp: 0 },  // 长兵物理攻击
+                PlayerSkill { id: 2, level: 1, exp: 0 },  // 远程物理攻击
             ],
             faction: String::new(),
             camp: 0,
@@ -1356,6 +1411,7 @@ impl CharacterStats {
             mana_potion: PotionState::default(),
             stamina_potion: PotionState::default(),
             skill_states: Vec::new(),
+            aura_bonuses: Vec::new(),
             disabled_use_town_p: false,
         }
     }
@@ -1443,7 +1499,7 @@ impl CharacterStats {
         if let Some(entry) = self.skills.iter_mut().find(|s| s.id == skill_id) {
             entry.level = entry.level.max(lv);
         } else {
-            self.skills.push(PlayerSkill { id: skill_id, level: lv });
+            self.skills.push(PlayerSkill { id: skill_id, level: lv, exp: 0 });
         }
     }
 
@@ -1486,6 +1542,7 @@ impl CharacterStats {
                 } else {
                     s.level
                 },
+                exp: s.exp,
             })
             .collect()
     }
@@ -1631,6 +1688,23 @@ impl CharacterStats {
                 }
             }
         }
+        for &(_, ab) in &self.aura_bonuses {
+            b.hit_recover += ab.hit_recover;
+            b.freeze_reduce += ab.freeze_reduce;
+            b.poison_reduce += ab.poison_reduce;
+            b.stun_reduce += ab.stun_reduce;
+            b.rphy += ab.all_res_p;
+            b.rcold += ab.all_res_p;
+            b.rfire += ab.all_res_p;
+            b.rlight += ab.all_res_p;
+            b.rpois += ab.all_res_p;
+            b.def_flat += ab.add_def;
+            b.ar_pct += ab.ar_pct;
+            b.attack_speed += ab.attack_speed;
+            b.cast_speed += ab.cast_speed;
+            b.fire_dmg += ab.add_fire_dmg;
+            b.in_fire_dmg += ab.add_fire_magic;
+        }
         for s in &self.skills {
             if s.level <= 0 {
                 continue;
@@ -1709,6 +1783,7 @@ impl CharacterStats {
             eval.poison_interval = c_new;
             eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
         }
+        let fire_enh: i32 = self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum();
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -1721,6 +1796,9 @@ impl CharacterStats {
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
+                if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
+                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
+                }
             }
             let eq_in_poison = eb.in_poison_dmg.max(0);
             if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
@@ -1735,6 +1813,14 @@ impl CharacterStats {
         }
         let eb = self.compute_equip_bonuses();
         eval.eq_fire = eb.fire_dmg.max(0);
+        if fire_enh > 0 {
+            if eval.eq_fire > 0 {
+                eval.eq_fire = (eval.eq_fire as i64 * (100 + fire_enh as i64) / 100) as i32;
+            }
+            if eval.elem == Some(SkillElement::Fire) && eval.elem_dmg > 0 {
+                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
+            }
+        }
         eval.eq_cold = eb.cold_dmg.max(0);
         eval.eq_light = eb.light_dmg.max(0);
         let eq_poison = eb.poison_dmg.max(0);
@@ -1831,10 +1917,22 @@ impl CharacterStats {
         true
     }
 
+    pub fn set_aura_bonus(&mut self, skill_id: u16, bonus: AuraStateBonus) {
+        if let Some((_, existing)) = self.aura_bonuses.iter_mut().find(|(id, _)| *id == skill_id) {
+            *existing = bonus;
+        } else {
+            self.aura_bonuses.push((skill_id, bonus));
+        }
+    }
+
     /// Tick all active timed skill states by 1 server frame (18 FPS).
     /// Returns `true` if any state expired on this tick.
     pub fn tick_skill_states(&mut self) -> bool {
         if self.skill_states.is_empty() {
+            if !self.aura_bonuses.is_empty() {
+                self.aura_bonuses.clear();
+                return true;
+            }
             return false;
         }
         let before = self.skill_states.len();
@@ -1842,7 +1940,12 @@ impl CharacterStats {
             s.remaining_frames -= 1;
         }
         self.skill_states.retain(|s| s.remaining_frames > 0);
-        self.skill_states.len() != before
+        let expired = self.skill_states.len() != before;
+        if expired {
+            let active: Vec<u16> = self.skill_states.iter().map(|s| s.skill_id).collect();
+            self.aura_bonuses.retain(|(id, _)| active.contains(id));
+        }
+        expired
     }
 
     pub fn has_skill_state(&self, skill_id: u16) -> bool {
@@ -1885,16 +1988,25 @@ impl CharacterStats {
     pub fn recalc_equip_bonuses(&mut self, tables: &PlayerTables) {
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();
-        let new_hp = eb.hp + eb.vit_b * g.life_per_vitality;
+        let mut aura_life_max_pct = 0i32;
+        let mut aura_speed_pct = 0i32;
+        for &(_, ab) in &self.aura_bonuses {
+            aura_speed_pct += ab.speed_pct;
+            aura_life_max_pct += ab.life_max_pct;
+        }
+        let base_life_no_eq = (self.life_max - self.equip_hp_bonus).max(1);
+        let eq_hp = eb.hp + eb.vit_b * g.life_per_vitality;
+        let new_hp = eq_hp + (base_life_no_eq + eq_hp) * aura_life_max_pct / 100;
         let new_mp = eb.mp + eb.eng_b * g.mana_per_energy;
         let new_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
-        let new_ws = if eb.speed_pct > 0 {
-            (tables.walk_speed * eb.speed_pct / 100).max(1)
+        let total_speed_pct = eb.speed_pct + aura_speed_pct;
+        let new_ws = if total_speed_pct > 0 {
+            (tables.walk_speed * total_speed_pct / 100).max(1)
         } else {
             0
         };
-        let new_rs = if eb.speed_pct > 0 {
-            (tables.run_speed * eb.speed_pct / 100).max(1)
+        let new_rs = if total_speed_pct > 0 {
+            (tables.run_speed * total_speed_pct / 100).max(1)
         } else {
             0
         };
@@ -3052,6 +3164,9 @@ impl CharacterStats {
         if Self::is_basic_attack(skill_id) {
             return Err("cannot_upgrade_basic");
         }
+        if tables.skill_def(skill_id).is_some_and(|d| d.is_exp_skill) {
+            return Err("is_exp_skill");
+        }
         let Some(entry) = self.skills.iter_mut().find(|s| s.id == skill_id) else {
             return Err("not_learned");
         };
@@ -3069,6 +3184,40 @@ impl CharacterStats {
         self.skill_points -= 1;
         entry.level = next_lv;
         Ok(entry.level)
+    }
+
+    /// Gain practice EXP for `IsExpSkill == 1` skills (9x offensive skills).
+    /// Returns `Some((new_level, leveled_up))` if EXP changed.
+    pub fn add_skill_exp(
+        &mut self,
+        skill_id: u16,
+        amount: i64,
+        tables: &PlayerTables,
+    ) -> Option<(i32, bool)> {
+        if amount <= 0 || !tables.skill_def(skill_id).is_some_and(|d| d.is_exp_skill) {
+            return None;
+        }
+        let (_, max_level) = tables.skill_limits(skill_id);
+        let cap = max_level.clamp(1, 20);
+        let entry = self.skills.iter_mut().find(|s| s.id == skill_id)?;
+        if entry.level <= 0 || entry.level >= cap {
+            return None;
+        }
+        entry.exp = entry.exp.saturating_add(amount);
+        let mut leveled = false;
+        while entry.level < cap {
+            let need = skill_exp_to_next(entry.level);
+            if need <= 0 || entry.exp < need {
+                break;
+            }
+            entry.exp -= need;
+            entry.level += 1;
+            leveled = true;
+        }
+        if entry.level >= cap {
+            entry.exp = 0;
+        }
+        Some((entry.level, leveled))
     }
 
     /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).

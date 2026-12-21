@@ -13,6 +13,8 @@ pub const AURA_PULSE_INTERVAL_TICKS: u64 = 10;
 
 #[derive(Clone, Debug, Default)]
 struct AuraEffectSpec {
+    skill_id: u16,
+    skill_level: i32,
     radius: f64,
     target_enemy: bool,
     target_ally: bool,
@@ -22,6 +24,20 @@ struct AuraEffectSpec {
     poison_interval: u64,
     heal_life: i32,
     heal_mana: i32,
+    replenish_frames: i32,
+    speed_pct: i32,
+    speed_frames: i32,
+    life_max_pct: i32,
+    life_max_frames: i32,
+    allres_p: i32,
+    allres_frames: i32,
+    hit_recover: i32,
+    freeze_reduce: i32,
+    poison_reduce: i32,
+    stun_reduce: i32,
+    def_buff_frames: i32,
+    timed_bonus: crate::player::AuraStateBonus,
+    timed_frames: i32,
 }
 
 fn resolve_aura_spec(
@@ -122,8 +138,40 @@ fn resolve_aura_spec(
         .or_else(|| attrs.get("addmana_v"))
         .map(|&(v, _, _)| v.max(0))
         .unwrap_or(0);
+    let replenish_frames = attrs
+        .get("lifereplenish_v")
+        .or_else(|| attrs.get("manareplenish_v"))
+        .map(|&(_, f, _)| f.max(18))
+        .unwrap_or(18);
+    let (speed_pct, speed_frames) = attrs
+        .get("fastwalkrun_p")
+        .map(|&(v, f, _)| (v.max(0), f.max(18)))
+        .unwrap_or((0, 0));
+    let (life_max_pct, life_max_frames) = attrs
+        .get("lifemax_p")
+        .map(|&(v, f, _)| (v.max(0), f.max(18)))
+        .unwrap_or((0, 0));
+    let (allres_p, allres_frames) = attrs
+        .get("allres_p")
+        .map(|&(v, f, _)| (v.max(0), f.max(18)))
+        .unwrap_or((0, 0));
+    let hit_recover = attrs.get("fasthitrecover_v").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
+    let freeze_reduce = attrs.get("freezetimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
+    let poison_reduce = attrs.get("poisontimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
+    let stun_reduce = attrs.get("stuntimereduce_p").map(|&(v, _, _)| v.max(0)).unwrap_or(0);
+    let def_buff_frames = attrs
+        .get("fasthitrecover_v")
+        .or_else(|| attrs.get("poisontimereduce_p"))
+        .or_else(|| attrs.get("freezetimereduce_p"))
+        .or_else(|| attrs.get("stuntimereduce_p"))
+        .map(|&(_, f, _)| f.max(18))
+        .unwrap_or(0);
+
+    let (timed_bonus, timed_frames) = extract_timed_bonus_from_attrs(&attrs);
 
     Some(AuraEffectSpec {
+        skill_id: aura_id,
+        skill_level: level,
         radius,
         target_enemy,
         target_ally,
@@ -133,7 +181,55 @@ fn resolve_aura_spec(
         poison_interval,
         heal_life,
         heal_mana,
+        replenish_frames,
+        speed_pct,
+        speed_frames,
+        life_max_pct,
+        life_max_frames,
+        allres_p,
+        allres_frames,
+        hit_recover,
+        freeze_reduce,
+        poison_reduce,
+        stun_reduce,
+        def_buff_frames,
+        timed_bonus,
+        timed_frames,
     })
+}
+
+/// Extracts generic timed stat bonuses and max duration (frames) from any skill Lua script.
+pub(crate) fn extract_timed_bonus_from_attrs(
+    attrs: &HashMap<String, (i32, i32, i32)>,
+) -> (crate::player::AuraStateBonus, i32) {
+    let mut max_f = 0i32;
+    let get = |k: &str, mf: &mut i32| -> i32 {
+        if let Some(&(v, f, _)) = attrs.get(k) {
+            if v != 0 && f > 0 {
+                *mf = (*mf).max(f);
+            }
+            v
+        } else {
+            0
+        }
+    };
+    let bonus = crate::player::AuraStateBonus {
+        speed_pct: get("fastwalkrun_p", &mut max_f),
+        life_max_pct: get("lifemax_p", &mut max_f),
+        all_res_p: get("allres_p", &mut max_f),
+        hit_recover: get("fasthitrecover_v", &mut max_f),
+        freeze_reduce: get("freezetimereduce_p", &mut max_f),
+        poison_reduce: get("poisontimereduce_p", &mut max_f),
+        stun_reduce: get("stuntimereduce_p", &mut max_f),
+        add_def: get("adddefense_v", &mut max_f),
+        ar_pct: get("attackratingenhance_p", &mut max_f),
+        attack_speed: get("attackspeed_v", &mut max_f),
+        cast_speed: get("castspeed_v", &mut max_f),
+        add_fire_dmg: get("addfiredamage_v", &mut max_f),
+        add_fire_magic: get("addfiremagic_v", &mut max_f),
+        fire_enhance_p: get("fireenhance_p", &mut max_f),
+    };
+    (bonus, max_f)
 }
 
 fn apply_aura_poison(
@@ -220,6 +316,8 @@ pub fn tick_auras(
         x: i32,
         y: i32,
         camp: i32,
+        pk_mode: u8,
+        team_id: u32,
         spec: AuraEffectSpec,
     }
 
@@ -230,37 +328,41 @@ pub fn tick_auras(
         let Some(role) = acc.role.as_mut() else {
             continue;
         };
-        let Some((aura_sid, aura_lv)) = role.active_aura else {
-            continue;
-        };
         if role.stats.is_dead() {
             role.active_aura = None;
             continue;
         }
+        ally_positions.push((acct.clone(), role.world, role.x, role.y));
+        let Some((aura_sid, aura_lv)) = role.active_aura else {
+            continue;
+        };
         let in_safe = safe_zones
             .get(&role.world)
             .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
-        if role.stats.fight_state == 0 || in_safe {
-            // Pause aura inside safe zones / non-combat without clearing `active_aura`,
-            // so stepping back out of town automatically resumes the aura.
+        let Some(spec) = resolve_aura_spec(tables, root, &role.stats, aura_sid, aura_lv) else {
+            continue;
+        };
+        // Offensive enemy auras (e.g. Vô Hình Độc) pause in safe zones; support/ally auras work everywhere.
+        if spec.target_enemy && (role.stats.fight_state == 0 || in_safe) {
             continue;
         }
-        ally_positions.push((acct.clone(), role.world, role.x, role.y));
-        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0 || npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, &role.stats, aura_sid, aura_lv);
+        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0
+            || (spec.target_enemy
+                && npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, &role.stats, aura_sid, aura_lv));
         if !pulse_due {
             continue;
         }
 
-        if let Some(spec) = resolve_aura_spec(tables, root, &role.stats, aura_sid, aura_lv) {
-            jobs.push(PulseJob {
-                caster_acct: acct.clone(),
-                world: role.world,
-                x: role.x,
-                y: role.y,
-                camp: role.stats.cur_camp,
-                spec,
-            });
-        }
+        jobs.push(PulseJob {
+            caster_acct: acct.clone(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            camp: role.stats.cur_camp,
+            pk_mode: role.stats.pk_mode,
+            team_id: role.team_id,
+            spec,
+        });
     }
 
     let mut deaths: Vec<NpcDeathEvent> = Vec::new();
@@ -339,6 +441,7 @@ pub fn tick_auras(
                 .map(|r| r.stats.clone());
             if let Some(caster_stats) = caster_stats_opt {
                 let caster_hash = crate::team::fnv1a(&job.caster_acct);
+                let mut caster_hits: Vec<String> = Vec::new();
                 for (target_acct, tacc) in accounts.iter_mut() {
                     if target_acct == &job.caster_acct {
                         continue;
@@ -369,6 +472,11 @@ pub fn tick_auras(
                     trole.stats.life = (trole.stats.life - imm_dmg).max(0);
                     trole.last_combat_tick = now;
                     trole.stat_dirty = true;
+                    let target_hash = crate::team::fnv1a(target_acct);
+                    caster_hits.push(format!(
+                        "hit {target_hash} {imm_dmg} {} {}",
+                        trole.stats.life, trole.stats.life_max
+                    ));
                     trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
                     if trole.stats.life > 0 {
                         let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
@@ -385,6 +493,11 @@ pub fn tick_auras(
                         trole.stats.clear_potion_states();
                         trole.stats.skill_states.clear();
                         trole.active_aura = None;
+                    }
+                }
+                if !caster_hits.is_empty() {
+                    if let Some(crole) = accounts.get_mut(&job.caster_acct).and_then(|a| a.role.as_mut()) {
+                        crole.pending_events.extend(caster_hits);
                     }
                 }
             }
@@ -406,24 +519,123 @@ pub fn tick_auras(
                     continue;
                 }
                 if let Some(trole) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
-                    let _ = job.camp;
-                    let mut changed = false;
-                    if job.spec.heal_life > 0 && trole.stats.life < trole.stats.life_max {
-                        trole.stats.life = (trole.stats.life + job.spec.heal_life).min(trole.stats.life_max);
-                        changed = true;
+                    if !is_self && !is_aura_ally(job.camp, job.pk_mode, job.team_id, trole) {
+                        continue;
                     }
-                    if job.spec.heal_mana > 0 && trole.stats.mana < trole.stats.mana_max {
-                        trole.stats.mana = (trole.stats.mana + job.spec.heal_mana).min(trole.stats.mana_max);
-                        changed = true;
-                    }
-                    if changed {
-                        trole.stat_dirty = true;
-                    }
+                    apply_aura_self_spec(&job.spec, trole, tables, true);
                 }
             }
         }
     }
     deaths
+}
+
+fn is_aura_ally(caster_camp: i32, caster_pk: u8, caster_team: u32, target: &crate::listen::Role) -> bool {
+    let t_camp = target.stats.cur_camp;
+    if caster_pk == 2 || target.stats.pk_mode == 2 {
+        return false;
+    }
+    if caster_team != 0 && caster_team == target.team_id {
+        return true;
+    }
+    if caster_camp == 0 || t_camp == 0 {
+        return true;
+    }
+    caster_camp == t_camp
+}
+
+fn apply_aura_self_spec(
+    spec: &AuraEffectSpec,
+    role: &mut crate::listen::Role,
+    tables: &PlayerTables,
+    do_heal: bool,
+) {
+    let mut changed = false;
+    let mut recalc = false;
+    let bonus = spec.timed_bonus;
+    let max_frames = [
+        if spec.heal_life > 0 || spec.heal_mana > 0 { spec.replenish_frames } else { 0 },
+        if spec.speed_pct > 0 { spec.speed_frames } else { 0 },
+        if spec.life_max_pct > 0 { spec.life_max_frames } else { 0 },
+        if spec.allres_p > 0 { spec.allres_frames } else { 0 },
+        spec.def_buff_frames,
+        spec.timed_frames,
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    if max_frames > 0 {
+        if role.stats.apply_skill_state(spec.skill_id, spec.skill_level, max_frames.max(18)) {
+            changed = true;
+        }
+        if bonus != crate::player::AuraStateBonus::default() {
+            role.stats.set_aura_bonus(spec.skill_id, bonus);
+            recalc = true;
+            changed = true;
+        }
+    }
+    if do_heal {
+        if spec.heal_life > 0 && role.stats.life < role.stats.life_max {
+            role.stats.life = (role.stats.life + spec.heal_life).min(role.stats.life_max);
+            changed = true;
+        }
+        if spec.heal_mana > 0 && role.stats.mana < role.stats.mana_max {
+            role.stats.mana = (role.stats.mana + spec.heal_mana).min(role.stats.mana_max);
+            changed = true;
+        }
+    }
+    if recalc {
+        role.stats.recalc_equip_bonuses(tables);
+    }
+    if changed {
+        role.stat_dirty = true;
+    }
+}
+
+/// Immediately applies self + nearby ally buff state when switching to a support aura (so Auto Buff works seamlessly for both self and allies).
+pub(crate) fn apply_aura_buff_now(
+    root: &jx_data::DataRoot,
+    tables: &PlayerTables,
+    accounts: &mut HashMap<String, Account>,
+    caster_acct: &str,
+    aura_id: u16,
+    level: i32,
+) {
+    let Some((world, cx, cy, camp, pk_mode, team_id, spec)) = accounts
+        .get(caster_acct)
+        .and_then(|a| a.role.as_ref())
+        .and_then(|r| {
+            let spec = resolve_aura_spec(tables, root, &r.stats, aura_id, level)?;
+            Some((r.world, r.x, r.y, r.stats.cur_camp, r.stats.pk_mode, r.team_id, spec))
+        })
+    else {
+        return;
+    };
+    if !spec.target_self && !spec.target_ally {
+        return;
+    }
+    for (target_acct, acc) in accounts.iter_mut() {
+        let Some(trole) = acc.role.as_mut() else {
+            continue;
+        };
+        if trole.world != world || trole.stats.is_dead() {
+            continue;
+        }
+        let is_self = target_acct == caster_acct;
+        if is_self && !spec.target_self {
+            continue;
+        }
+        if !is_self && !spec.target_ally {
+            continue;
+        }
+        if !is_self && scene_dist(cx, cy, trole.x, trole.y) > spec.radius {
+            continue;
+        }
+        if !is_self && !is_aura_ally(camp, pk_mode, team_id, trole) {
+            continue;
+        }
+        apply_aura_self_spec(&spec, trole, tables, false);
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +738,7 @@ mod tests {
             last_attack_at: None,
             pk_switch_at: None,
             dir: 0,
+            last_pushed_sflags: 0,
             team_id: 0,
         }
     }

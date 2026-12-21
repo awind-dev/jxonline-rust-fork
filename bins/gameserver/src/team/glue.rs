@@ -472,6 +472,7 @@ mod glue_tests {
             last_attack_at: None,
             pk_switch_at: None,
             dir: 0,
+            last_pushed_sflags: 0,
             team_id: 0,
         }
     }
