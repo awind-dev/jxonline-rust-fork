@@ -28,6 +28,13 @@
   - Later-era cross-server / league features (`NW_*`, etc.) unless explicitly requested by the user.
 - If a feature in `jx_linux_y` mixes core SHXT logic with post-SHXT hooks, keep only the SHXT behavior and strip the later-era parts. When unsure whether a feature belongs to SHXT, stop and ask the user.
 
+## Lua scripts & data priority
+
+- **Prioritize Lua scripts and data from the SHXT 2006 client** (`data/client/` / original SHXT 2006 client assets).
+- **Only** use data or scripts from the server folder (e.g. `~/jxser_6_bachkim/server1/` or other server dumps) when the required data cannot be obtained from the SHXT 2006 client.
+- **Explicit notification required:** Whenever you read, copy, or rely on any script or file from a server folder instead of the SHXT 2006 client, you **must clearly inform the user** (naming the exact file and explaining why it could not be taken from the client).
+- Do not hardcode Lua script logic into Rust code; evaluate Lua scripts through the VM instead.
+
 ## Issue workflow
 
 1. Create a new branch from `main` for each issue.
