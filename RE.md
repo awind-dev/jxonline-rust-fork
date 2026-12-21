@@ -8,6 +8,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
+- [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
 - Nguồn gốc trích xuất: `~/jxser_6_bachkim` (copy từ `/home/jxser_6_bachkim` trong VM `1ClickVMFull QLSV2.0.1`).
 - Mở bằng **REA / Ghidra 12.2**: mở trực tiếp file ELF `/home/serenity/jxonline-rust/re/dump/jx_linux_y` (Ghidra tự đọc full DWARF struct/field/prototype).
 
@@ -286,3 +287,178 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 ## Phần 3 — Ghi chú đối chiếu `jx_linux_y` (6.0)
 - Đầy đủ DWARF type info nên **không cần dò thủ công Struct Offsets** — mở `re/dump/jx_linux_y` trong Ghidra 12.2 là hiện trực tiếp tên trường (`m_nNormalPKFlag`, `m_CurrentCamp`, `m_FightMode`, `m_MagicPoisonDamage`, `m_CurrentPoisonDamage`, `m_CurrentPoisonEnhance`, ...).
 - Khi cần RE bất kỳ feature nào mới, chỉ cần `grep` tên hàm trong [re/dump/core_functions.txt](re/dump/core_functions.txt) để lấy địa chỉ chính xác rồi decompile bằng REA.
+
+---
+
+## Phần 4 — Danh sách hàm Lua API mà binary hỗ trợ (`TLua_Funcs`)
+
+Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFunction func}`) trong [re/dump/jx_linux_y](re/dump/jx_linux_y), lưu đầy đủ **1.244 hàm** tại [re/dump/lua_functions.txt](re/dump/lua_functions.txt).
+
+**Thống kê tiến độ đối chiếu với `bins/gameserver/src/lua_vm.rs` (`register_jx_api`):**
+- Tổng hàm Lua trong binary (`TLua_Funcs`): **1.244**
+- **`✅ Có`**: **119** (callback thật)
+- **`🟡 Một phần`**: **16** (13 stub `cb_noop_zero` + 3 alias `cb_msg2player`)
+- **`❌ Chưa có`**: **1109**
+- Hàm chỉ có ở Rust / Lua std / alias không nằm trong `TLua_Funcs` (7): `ClearMagicPoint`, `IsWorldLoaded`, `OpenDaTau`, `dofile`, `PARTNER_GetCurPartner`, `PARTNER_GetSettingIdx`, `PARTNER_GetName`
+
+### 4.1 Các hàm Lua API đã triển khai hoặc đang stub (135 hàm khớp binary)
+
+| Hàm Lua | Hàm C++ (`jx_linux_y`) | Địa chỉ | Trạng thái | Callback Rust / Ghi chú |
+|---|---|---|---|---|
+| `Include` | `LuaIncludeFile` | `0x8130520` | ✅ Có | `cb_include` |
+| `Say` | `LuaSelectUI` | `0x8130c60` | ✅ Có | `cb_say` |
+| `Describe` | `LuaDescribeUI` | `0x8131260` | ✅ Có | `cb_describe` |
+| `Talk` | `LuaTalkUI` | `0x8128050` | ✅ Có | `cb_talk` |
+| `Msg2Player` | `LuaMsgToPlayer` | `0x8128780` | ✅ Có | `cb_msg2player` |
+| `GetFaction` | `LuaGetPlayerFaction` | `0x812a8f0` | ✅ Có | `cb_get_faction` |
+| `SetFaction` | `LuaChangePlayerFaction` | `0x812a860` | ✅ Có | `cb_set_faction` |
+| `GetSeries` | `LuaGetPlayerSeries` | `0x8124e10` | ✅ Có | `cb_get_series` |
+| `GetLevel` | `LuaGetLevel` | `0x8124430` | ✅ Có | `cb_get_level` |
+| `GetSex` | `LuaGetPlayerSex` | `0x8124f00` | ✅ Có | `cb_get_sex` |
+| `GetCamp` | `LuaGetPlayerCamp` | `0x8126860` | ✅ Có | `cb_get_camp` |
+| `GetCurCamp` | `LuaGetPlayerCurrentCamp` | `0x81268d0` | ✅ Có | `cb_get_cur_camp` |
+| `SetCamp` | `LuaSetPlayerCamp` | `0x812b5d0` | ✅ Có | `cb_set_camp` |
+| `SetCurCamp` | `LuaSetPlayerCurrentCamp` | `0x812b4b0` | ✅ Có | `cb_set_cur_camp` |
+| `GetRank` | `LuaGetRank` | `0x8123fe0` | ✅ Có | `cb_get_rank` |
+| `SetRank` | `LuaSetRank` | `0x8123f40` | ✅ Có | `cb_set_rank` |
+| `GetTask` | `LuaGetTaskValue` | `0x813aaf0` | ✅ Có | `cb_get_task` |
+| `SetTask` | `LuaSetTaskValue` | `0x8127fb0` | ✅ Có | `cb_set_task` |
+| `SyncTaskValue` | `LuaSyncTaskValue` | `0x8121e10` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `GetTaskTemp` | `LuaGetTempTaskValue` | `0x81303f0` | ✅ Có | `cb_get_task_temp` |
+| `SetTaskTemp` | `LuaSetTempTaskValue` | `0x8130320` | ✅ Có | `cb_set_task_temp` |
+| `GetCash` | `LuaGetPlayerCashMoney` | `0x81246c0` | ✅ Có | `cb_get_cash` |
+| `Pay` | `LuaPlayerPayMoney` | `0x8129140` | ✅ Có | `cb_pay` |
+| `Earn` | `LuaPlayerEarnMoney` | `0x81290d0` | ✅ Có | `cb_earn` |
+| `AddMagic` | `LuaAddMagic` | `0x813fda0` | ✅ Có | `cb_add_magic` |
+| `DelMagic` | `LuaDelMagic` | `0x812c150` | ✅ Có | `cb_del_magic` |
+| `HaveMagic` | `LuaHaveMagic` | `0x812c2a0` | ✅ Có | `cb_have_magic` |
+| `GetMagicPoint` | `LuaGetMagicPoint` | `0x8123110` | ✅ Có | `cb_get_magic_point` |
+| `AddMagicPoint` | `LuaAddMagicPoint` | `0x8123150` | ✅ Có | `cb_add_magic_point` |
+| `RollbackSkill` | `LuaRollBackSkills` | `0x812bff0` | ✅ Có | `cb_rollback_skill` |
+| `KickOutSelf` | `LuaKickOutSelf` | `0x81364c0` | ✅ Có | `cb_kick_out_self` |
+| `UpdateSkill` | `LuaUpdateSkillList` | `0x8126bc0` | ✅ Có | `cb_update_skill` |
+| `GetStrg` | `LuaGetPlayerStrength` | `0x81247f0` | ✅ Có | `cb_get_strg` |
+| `GetDex` | `LuaGetPlayerDexterity` | `0x81248a0` | ✅ Có | `cb_get_dex` |
+| `GetVit` | `LuaGetPlayerVitality` | `0x8124730` | ✅ Có | `cb_get_vit` |
+| `GetEng` | `LuaGetPlayerEngergy` | `0x8124950` | ✅ Có | `cb_get_eng` |
+| `GetProp` | `LuaGetRestPropPoint` | `0x8122ce0` | ✅ Có | `cb_get_prop` |
+| `AddStrg` | `LuaAddPlayerStrength` | `0x812a490` | ✅ Có | `cb_add_strg` |
+| `AddDex` | `LuaAddPlayerDexterity` | `0x812a510` | ✅ Có | `cb_add_dex` |
+| `AddVit` | `LuaAddPlayerVitality` | `0x812a410` | ✅ Có | `cb_add_vit` |
+| `AddEng` | `LuaAddPlayerEngergy` | `0x812a590` | ✅ Có | `cb_add_eng` |
+| `DisabledUseTownP` | `LuaDisabledUseTownP` | `0x8145b90` | ✅ Có | `cb_disabled_use_town_p` |
+| `IsDisabledUseTownP` | `LuaIsDisabledUseTownP` | `0x8132990` | ✅ Có | `cb_is_disabled_use_town_p` |
+| `DisabledUseHeart` | `LuaDisabledUseHeart` | `0x8145ab0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `DisabledStall` | `LuaDisabledStall` | `0x8145d50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetPunish` | `LuaSetDeathPunish` | `0x81228f0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetLogoutRV` | `LuaSetPlayerRevivalOptionWhenLogout` | `0x8123a50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetPKFlag` | `LuaSetPKFlag` | `0x8122aa0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `ForbidChangePK` | `LuaForbidChangePKFlag` | `0x8122a20` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `AskClientForNumber` | `LuaAskClientForNumber` | `0x8138c50` | ✅ Có | `cb_ask_client_for_number` |
+| `GetPlayerRev` | `LuaGetPlayerRevival` | `0x81394b0` | ✅ Có | `cb_get_player_rev` |
+| `GetItemCountEx` | `LuaGetTaskItemCountEx` | `0x812cd80` | ✅ Có | `cb_get_item_count_ex` |
+| `DelItemEx` | `LuaDelItemEx` | `0x812c900` | ✅ Có | `cb_del_item_ex` |
+| `CalcItemCount` | `LuaCalcItemCount` | `0x81217a0` | ✅ Có | `cb_calc_item_count` |
+| `ConsumeItem` | `LuaConsumeItem` | `0x8121630` | ✅ Có | `cb_consume_item` |
+| `Msg2Faction` | `LuaMsg2Faction` | `0x812e620` | ✅ Có | `cb_msg2faction` |
+| `Msg2SubWorld` | `LuaMsgToSubWorld` | `0x811bd10` | 🟡 Một phần | alias `cb_msg2player` (chỉ gửi cho người chơi hiện tại) |
+| `AddGlobalNews` | `LuaAddGlobalNews` | `0x81325c0` | 🟡 Một phần | alias `cb_msg2player` (chưa broadcast toàn server) |
+| `AddGlobalCountNews` | `LuaAddGlobalCountNews` | `0x81323e0` | 🟡 Một phần | alias `cb_msg2player` (chưa broadcast toàn server) |
+| `NewWorld` | `LuaEnterNewWorld` | `0x812e3c0` | ✅ Có | `cb_new_world` |
+| `GetWorldPos` | `LuaGetNewWorldPos` | `0x813eaf0` | ✅ Có | `cb_get_world_pos` |
+| `SetPos` | `LuaSetPos` | `0x812e290` | ✅ Có | `cb_set_pos` |
+| `SetRevPos` | `LuaSetPlayerRevivalPos` | `0x812b660` | ✅ Có | `cb_set_rev_pos` |
+| `GetFightState` | `LuaGetFightState` | `0x813aa50` | ✅ Có | `cb_get_fight_state` |
+| `SetFightState` | `LuaSetFightState` | `0x8137520` | ✅ Có | `cb_set_fight_state` |
+| `AddStation` | `LuaAddPlayerStation` | `0x813a900` | ✅ Có | `cb_add_station` |
+| `AddTermini` | `LuaAddPlayerWayPoint` | `0x813e750` | ✅ Có | `cb_add_termini` |
+| `GetStation` | `LuaGetPlayerStation` | `0x8135330` | ✅ Có | `cb_get_station` |
+| `GetStationCount` | `LuaGetPlayerStationCount` | `0x81397e0` | ✅ Có | `cb_get_station_count` |
+| `GetWayPoint` | `LuaGetPlayerWayPoint` | `0x8135930` | ✅ Có | `cb_get_waypoint` |
+| `GetStationName` | `LuaGetStationName` | `0x8124130` | ✅ Có | `cb_get_station_name` |
+| `GetWayPointName` | `LuaGetWayPointName` | `0x8124050` | ✅ Có | `cb_get_waypoint_name` |
+| `GetPrice2Station` | `LuaGetPriceToStation` | `0x811cc20` | ✅ Có | `cb_get_price_station` |
+| `GetStationPos` | `LuaGetStationPos` | `0x811c8d0` | ✅ Có | `cb_get_station_pos` |
+| `GetWayPointPos` | `LuaGetWayPointPos` | `0x811c790` | ✅ Có | `cb_get_waypoint_pos` |
+| `GetWharfName` | `LuaGetDockName` | `0x8135bf0` | ✅ Có | `cb_get_wharf_name` |
+| `GetWharfCount` | `LuaGetDockCount` | `0x8135d80` | ✅ Có | `cb_get_wharf_count` |
+| `GetWharfPrice` | `LuaGetDockPrice` | `0x811caa0` | ✅ Có | `cb_get_wharf_price` |
+| `GetWharf` | `LuaGetDock` | `0x8135cb0` | ✅ Có | `cb_get_wharf` |
+| `GetWharfPos` | `LuaGetDockPos` | `0x8135a00` | ✅ Có | `cb_get_wharf_pos` |
+| `GetTerminiFState` | `LuaGetWayPointFightState` | `0x8123e70` | ✅ Có | `cb_get_termini_fstate` |
+| `ReturnFromPortal` | `LuaReturnFromTownPortal` | `0x8128ab0` | ✅ Có | `cb_return_from_portal` |
+| `SetTireTime` | `LuaSetTireTime` | `0x8124290` | ✅ Có | `cb_set_tire_time` |
+| `AddEventItem` | `LuaAddEventItem` | `0x812d420` | ✅ Có | `cb_add_event_item` |
+| `AddItem` | `LuaAddItem` | `0x812e1c0` | ✅ Có | `cb_add_item` |
+| `AddGoldItem` | `LuaAddGoldItem` | `0x812d400` | ✅ Có | `cb_add_gold_item` |
+| `DelItem` | `LuaDelItem` | `0x812cb20` | ✅ Có | `cb_del_item` |
+| `HaveItem` | `LuaHaveItem` | `0x812c7b0` | ✅ Có | `cb_have_item` |
+| `GetItemCount` | `LuaGetTaskItemCount` | `0x812cc30` | ✅ Có | `cb_have_item` |
+| `Sale` | `LuaSale` | `0x812f920` | ✅ Có | `cb_sale` |
+| `OpenBox` | `LuaOpenBox` | `0x813ee70` | ✅ Có | `cb_open_box` |
+| `SetTimer` | `LuaSetTimer` | `0x812f670` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `StopTimer` | `LuaStopTimer` | `0x812f640` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetPropState` | `LuaSetObjPropState` | `0x811cfc0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `IncludeLib` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `AddNote` | `LuaAddNote` | `0x8131850` | ✅ Có | `cb_add_note` |
+| `GetLastFactionNumber` | `LuaGetLastAddFactionNumber` | `0x8121ff0` | ✅ Có | `cb_get_last_faction_number` |
+| `SetLastFactionNumber` | `LuaSetLastAddFactionNumber` | `0x8121f70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `AddOwnExp` | `LuaAddOwnExp` | `0x8125590` | ✅ Có | `cb_add_own_exp` |
+| `AddRepute` | `LuaModifyRepute` | `0x8128800` | ✅ Có | `cb_add_repute` |
+| `GetRepute` | `LuaGetRepute` | `0x813a9f0` | ✅ Có | `cb_get_repute` |
+| `LeaveTeam` | `LuaLeaveTeam` | `0x812e7b0` | ✅ Có | `cb_leave_team` |
+| `GetTeamSize` | `LuaGetTeamSize` | `0x8127460` | ✅ Có | `cb_get_team_size` |
+| `IsCaptain` | `LuaIsLeader` | `0x8127660` | ✅ Có | `cb_is_captain` |
+| `GetTeam` | `LuaGetTeamId` | `0x8127600` | ✅ Có | `cb_get_team` |
+| `GetTeamMember` | `LuaGetTeamMemberId` | `0x8127510` | ✅ Có | `cb_get_team_member` |
+| `GetLeadLevel` | `LuaGetPlayerLeadLevel` | `0x8124c00` | ✅ Có | `cb_get_lead_level` |
+| `GetName` | `LuaGetPlayerName` | `0x8124d50` | ✅ Có | `cb_get_name` |
+| `SubWorldIdx2ID` | `LuaSubWorldIndexToID` | `0x811da90` | ✅ Có | `cb_subworld_idx2id` |
+| `SubWorldID2Idx` | `LuaSubWorldIDToIndex` | `0x8119b80` | ✅ Có | `cb_subworld_id2idx` |
+| `ST_SyncMiniMapObj` | `LuaST_SyncMiniMapObj` | `0x81d6010` | ✅ Có | `cb_st_sync_minimap_obj` |
+| `TabFile_Load` | `LuaTabFile_Load` | `0x81601a0` | ✅ Có | `cb_tabfile_load` |
+| `TabFile_GetCell` | `LuaTabFile_GetCell` | `0x815fa20` | ✅ Có | `cb_tabfile_get_cell` |
+| `TabFile_GetRowCount` | `LuaTabFile_GetRowCount` | `0x815fc30` | ✅ Có | `cb_tabfile_get_row_count` |
+| `GetExp` | `LuaGetPlayerExp` | `0x8128a50` | ✅ Có | `cb_get_exp` |
+| `GetPK` | `LuaGetPlayerPKValue` | `0x8123900` | ✅ Có | `cb_get_pk` |
+| `GetLucky` | `LuaGetPlayerLucky` | `0x8124a80` | ✅ Có | `cb_get_lucky` |
+| `HaveCommonItem` | `LuaHaveCommonItem` | `0x812c6a0` | ✅ Có | `cb_have_common_item` |
+| `AddVerItem` | `LuaAddVerItem` | `0x812ded0` | ✅ Có | `cb_add_ver_item` |
+| `SetCurDurability` | `LuaSetCurDurability` | `0x8122590` | ✅ Có | `cb_set_cur_durability` |
+| `AddSkillState` | `LuaAddSkillState` | `0x8144f00` | ✅ Có | `cb_add_skill_state` |
+| `AddPlayerEvent` | `LuaAddPlayerEvent` | `0x8120700` | ✅ Có | `cb_add_player_event` |
+| `BT_GetData` | `Lua_BattleGetData` | `0x81dbbc0` | ✅ Có | `cb_bt_get_data` |
+| `GiveItemUI` | `Lua_GiveItemUI` | `0x8142100` | ✅ Có | `cb_give_item_ui` |
+| `CalcFreeItemCellCount` | `LuaCalcFreeItemCellCount` | `0x8120da0` | ✅ Có | `cb_calc_free_item_cell_count` |
+| `GetGameTime` | `LuaGetTotalTimeInGame` | `0x81374c0` | ✅ Có | `cb_get_game_time` |
+| `GetLastDiagNpc` | `LuaGetLastDlgNpcIndex` | `0x8120910` | ✅ Có | `cb_get_last_diag_npc` |
+| `GetLastDlgNpc` | `LuaGetLastDlgNpcIndex` | `0x8120910` | ✅ Có | `cb_get_last_diag_npc` |
+| `GetNpcSettingIdx` | `LuaGetNpcSettingIdx` | `0x81168d0` | ✅ Có | `cb_get_npc_setting_idx` |
+| `GetNpcName` | `LuaGetNpcName` | `0x8117f70` | ✅ Có | `cb_get_npc_name` |
+| `PushString` | `LuaPushString` | `0x8143870` | ✅ Có | `cb_push_string` |
+| `AppendString` | `LuaAppendString` | `0x81437b0` | ✅ Có | `cb_append_string` |
+| `ReplaceString` | `LuaReplaceString` | `0x8143530` | ✅ Có | `cb_replace_string` |
+| `PopString` | `LuaPopString` | `0x8117c40` | ✅ Có | `cb_pop_string` |
+
+### 4.2 Thống kê các nhóm hàm Lua chưa triển khai (`❌ Chưa có`: 1.109 hàm)
+
+| Nhóm tiền tố | Số hàm | Trạng thái | Mô tả |
+|---|---|---|---|
+| `Get*` | 250 | ❌ Chưa có | Đọc thông tin nhân vật, NPC, item, map, sự kiện |
+| `(khác)` | 175 | ❌ Chưa có | Tiện ích, mini-game, hệ thống phụ khác |
+| `TONG_*` | 123 | ❌ Chưa có | Bang hội (quản lý, quỹ, chức vụ, lãnh địa) |
+| `Set*` | 101 | ❌ Chưa có | Gán trạng thái nhân vật, NPC, map, thời tiết |
+| `Add*` | 54 | ❌ Chưa có | Thêm NPC, item, skill, hiệu ứng, thông báo |
+| `BT_*` | 33 | ❌ Chưa có | Chiến trường Tống–Kim (`Battle`) |
+| `TWS_*` | 29 | ❌ Chưa có | Thống kê/nhiệm vụ thế giới (`Task/World`) |
+| `TONGM_*` | 27 | ❌ Chưa có | Thành viên bang hội |
+| `NW_*` | 24 | ❌ Chưa có | Chiến trường/liên server (`NewWorld`/quốc chiến) |
+| `LG_*` | 23 | ❌ Chưa có | Liên minh (`League`) |
+| `Is*` | 19 | ❌ Chưa có | Kiểm tra điều kiện/trạng thái |
+| `NPCINFO_*` | 15 | ❌ Chưa có | Đọc/chỉnh thuộc tính chi tiết của NPC |
+| `Open*` | 15 | ❌ Chưa có | Mở giao diện/chức năng phía client |
+| `Task*` | 15 | ❌ Chưa có | Hệ thống nhiệm vụ động |
+| `OB_*` | 14 | ❌ Chưa có | Thao tác đối tượng (`Object` trên map) |
+
+*(Tra cứu đầy đủ tên + địa chỉ + symbol của cả 1.244 hàm tại [re/dump/lua_functions.txt](re/dump/lua_functions.txt).)*
