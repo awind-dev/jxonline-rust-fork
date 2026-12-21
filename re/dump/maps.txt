@@ -1,0 +1,55 @@
+08048000-08049000 rwxp 00000000 103:02 11952284                          /home/serenity/server1/server_start
+08049000-082b4000 rwxp 00000000 00:00 0 
+082b4000-09768000 rw-p 00000000 00:00 0 
+09768000-09b21000 rwxp 00000000 00:00 0 
+09b21000-0a0a4000 rwxp 00000000 103:02 11952284                          /home/serenity/server1/server_start
+0a0a4000-0a0de000 rw-p 00582000 103:02 11952284                          /home/serenity/server1/server_start
+0a321000-0a343000 rw-p 00000000 00:00 0                                  [heap]
+eb2d3000-eb2d7000 rw-p 00000000 00:00 0 
+eb2d7000-eb2fa000 r--p 00000000 103:02 9967263                           /usr/lib/i386-linux-gnu/libc.so.6
+eb2fa000-eb480000 r-xp 00023000 103:02 9967263                           /usr/lib/i386-linux-gnu/libc.so.6
+eb480000-eb505000 r--p 001a9000 103:02 9967263                           /usr/lib/i386-linux-gnu/libc.so.6
+eb505000-eb507000 r--p 0022e000 103:02 9967263                           /usr/lib/i386-linux-gnu/libc.so.6
+eb507000-eb508000 rw-p 00230000 103:02 9967263                           /usr/lib/i386-linux-gnu/libc.so.6
+eb508000-eb512000 rw-p 00000000 00:00 0 
+eb512000-eb515000 r--p 00000000 103:02 9967299                           /usr/lib/i386-linux-gnu/libgcc_s.so.1
+eb515000-eb542000 r-xp 00003000 103:02 9967299                           /usr/lib/i386-linux-gnu/libgcc_s.so.1
+eb542000-eb548000 r--p 00030000 103:02 9967299                           /usr/lib/i386-linux-gnu/libgcc_s.so.1
+eb548000-eb549000 r--p 00035000 103:02 9967299                           /usr/lib/i386-linux-gnu/libgcc_s.so.1
+eb549000-eb54a000 rw-p 00036000 103:02 9967299                           /usr/lib/i386-linux-gnu/libgcc_s.so.1
+eb54a000-eb557000 r--p 00000000 103:02 9967352                           /usr/lib/i386-linux-gnu/libm.so.6
+eb557000-eb61b000 r-xp 0000d000 103:02 9967352                           /usr/lib/i386-linux-gnu/libm.so.6
+eb61b000-eb652000 r--p 000d1000 103:02 9967352                           /usr/lib/i386-linux-gnu/libm.so.6
+eb652000-eb653000 r--p 00107000 103:02 9967352                           /usr/lib/i386-linux-gnu/libm.so.6
+eb653000-eb654000 rw-p 00108000 103:02 9967352                           /usr/lib/i386-linux-gnu/libm.so.6
+eb654000-eb6cf000 r--p 00000000 103:02 9967423                           /usr/lib/i386-linux-gnu/libstdc++.so.6.0.33
+eb6cf000-eb822000 r-xp 0007b000 103:02 9967423                           /usr/lib/i386-linux-gnu/libstdc++.so.6.0.33
+eb822000-eb8c9000 r--p 001ce000 103:02 9967423                           /usr/lib/i386-linux-gnu/libstdc++.so.6.0.33
+eb8c9000-eb8cf000 r--p 00274000 103:02 9967423                           /usr/lib/i386-linux-gnu/libstdc++.so.6.0.33
+eb8cf000-eb8d1000 rw-p 0027a000 103:02 9967423                           /usr/lib/i386-linux-gnu/libstdc++.so.6.0.33
+eb8d1000-eb8d3000 rw-p 00000000 00:00 0 
+eb8d3000-eb8d4000 r--p 00000000 103:02 9967398                           /usr/lib/i386-linux-gnu/libpthread.so.0
+eb8d4000-eb8d5000 r-xp 00001000 103:02 9967398                           /usr/lib/i386-linux-gnu/libpthread.so.0
+eb8d5000-eb8d6000 r--p 00002000 103:02 9967398                           /usr/lib/i386-linux-gnu/libpthread.so.0
+eb8d6000-eb8d7000 r--p 00002000 103:02 9967398                           /usr/lib/i386-linux-gnu/libpthread.so.0
+eb8d7000-eb8d8000 rw-p 00003000 103:02 9967398                           /usr/lib/i386-linux-gnu/libpthread.so.0
+eb8d8000-eb8d9000 r--p 00000000 103:02 12079641                          /home/serenity/tools/lib32/libuuid.so.1.3.0
+eb8d9000-eb8de000 r-xp 00001000 103:02 12079641                          /home/serenity/tools/lib32/libuuid.so.1.3.0
+eb8de000-eb8e0000 r--p 00006000 103:02 12079641                          /home/serenity/tools/lib32/libuuid.so.1.3.0
+eb8e0000-eb8e1000 r--p 00007000 103:02 12079641                          /home/serenity/tools/lib32/libuuid.so.1.3.0
+eb8e1000-eb8e2000 rw-p 00008000 103:02 12079641                          /home/serenity/tools/lib32/libuuid.so.1.3.0
+eb8e2000-eb8e3000 r--p 00000000 103:02 9967275                           /usr/lib/i386-linux-gnu/libdl.so.2
+eb8e3000-eb8e4000 r-xp 00001000 103:02 9967275                           /usr/lib/i386-linux-gnu/libdl.so.2
+eb8e4000-eb8e5000 r--p 00002000 103:02 9967275                           /usr/lib/i386-linux-gnu/libdl.so.2
+eb8e5000-eb8e6000 r--p 00002000 103:02 9967275                           /usr/lib/i386-linux-gnu/libdl.so.2
+eb8e6000-eb8e7000 rw-p 00003000 103:02 9967275                           /usr/lib/i386-linux-gnu/libdl.so.2
+eb8f0000-eb8f2000 rw-p 00000000 00:00 0 
+eb8f2000-eb8f6000 r--p 00000000 00:00 0                                  [vvar]
+eb8f6000-eb8f8000 r--p 00000000 00:00 0                                  [vvar_vclock]
+eb8f8000-eb8fb000 r-xp 00000000 00:00 0                                  [vdso]
+eb8fb000-eb8fc000 r--p 00000000 103:02 6831330                           /lib/ld-linux.so.2
+eb8fc000-eb91f000 r-xp 00001000 103:02 6831330                           /lib/ld-linux.so.2
+eb91f000-eb92d000 r--p 00024000 103:02 6831330                           /lib/ld-linux.so.2
+eb92d000-eb92f000 r--p 00031000 103:02 6831330                           /lib/ld-linux.so.2
+eb92f000-eb930000 rw-p 00033000 103:02 6831330                           /lib/ld-linux.so.2
+ffed0000-ffef2000 rw-p 00000000 00:00 0                                  [stack]
