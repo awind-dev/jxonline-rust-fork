@@ -223,6 +223,12 @@ pub struct RoleData {
     /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
     #[serde(default)]
     pub skill_states: Vec<SkillStateData>,
+    /// Visited coach stations (`AddStation` / `GetStation`).
+    #[serde(default)]
+    pub stations: Vec<i32>,
+    /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
+    #[serde(default)]
+    pub waypoints: Vec<i32>,
     /// Place in the level ranking of all characters (`BaseInfo.nWorldStat`), 0 when not ranked.
     /// Goddess sets it when it starts.
     #[serde(default)]
@@ -375,6 +381,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         lead_level: 1,
         lead_exp: 0,
         skill_states: Vec::new(),
+        stations: Vec::new(),
+        waypoints: Vec::new(),
         world_stat: 0,
         saved_at_unix: 0,
     }

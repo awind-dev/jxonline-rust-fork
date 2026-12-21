@@ -1320,6 +1320,17 @@ pub struct AuraStateBonus {
     pub fire_enhance_p: i32,
 }
 
+/// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
+pub const TOWN_PORTAL_TIME_FRAMES: i32 = 0x708;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortalPos {
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+    pub remaining_frames: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1367,6 +1378,8 @@ pub struct CharacterStats {
     pub stations: Vec<i32>,
     /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
     pub waypoints: Vec<i32>,
+    /// Saved return point from Town Portal (`KPlayer::m_sPortalPos`).
+    pub portal_pos: Option<PortalPos>,
     /// Leadership level (统率等级); see `PlayerTables::lead_member_count`.
     pub lead_level: i32,
     /// Cumulative leadership EXP.
@@ -1524,6 +1537,7 @@ impl CharacterStats {
             portals: 5,
             stations: Vec::new(),
             waypoints: Vec::new(),
+            portal_pos: None,
             lead_level: 1,
             lead_exp: 0,
             equip_hp_bonus: 0,
@@ -2054,6 +2068,12 @@ impl CharacterStats {
     /// Tick all active timed skill states by 1 server frame (18 FPS).
     /// Returns `true` if any state expired on this tick.
     pub fn tick_skill_states(&mut self) -> bool {
+        if let Some(ref mut p) = self.portal_pos {
+            p.remaining_frames -= 1;
+            if p.remaining_frames <= 0 {
+                self.portal_pos = None;
+            }
+        }
         if self.skill_states.is_empty() {
             if !self.aura_bonuses.is_empty() {
                 self.aura_bonuses.clear();

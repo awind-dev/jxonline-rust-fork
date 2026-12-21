@@ -150,6 +150,8 @@ mod tests {
             lead_level: 1,
             lead_exp: 0,
             skill_states: Vec::new(),
+            stations: Vec::new(),
+            waypoints: Vec::new(),
             world_stat: 0,
             saved_at_unix: 1700000000,
         }

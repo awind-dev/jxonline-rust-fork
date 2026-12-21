@@ -2228,6 +2228,13 @@ lua_cb!(cb_get_price_station, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_price_waypoint, |ctx, lib, l| {
+    let cur = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let wp = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    (lib.pushinteger)(l, travel_price_allow_same(ctx.root, "WayPointPrice.txt", cur, wp) as i64);
+    1
+});
+
 lua_cb!(cb_get_station_pos, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     push_travel_pos(lib, l, ctx.root, "Station.txt", id);
@@ -2297,7 +2304,36 @@ lua_cb!(cb_get_termini_fstate, |ctx, lib, l| {
     1
 });
 
-lua_cb!(cb_return_from_portal, |_ctx, _lib, _l| { 0 });
+// `LuaReturnFromTownPortal` (`0x8128ab0`) -> `KPlayer::BackToTownPortal` (`0x080c22d0`).
+lua_cb!(cb_return_from_portal, |ctx, _lib, _l| {
+    if let Some(p) = ctx.player.stats.portal_pos.take() {
+        if p.remaining_frames > 0 {
+            ctx.player.world = p.world;
+            ctx.player.x = p.x;
+            ctx.player.y = p.y;
+            ctx.player.stats.fight_state = 1;
+            ctx.outcome.warped = Some((p.world, p.x, p.y));
+        }
+    }
+    0
+});
+
+// `LuaUseTownPortal` (`0x8128af0`) -> `KPlayer::UseTownPortal` (`0x080c6c20`).
+lua_cb!(cb_use_town_portal, |ctx, _lib, _l| {
+    if ctx.player.stats.fight_state != 0 {
+        ctx.player.stats.portal_pos = Some(crate::player::PortalPos {
+            world: ctx.player.world,
+            x: ctx.player.x,
+            y: ctx.player.y,
+            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+        });
+        ctx.player.stats.fight_state = 0;
+        let rev_world = ctx.player.stats.rev_pos.0;
+        let rw = if rev_world > 0 { rev_world } else { 53 };
+        ctx.outcome.warped = Some((rw, 0, 0));
+    }
+    0
+});
 
 lua_cb!(cb_set_tire_time, |_ctx, _lib, _l| { 0 });
 
@@ -2544,6 +2580,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetStationName", cb_get_station_name),
         ("GetWayPointName", cb_get_waypoint_name),
         ("GetPrice2Station", cb_get_price_station),
+        ("GetPrice2WayPoint", cb_get_price_waypoint),
         ("GetStationPos", cb_get_station_pos),
         ("GetWayPointPos", cb_get_waypoint_pos),
         ("GetWharfName", cb_get_wharf_name),
@@ -2553,6 +2590,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetWharfPos", cb_get_wharf_pos),
         ("GetTerminiFState", cb_get_termini_fstate),
         ("ReturnFromPortal", cb_return_from_portal),
+        ("UseTownPortal", cb_use_town_portal),
         ("SetTireTime", cb_set_tire_time),
         ("AddEventItem", cb_add_event_item),
         ("AddItem", cb_add_item),
@@ -2798,8 +2836,17 @@ fn travel_desc(root: &DataRoot, name: &str, id: i32, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// `g_GetPriceToStation` (`0x08112dc0`) & `g_GetPriceToDock` (`0x08112bc0`): same ID returns 0.
 fn travel_price(root: &DataRoot, name: &str, cur: i32, next: i32) -> i32 {
     if cur <= 0 || next <= 0 || cur == next {
+        return 0;
+    }
+    travel_price_allow_same(root, name, cur, next)
+}
+
+/// `g_GetPriceToWayPoint` (`0x08112ac0`): station ID and waypoint ID are separate spaces, so `cur == next` is valid.
+fn travel_price_allow_same(root: &DataRoot, name: &str, cur: i32, next: i32) -> i32 {
+    if cur <= 0 || next <= 0 {
         return 0;
     }
     travel_table(root, name)
@@ -4902,5 +4949,96 @@ mod tests {
             );
             assert_eq!(o_enter.warped, Some((expected_island_w, 1615 * 32, 3200 * 32)));
         }
+    }
+
+    #[test]
+    fn get_price_to_waypoint_allows_same_station_and_waypoint_id() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let mut loaded_worlds = HashMap::new();
+        loaded_worlds.insert(53, (100, 100));
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 100,
+            y: 100,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        let expected = travel_price_allow_same(&root, "WayPointPrice.txt", 1, 1);
+        assert!(expected > 0, "WayPointPrice.txt (1,1) should be positive");
+        let script = r#"
+function main()
+    SetTask(9001, GetPrice2WayPoint(1, 1))
+    SetTask(9002, GetPrice2Station(1, 1))
+end
+"#;
+        let st = LuaState::new().expect("lua state");
+        register_jx_api(&st);
+        run_loaded_script(&st, &root, &tables, &loaded_worlds, "test_wp_price", script, "main", 0, &mut pv, true).unwrap();
+        assert_eq!(pv.stats.tasks.get(&9001).copied(), Some(expected));
+        assert_eq!(pv.stats.tasks.get(&9002).copied(), Some(0));
+    }
+
+    #[test]
+    fn use_town_portal_and_return_from_portal_match_jx_linux_y() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+        let mut loaded_worlds = HashMap::new();
+        loaded_worlds.insert(53, (100, 100));
+        loaded_worlds.insert(195, (100, 100));
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: 195,
+            x: 12345,
+            y: 67890,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.rev_pos = (53, 19);
+        pv.stats.fight_state = 1;
+
+        let script = r#"
+function go_town()
+    UseTownPortal()
+end
+function go_back()
+    ReturnFromPortal()
+end
+"#;
+        let st = LuaState::new().expect("lua state");
+        register_jx_api(&st);
+        let o1 = run_loaded_script(&st, &root, &tables, &loaded_worlds, "test_portal", script, "go_town", 0, &mut pv, true).unwrap();
+        assert_eq!(o1.warped.map(|(w, _, _)| w), Some(53));
+        assert_eq!(pv.stats.fight_state, 0);
+        assert_eq!(
+            pv.stats.portal_pos,
+            Some(crate::player::PortalPos {
+                world: 195,
+                x: 12345,
+                y: 67890,
+                remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+            })
+        );
+
+        let o2 = run_loaded_script(&st, &root, &tables, &loaded_worlds, "test_portal", script, "go_back", 0, &mut pv, false).unwrap();
+        assert_eq!(o2.warped, Some((195, 12345, 67890)));
+        assert_eq!(pv.world, 195);
+        assert_eq!(pv.x, 12345);
+        assert_eq!(pv.y, 67890);
+        assert_eq!(pv.stats.fight_state, 1);
+        assert_eq!(pv.stats.portal_pos, None);
+
+        // Expired portal_pos must not warp.
+        pv.stats.portal_pos = Some(crate::player::PortalPos {
+            world: 195,
+            x: 111,
+            y: 222,
+            remaining_frames: 1,
+        });
+        pv.stats.tick_skill_states();
+        assert_eq!(pv.stats.portal_pos, None);
+        let o3 = run_loaded_script(&st, &root, &tables, &loaded_worlds, "test_portal", script, "go_back", 0, &mut pv, false).unwrap();
+        assert_eq!(o3.warped, None);
     }
 }
