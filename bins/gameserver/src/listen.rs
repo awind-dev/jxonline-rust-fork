@@ -9399,7 +9399,7 @@ fail admin_card_denied
         add_role(&world, "far", "唐门");
         {
             let mut accounts = world.accounts.lock().unwrap();
-            for (acct, x, y) in [("killer", 1000, 1000), ("top", 1500, 1000), ("mate", 1050, 1000), ("far", 1768, 1000)] {
+            for (acct, x, y) in [("killer", 1000, 1000), ("top", 1500, 1000), ("mate", 1050, 1000), ("far", 2024, 1000)] {
                 let r = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
                 r.world = 53;
                 r.x = x;
@@ -9450,7 +9450,7 @@ fail admin_card_denied
         assert_eq!(mate_r.stats.exp, 390);
         assert!(top_r.pending_events.iter().any(|l| l.contains("390")));
         assert!(mate_r.pending_events.iter().any(|l| l.contains("390")));
-        // Solo player at distance == 768 (strict <) gets nothing.
+        // Solo player at distance == 1024 (strict <) gets nothing.
         assert_eq!(far_r.stats.exp, 0);
         assert!(far_r.pending_events.is_empty());
     }
