@@ -101,6 +101,7 @@ mod tests {
             cash: 150,
             fight_state: 1,
             pk_mode: 0,
+            pk_value: 0,
             horse: false,
             skills: vec![
                 SkillData { id: 53, level: 1, exp: 0 },
@@ -154,6 +155,8 @@ mod tests {
             lead_level: 1,
             lead_exp: 0,
             skill_states: Vec::new(),
+            timer_task_id: 0,
+            timer_rest_frames: 0,
             world_stat: 0,
             saved_at_unix: 1700000000,
         }
