@@ -1542,7 +1542,12 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
             .and_then(|a| a.role.as_ref())
             .map(|r| r.to_role_data(acct_name))
     };
-    if let Some(data) = data {
+    if let Some(mut data) = data {
+        // Include items currently held in trade escrow so a crash never deletes them.
+        let escrowed = crate::trade::escrowed_items_for(world, acct_name);
+        if !escrowed.is_empty() {
+            data.bag.extend(escrowed.iter().map(item_to_data));
+        }
         queue_save_data(world, data);
     }
 }
@@ -6091,16 +6096,25 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             };
             crate::team::command(world, &name, verb, &mut parts)
         }
-        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove" | "trade_cash" | "trade_lock" | "trade_cancel" => {
+        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove"
+        | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"
+        | "trade_cancel" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            crate::trade::command(world, &name, verb, &mut parts)
+            let (reply, save_accts) = crate::trade::command(world, &name, verb, &mut parts);
+            for acct in save_accts {
+                save_account_snapshot(world, &acct);
+            }
+            reply
         }
         "pickup" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể nhặt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(drop_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail pickup <drop_id>\n".to_string();
             };
@@ -6131,7 +6145,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let mut out = String::new();
                 match picked.kind {
                     GroundKind::Money(amt) => {
-                        role.stats.cash = role.stats.cash.saturating_add(amt);
+                        let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                            ground.insert(pos, picked);
+                            return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                        };
+                        role.stats.cash = next_cash;
                         out.push_str(&format!("msg Nhặt được {amt} lượng bạc!\n"));
                         out.push_str(&role.stats.stat_line(&world.player_tables));
                         role.stat_dirty = false;
@@ -6311,6 +6329,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể vứt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail dropitem <uid>\n".to_string();
             };
@@ -6821,8 +6842,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng để gửi vào Rương.\nfail no_cash\n".to_string();
                 }
+                let Some(next_store) = crate::trade::checked_add_cash(role.stats.store_cash, amt) else {
+                    return "msg Ngân lượng trong Rương đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 role.stats.cash -= amt;
-                role.stats.store_cash = role.stats.store_cash.saturating_add(amt);
+                role.stats.store_cash = next_store;
                 let mut out = format!("msg Đã gửi {amt} lượng vào Rương chứa đồ.\n");
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 emit_store_box_lines(role, &mut out);
@@ -6852,8 +6876,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng trong Rương để rút.\nfail no_cash\n".to_string();
                 }
+                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 role.stats.store_cash -= amt;
-                role.stats.cash = role.stats.cash.saturating_add(amt);
+                role.stats.cash = next_cash;
                 let mut out = format!("msg Đã rút {amt} lượng từ Rương chứa đồ.\n");
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 emit_store_box_lines(role, &mut out);
@@ -7212,6 +7239,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể dùng thuốc khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
                 return "fail usepotion <1-9>\n".to_string();
             };
@@ -7298,6 +7328,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail useitem <uid>\n".to_string();
             };
@@ -7508,6 +7541,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail sell <uid>\n".to_string();
             };
@@ -7530,11 +7566,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if !role.stats.bag[idx].is_sellable() {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
                 }
+                let gain = role.stats.bag[idx].sell_price();
+                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 let item = role.stats.bag.remove(idx);
-                let gain = item.sell_price();
                 let cnt = item.count;
                 let iname = item.name;
-                role.stats.cash = role.stats.cash.saturating_add(gain);
+                role.stats.cash = next_cash;
                 role.stat_dirty = false;
                 if cnt > 1 {
                     format!(
@@ -7557,6 +7596,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
+            }
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -7572,19 +7614,31 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 let mut sold_count = 0usize;
                 let mut total_gain = 0i32;
+                let mut cash_cursor = role.stats.cash;
+                let mut overflow = false;
                 role.stats.bag.retain(|it| {
                     if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
-                        sold_count += 1;
-                        total_gain = total_gain.saturating_add(it.sell_price());
-                        false
+                        let gain = it.sell_price();
+                        if let Some(next) = crate::trade::checked_add_cash(cash_cursor, gain) {
+                            cash_cursor = next;
+                            total_gain = total_gain.saturating_add(gain);
+                            sold_count += 1;
+                            false
+                        } else {
+                            overflow = true;
+                            true
+                        }
                     } else {
                         true
                     }
                 });
+                if overflow && sold_count == 0 {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                }
                 if sold_count == 0 {
                     return "msg Không có trang bị trắng nào trong hành trang để bán.\nok sell_white 0\n".to_string();
                 }
-                role.stats.cash = role.stats.cash.saturating_add(total_gain);
+                role.stats.cash = cash_cursor;
                 role.stat_dirty = false;
                 format!(
                     "msg Đã bán {sold_count} trang bị trắng (+{total_gain} lượng).\n{}{}ok sell_white {sold_count}\n",
@@ -7599,6 +7653,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể mua vật phẩm!\nfail trading\n".to_string();
+            }
             let Some(item_key) = parts.next() else {
                 return "fail buy <item>\n".to_string();
             };
