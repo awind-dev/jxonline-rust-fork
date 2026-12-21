@@ -516,3 +516,20 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `176` | `expenhance_p` | ✅ Có | Tăng `%` EXP (mở rộng SHXT) |
 
 *Đã bỏ khối cộng chỉ số viết cứng theo mã kỹ năng trong `compute_equip_bonuses` (tránh cộng nhầm kỹ năng chủ động `10`, `20`, `29`, `172` và tránh tính đúp kỹ năng bị động với `evaluate_skill_damage_with_passives`).*
+
+### 5.1 Kiểm chứng trực tiếp với `jx_linux_y` (6.0 Bạch Kim, REA + Ghidra 12.2)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Kết quả decompile |
+|---|---|---|
+| `KNpcAttribModify::LifeMaxP` | `0x080ae440` | `m_CurrentLifeMax_Yin += (nValue[0] * m_LifeMax) / 100` (tính trên gốc `m_LifeMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::ManaMaxP` | `0x080ae2a0` | `m_CurrentManaMax_Yin += (nValue[0] * m_ManaMax) / 100` (tính trên gốc `m_ManaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::StaminaMaxP` | `0x080adeb0` | `m_CurrentStaminaMax += (nValue[0] * m_StaminaMax) / 100` (tính trên gốc `m_StaminaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::AttackRatingP` | `0x080ae710` | `m_CurrentAttackRating += (nValue[0] * m_AttackRating) / 100` |
+| `KNpcAttribModify::AllresP` | `0x080ae790` | Cộng `nValue[0]` vào cả 5 `m_Current*Resist_Yin` |
+| `KNpcAttribModify::AllResMaxP` | `0x080ad8a0` | Cộng `nValue[0]` vào cả 5 `m_Current*ResistMax` |
+| `KNpcAttribModify::DeadlyStrikeP` | `0x080ae5c0` | `m_CurrentDeadlyStrike += nValue[0]` |
+| `KNpcAttribModify::FireEnhanceP` | `0x080adb90` | `m_CurrentFireEnhance += nValue[0]` |
+| `KNpcAttribModify::ManaShieldP` | `0x080ae1b0` | `m_CurrentManaShield += nValue[0]` |
+| `KNpcAttribModify::PoisonDamageReduceV` | `0x080ae070` | **Trừ trực tiếp** `m_PoisonState.nValue[0] -= nValue[0]`; nếu `< 1` thì đặt `m_PoisonState.nTime = 0` (không phải chỉ số bị động) |
+| `KNpcAttribModify::BurnTimeReduceP` | `0x080acac0` | **Stub rỗng** (`return;`, 5 byte) |
+| `KNpcAttribModify::BadStatusTimeReduceV` | `0x080acab0` | **Stub rỗng** (`return;`, 5 byte) |

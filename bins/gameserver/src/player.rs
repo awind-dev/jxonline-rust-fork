@@ -2165,15 +2165,17 @@ impl CharacterStats {
             aura_speed_pct += ab.speed_pct;
             aura_life_max_pct += ab.life_max_pct;
         }
+        // Khớp `jx_linux_y` 6.0 Bạch Kim: nhân % trên chỉ số gốc `m_LifeMax`/`m_ManaMax`/`m_StaminaMax`
+        // (LifeMaxP `0x080ae440`, ManaMaxP `0x080ae2a0`, StaminaMaxP `0x080adeb0`).
         let base_life_no_eq = (self.life_max - self.equip_hp_bonus).max(1);
         let eq_hp = eb.hp + eb.vit_b * g.life_per_vitality;
-        let new_hp = eq_hp + (base_life_no_eq + eq_hp) * (eb.hp_pct + aura_life_max_pct) / 100;
+        let new_hp = eq_hp + base_life_no_eq * (eb.hp_pct + aura_life_max_pct) / 100;
         let base_mana_no_eq = (self.mana_max - self.equip_mp_bonus).max(1);
         let eq_mp = eb.mp + eb.eng_b * g.mana_per_energy;
-        let new_mp = eq_mp + (base_mana_no_eq + eq_mp) * eb.mp_pct / 100;
+        let new_mp = eq_mp + base_mana_no_eq * eb.mp_pct / 100;
         let base_sp_no_eq = (self.stamina_max - self.equip_sp_bonus).max(1);
         let eq_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
-        let new_sp = eq_sp + (base_sp_no_eq + eq_sp) * eb.sp_pct / 100;
+        let new_sp = eq_sp + base_sp_no_eq * eb.sp_pct / 100;
         let total_speed_pct = eb.speed_pct + aura_speed_pct;
         let new_ws = if total_speed_pct > 0 {
             (tables.walk_speed * total_speed_pct / 100).max(1)
