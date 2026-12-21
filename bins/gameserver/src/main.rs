@@ -28,7 +28,32 @@ use crate::boot::{boot, print_report};
 use crate::region::load_all;
 
 fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
+    let mut positional: Vec<String> = Vec::new();
+    let mut cli_admins: Vec<String> = Vec::new();
+    let mut raw_args = env::args().skip(1);
+    while let Some(arg) = raw_args.next() {
+        if let Some(val) = arg
+            .strip_prefix("--admin-accounts=")
+            .or_else(|| arg.strip_prefix("--admin="))
+        {
+            cli_admins.extend(val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        } else if arg == "--admin-accounts" || arg == "--admin" {
+            if let Some(val) = raw_args.next() {
+                cli_admins.extend(val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+            }
+        } else {
+            positional.push(arg);
+        }
+    }
+    if !cli_admins.is_empty() {
+        let mut merged = env::var("JX_ADMIN_CARD_ACCOUNTS").unwrap_or_default();
+        if !merged.is_empty() {
+            merged.push(',');
+        }
+        merged.push_str(&cli_admins.join(","));
+        env::set_var("JX_ADMIN_CARD_ACCOUNTS", merged);
+    }
+    let mut args = positional.into_iter();
     let data = args.next().unwrap_or_else(|| "data/server".to_string());
     let port = args
         .next()
