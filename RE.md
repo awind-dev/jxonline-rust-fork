@@ -9,6 +9,8 @@ Tài liệu chung ghi lại bản dump RAM, danh sách hàm/địa chỉ đã đ
 - [re/dump/server_start_unpacked_text.bin](re/dump/server_start_unpacked_text.bin) (`2.5 MB`, image phẳng `base = 0x08048000`, `entry = 0x0804ac90` — gồm `.init`, `.plt`, `.text`, `.fini`, `.rodata`, `.gcc_except_table`).
 - [re/dump/maps.txt](re/dump/maps.txt) — bản đồ vùng nhớ `/proc/<pid>/maps` lúc dump.
 - [re/dump/lua_bindings.txt](re/dump/lua_bindings.txt) — danh sách đầy đủ **1.345 hàm Lua binding** (`địa_chỉ\ttên_hàm`) trích từ bảng `.data`.
+- [re/dump/core_functions.txt](re/dump/core_functions.txt) — danh sách **5.070 địa chỉ hàm Core C++** trích từ `.eh_frame_hdr` (đã gắn nhãn sẵn cho các hàm `Lua::*` và các hàm core đã RE).
+- [re/dump/rtti_classes.txt](re/dump/rtti_classes.txt) — **145 tên lớp C++ RTTI (`K*`)** còn giữ trong `.rodata`.
 - Script tái tạo dump: `~/tools/dump_server_start.py` (cần `libuuid.so.1` i386 tại `~/tools/lib32/`, **không cần Wine**).
 - Mở bằng **REA / Ghidra 12.2**: `format = "raw-binary"`, `architecture = "x86"`, `entry_point = "0x08048000"`.
 
@@ -25,6 +27,12 @@ Tài liệu chung ghi lại bản dump RAM, danh sách hàm/địa chỉ đã đ
 | `KPlayerPK::GetEnmityPKState` (`FUN_080c2cc0`) | `0x080c2cc0` | Đọc trạng thái cừu sát (`2` = đang cừu sát) |
 | `KPlayerPK::GetEnmityPKAim` (`FUN_080c2cd0`) | `0x080c2cd0` | Đọc mục tiêu cừu sát |
 | `LoadPKRateAndConfigs` (`FUN_0809f100`) | `0x0809f100` | Nạp `PKRate.ini`, `stamina.ini`, `chatcost.ini` |
+| `KNpcAttribModify::AddPoisonDamageV` (`FUN_08095470`) | `0x08095470` | Handler `addpoisondamage_v` (id `125`), độc ngoại công |
+| `KNpcAttribModify::AddPoisonMagicV` (`FUN_08094330`) | `0x08094330` | Handler `addpoisonmagic_v` (id `172`), độc nội công |
+| `KNpcAttribModify::PoisonEnhanceP` (`FUN_08094780`) | `0x08094780` | Handler `poisonenhance_p` (id `164`), % rút ngắn `interval` |
+| `KNpcAttribModify::AddFireMagicV` (`FUN_08094400`) | `0x08094400` | Handler `addfiremagic_v` (id `171`), hỏa sát nội công |
+| `ApplyPoisonDamage` (`FUN_08079470`) | `0x08079470` | Áp `poisonenhance_p` và trộn độc nội/ngoại công |
+| `MixPoisonDamage` (`FUN_08097860`) | `0x08097860` | Công thức trộn 2 luồng độc `(dmg, time, interval)` |
 
 ### 1.2 Lua Binding tiêu biểu theo nhóm *(đầy đủ 1.345 hàm trong [lua_bindings.txt](re/dump/lua_bindings.txt))*
 
@@ -150,10 +158,75 @@ LAB_0809e6c5:
 
 ---
 
-### Feature 2: Độc sát & Trộn độc — `CHỜ RE`
-- Mục tiêu: `addpoisonmagic_v`, `MixPoisonDamage`, `AntiPoisonResYan`, `NpcPoisonDamageMax`, `PlayerPoisonDamageMax`, `PoisonReturnPercent`.
-- Code gốc đã RE: *(chưa)*
-- Phân tích: *(chưa)*
+### Feature 2: Độc sát (Nội công vs Ngoại công), `poisonenhance_p` & Trộn độc — `ĐÃ RE`
+
+**Hàm liên quan:** `0x08095470` (`addpoisondamage_v`, id `125`), `0x08094330` (`addpoisonmagic_v`, id `172`), `0x08094780` (`poisonenhance_p`, id `164`), `0x08094400` (`addfiremagic_v`, id `171` — đối chiếu), `0x08079470` (`ApplyPoisonDamage`), `0x08097860` (`MixPoisonDamage`).
+
+**Code gốc đã RE (Ghidra 12.2):**
+
+1. **`addpoisondamage_v` (`0x08095470`) & `addpoisonmagic_v` (`0x08094330`):**
+```c
+// Ngoại công: offset +0x11ec (dmg), +0x11f0 (time), +0x11f4 (interval)
+// Nội công:   offset +0x123c (dmg), +0x1240 (time), +0x1244 (interval)
+int val = *(int *)(npc + off_dmg) + attr->val;
+*(int *)(npc + off_dmg) = val;
+if (val < 1) {
+    *(int *)(npc + off_dmg) = 0;
+    *(int *)(npc + off_time) = 0;
+    *(int *)(npc + off_interval) = 0;
+} else {
+    *(int *)(npc + off_time) = 0x3c;   // 60 frames
+    *(int *)(npc + off_interval) = 10; // mỗi 10 frames
+}
+```
+2. **So sánh với Hỏa sát nội công `addfiremagic_v` (`0x08094400`):**
+```c
+// Hỏa/Băng/Lôi nội công chỉ là khoảng (min, max) nên cộng thẳng:
+*(int *)(npc + 0x121c) += attr->val; // min
+*(int *)(npc + 0x1224) += attr->val; // max
+```
+3. **Áp `poisonenhance_p` & tách kênh nội/ngoại (`0x08079470`):**
+```c
+// param_2 = độc của skill (type 0x3f = 63, [1]=dmg, [2]=time, [3]=interval)
+// param_5 == 0 -> đòn NỘI CÔNG; param_5 != 0 -> đòn NGOẠI CÔNG
+if (param_2->type == 0x3f && param_2->dmg > 0) {
+    out->dmg = param_2->dmg;
+    out->time = param_2->time;
+    int interval = ((100 - npc->poison_enhance_p) * param_2->interval) / 100;
+    out->interval = (interval < 1) ? 1 : interval;
+    if (param_4 > 0) {
+        out->dmg += (param_4 * out->dmg) / 100;
+    }
+}
+if (param_5 == 0) {
+    // Nội công: lấy kênh +0x1238 (addpoisonmagic_v) + FUN_080791c0(npc)
+    // Nếu time < 1 -> mặc định 60 (0x3c); nếu interval < 1 -> mặc định 10
+    MixPoisonDamage(out, &inner_poison);
+} else {
+    // Ngoại công: lấy kênh +0x11e8 (addpoisondamage_v / độc vũ khí)
+    MixPoisonDamage(out, &outer_poison);
+}
+```
+4. **Công thức trộn độc `MixPoisonDamage` (`0x08097860`):**
+```c
+// A = param_2 = (d1=A[1], t1=A[2], f1=A[3])
+// B = param_3 = (d2=B[1], t2=B[2], f2=B[3])
+if (f1 == 0 || d1 == 0) {
+    *A = *B; // lấy nguyên B
+} else if (f2 != 0 && d2 != 0) {
+    int f_sum = f1 + f2;
+    A[1] = ((f_sum * d2) / f2 + (f_sum * d1) / f1) / 2;
+    A[2] = (t2 * d2 * f1 + t1 * d1 * f2) / (f1 * d2 + f2 * d1);
+    A[3] = f_sum / 2;
+}
+```
+
+**Phân tích bằng ngôn ngữ tự nhiên:**
+- **Vì sao Độc nội công và ngoại công tách kênh riêng:** Hỏa/Băng/Lôi chỉ là cặp `(min, max)` nên cộng thẳng số sát thương. Độc sát là bộ ba `(dmg, time, interval)` (mỗi `interval` frame trừ `dmg` máu, trong tổng `time` frame). Vì vậy server tách 2 kênh `+0x11e8` (ngoại công: `addpoisondamage_v` + độc vũ khí) và `+0x1238` (nội công: `addpoisonmagic_v`).
+- **Tác dụng thật của `poisonenhance_p` (`164`):** Là **% rút ngắn `interval`** (khoảng cách giữa 2 lần nhảy độc), tối thiểu `1` frame (`interval = (100 - poisonenhance_p) * interval / 100`). Nó **không** kéo dài tổng thời gian, mà làm độc **nhảy nhanh hơn / dày hơn** → DPS tăng mạnh.
+- **Mặc định khi có `addpoisondamage_v` / `addpoisonmagic_v`:** Luôn dùng `time = 60` (`0x3c`) frame và `interval = 10` frame (nếu giá trị `< 1`).
+- **Bản chất `MixPoisonDamage`:** Khi trộn 2 luồng độc `A = (d1, t1, f1)` và `B = (d2, t2, f2)`, chu kỳ mới là trung bình cộng `f_out = (f1 + f2) / 2`, sát thương mỗi nhịp mới là trung bình của 2 luồng đã quy đổi về cùng `f_out` (tức **cộng dồn DPS** chứ không lấy trung bình đơn giản), và tổng thời gian mới là trung bình có trọng số theo `dmg * interval_kia`.
+- **Khác biệt với giả thuyết trước:** Trước đây từng nghi `poisonenhance_p` chỉ là thời gian hoặc `addpoisonmagic_v` không ảnh hưởng Vô Hình Độc — binary `server_start` xác nhận rõ **`addpoisonmagic_v` (`+0x123c`) áp vào mọi đòn nội công (`param_5 == 0`)**, còn **`poisonenhance_p` (`+0x13f4`) rút ngắn trực tiếp `interval` của skill độc**.
 
 ---
 
@@ -203,6 +276,10 @@ LAB_0809e6c5:
 | `KNpc` | `stride = 0x19d0`, array `*_DAT_083245a0` | `+0x24` | `m_Kind` | Đã xác nhận |
 | `KNpc` | | `+0x210` | `m_CurrentCamp` (`0` tân thủ, `1..3` phe, `4` tự do) | Đã xác nhận |
 | `KNpc` | | `+0x1170` | `m_SubWorldIndex` | Đã xác nhận |
+| `KNpc` | | `+0x11e8..+0x11f4` | `m_CurrentPoisonDamage` (`type, dmg, time, interval`) — ngoại công | Đã xác nhận |
+| `KNpc` | | `+0x121c, +0x1224` | `m_CurrentMagicFireDamage` (`min, max`) — hỏa nội công | Đã xác nhận |
+| `KNpc` | | `+0x1238..+0x1244` | `m_CurrentMagicPoisonDamage` (`type, dmg, time, interval`) — nội công | Đã xác nhận |
+| `KNpc` | | `+0x13f4` | `m_CurrentPoisonEnhance` (`poisonenhance_p`, % rút ngắn `interval`) | Đã xác nhận |
 | `KNpc` | | `+0x1610` | `m_FightMode` (`0` phi chiến đấu, `!=0` chiến đấu) | Đã xác nhận |
 | `KNpcSet` | global | `+0x176c` | `m_RelationTable[kind1][kind2][camp1][camp2]` | Đã xác nhận |
 | `KMissle` | — | — | *(chưa RE trên `server_start`)* | Chờ RE |
