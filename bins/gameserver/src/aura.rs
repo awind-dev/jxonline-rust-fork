@@ -706,6 +706,7 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            cur_camp: None,
         }
     }
 
