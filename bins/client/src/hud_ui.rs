@@ -112,6 +112,18 @@ pub struct SkillMeta {
     #[allow(dead_code)]
     pub missles_form: i32,
     pub child_skill_id: u16,
+    #[allow(dead_code)]
+    pub child_skill_level: i32,
+    #[allow(dead_code)]
+    pub client_send: bool,
+    #[allow(dead_code)]
+    pub need_shadow: bool,
+    #[allow(dead_code)]
+    pub max_shadow_num: u8,
+    #[allow(dead_code)]
+    pub msls_generate: i32,
+    #[allow(dead_code)]
+    pub msls_generate_data: i32,
     pub cost_type: i32,
     pub base_cost: i32,
     pub time_per_cast: i32,
@@ -515,6 +527,12 @@ impl SkillCatalog {
         let c_cast_time = col("TimePerCast");
         let c_cast_time_horse = col("TimePerCastOnHorse");
         let c_wait_time = col("WaitTime");
+        let c_child_lv = col("ChildSkillLevel");
+        let c_client_send = col("ClientSend");
+        let c_need_shadow = col("NeedShadow");
+        let c_max_shadow = col("MaxShadowNum");
+        let c_msls_gen = col("MslsGenerate");
+        let c_msls_gen_data = col("MslsGenerateData");
         let c_param1 = col("Param1");
         let c_param2 = col("Param2");
         let c_rel_pos = col("RelativePosType");
@@ -603,6 +621,12 @@ impl SkillCatalog {
                     attack_radius: cell_i32(&cells, c_radius),
                     missles_form: cell_i32(&cells, c_mform),
                     child_skill_id: cell_i32(&cells, c_child_id).max(0) as u16,
+                    child_skill_level: cell_i32(&cells, c_child_lv),
+                    client_send: cell_i32(&cells, c_client_send) != 0,
+                    need_shadow: cell_i32(&cells, c_need_shadow) != 0,
+                    max_shadow_num: cell_i32(&cells, c_max_shadow).clamp(0, u8::MAX as i32) as u8,
+                    msls_generate: cell_i32(&cells, c_msls_gen),
+                    msls_generate_data: cell_i32(&cells, c_msls_gen_data),
                     cost_type: cell_i32(&cells, c_cost_type),
                     base_cost: cell_i32(&cells, c_cost_val),
                     time_per_cast: cell_i32(&cells, c_cast_time),

@@ -67,15 +67,35 @@ pub struct SkillDef {
     pub skill_style: i32,
     pub missles_form: i32,
     pub child_skill_id: i32,
+    pub child_skill_level: i32,
     pub child_skill_num: i32,
     pub missle_dmg_range: i32,
     pub missle_collid_range: i32,
+    pub missle_dmg_interval: u32,
     pub missle_is_range_dmg: bool,
     pub missle_col_vanish: bool,
+    pub missle_col_follow_target: bool,
     pub missle_auto_explode: bool,
     pub missle_move_kind: i32,
     pub missle_speed: i32,
     pub missle_life_time: i32,
+    pub msls_generate: i32,
+    pub msls_generate_data: i32,
+    pub wait_time: i32,
+    pub client_send: bool,
+    pub stop_when_move: i32,
+    pub by_missle: bool,
+    pub event_skill_level: i32,
+    pub start_event: bool,
+    pub start_skill_id: u16,
+    pub fly_event: bool,
+    pub fly_skill_id: u16,
+    pub fly_event_time: i32,
+    pub collide_event: bool,
+    pub collide_skill_id: u16,
+    pub vanished_event: bool,
+    pub vanished_skill_id: u16,
+    pub param1: i32,
     pub param2: i32,
     pub is_physical: bool,
     pub is_melee: bool,
@@ -92,6 +112,14 @@ pub struct SkillDef {
     pub series: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissleEventKind {
+    Start,
+    Fly,
+    Collide,
+    Vanish,
 }
 
 /// Evaluated target curse/debuff (`MisslesForm == 6`, `TargetEnemy == 1`, `StateSpecialId > 0`),
@@ -294,6 +322,72 @@ impl SkillDef {
         let min_dur = if self.missle_move_kind == 7 { 0.34 } else { 0.14 };
         let secs = (dist.max(1.0) / speed_per_sec).clamp(min_dur, 0.85);
         (secs * 18.0).round().max(1.0) as u64
+    }
+
+    /// Mirrors `KSkill::GetMissleGenerateTime(int nNo)` (`KSkills.cpp:2178-2218`).
+    /// Returns the delay in 18 FPS ticks before missile `idx` starts moving/colliding.
+    pub fn missle_generate_time(&self, idx: usize, seed: u64) -> u32 {
+        let wait = self.wait_time.max(0) as u32;
+        let gen_data = self.msls_generate_data.max(0) as u32;
+        let rand_val = |salt: u64, limit: u32| -> u32 {
+            if limit == 0 {
+                0
+            } else {
+                let mut x = seed ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                x ^= x >> 30;
+                x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x ^= x >> 27;
+                (x as u32) % limit
+            }
+        };
+        match self.msls_generate {
+            // SKILL_MGS_SAMETIME
+            1 => wait + gen_data,
+            // SKILL_MGS_ORDER
+            2 => wait + (idx as u32) * gen_data,
+            // SKILL_MGS_RANDONORDER
+            3 => {
+                let base = wait + (idx as u32) * gen_data;
+                if gen_data == 0 {
+                    base
+                } else if rand_val(idx as u64 ^ 1, 2) == 1 {
+                    base + rand_val(idx as u64 ^ 2, gen_data)
+                } else {
+                    base.saturating_sub(rand_val(idx as u64 ^ 3, (gen_data / 2).max(1)))
+                }
+            }
+            // SKILL_MGS_RANDONSAME
+            4 => wait + rand_val(idx as u64 ^ 4, gen_data),
+            // SKILL_MGS_CENTEREXTENDLINE
+            5 => {
+                if self.child_skill_num <= 1 {
+                    wait
+                } else {
+                    let center = (self.child_skill_num / 2) as isize;
+                    let dist = (idx as isize - center).unsigned_abs() as u32;
+                    wait + dist * gen_data
+                }
+            }
+            // SKILL_MGS_NULL (0) and any unknown style
+            _ => wait,
+        }
+    }
+
+    /// Mirrors `KSkill::OnMissleEvent` (`KSkills.cpp:470-564`).
+    /// Returns `Some((event_skill_id, event_skill_level))` when the given event is enabled.
+    pub fn event_skill_for(&self, kind: MissleEventKind) -> Option<(u16, i32)> {
+        let lv = self.event_skill_level;
+        if lv <= 0 {
+            return None;
+        }
+        let sid = match kind {
+            MissleEventKind::Start if self.start_event && self.start_skill_id > 0 => self.start_skill_id,
+            MissleEventKind::Fly if self.fly_event && self.fly_skill_id > 0 => self.fly_skill_id,
+            MissleEventKind::Collide if self.collide_event && self.collide_skill_id > 0 => self.collide_skill_id,
+            MissleEventKind::Vanish if self.vanished_event && self.vanished_skill_id > 0 => self.vanished_skill_id,
+            _ => return None,
+        };
+        Some((sid, lv))
     }
 
     pub fn mana_cost(&self, level: i32) -> i32 {
@@ -754,7 +848,8 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, bool, bool, bool, i32, i32, i32)> = HashMap::new();
+        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32)> =
+            HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
             for row in 2..=tab.height() {
@@ -764,15 +859,28 @@ impl PlayerTables {
                 }
                 let dmg_range = tab.get_int(row, "DmgRange", 1).max(0);
                 let collid_range = tab.get_int(row, "CollidRange", 1).max(1);
+                let dmg_interval = tab.get_int(row, "DmgInterval", 0).max(0) as u32;
                 let is_range_dmg = tab.get_int(row, "IsRangeDmg", 0) != 0;
                 let col_vanish = tab.get_int(row, "ColVanish", 1) != 0;
+                let col_follow_target = tab.get_int(row, "ColFollowTarget", 0) != 0;
                 let auto_explode = tab.get_int(row, "AutoExplode", 0) != 0;
                 let move_kind = tab.get_int(row, "MoveKind", 0);
                 let speed = tab.get_int(row, "Speed", 0).max(0);
                 let life_time = tab.get_int(row, "LifeTime", 0).max(0);
                 missle_meta.insert(
                     mid,
-                    (dmg_range, collid_range, is_range_dmg, col_vanish, auto_explode, move_kind, speed, life_time),
+                    (
+                        dmg_range,
+                        collid_range,
+                        dmg_interval,
+                        is_range_dmg,
+                        col_vanish,
+                        col_follow_target,
+                        auto_explode,
+                        move_kind,
+                        speed,
+                        life_time,
+                    ),
                 );
             }
         }
@@ -793,13 +901,33 @@ impl PlayerTables {
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
                 let missles_form = tab.get_int(row, "MisslesForm", 1);
                 let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
+                let child_skill_level = tab.get_int(row, "ChildSkillLevel", 0);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
+                let msls_generate = tab.get_int(row, "MslsGenerate", 0);
+                let msls_generate_data = tab.get_int(row, "MslsGenerateData", 0).max(0);
+                let wait_time = tab.get_int(row, "WaitTime", 0).max(0);
+                let client_send = tab.get_int(row, "ClientSend", 0) != 0;
+                let stop_when_move = tab.get_int(row, "StopWhenMove", 0);
+                let by_missle = tab.get_int(row, "ByMissle", 0) != 0;
+                let event_skill_level = tab.get_int(row, "EventSkillLevel", 0);
+                let start_event = tab.get_int(row, "StartEvent", 0) != 0;
+                let start_skill_id = tab.get_int(row, "StartSkillId", 0).max(0) as u16;
+                let fly_event = tab.get_int(row, "FlyEvent", 0) != 0;
+                let fly_skill_id = tab.get_int(row, "FlySkillId", 0).max(0) as u16;
+                let fly_event_time = tab.get_int(row, "FlyEventTime", 0).max(0);
+                let collide_event = tab.get_int(row, "CollideEvent", 0) != 0;
+                let collide_skill_id = tab.get_int(row, "CollidSkillId", 0).max(0) as u16;
+                let vanished_event = tab.get_int(row, "VanishedEvent", 0) != 0;
+                let vanished_skill_id = tab.get_int(row, "VanishedSkillId", 0).max(0) as u16;
+                let param1 = tab.get_int(row, "Param1", 0);
                 let param2 = tab.get_int(row, "Param2", 0);
                 let (
                     missle_dmg_range,
                     missle_collid_range,
+                    missle_dmg_interval,
                     missle_is_range_dmg,
                     missle_col_vanish,
+                    missle_col_follow_target,
                     missle_auto_explode,
                     missle_move_kind,
                     missle_speed,
@@ -807,7 +935,7 @@ impl PlayerTables {
                 ) = missle_meta
                     .get(&child_skill_id)
                     .copied()
-                    .unwrap_or((1, 1, false, true, false, 0, 0, 0));
+                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -846,15 +974,35 @@ impl PlayerTables {
                         skill_style,
                         missles_form,
                         child_skill_id,
+                        child_skill_level,
                         child_skill_num,
                         missle_dmg_range,
                         missle_collid_range,
+                        missle_dmg_interval,
                         missle_is_range_dmg,
                         missle_col_vanish,
+                        missle_col_follow_target,
                         missle_auto_explode,
                         missle_move_kind,
                         missle_speed,
                         missle_life_time,
+                        msls_generate,
+                        msls_generate_data,
+                        wait_time,
+                        client_send,
+                        stop_when_move,
+                        by_missle,
+                        event_skill_level,
+                        start_event,
+                        start_skill_id,
+                        fly_event,
+                        fly_skill_id,
+                        fly_event_time,
+                        collide_event,
+                        collide_skill_id,
+                        vanished_event,
+                        vanished_skill_id,
+                        param1,
                         param2,
                         is_physical,
                         is_melee,
@@ -4976,5 +5124,52 @@ mod tests {
             5 + staff_skill_bonus
         );
         assert_eq!(stats.effective_skill_level(45, &tables), 5);
+    }
+
+    #[test]
+    fn skill_def_loads_kmissle_fields_and_generate_styles() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        let Ok(root) = DataRoot::open(path) else { return };
+        let tables = PlayerTables::load(&root);
+
+        // Liệt Hỏa Tình Thiên (141) -> M56: radial ring, IsUseAR=0, AutoExplode=0, ColVanish=1
+        let s141 = tables.skill_def(141).expect("skill 141");
+        assert_eq!(s141.missles_form, 3);
+        assert_eq!(s141.child_skill_num, 16);
+        assert_eq!(s141.missle_speed, 18);
+        assert_eq!(s141.missle_life_time, 16);
+        assert!(s141.missle_col_vanish);
+        assert!(!s141.missle_auto_explode);
+        assert!(!s141.is_use_ar);
+
+        // Verify KSkill::GetMissleGenerateTime styles
+        let mut s = s141.clone();
+        s.wait_time = 5;
+        s.msls_generate_data = 4;
+        s.child_skill_num = 5;
+
+        s.msls_generate = 0; // NULL
+        assert_eq!(s.missle_generate_time(3, 42), 5);
+
+        s.msls_generate = 1; // SAMETIME
+        assert_eq!(s.missle_generate_time(3, 42), 9);
+
+        s.msls_generate = 2; // ORDER
+        assert_eq!(s.missle_generate_time(0, 42), 5);
+        assert_eq!(s.missle_generate_time(3, 42), 17);
+
+        s.msls_generate = 5; // CENTEREXTENDLINE (center = 2)
+        assert_eq!(s.missle_generate_time(2, 42), 5);
+        assert_eq!(s.missle_generate_time(1, 42), 9);
+        assert_eq!(s.missle_generate_time(4, 42), 13);
+
+        // Verify event_skill_for
+        s.event_skill_level = 10;
+        s.collide_event = true;
+        s.collide_skill_id = 145;
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide), Some((145, 10)));
+        assert_eq!(s.event_skill_for(MissleEventKind::Fly), None);
+        s.event_skill_level = 0;
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide), None);
     }
 }
