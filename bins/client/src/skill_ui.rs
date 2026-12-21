@@ -183,9 +183,6 @@ pub fn update_skill_ui(
     let on_window = f.in_game && ui_state.skills_open && pointer.allows(UiSurfaceKind::SkillsPanel);
     let on_list = f.in_game && ui_state.skill_picker.is_some() && pointer.allows(UiSurfaceKind::SkillPicker);
     let skills = stats.window_skills();
-    if page_skills(&skills, ui_state.skill_page).is_empty() {
-        ui_state.skill_page = 0;
-    }
     let shown = page_skills(&skills, ui_state.skill_page);
     let listed = stats.usable_skills_for_side(ui_state.skill_picker, &catalog);
 
@@ -493,9 +490,21 @@ mod tests {
         c.over(SkillHit::Cell(5));
         c.frame();
         assert_eq!(c.ui().hovered_skill, None, "the cell is empty");
+    }
+
+    #[test]
+    fn the_second_page_opens_without_skills_on_it() {
+        let mut c = client(SkillHit::Btn(SkillBtn::Page(1)));
         c.stats().skills.truncate(20);
+        c.click(MouseButton::Left);
         c.frame();
-        assert_eq!(c.ui().skill_page, 0, "an empty page is not shown");
+        assert_eq!(c.ui().skill_page, 1);
+        c.over(SkillHit::Cell(0));
+        assert_eq!(c.click(MouseButton::Left), None);
+        assert_eq!((c.ui().hovered_skill, c.stats().left_skill), (None, 53));
+        c.over(SkillHit::Btn(SkillBtn::Page(0)));
+        c.click(MouseButton::Left);
+        assert_eq!(c.ui().skill_page, 0);
     }
 
     #[test]

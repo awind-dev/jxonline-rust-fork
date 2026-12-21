@@ -31,6 +31,12 @@ pub const INPUT_FONT: f32 = 12.0;
 pub const INPUT_RGB: (u8, u8, u8) = (255, 253, 122);
 pub const INPUT_BORDER_RGB: (u8, u8, u8) = (255, 0, 0);
 
+/// `UiGetString.ini`: the box of the same size that asks for the points of an attribute.
+pub const POINTS_IMG: &str = r"\Spr\Ui3\特殊对话条\输入文字条2.spr";
+pub const TITLE_RECT: Rect4 = (5.0, 7.0, 112.0, 14.0);
+pub const TITLE_RGB: (u8, u8, u8) = (255, 252, 178);
+pub const POINTS_TITLE: &str = "Nhập số điểm";
+
 /// Buttons of the two ini files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxBtn {
@@ -74,6 +80,14 @@ pub enum MoneyMove {
     Withdraw,
     /// The server asks for a number (`Input` of the scripts). It needs no open chest.
     Ask,
+    /// `Ctrl` + click on a "+" of the status window, with the name of the attribute for `addstat`.
+    Stat(&'static str),
+}
+
+impl MoneyMove {
+    pub fn needs_chest(self) -> bool {
+        matches!(self, MoneyMove::Deposit | MoneyMove::Withdraw)
+    }
 }
 
 /// The open "Số tiền" box (`KUiGetMoney`): it starts at 0 and never holds more than `max`.
@@ -105,6 +119,7 @@ impl MoneyPrompt {
             MoneyMove::Deposit => "box_deposit",
             MoneyMove::Withdraw => "box_withdraw",
             MoneyMove::Ask => "dlg_number",
+            MoneyMove::Stat(stat) => &format!("addstat {stat}"),
         };
         (self.amount > 0).then(|| format!("{verb} {}", self.amount)).or_else(|| self.cancel_command())
     }
@@ -167,6 +182,7 @@ mod tests {
         };
         assert_eq!(art(BOX_IMG), (214, 454, 1));
         assert_eq!(art(MONEY_IMG), (122, 96, 1));
+        assert_eq!(art(POINTS_IMG), (122, 96, 1));
         let sizes = BoxBtn::CHEST.into_iter().chain(BoxBtn::MONEY).map(|b| art(b.spec().path));
         assert!(sizes.eq([(100, 28, 3), (98, 28, 3), (18, 18, 3), (18, 18, 3), (56, 18, 3), (56, 18, 3)]));
     }
@@ -199,6 +215,11 @@ mod tests {
         assert_eq!(ask.command().as_deref(), Some("dialog_close"));
         ask.push_digit(7);
         assert_eq!(ask.command().as_deref(), Some("dlg_number 7"));
+
+        let mut stat = MoneyPrompt::new(MoneyMove::Stat("dex"), 30);
+        assert_eq!((stat.command(), stat.cancel_command()), (None, None));
+        [4, 5].into_iter().for_each(|d| stat.push_digit(d));
+        assert_eq!(stat.command().as_deref(), Some("addstat dex 30"));
 
         let mut none = MoneyPrompt::new(MoneyMove::Deposit, 0);
         none.push_digit(7);

@@ -5185,7 +5185,12 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 return "fail login first\n".to_string();
             };
             let Some(slot) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
-                return "fail unequip <slot>\n".to_string();
+                return "fail unequip <slot> [tab gx gy]\n".to_string();
+            };
+            let target = match parts.map(str::parse::<u8>).collect::<Result<Vec<_>, _>>().as_deref() {
+                Ok([]) => None,
+                Ok(&[tab, gx, gy]) => Some((tab, gx, gy)),
+                _ => return "fail unequip <slot> [tab gx gy]\n".to_string(),
             };
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -5195,7 +5200,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                match role.stats.unequip_slot(slot, &world.player_tables) {
+                match role.stats.unequip_slot_to(slot, target, &world.player_tables) {
                     Ok(iname) => {
                         role.stat_dirty = false;
                         format!(
@@ -5204,6 +5209,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             role.stats.inv_lines()
                         )
                     }
+                    Err("bag_no_space") => return "msg Vị trí trong Hành trang đã bị chiếm hoặc không đủ ô!\nfail bag_no_space\n".to_string(),
                     Err(reason) => return format!("fail {reason}\n"),
                 }
             };
@@ -7644,6 +7650,44 @@ fail admin_card_denied
         let before = (places(&world, false), places(&world, true));
         assert!(run("box_put 1000 0 0 0").ends_with("fail box_no_space\n"));
         assert_eq!((places(&world, false), places(&world, true)), before);
+    }
+
+    #[test]
+    fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
+        let Some(world) = world_with_role("acc") else { return };
+        let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+        let wear = || {
+            let mut it = ItemCatalog::make_horse(50, "x", 1, "a.spr");
+            (it.width, it.height) = (2, 2);
+            world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.equipped[10] = Some(it);
+        };
+        let worn = || world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.equipped[10].is_some();
+
+        wear();
+        fill(&world, false, &[(101, 1, 1, 1, 0, 0)]);
+        // Taken cells, outside the grid, no such page, half a place: nothing moves.
+        for (place, reason) in [
+            ("1 0 0", "fail bag_no_space"),
+            ("0 5 0", "fail bag_no_space"),
+            ("0 255 255", "fail bag_no_space"),
+            ("5 0 0", "fail invalid_tab"),
+            ("0 1", "fail unequip <slot> [tab gx gy]"),
+            ("0 1 x", "fail unequip <slot> [tab gx gy]"),
+            ("0 1 1 1", "fail unequip <slot> [tab gx gy]"),
+        ] {
+            let reply = run(&format!("unequip 10 {place}"));
+            assert!(reply.ends_with(&format!("{reason}\n")), "{place}: {reply}");
+            assert!(worn() && places(&world, false) == [(101, 1, 0, 0)], "{place}");
+        }
+        assert!(run("unequip 10 1 3 4").ends_with("ok unequip 10\n"));
+        assert!(!worn());
+        assert_eq!(places(&world, false), [(50, 1, 3, 4), (101, 1, 0, 0)]);
+
+        // Without a place it goes to the first free one, as before.
+        wear();
+        fill(&world, false, &[(101, 1, 1, 0, 0, 0)]);
+        assert!(run("unequip 10").ends_with("ok unequip 10\n"));
+        assert_eq!(places(&world, false), [(50, 0, 1, 0), (101, 0, 0, 0)]);
     }
 
     #[test]

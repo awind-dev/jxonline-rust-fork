@@ -16,7 +16,9 @@ use crate::bag_layout::{
     GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
     TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
-use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN};
+use crate::item_hover::{
+    is_not_useable, put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_NOT_USEABLE, CELL_PUT_DOWN, CELL_REFUSED,
+};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{
     UiLayer, UiPointerState, UiSurface, UiSurfaceKind,
@@ -566,6 +568,19 @@ pub fn item_grid_pos(it: &ClientItem, fallback_idx: usize, grid_w: usize, grid_h
 pub enum HeldOrigin {
     Bag,
     StoreBox,
+    /// An equipment slot of the status window. The item stays worn until it is put in the bag.
+    Worn,
+}
+
+impl HeldOrigin {
+    /// The window that the item comes from is open.
+    pub fn window_open(self, ui_state: &InGameUiState, p0: &P0State) -> bool {
+        match self {
+            HeldOrigin::Bag => ui_state.inventory_open,
+            HeldOrigin::StoreBox => p0.box_open,
+            HeldOrigin::Worn => ui_state.status_open,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -594,7 +609,8 @@ pub struct InventoryState {
     pub click_consumed: bool,
     pub pending_equip: Option<(u32, Option<usize>)>,
     pub pending_box_equip: Option<(u32, Option<usize>)>,
-    pub pending_unequip: Option<usize>,
+    /// Equipment slot, and the page and cell of the bag; without them the server finds a place.
+    pub pending_unequip: Option<(usize, Option<(u8, u8, u8)>)>,
     pub pending_drop: Option<u32>,
     pub pending_sell: Option<u32>,
     pub pending_use_item: Option<u32>,
@@ -610,7 +626,19 @@ impl InventoryState {
         match held.origin {
             HeldOrigin::Bag => self.bag.iter().find(|i| i.uid == held.uid),
             HeldOrigin::StoreBox => box_items.iter().find(|i| i.uid == held.uid),
+            HeldOrigin::Worn => self.equipped[self.held_worn_slot()?].as_ref(),
         }
+    }
+
+    /// The slot of the worn item on the mouse.
+    pub fn held_worn_slot(&self) -> Option<usize> {
+        let held = self.held.filter(|h| h.origin == HeldOrigin::Worn)?;
+        self.equipped.iter().position(|it| it.as_ref().is_some_and(|it| it.uid == held.uid))
+    }
+
+    /// The item drawn in an equipment slot; the one on the mouse is not in its slot.
+    pub fn equipped_in_slot(&self, slot: usize) -> Option<&ClientItem> {
+        self.equipped.get(slot)?.as_ref().filter(|_| self.held_worn_slot() != Some(slot))
     }
 
     pub fn hovered_is_medicine(&self) -> bool {
@@ -948,11 +976,7 @@ pub fn update_inventory_ui(
     inv.click_consumed = false;
 
     if let Some(held) = inv.held {
-        let valid = match held.origin {
-            HeldOrigin::Bag => ui_state.inventory_open && inv.bag.iter().any(|it| it.uid == held.uid),
-            HeldOrigin::StoreBox => p0.box_open && p0.box_items.iter().any(|it| it.uid == held.uid),
-        };
-        if !valid {
+        if !held.origin.window_open(&ui_state, &p0) || inv.find_held_item(&p0.box_items).is_none() {
             inv.held = None;
         }
     }
@@ -1045,6 +1069,12 @@ pub fn update_inventory_ui(
                     HeldOrigin::StoreBox => {
                         inv.pending_box_equip = Some((held.uid, Some(slot)));
                     }
+                    // Only its own slot takes it back.
+                    HeldOrigin::Worn if inv.held_worn_slot() != Some(slot) => {
+                        ui_pointer.consume_left();
+                        return;
+                    }
+                    HeldOrigin::Worn => {}
                 }
                 inv.held = None;
                 inv.click_consumed = true;
@@ -1068,6 +1098,16 @@ pub fn update_inventory_ui(
                     HeldOrigin::StoreBox => {
                         inv.pending_box_take = Some((held.uid, Some((dst_tab, gx, gy))));
                     }
+                    HeldOrigin::Worn => {
+                        let free = inv
+                            .find_held_item(&p0.box_items)
+                            .is_some_and(|it| DropPreview::of_worn(it, &inv.bag, dst_tab, cell).ok);
+                        let Some(slot) = inv.held_worn_slot().filter(|_| free) else {
+                            ui_pointer.consume_left();
+                            return;
+                        };
+                        inv.pending_unequip = Some((slot, Some((dst_tab, gx, gy))));
+                    }
                 }
                 inv.held = None;
                 inv.click_consumed = true;
@@ -1078,11 +1118,14 @@ pub fn update_inventory_ui(
             // Anywhere else in the window the item stays on the mouse, as in the original.
         } else {
             match inv.hovered {
-                Some(InvSlotRef::Equip(slot)) if inv.equipped.get(slot).and_then(Option::as_ref).is_some() => {
-                    inv.pending_unequip = Some(slot);
-                    inv.click_consumed = true;
-                    ui_pointer.consume_left();
-                    audio.play_ui(UiSound::PickPutItem);
+                Some(InvSlotRef::Equip(slot)) => {
+                    if let Some(uid) = inv.equipped_in_slot(slot).map(|it| it.uid) {
+                        inv.held = Some(HeldItem { origin: HeldOrigin::Worn, uid });
+                        inv.click_consumed = true;
+                        ui_pointer.consume_left();
+                        p0.ui_dirty = true;
+                        audio.play_ui(UiSound::PickPutItem);
+                    }
                 }
                 Some(InvSlotRef::Bag(idx)) => {
                     if let Some((uid, genre, count, item_name)) = inv
@@ -1158,7 +1201,7 @@ pub fn update_inventory_ui(
                 Some(InvSlotRef::Equip(slot))
                     if !p0.box_open && inv.equipped.get(slot).and_then(Option::as_ref).is_some() =>
                 {
-                    inv.pending_unequip = Some(slot);
+                    inv.pending_unequip = Some((slot, None));
                     inv.click_consumed = true;
                     ui_pointer.consume_right();
                     audio.play_ui(UiSound::PickPutItem);
@@ -1240,12 +1283,18 @@ pub fn sync_inventory_ui(
 
     for (btn, mut bg, mut border, glow) in &mut eq_btns {
         let hot = inv.hovered == Some(InvSlotRef::Equip(btn.0));
-        let hot_fill = if inv.held.is_some() { CELL_PUT_DOWN } else { CELL_MOUSE_OVER };
-        let item = inv.equipped.get(btn.0).and_then(Option::as_ref);
+        let hot_fill = match inv.held {
+            None => CELL_MOUSE_OVER,
+            Some(h) if h.origin == HeldOrigin::Worn && inv.held_worn_slot() != Some(btn.0) => CELL_REFUSED,
+            Some(_) => CELL_PUT_DOWN,
+        };
+        let item = inv.equipped_in_slot(btn.0);
         sync_item_border_glow(glow, !hot && item.is_some_and(ClientItem::has_border_glow));
         bg.0 = if let Some(it) = item {
             if hot {
                 hot_fill
+            } else if is_not_useable(it, stats) {
+                CELL_NOT_USEABLE
             } else if it.is_broken() {
                 Color::srgba(0.32, 0.07, 0.07, 0.85)
             } else if it.quality >= 2 {
@@ -1270,6 +1319,9 @@ pub fn sync_inventory_ui(
     }
 
     let held_preview = inv.find_held_item(&p0.box_items).zip(inv.hovered_bag_cell).map(|(it, cell)| {
+        if inv.held_worn_slot().is_some() {
+            return DropPreview::of_worn(it, &inv.bag, inv.active_tab, cell);
+        }
         let in_chest = inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox);
         let from = in_chest.then_some((p0.box_items.as_slice(), crate::store_box_layout::PAGE_COUNT));
         DropPreview::new(it, (&inv.bag, BAG_TABS), inv.active_tab, cell, from)
@@ -1300,6 +1352,8 @@ pub fn sync_inventory_ui(
             c
         } else if hot {
             CELL_MOUSE_OVER
+        } else if is_not_useable(it, stats) {
+            CELL_NOT_USEABLE
         } else if selected {
             BG_SELECTED_GREEN
         } else {
@@ -1309,7 +1363,7 @@ pub fn sync_inventory_ui(
     }
 
     for (icon, mut node, mut img, mut vis) in &mut eq_icons {
-        let item = inv.equipped.get(icon.0).and_then(Option::as_ref);
+        let item = inv.equipped_in_slot(icon.0);
         if let Some(h) = item.and_then(|it| load_icon(&files, &mut images, &mut icon_cache, &it.icon)) {
             if let Some(tex) = images.get(&h) {
                 let (w, h_px) = equip_icon_size(icon.0, tex.size_f32());
@@ -1678,6 +1732,101 @@ mod tests {
         assert!(hover(UiSurfaceKind::InventoryPanel) == (Some(InvSlotRef::Bag(0)), Some((0, 0))));
         assert!(hover(UiSurfaceKind::StatusPanel) == (Some(InvSlotRef::Equip(2)), None));
         assert!(hover(UiSurfaceKind::SkillsPanel) == (None, None));
+    }
+
+    /// A sword (1x3) in slot 2 and the mouse over `under`; the bag has another one at (4, 4).
+    fn wearing(top: UiSurfaceKind, under: impl Bundle) -> World {
+        let line = "42 0 1 0 1 1 -1 0 0 5 10 0 80 none sword.spr g0:1:18:25:1:3:4:4 Sword";
+        let sword = ClientItem::parse_fields(&line.split_whitespace().collect::<Vec<_>>()).unwrap();
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.insert_resource(Form { in_game: true, ..Default::default() });
+        world.insert_resource(Audio::silent());
+        world.init_resource::<DialogState>();
+        world.init_resource::<crate::jx_features::ShopState>();
+        world.init_resource::<P0State>();
+        world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
+        let mut inv = InventoryState { bag: vec![sword.clone()], active_tab: 0, ..Default::default() };
+        inv.equipped[2] = Some(ClientItem { uid: 7, ..sword });
+        world.insert_resource(inv);
+        world.insert_resource(UiPointerState { top_surface: Some(top), cursor_phys: Some(Vec2::ZERO), ..Default::default() });
+        world.spawn((ComputedNode { size: Vec2::splat(30.0), ..Default::default() }, UiGlobalTransform::default(), under));
+        world
+    }
+
+    fn release(world: &mut World, button: MouseButton) -> Option<(usize, Option<(u8, u8, u8)>)> {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut mouse = ButtonInput::default();
+        mouse.press(button);
+        mouse.clear();
+        mouse.release(button);
+        world.insert_resource(mouse);
+        let mut pointer = world.resource_mut::<UiPointerState>();
+        (pointer.left_consumed, pointer.right_consumed) = (false, false);
+        world.run_system_once(update_inventory_ui).expect("run the bag input");
+        world.resource_mut::<InventoryState>().pending_unequip.take()
+    }
+
+    const WORN: Option<HeldItem> = Some(HeldItem { origin: HeldOrigin::Worn, uid: 7 });
+
+    #[test]
+    fn a_left_click_takes_a_worn_item_on_the_mouse_and_its_own_slot_takes_it_back() {
+        let mut world = wearing(UiSurfaceKind::StatusPanel, InvEquipSlotBtn(2));
+        assert_eq!(release(&mut world, MouseButton::Left), None, "nothing goes to the server yet");
+        let inv = world.resource::<InventoryState>();
+        assert_eq!((inv.held, inv.find_held_item(&[]).map(|i| i.uid)), (WORN, Some(7)));
+        assert!(inv.equipped_in_slot(2).is_none() && inv.equipped[2].is_some(), "the slot looks empty");
+        assert_eq!(world_click_drop(inv.held, true, false), None, "a click on the ground does not drop it");
+        assert_eq!(release(&mut world, MouseButton::Left), None);
+        let inv = world.resource::<InventoryState>();
+        assert!(inv.held.is_none() && inv.equipped_in_slot(2).is_some());
+
+        assert_eq!(release(&mut world, MouseButton::Right), Some((2, None)), "the right button takes it off at once");
+
+        let mut world = wearing(UiSurfaceKind::StatusPanel, InvEquipSlotBtn(3));
+        world.resource_mut::<InventoryState>().held = WORN;
+        assert_eq!(release(&mut world, MouseButton::Left), None);
+        assert_eq!(world.resource::<InventoryState>().held, WORN, "another slot does not take it");
+        assert_eq!(release(&mut world, MouseButton::Right), None);
+        assert!(world.resource::<InventoryState>().held.is_none());
+    }
+
+    #[test]
+    fn a_worn_item_goes_to_the_free_cells_under_the_mouse_only() {
+        // The middle of the sword is under the mouse.
+        for (cell, want) in [((1, 5), Some((2, Some((0, 1, 4))))), ((4, 5), None), ((4, 8), Some((2, Some((0, 4, 7)))))] {
+            let mut world = wearing(UiSurfaceKind::InventoryPanel, InvBagCell(cell.0, cell.1));
+            world.resource_mut::<InventoryState>().held = WORN;
+            assert_eq!(release(&mut world, MouseButton::Left), want, "{cell:?}");
+            let held = world.resource::<InventoryState>().held;
+            assert_eq!(held.is_some(), want.is_none(), "{cell:?}: refused items stay on the mouse");
+        }
+    }
+
+    #[test]
+    fn items_that_cannot_be_worn_have_a_red_back() {
+        use bevy::ecs::system::RunSystemOnce;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let mut world = wearing(UiSurfaceKind::SkillsPanel, ());
+        world.insert_resource(Files::scan_with_pak(&root, None));
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<PlayerStats>();
+        let back = || (Node::default(), BackgroundColor::default(), BorderColor::default(), BorderGradient::default());
+        let worn = world.spawn((InvEquipSlotBtn(2), back())).id();
+        let in_bag = world.spawn((InvBagSlotBtn(0), back())).id();
+        let mut red = |level, hovered| {
+            world.resource_mut::<PlayerStats>().level = level;
+            world.resource_mut::<InventoryState>().hovered = hovered;
+            world.run_system_once(sync_inventory_ui).expect("draw the windows");
+            [worn, in_bag].map(|e| world.get::<BackgroundColor>(e).unwrap().0 == CELL_NOT_USEABLE)
+        };
+        assert_eq!(red(0, None), [true, true]);
+        assert_eq!(red(0, Some(InvSlotRef::Equip(2))), [false, true], "the mouse comes first");
+        assert_eq!(red(0, Some(InvSlotRef::Bag(0))), [true, false], "the mouse comes first");
+        assert_eq!(red(1, None), [false, false]);
     }
 
     #[test]

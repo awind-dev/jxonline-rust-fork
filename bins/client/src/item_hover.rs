@@ -15,8 +15,8 @@ use crate::hud_ui::{load_icon, HudBtn, HudBtnAction, InGameUiState, PlayerStats,
 use crate::inv_ui::{
     activators, bag_or_status_has_pointer, client_faction_id, equip_slot_for_detail, faction_label,
     format_magic_line_with_param3, grid_can_place_items,
-    item_grid_pos, accrued_by, series_name, ClientItem, HeldOrigin, InvSlotRef, InventoryState, BAG_GRID_H,
-    BAG_GRID_W, EQUIP_SLOT_LABELS,
+    item_grid_pos, accrued_by, series_name, ClientItem, InvSlotRef, InventoryState, BAG_GRID_H,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_LABELS,
 };
 use crate::jx_features::ShopState;
 use crate::p0_ui::P0State;
@@ -42,6 +42,7 @@ const CURSOR_H: f32 = 32.0;
 /// `[ObjContColor]` of `UiPubLicSetting.ini`.
 pub const CELL_MOUSE_OVER: Color = Color::srgba(3.0 / 255.0, 0.0, 68.0 / 255.0, 120.0 / 255.0);
 pub const CELL_PUT_DOWN: Color = Color::srgba(138.0 / 255.0, 92.0 / 255.0, 25.0 / 255.0, 120.0 / 255.0);
+pub const CELL_NOT_USEABLE: Color = Color::srgba(97.0 / 255.0, 2.0 / 255.0, 0.0, 120.0 / 255.0);
 pub const CELL_REFUSED: Color = Color::srgba(0.48, 0.12, 0.12, 0.92);
 
 // `s_ColorTable` of `Text.cpp`.
@@ -158,6 +159,34 @@ fn story_text(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// `KItemList::EnoughAttrib`: what the player has of the things that an item requires.
+#[derive(Clone, Copy)]
+struct Meets {
+    level: bool,
+    strength: bool,
+    dexterity: bool,
+    sex: bool,
+    faction: bool,
+}
+
+impl Meets {
+    fn new(item: &ClientItem, stats: &PlayerStats) -> Self {
+        Self {
+            level: stats.level >= item.req_level,
+            strength: item.req_str <= 0 || stats.strength >= item.req_str,
+            dexterity: item.req_dex <= 0 || stats.dexterity >= item.req_dex,
+            sex: item.req_sex.is_none_or(|sex| stats.sex == sex as i32),
+            faction: item.req_faction.is_none_or(|f| client_faction_id(&stats.faction) == Some(f)),
+        }
+    }
+}
+
+/// `IIEP_NOT_USEABLE`: equipment that the player cannot wear (`KItemList::CanEquip`).
+pub fn is_not_useable(item: &ClientItem, stats: &PlayerStats) -> bool {
+    let m = Meets::new(item, stats);
+    item.genre == 0 && !(m.level && m.strength && m.dexterity && m.sex && m.faction)
+}
+
 /// `KItem::GetDesc`: name, price while trading, element, story, base values, requirements, magic.
 pub fn item_lines(
     item: &ClientItem,
@@ -212,22 +241,22 @@ pub fn item_lines(
         });
     }
 
+    let meets = Meets::new(item, stats);
     let need = |ok: bool| if ok { WHITE } else { RED };
     if item.req_level > 0 {
-        out.push(line(format!("Yêu cầu cấp: {}", item.req_level), need(stats.level >= item.req_level)));
+        out.push(line(format!("Yêu cầu cấp: {}", item.req_level), need(meets.level)));
     }
     if item.req_str > 0 {
-        out.push(line(format!("Yêu cầu sức mạnh: {}", item.req_str), need(stats.strength >= item.req_str)));
+        out.push(line(format!("Yêu cầu sức mạnh: {}", item.req_str), need(meets.strength)));
     }
     if item.req_dex > 0 {
-        out.push(line(format!("Yêu cầu thân pháp: {}", item.req_dex), need(stats.dexterity >= item.req_dex)));
+        out.push(line(format!("Yêu cầu thân pháp: {}", item.req_dex), need(meets.dexterity)));
     }
-    if let (Some(sex), Some(label)) = (item.req_sex, item.req_sex_label()) {
-        out.push(line(format!("Yêu cầu giới tính: {label}"), need(stats.sex == sex as i32)));
+    if let Some(label) = item.req_sex_label() {
+        out.push(line(format!("Yêu cầu giới tính: {label}"), need(meets.sex)));
     }
     if let Some(faction) = item.req_faction {
-        let ok = client_faction_id(&stats.faction) == Some(faction);
-        out.push(line(format!("Yêu cầu môn phái: {}", faction_label(faction)), need(ok)));
+        out.push(line(format!("Yêu cầu môn phái: {}", faction_label(faction)), need(meets.faction)));
     }
 
     let hidden = item.magic.len() / 2;
@@ -374,6 +403,16 @@ impl DropPreview {
         })
     }
 
+    /// A worn item goes only to free cells of the bag.
+    pub fn of_worn(item: &ClientItem, bag: &[ClientItem], tab: u8, cell: (u8, u8)) -> Self {
+        Self::new(item, (bag, BAG_TABS), tab, cell, Some((&[], 0)))
+    }
+
+    /// Top left cell of the place.
+    pub fn place(&self) -> (u8, u8) {
+        (self.x as u8, self.y as u8)
+    }
+
     /// Colour of the cells `x..x + w`, `y..y + h` when the carried item covers any of them.
     pub fn color_over(&self, x: usize, y: usize, w: usize, h: usize) -> Option<Color> {
         let hit = x < self.x + self.w && self.x < x + w && y < self.y + self.h && self.y < y + h;
@@ -402,12 +441,8 @@ pub fn release_held_item(
     let shop_opened = shop.open && !*shop_was_open;
     *shop_was_open = shop.open;
     let Some(held) = inv.held else { return };
-    let window_open = match held.origin {
-        HeldOrigin::Bag => ui_state.inventory_open,
-        HeldOrigin::StoreBox => p0.box_open,
-    };
     if !f.in_game
-        || !window_open
+        || !held.origin.window_open(&ui_state, &p0)
         || shop_opened
         || dialog.open
         || dialog.dead
@@ -522,7 +557,7 @@ impl HoverSources<'_, '_> {
         if bag_or_status_has_pointer(&self.pointer) {
             match self.inv.hovered {
                 Some(InvSlotRef::Equip(s)) => {
-                    let it = self.inv.equipped.get(s)?.as_ref()?;
+                    let it = self.inv.equipped_in_slot(s)?;
                     return Some((HoverTarget::Worn(s), self.describe(it, Some(s))));
                 }
                 Some(InvSlotRef::Bag(i)) => return of_item(self.inv.bag.get(i)?),
@@ -657,7 +692,7 @@ pub fn sync_item_hover(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inv_ui::HeldItem;
+    use crate::inv_ui::{HeldItem, HeldOrigin};
 
     fn item(line: &str) -> ClientItem {
         ClientItem::parse_fields(&line.split_whitespace().collect::<Vec<_>>()).expect("item line")
@@ -776,6 +811,33 @@ mod tests {
     }
 
     #[test]
+    fn equipment_is_not_useable_while_one_requirement_is_missing() {
+        let it = item("7 0 1 0 3 20 0 2 0 5 10 0 80 none a.spr g0:1:25:25:1:3:0:0:0:40:30:1:0:0:0 Kiem");
+        let able = || PlayerStats {
+            level: 20,
+            strength: 40,
+            dexterity: 30,
+            sex: 0,
+            faction: "tianwang".into(),
+            ..Default::default()
+        };
+        assert!(!is_not_useable(&it, &able()));
+        let lacks: [(&str, fn(&mut PlayerStats)); 5] = [
+            ("level", |s| s.level = 19),
+            ("strength", |s| s.strength = 39),
+            ("dexterity", |s| s.dexterity = 29),
+            ("sex", |s| s.sex = 1),
+            ("faction", |s| s.faction = "shaolin".into()),
+        ];
+        for (name, lack) in lacks {
+            let mut stats = able();
+            lack(&mut stats);
+            assert!(is_not_useable(&it, &stats), "{name}");
+            assert!(!is_not_useable(&ClientItem { genre: 1, ..it.clone() }, &stats), "{name}: a medicine");
+        }
+    }
+
+    #[test]
     fn hidden_magic_lights_up_only_on_a_worn_item_that_is_activated() {
         let stats = PlayerStats::default();
         let it = sword(1, 1, 25, "85:10,89:20,97:3,98:4");
@@ -838,13 +900,16 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<ButtonInput<MouseButton>>();
         world.insert_resource(Form { in_game: true, ..Default::default() });
-        world.insert_resource(InGameUiState { inventory_open: true, ..Default::default() });
+        world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
         world.init_resource::<DialogState>();
         world.init_resource::<ShopState>();
         let it = sword(0, 0, 25, "none");
         world.insert_resource(P0State { box_open: true, box_items: vec![it.clone()], ..Default::default() });
+        let mut equipped: [Option<ClientItem>; crate::inv_ui::EQUIP_SLOT_COUNT] = Default::default();
+        equipped[2] = Some(it.clone());
         world.insert_resource(InventoryState {
             held: Some(HeldItem { origin, uid: it.uid }),
+            equipped,
             bag: vec![it],
             ..Default::default()
         });
@@ -860,9 +925,9 @@ mod tests {
     /// The cursor is hidden exactly while `carried_item` gives an item.
     #[test]
     fn every_way_out_lets_go_of_the_item_and_shows_the_cursor() {
-        use HeldOrigin::{Bag, StoreBox};
+        use HeldOrigin::{Bag, StoreBox, Worn};
         type Change = fn(&mut World);
-        let cases: [(&str, HeldOrigin, Change); 8] = [
+        let cases: [(&str, HeldOrigin, Change); 11] = [
             ("right click", Bag, |w| {
                 let mut m = w.resource_mut::<ButtonInput<MouseButton>>();
                 m.press(MouseButton::Right);
@@ -874,6 +939,13 @@ mod tests {
             ("dead", Bag, |w| w.resource_mut::<DialogState>().dead = true),
             ("npc dialog", StoreBox, |w| w.resource_mut::<DialogState>().open = true),
             ("item gone", Bag, |w| w.resource_mut::<InventoryState>().bag.clear()),
+            ("right click on a worn item", Worn, |w| {
+                let mut m = w.resource_mut::<ButtonInput<MouseButton>>();
+                m.press(MouseButton::Right);
+                m.release(MouseButton::Right);
+            }),
+            ("status window closed", Worn, |w| w.resource_mut::<InGameUiState>().status_open = false),
+            ("worn item gone", Worn, |w| w.resource_mut::<InventoryState>().equipped[2] = None),
             ("back to login", Bag, |w| w.resource_mut::<Form>().in_game = false),
         ];
         for (name, origin, change) in cases {

@@ -2157,8 +2157,9 @@ fn send_actions(
             }
         }
     }
-    if let Some(slot) = inv.pending_unequip.take() {
-        let _ = net.tx.send(format!("unequip {slot}"));
+    if let Some((slot, place)) = inv.pending_unequip.take() {
+        let place = place.map(|(tab, gx, gy)| format!(" {tab} {gx} {gy}")).unwrap_or_default();
+        let _ = net.tx.send(format!("unequip {slot}{place}"));
     }
     if let Some(uid) = inv.pending_drop.take() {
         let _ = net.tx.send(format!("dropitem {uid}"));
