@@ -112,7 +112,9 @@ fn skill_lua_lib() -> Result<&'static SkillLuaLib, String> {
                 .into_iter()
                 .map(String::from),
             );
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
+            candidates.extend(["lua54.dll", "lua5.4.dll"].into_iter().map(String::from));
+            #[cfg(not(any(target_os = "macos", windows)))]
             candidates.extend(
                 ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"]
                     .into_iter()

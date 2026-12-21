@@ -1177,6 +1177,7 @@ pub fn serve(
         teams: Mutex::new(crate::team::TeamManager::default()),
         projectiles: Mutex::new(Vec::new()),
     });
+    #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = TcpListener::bind((listen_host.as_str(), port))?;
