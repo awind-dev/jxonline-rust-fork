@@ -525,6 +525,8 @@ pub struct NpcInstance {
     pub poison_caster: Option<String>,
     pub curses: Vec<NpcCurseState>,
     pub death_calc_exp: NpcDeathCalcExp,
+    /// Per-instance camp override set by Lua `SetNpcCurCamp`.
+    pub cur_camp: Option<i32>,
 }
 
 /// Active curse/debuff applied to an NPC (e.g. Vạn Độc Thực Tâm, Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên).
@@ -925,6 +927,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_caster: None,
                 curses: Vec::new(),
                 death_calc_exp: NpcDeathCalcExp::default(),
+                cur_camp: None,
             });
             next_id += 1;
         }
@@ -1617,6 +1620,7 @@ mod tests {
             poison_caster: None,
             curses: Vec::new(),
             death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         let mut stats = crate::player::CharacterStats::new_wood(&tables);
@@ -1786,6 +1790,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_caster: Some("matansat".into()),
             curses: Vec::new(),
             death_calc_exp: Default::default(),
+            cur_camp: None,
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
@@ -1904,6 +1909,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             poison_caster: None,
             curses: Vec::new(),
             death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         // Baseline: 60 frames poison stays 60 frames; 100 poison dmg against 20% res -> 80

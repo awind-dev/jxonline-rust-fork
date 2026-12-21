@@ -9,6 +9,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
 - [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
+- [re/dump/src/INDEX.md](re/dump/src/INDEX.md) — các file pseudocode C đã decompile sẵn bằng REA/Ghidra 12.2 (`KNpcSet.c`, `KPlayerPK.c`, `KNpcDeathCalcExp.c`, `KNpc_combat.c`...), ưu tiên đọc trước khi mở lại Ghidra.
 - Nguồn gốc trích xuất: `~/jxser_6_bachkim` (copy từ `/home/jxser_6_bachkim` trong VM `1ClickVMFull QLSV2.0.1`).
 - Mở bằng **REA / Ghidra 12.2**: mở trực tiếp file ELF `/home/serenity/jxonline-rust/re/dump/jx_linux_y` (Ghidra tự đọc full DWARF struct/field/prototype).
 
@@ -284,7 +285,26 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
-### Feature 7: `KNpcDeathCalcExp` — Chia EXP & chủ sở hữu đồ rơi theo sát thương (Issue #77) — `ĐÃ RE`
+### Feature 7: Giao dịch (`Trade`) & chống tràn ngân lượng — `ĐÃ RE`
+
+**Hàm liên quan:**
+- `KItemList::TradeCheckCanPlace` (`0x08076930`)
+- `KPlayer::TradeMoveMoney` (`0x080c28d0`)
+- `KPlayer::CancelTrade` (`0x080c2740`)
+- `KProtocolProcess::IsPermitedInTrade` (`0x080f0550`)
+- `KInventory::AddMoney` (`0x08203a70`)
+- `KItemList::AddMoney` (`0x08076f00`)
+
+**Ghi nhận thực tế từ bản 6.0 Bạch Kim (`jx_linux_y`):**
+- **`KInventory::AddMoney` (`0x08203a70`):** kiểm tra `iVar1 = nMoney + m_nMoney; if (-1 < iVar1) { m_nMoney = iVar1; return 1; } return 0;` — từ chối mọi giao dịch làm tổng tiền âm hoặc tràn `i32`. `KItemList::AddMoney` (`0x08076f00`) gọi thẳng xuống hàm này.
+- **`KPlayer::TradeMoveMoney` (`0x080c28d0`):** thoát ngay nếu `m_cTrade.m_nTradeLock != 0`; đặt lại tiền giao dịch về `0` nếu số tiền `< 0` hoặc `> GetEquipmentMoney()`.
+- **`KPlayer::CancelTrade` (`0x080c2740`):** gọi `RecoverTrade`, dọn ô giao dịch, giải phóng trạng thái giao dịch và khôi phục trạng thái menu.
+- **`KProtocolProcess::IsPermitedInTrade` (`0x080f0550`):** danh sách trắng các gói tin được phép gửi trong lúc đang giao dịch (chặn dùng vật phẩm, nhặt đồ, mua/bán, vứt đồ).
+- **`KItemList::TradeCheckCanPlace` (`0x08076930`):** kiểm tra túi đồ có đủ chỗ trống trước khi commit; nếu không đủ chỗ thì giữ phiên giao dịch mở và hủy trạng thái xác nhận để hai bên sắp xếp lại túi.
+
+---
+
+### Feature 8: `KNpcDeathCalcExp` — Chia EXP & chủ sở hữu đồ rơi theo sát thương (Issue #77) — `ĐÃ RE`
 
 **Hàm đã RE (`jx_linux_y`, 6.0 Bạch Kim, Ghidra 12.2 + DWARF):**
 | Hàm C++ gốc | Địa chỉ | Size | Ghi chú |

@@ -713,6 +713,7 @@ mod tests {
             poison_caster: None,
             curses: Vec::new(),
             death_calc_exp: Default::default(),
+            cur_camp: None,
         }
     }
 

@@ -467,6 +467,8 @@ impl Role {
                     remaining_frames: s.remaining_frames,
                 })
                 .collect(),
+            timer_task_id: self.stats.timer_task_id,
+            timer_rest_frames: self.stats.timer_rest_frames,
             saved_at_unix: 0,
         }
     }
@@ -573,6 +575,8 @@ impl Role {
                 remaining_frames: s.remaining_frames,
             })
             .collect();
+        stats.timer_task_id = data.timer_task_id;
+        stats.timer_rest_frames = data.timer_rest_frames;
         stats.recalc_equip_bonuses(tables);
 
         let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(data.x, data.y);
@@ -770,6 +774,8 @@ pub(crate) struct World {
     pub(crate) trades: Mutex<crate::trade::TradeManager>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
+    /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
+    pub(crate) missions: Mutex<crate::mission::MissionManager>,
     /// In-flight ranged/thrown projectiles awaiting impact at `impact_tick` (18 FPS).
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
@@ -1257,6 +1263,8 @@ pub fn serve(
         println!("bishop: disabled");
     }
 
+    let mut root = root;
+    let mission_mgr = crate::mission::MissionManager::load(&mut root);
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
         admin_card_accounts: crate::admin_card::configured_accounts(),
@@ -1295,6 +1303,7 @@ pub fn serve(
         next_uid: AtomicU32::new(1),
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
+        missions: Mutex::new(mission_mgr),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
     });
@@ -1488,6 +1497,7 @@ pub fn serve(
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
+            tick_player_timers_and_missions(&world, now);
             for data in autosave_batch {
                 queue_save_data(&world, data);
             }
@@ -1548,7 +1558,12 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
             .and_then(|a| a.role.as_ref())
             .map(|r| r.to_role_data(acct_name))
     };
-    if let Some(data) = data {
+    if let Some(mut data) = data {
+        // Include items currently held in trade escrow so a crash never deletes them.
+        let escrowed = crate::trade::escrowed_items_for(world, acct_name);
+        if !escrowed.is_empty() {
+            data.bag.extend(escrowed.iter().map(item_to_data));
+        }
         queue_save_data(world, data);
     }
 }
@@ -2947,6 +2962,11 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     }
     crate::trade::close_for_player(world, acct_name, "disconnected");
     crate::team::leave_party(world, acct_name);
+    world
+        .missions
+        .lock()
+        .expect("missions")
+        .remove_player_everywhere(acct_name);
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
@@ -3397,7 +3417,9 @@ fn run_role_script_arg(
             stats: role.stats.clone(),
         }
     };
+    let world_snap = build_lua_world_snapshot(world, acct_name);
     let outcome = {
+        let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
         crate::lua_vm::run_script_with_arg(
             &root,
@@ -3412,7 +3434,532 @@ fn run_role_script_arg(
     if outcome.leave_team {
         crate::team::leave_party(world, acct_name);
     }
+    apply_mission_and_npc_ops(world, acct_name, &outcome, world.frames.load(Ordering::Relaxed));
     Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
+}
+
+fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::LuaWorldSnapshot {
+    let player_count = world.online_count.load(Ordering::Relaxed) as usize;
+    let server_name = std::env::var("JX_SERVER_NAME").unwrap_or_else(|_| "JXOnline".to_string());
+    let self_player_id = if acct_name.is_empty() {
+        0
+    } else {
+        crate::team::fnv1a(acct_name)
+    };
+    let (missions, world_mission_values, world_mission_strings) = {
+        let mgr = world.missions.lock().expect("missions");
+        let missions = mgr
+            .active
+            .iter()
+            .map(|(&key, m)| {
+                let members = m
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| {
+                        let mem = slot.as_ref()?;
+                        let pid = mem
+                            .participant
+                            .as_player()
+                            .map(crate::team::fnv1a)
+                            .unwrap_or(0);
+                        Some((i + 1, pid, mem.group))
+                    })
+                    .collect();
+                let timers = m
+                    .timers
+                    .iter()
+                    .flatten()
+                    .map(|t| (t.timer_id, t.rest_frames))
+                    .collect();
+                (
+                    key,
+                    crate::lua_vm::MissionSnapshot {
+                        mission_id: m.mission_id,
+                        values: m.values.to_vec(),
+                        strings: m.strings.clone(),
+                        members,
+                        timers,
+                    },
+                )
+            })
+            .collect();
+        let world_mission_values = mgr
+            .world_values
+            .iter()
+            .map(|(&w, arr)| (w, arr.to_vec()))
+            .collect();
+        let world_mission_strings = mgr.world_strings.clone();
+        (missions, world_mission_values, world_mission_strings)
+    };
+    crate::lua_vm::LuaWorldSnapshot {
+        player_count,
+        server_name,
+        self_player_id,
+        missions,
+        world_mission_values,
+        world_mission_strings,
+    }
+}
+
+fn apply_mission_and_npc_ops(
+    world: &World,
+    acct_name: &str,
+    outcome: &crate::lua_vm::ScriptOutcome,
+    now: u64,
+) {
+    apply_mission_and_npc_ops_depth(world, acct_name, outcome, now, 0);
+}
+
+fn run_mission_script_hook(
+    world: &World,
+    world_id: i32,
+    script: &str,
+    func: &str,
+    now: u64,
+    depth: u8,
+) {
+    if depth >= 3 || script.is_empty() {
+        return;
+    }
+    let mut pv = ScriptPlayerView {
+        team: Default::default(),
+        world: world_id,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&world.player_tables),
+    };
+    let world_snap = build_lua_world_snapshot(world, "");
+    let outcome = {
+        let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
+        let root = world.root.lock().expect("root");
+        crate::lua_vm::run_script_with_arg(
+            &root,
+            &world.player_tables,
+            &world.loaded_worlds,
+            script,
+            func,
+            0,
+            &mut pv,
+        )
+    };
+    if let Ok(out) = outcome {
+        apply_mission_and_npc_ops_depth(world, "", &out, now, depth + 1);
+    }
+}
+
+fn apply_mission_and_npc_ops_depth(
+    world: &World,
+    acct_name: &str,
+    outcome: &crate::lua_vm::ScriptOutcome,
+    now: u64,
+    depth: u8,
+) {
+    if !outcome.mission_ops.is_empty() {
+        let mut msgs: Vec<(String, String)> = Vec::new();
+        let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
+        let mut hooks: Vec<(i32, String, &'static str, Option<(i32, u32)>)> = Vec::new();
+        {
+            let mut mgr = world.missions.lock().expect("missions");
+            for op in &outcome.mission_ops {
+                match op {
+                    crate::lua_vm::MissionOp::Open { world_id, mission_id } => {
+                        if mgr.open(*world_id, *mission_id) {
+                            if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                hooks.push((*world_id, script, "InitMission", None));
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::Close { world_id, mission_id } => {
+                        if mgr.get(*world_id, *mission_id).is_some() {
+                            if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                hooks.push((
+                                    *world_id,
+                                    script,
+                                    "EndMission",
+                                    Some((*world_id, *mission_id)),
+                                ));
+                            } else {
+                                close_after_hook.push((*world_id, *mission_id));
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::Run { world_id, mission_id } => {
+                        if mgr.get(*world_id, *mission_id).is_some() {
+                            if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                hooks.push((*world_id, script, "RunMission", None));
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::StartTimer {
+                        world_id,
+                        mission_id,
+                        timer_id,
+                        interval_frames,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.start_timer(*timer_id, *interval_frames);
+                        }
+                    }
+                    crate::lua_vm::MissionOp::StopTimer {
+                        world_id,
+                        mission_id,
+                        timer_id,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.stop_timer(*timer_id);
+                        }
+                    }
+                    crate::lua_vm::MissionOp::SetV {
+                        world_id,
+                        mission_id,
+                        idx,
+                        val,
+                    } => {
+                        mgr.set_world_value(*world_id, *idx, *val);
+                        let key = if *mission_id > 0 {
+                            Some((*world_id, *mission_id))
+                        } else {
+                            mgr.active.keys().find(|(w, _)| w == world_id).copied()
+                        };
+                        if let Some(k) = key {
+                            if let Some(m) = mgr.active.get_mut(&k) {
+                                m.set_value(*idx, *val);
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::SetS {
+                        world_id,
+                        mission_id,
+                        idx,
+                        val,
+                    } => {
+                        mgr.set_world_string(*world_id, *idx, val.clone());
+                        if *mission_id > 0 {
+                            if let Some(m) = mgr.active.get_mut(&(*world_id, *mission_id)) {
+                                m.set_string(*idx, val.clone());
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::AddPlayer {
+                        world_id,
+                        mission_id,
+                        group,
+                    } => {
+                        if !acct_name.is_empty() {
+                            if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                                m.add_member(
+                                    crate::mission::ParticipantId::Player(acct_name.to_string()),
+                                    *group,
+                                    now,
+                                );
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::DelPlayer {
+                        world_id,
+                        mission_id,
+                        group: _,
+                    } => {
+                        if !acct_name.is_empty() {
+                            if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                                m.remove_member(&crate::mission::ParticipantId::Player(
+                                    acct_name.to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::MsgAll {
+                        world_id,
+                        mission_id,
+                        msg,
+                    } => {
+                        if let Some(m) = mgr.get(*world_id, *mission_id) {
+                            for p in m.members_in_group(0) {
+                                if let Some(a) = p.as_player() {
+                                    msgs.push((a.to_string(), format!("msg {msg}\n")));
+                                }
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::MsgGroup {
+                        world_id,
+                        mission_id,
+                        group,
+                        msg,
+                    } => {
+                        if let Some(m) = mgr.get(*world_id, *mission_id) {
+                            for p in m.members_in_group(*group) {
+                                if let Some(a) = p.as_player() {
+                                    msgs.push((a.to_string(), format!("msg {msg}\n")));
+                                }
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::MsgPlayer {
+                        world_id: _,
+                        mission_id: _,
+                        msg,
+                    } => {
+                        if !acct_name.is_empty() {
+                            msgs.push((acct_name.to_string(), format!("msg {msg}\n")));
+                        }
+                    }
+                }
+            }
+            for (wid, mid) in close_after_hook {
+                mgr.close(wid, mid);
+            }
+        }
+        for (target, line) in msgs {
+            push_to_account(world, &target, &line);
+        }
+        for (wid, script, func, close_key) in hooks {
+            run_mission_script_hook(world, wid, &script, func, now, depth);
+            if let Some((cw, cm)) = close_key {
+                world.missions.lock().expect("missions").close(cw, cm);
+            }
+        }
+    }
+
+    if !outcome.npc_ops.is_empty() {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        for op in &outcome.npc_ops {
+            match op {
+                crate::lua_vm::NpcOp::Del { npc_id } => {
+                    npcs.retain(|n| n.id != *npc_id);
+                }
+                crate::lua_vm::NpcOp::RevivalAll { world_id } => {
+                    for n in npcs.iter_mut() {
+                        if n.world == *world_id && n.state.is_dead() {
+                            n.hp = n.hp_max;
+                            n.x = n.spawn_x;
+                            n.y = n.spawn_y;
+                            n.state = NpcState::Stand;
+                            n.aggro = None;
+                        }
+                    }
+                }
+                crate::lua_vm::NpcOp::SetCurCamp { npc_id, camp } => {
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                        n.cur_camp = Some(*camp);
+                    }
+                }
+                crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
+                    if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
+                        n.script = script.clone();
+                    }
+                }
+                crate::lua_vm::NpcOp::Add {
+                    template_id,
+                    level,
+                    world_id,
+                    mps_x,
+                    mps_y,
+                    is_boss,
+                    name,
+                } => {
+                    let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
+                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
+                    let proto = npcs
+                        .iter()
+                        .find(|n| n.template == *template_id)
+                        .cloned();
+                    let mut spawned = proto.unwrap_or_else(|| NpcInstance {
+                        id: next_id,
+                        world: *world_id,
+                        template: *template_id,
+                        name: name.clone(),
+                        base_name: name.clone(),
+                        script: String::new(),
+                        kind: 0,
+                        level: lv,
+                        elite: if *is_boss != 0 { 1 } else { 0 },
+                        can_be_gold: false,
+                        gold_type: None,
+                        cur_frame: 0,
+                        spawn_x: *mps_x,
+                        spawn_y: *mps_y,
+                        x: *mps_x,
+                        y: *mps_y,
+                        hp: (lv as i32).saturating_mul(100).max(100),
+                        hp_max: (lv as i32).saturating_mul(100).max(100),
+                        exp: (lv as i32).saturating_mul(10),
+                        ar: 100,
+                        def: 20,
+                        min_dmg: 10,
+                        max_dmg: 20,
+                        walk_speed: 6,
+                        attack_frame: 18,
+                        ai_mode: 1,
+                        vision_radius: 256,
+                        active_radius: 512,
+                        phys_res: 0,
+                        fire_res: 0,
+                        cold_res: 0,
+                        light_res: 0,
+                        poison_res: 0,
+                        base_hp_max: (lv as i32).saturating_mul(100).max(100),
+                        base_exp: (lv as i32).saturating_mul(10),
+                        base_ar: 100,
+                        base_def: 20,
+                        base_min_dmg: 10,
+                        base_max_dmg: 20,
+                        base_walk_speed: 6,
+                        base_has_drops: false,
+                        revive_ticks: 0,
+                        has_drops: false,
+                        drop_rate_file: String::new(),
+                        state: NpcState::Stand,
+                        aggro: None,
+                        next_attack_tick: 0,
+                        patrol_target: None,
+                        next_patrol_tick: now + 18,
+                        slow_until: 0,
+                        stun_until: 0,
+                        poison_ticks: 0,
+                        poison_dmg: 0,
+                        next_poison_tick: 0,
+                        poison_interval: 10,
+                        poison_caster: None,
+                        curses: Vec::new(),
+                        cur_camp: None,
+                        death_calc_exp: Default::default(),
+                    });
+                    spawned.id = next_id;
+                    spawned.world = *world_id;
+                    spawned.template = *template_id;
+                    spawned.level = lv;
+                    if !name.is_empty() {
+                        spawned.name = name.clone();
+                        spawned.base_name = name.clone();
+                    }
+                    spawned.spawn_x = *mps_x;
+                    spawned.spawn_y = *mps_y;
+                    spawned.x = *mps_x;
+                    spawned.y = *mps_y;
+                    spawned.hp = spawned.hp_max;
+                    spawned.state = NpcState::Stand;
+                    spawned.aggro = None;
+                    spawned.elite = if *is_boss != 0 { 1 } else { 0 };
+                    npcs.push(spawned);
+                }
+            }
+        }
+    }
+}
+
+fn tick_player_timers_and_missions(world: &World, now: u64) {
+    // 1. Advance player `KTimerTaskFun` timers (18 FPS).
+    let mut fired_players: Vec<(String, u32, ScriptPlayerView)> = Vec::new();
+    {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        for (acct, acc) in accounts.iter_mut() {
+            let Some(role) = acc.role.as_mut() else {
+                continue;
+            };
+            if role.stats.timer_task_id == 0 || role.stats.timer_rest_frames == 0 {
+                continue;
+            }
+            role.stats.timer_rest_frames -= 1;
+            if role.stats.timer_rest_frames == 0 {
+                fired_players.push((
+                    acct.clone(),
+                    role.stats.timer_task_id,
+                    ScriptPlayerView {
+                        team: Default::default(),
+                        world: role.world,
+                        x: role.x,
+                        y: role.y,
+                        stats: role.stats.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    for (acct, timer_id, mut pv) in fired_players {
+        let script_opt = {
+            let mgr = world.missions.lock().expect("missions");
+            mgr.timer_scripts.get(&timer_id).cloned()
+        };
+        let Some(script) = script_opt else {
+            continue;
+        };
+        let world_snap = build_lua_world_snapshot(world, &acct);
+        let outcome = {
+            let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
+            let root = world.root.lock().expect("root");
+            crate::lua_vm::run_script_with_arg(
+                &root,
+                &world.player_tables,
+                &world.loaded_worlds,
+                &script,
+                "OnTimer",
+                0,
+                &mut pv,
+            )
+        };
+        if let Ok(outcome) = outcome {
+            let mut pushes: Vec<String> = Vec::new();
+            {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                if let Some(role) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) {
+                    role.stats = pv.stats;
+                    role.world = pv.world;
+                    role.x = pv.x;
+                    role.y = pv.y;
+                    role.stat_dirty = true;
+                    for msg in &outcome.messages {
+                        pushes.push(format!("msg {msg}\n"));
+                    }
+                    pushes.push(role.stats.stat_line(&world.player_tables));
+                }
+            }
+            for line in pushes {
+                push_to_account(world, &acct, &line);
+            }
+            apply_mission_and_npc_ops(world, &acct, &outcome, now);
+        }
+    }
+
+    // 2. Advance mission timers (up to 3 per mission).
+    let fired_missions = {
+        let mut mgr = world.missions.lock().expect("missions");
+        mgr.tick()
+    };
+    for fire in fired_missions {
+        let script_opt = {
+            let mgr = world.missions.lock().expect("missions");
+            mgr.timer_scripts.get(&fire.timer_id).cloned()
+        };
+        let Some(script) = script_opt else {
+            continue;
+        };
+        let mut pv = ScriptPlayerView {
+            team: Default::default(),
+            world: fire.world_id,
+            x: 0,
+            y: 0,
+            stats: CharacterStats::new_wood(&world.player_tables),
+        };
+        let world_snap = build_lua_world_snapshot(world, "");
+        let outcome = {
+            let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
+            let root = world.root.lock().expect("root");
+            crate::lua_vm::run_script_with_arg(
+                &root,
+                &world.player_tables,
+                &world.loaded_worlds,
+                &script,
+                "OnTimer",
+                0,
+                &mut pv,
+            )
+        };
+        if let Ok(outcome) = outcome {
+            apply_mission_and_npc_ops(world, "", &outcome, now);
+        }
+    }
 }
 
 struct RoleSnapshot {
@@ -6204,16 +6751,25 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             };
             crate::team::command(world, &name, verb, &mut parts)
         }
-        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove" | "trade_cash" | "trade_lock" | "trade_cancel" => {
+        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove"
+        | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"
+        | "trade_cancel" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            crate::trade::command(world, &name, verb, &mut parts)
+            let (reply, save_accts) = crate::trade::command(world, &name, verb, &mut parts);
+            for acct in save_accts {
+                save_account_snapshot(world, &acct);
+            }
+            reply
         }
         "pickup" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể nhặt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(drop_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail pickup <drop_id>\n".to_string();
             };
@@ -6244,7 +6800,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let mut out = String::new();
                 match picked.kind {
                     GroundKind::Money(amt) => {
-                        role.stats.cash = role.stats.cash.saturating_add(amt);
+                        let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                            ground.insert(pos, picked);
+                            return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                        };
+                        role.stats.cash = next_cash;
                         out.push_str(&format!("msg Nhặt được {amt} lượng bạc!\n"));
                         out.push_str(&role.stats.stat_line(&world.player_tables));
                         role.stat_dirty = false;
@@ -6424,6 +6984,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể vứt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail dropitem <uid>\n".to_string();
             };
@@ -6934,8 +7497,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng để gửi vào Rương.\nfail no_cash\n".to_string();
                 }
+                let Some(next_store) = crate::trade::checked_add_cash(role.stats.store_cash, amt) else {
+                    return "msg Ngân lượng trong Rương đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 role.stats.cash -= amt;
-                role.stats.store_cash = role.stats.store_cash.saturating_add(amt);
+                role.stats.store_cash = next_store;
                 let mut out = format!("msg Đã gửi {amt} lượng vào Rương chứa đồ.\n");
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 emit_store_box_lines(role, &mut out);
@@ -6965,8 +7531,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng trong Rương để rút.\nfail no_cash\n".to_string();
                 }
+                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 role.stats.store_cash -= amt;
-                role.stats.cash = role.stats.cash.saturating_add(amt);
+                role.stats.cash = next_cash;
                 let mut out = format!("msg Đã rút {amt} lượng từ Rương chứa đồ.\n");
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 emit_store_box_lines(role, &mut out);
@@ -7325,6 +7894,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể dùng thuốc khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
                 return "fail usepotion <1-9>\n".to_string();
             };
@@ -7411,6 +7983,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail useitem <uid>\n".to_string();
             };
@@ -7621,6 +8196,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
+            }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail sell <uid>\n".to_string();
             };
@@ -7643,11 +8221,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 if !role.stats.bag[idx].is_sellable() {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
                 }
+                let gain = role.stats.bag[idx].sell_price();
+                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                };
                 let item = role.stats.bag.remove(idx);
-                let gain = item.sell_price();
                 let cnt = item.count;
                 let iname = item.name;
-                role.stats.cash = role.stats.cash.saturating_add(gain);
+                role.stats.cash = next_cash;
                 role.stat_dirty = false;
                 if cnt > 1 {
                     format!(
@@ -7670,6 +8251,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
+            }
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -7685,19 +8269,31 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 let mut sold_count = 0usize;
                 let mut total_gain = 0i32;
+                let mut cash_cursor = role.stats.cash;
+                let mut overflow = false;
                 role.stats.bag.retain(|it| {
                     if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
-                        sold_count += 1;
-                        total_gain = total_gain.saturating_add(it.sell_price());
-                        false
+                        let gain = it.sell_price();
+                        if let Some(next) = crate::trade::checked_add_cash(cash_cursor, gain) {
+                            cash_cursor = next;
+                            total_gain = total_gain.saturating_add(gain);
+                            sold_count += 1;
+                            false
+                        } else {
+                            overflow = true;
+                            true
+                        }
                     } else {
                         true
                     }
                 });
+                if overflow && sold_count == 0 {
+                    return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
+                }
                 if sold_count == 0 {
                     return "msg Không có trang bị trắng nào trong hành trang để bán.\nok sell_white 0\n".to_string();
                 }
-                role.stats.cash = role.stats.cash.saturating_add(total_gain);
+                role.stats.cash = cash_cursor;
                 role.stat_dirty = false;
                 format!(
                     "msg Đã bán {sold_count} trang bị trắng (+{total_gain} lượng).\n{}{}ok sell_white {sold_count}\n",
@@ -7712,6 +8308,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Đang giao dịch, không thể mua vật phẩm!\nfail trading\n".to_string();
+            }
             let Some(item_key) = parts.next() else {
                 return "fail buy <item>\n".to_string();
             };
@@ -8023,6 +8622,7 @@ mod tests {
             obstacles: Default::default(),
             trades: Default::default(),
             teams: Default::default(),
+            missions: Default::default(),
             projectiles: Default::default(),
             missiles: Default::default(),
             traps: Default::default(),
@@ -8737,6 +9337,7 @@ fail admin_card_denied
             obstacles: HashMap::new(),
             trades: Default::default(),
             teams: Default::default(),
+            missions: Default::default(),
             traps: HashMap::new(),
             trap_scripts: HashMap::new(),
             safe_zones: HashMap::new(),
