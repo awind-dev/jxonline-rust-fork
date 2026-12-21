@@ -4400,6 +4400,7 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
         };
 
         // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel

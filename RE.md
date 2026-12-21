@@ -284,6 +284,31 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
+### Feature 7: `KNpcDeathCalcExp` — Chia EXP & chủ sở hữu đồ rơi theo sát thương (Issue #77) — `ĐÃ RE`
+
+**Hàm đã RE (`jx_linux_y`, 6.0 Bạch Kim, Ghidra 12.2 + DWARF):**
+| Hàm C++ gốc | Địa chỉ | Size | Ghi chú |
+|---|---|---|---|
+| `KNpcDeathCalcExp::Active()` | `0x080b2710` | 91 | Chỉ chạy khi `m_Kind == 0`; giảm `m_nTime` từng slot (3 slot, `0x24 / 0xc`), về `<= 0` thì xóa slot (`m_nTime = m_nAttackIdx = m_nTotalDamage = 0`) |
+| `KNpcDeathCalcExp::AddDamage(int, int)` | `0x080b2770` | 243 | Chỉ `m_Kind == 0`, player hợp lệ; nếu có tổ đội thì gộp vào `g_Team[nID].m_nCaptain`; tối đa **3 bên** (`defMAX_CALC_EXP_NUM = 3`), timer **`1200` khung** (`0x4b0`) |
+| `KNpcDeathCalcExp::Clear()` | `0x080b2870` | 23 | `memset(m_sCalcInfo, 0, sizeof(m_sCalcInfo))` |
+| `KNpcDeathCalcExp::Init(int)` | `0x080b2890` | 37 | Gán `m_nNpcIdx` và xóa `m_sCalcInfo` |
+| `KNpcDeathCalcExp::CalcExp(int)` | `0x080b28c0` | 693 | Tính theo `max(m_CurrentLifeMax_Yin, m_CurrentLifeMax_Yan)`, chia `ROUND((dmg / max_hp) * m_Experience)`, trả về `nMaxPlayer` (người/đại diện đội gây nhiều sát thương nhất trong tầm) |
+| `KNpcDeathCalcExp::GetDistributeInfo(...)` | `0x080b2b80` | 1072 | Trả về bảng phân bổ `TDistributeInfo` theo team/solo và `nBonusPlan` (dùng cho chia thưởng mở rộng ở bản 6.0) |
+| `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | 1538 | Bản 6.0 nhận thêm tham số `nAttacker`; ngưỡng khoảng cách **`0x100001`** (`dist^2 <= 1024^2`), thành viên không phải `nAttacker` dùng hệ số `sqrt(n)` (tối đa `60%`) |
+
+**Khác biệt quan trọng giữa `jx_linux_y` (6.0) và `original-jxonline-minhphung/`:**
+- **Ngưỡng khoảng cách chia EXP:** `jx_linux_y` dùng `1024` (`0x100000` / `0x100001`), còn `original-jxonline-minhphung/GameDataDef.h:37` dùng `PLAYER_SHARE_EXP_DISTANCE = 768`. Hiện bản Rust (`team/share.rs`, `listen.rs`) giữ **`768`** theo đúng spec tổ đội hiện tại và mô tả issue #77; nếu sau này chuyển toàn bộ sang chuẩn 6.0 thì cập nhật `SHARE_EXP_DISTANCE = 1024` đồng bộ cả solo & tổ đội.
+- **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot như `original-jxonline-minhphung/KNpcDeathCalcExp.cpp` (`continue;`).
+- **Sát thương kẹp máu còn lại:** `original-jxonline-minhphung/KNpc.cpp:2340` kẹp `min(nDamage, m_CurrentLife)` trước khi trừ máu; bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
+
+**Đã cài đặt trong Rust (nhánh `feat/npc-death-calc-exp`):**
+- `bins/gameserver/src/combat.rs`: `NpcDeathCalcExp`, `MAX_CALC_EXP_NUM = 3`, `MAX_CALC_EXP_TIME = 1200`, `NpcInstance::record_damage`, `NpcDeathEvent::{hp_max, damage_records}`, `active()` mỗi tick, `clear()` khi hồi sinh.
+- `bins/gameserver/src/team/{mod,share,glue}.rs`: `TeamManager::leader_map`, `in_share_range`, `nearest_in_range`, `share_team_exp`.
+- `bins/gameserver/src/aura.rs` & `listen.rs`: ghi sát thương trên mọi đường gây sát thương (đánh thường, splash, đạn bay, missile, aura độc, poison DoT, phản đòn), `distribute_npc_death_exp` trả về `DeathExpResult { killer_exp, drop_owner }`.
+
+---
+
 ## Phần 3 — Ghi chú đối chiếu `jx_linux_y` (6.0)
 - Đầy đủ DWARF type info nên **không cần dò thủ công Struct Offsets** — mở `re/dump/jx_linux_y` trong Ghidra 12.2 là hiện trực tiếp tên trường (`m_nNormalPKFlag`, `m_CurrentCamp`, `m_FightMode`, `m_MagicPoisonDamage`, `m_CurrentPoisonDamage`, `m_CurrentPoisonEnhance`, ...).
 - Khi cần RE bất kỳ feature nào mới, chỉ cần `grep` tên hàm trong [re/dump/core_functions.txt](re/dump/core_functions.txt) để lấy địa chỉ chính xác rồi decompile bằng REA.

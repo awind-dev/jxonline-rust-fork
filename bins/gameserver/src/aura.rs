@@ -309,6 +309,7 @@ pub fn tick_auras(
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
+    team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     struct PulseJob {
         caster_acct: String,
@@ -375,6 +376,8 @@ pub fn tick_auras(
                 if scene_dist(job.x, job.y, npc.x, npc.y) <= job.spec.radius {
                     // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
                     let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
+                    let key = crate::combat::party_key_from(team_leaders, &job.caster_acct);
+                    npc.record_damage(key, imm_dmg);
                     npc.hp = (npc.hp - imm_dmg).max(0);
                     if npc.aggro.is_none() {
                         npc.aggro = Some(job.caster_acct.clone());
@@ -392,6 +395,7 @@ pub fn tick_auras(
                         npc.poison_ticks = 0;
                         npc.poison_dmg = 0;
                         npc.poison_interval = 0;
+                        let damage_records = npc.death_calc_exp.take_entries();
                         let prev_temps = accounts
                             .get(&job.caster_acct)
                             .and_then(|a| a.role.as_ref())
@@ -407,6 +411,7 @@ pub fn tick_auras(
                             acct: job.caster_acct.clone(),
                             npc_id: npc.id,
                             exp: npc.exp,
+                            hp_max: npc.hp_max,
                             npc_level: npc.level,
                             npc_elite: npc.elite,
                             npc_name: npc.name.clone(),
@@ -417,6 +422,7 @@ pub fn tick_auras(
                             drop_rate_file: npc.drop_rate_file.clone(),
                             script: npc.script.clone(),
                             prev_temps,
+                            damage_records,
                         });
                         npc.recover_gold_data();
                         continue;
@@ -706,6 +712,7 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
         }
     }
 
@@ -777,6 +784,7 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &HashMap::new(),
         );
 
         assert!(npcs[0].hp < 500, "near NPC should take immediate aura poison hit");
@@ -802,6 +810,7 @@ mod tests {
             &sz,
             &mut accounts,
             &mut npcs,
+            &HashMap::new(),
         );
         let aura_in_safe = accounts
             .get("wudu_test")
@@ -818,6 +827,7 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &HashMap::new(),
         );
         assert!(npcs[0].hp < 500 && npcs[0].poison_ticks > 0, "aura must automatically resume after leaving safe zone");
 
@@ -830,6 +840,7 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &HashMap::new(),
         );
         let aura_after_death = accounts
             .get("wudu_test")

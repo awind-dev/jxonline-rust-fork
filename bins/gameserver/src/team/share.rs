@@ -23,6 +23,37 @@ pub struct ShareResult {
     pub lead: Option<(String, i64)>,
 }
 
+/// Returns `true` when `pos` is in the same world and strictly closer than `SHARE_EXP_DISTANCE`
+/// to `npc` (`KNpcDeathCalcExp::CalcExp`: `nDistance < PLAYER_SHARE_EXP_DISTANCE^2`).
+pub fn in_share_range(npc: (i32, i32, i32), pos: (i32, i32, i32)) -> bool {
+    if pos.0 != npc.0 {
+        return false;
+    }
+    let dx = (pos.1 - npc.1) as i64;
+    let dy = (pos.2 - npc.2) as i64;
+    dx * dx + dy * dy < SHARE_EXP_DISTANCE * SHARE_EXP_DISTANCE
+}
+
+/// Returns the party member nearest to `npc` within `SHARE_EXP_DISTANCE` (strict `<`;
+/// first found wins a tie), matching `KNpcDeathCalcExp::CalcExp`.
+pub fn nearest_in_range<'a>(npc: (i32, i32, i32), people: &'a [Sharer]) -> Option<&'a Sharer> {
+    let mut best = SHARE_EXP_DISTANCE * SHARE_EXP_DISTANCE;
+    let mut anchor: Option<&'a Sharer> = None;
+    for p in people {
+        if p.world != npc.0 {
+            continue;
+        }
+        let dx = (p.x - npc.1) as i64;
+        let dy = (p.y - npc.2) as i64;
+        let d = dx * dx + dy * dy;
+        if d < best {
+            best = d;
+            anchor = Some(p);
+        }
+    }
+    anchor
+}
+
 /// Split `exp` of a monster killed at `npc` (world, x, y). `people` is the party, leader first.
 pub fn split_kill_exp(exp: i32, npc: (i32, i32, i32), people: &[Sharer], leader: &str, lead_share: &[i32; 5]) -> ShareResult {
     let dist2 = |w: i32, x: i32, y: i32, p: &Sharer| -> Option<i64> {
@@ -33,17 +64,7 @@ pub fn split_kill_exp(exp: i32, npc: (i32, i32, i32), people: &[Sharer], leader:
     };
     let max2 = SHARE_EXP_DISTANCE * SHARE_EXP_DISTANCE;
     // CalcExp: nearest person to the NPC with distance < 768 (strict; first found wins a tie).
-    let mut anchor: Option<&Sharer> = None;
-    let mut best = max2;
-    for p in people {
-        if let Some(d) = dist2(npc.0, npc.1, npc.2, p) {
-            if d < best {
-                best = d;
-                anchor = Some(p);
-            }
-        }
-    }
-    let Some(anchor) = anchor else {
+    let Some(anchor) = nearest_in_range(npc, people) else {
         return ShareResult::default();
     };
     // AddExp: everyone in the anchor's world within 768 (inclusive) of the anchor.
