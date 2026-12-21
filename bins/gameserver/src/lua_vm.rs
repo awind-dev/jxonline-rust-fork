@@ -1292,6 +1292,8 @@ pub struct LuaWorldSnapshot {
     pub self_player_id: u32,
     /// `(world_id, mission_id) -> snapshot`
     pub missions: HashMap<(i32, u32), MissionSnapshot>,
+    /// Map-level `SubWorld.m_MissionArray.m_MissionValue[100]` (`LuaGetMissionValue`, `0x0811d730`).
+    pub world_mission_values: HashMap<i32, Vec<i32>>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1301,6 +1303,7 @@ impl Default for LuaWorldSnapshot {
             server_name: "JXOnline".to_string(),
             self_player_id: 0,
             missions: HashMap::new(),
+            world_mission_values: HashMap::new(),
         }
     }
 }
@@ -2797,15 +2800,35 @@ lua_cb!(cb_get_mission_v, |ctx, lib, l| {
     let idx = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as usize;
     let mission_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
     let world_id = ctx.player.world;
-    let val = LUA_WORLD_SNAPSHOT.with(|cell| {
-        let snap = cell.borrow();
-        let ms = if mission_id > 0 {
-            snap.missions.get(&(world_id, mission_id))
-        } else {
-            snap.missions.iter().find(|((w, _), _)| *w == world_id).map(|(_, v)| v)
-        };
-        ms.and_then(|m| m.values.get(idx).copied()).unwrap_or(0)
-    });
+    let val = if idx == 0 || idx >= 100 {
+        0
+    } else {
+        LUA_WORLD_SNAPSHOT.with(|cell| {
+            let snap = cell.borrow();
+            if mission_id > 0 {
+                snap.missions
+                    .get(&(world_id, mission_id))
+                    .and_then(|m| m.values.get(idx).copied())
+                    .or_else(|| {
+                        snap.world_mission_values
+                            .get(&world_id)
+                            .and_then(|v| v.get(idx).copied())
+                    })
+                    .unwrap_or(0)
+            } else {
+                snap.world_mission_values
+                    .get(&world_id)
+                    .and_then(|v| v.get(idx).copied())
+                    .or_else(|| {
+                        snap.missions
+                            .iter()
+                            .find(|((w, _), _)| *w == world_id)
+                            .and_then(|(_, m)| m.values.get(idx).copied())
+                    })
+                    .unwrap_or(0)
+            }
+        })
+    };
     (lib.pushinteger)(l, val as i64);
     1
 });
@@ -5514,6 +5537,7 @@ mod tests {
             server_name: "TestServer".into(),
             self_player_id: 222,
             missions: HashMap::from([((53, 10), ms)]),
+            world_mission_values: HashMap::new(),
         };
         let _guard = push_world_snapshot(snap);
 

@@ -208,6 +208,8 @@ impl Mission {
 #[derive(Debug, Default)]
 pub struct MissionManager {
     pub active: HashMap<(i32, u32), Mission>,
+    /// Map-level `SubWorld.m_MissionArray.m_MissionValue[100]` (`LuaGetMissionValue`, `0x0811d730`).
+    pub world_values: HashMap<i32, [i32; MAX_MISSION_VALUE_COUNT]>,
     pub timer_scripts: HashMap<u32, String>,
     pub mission_scripts: HashMap<u32, String>,
 }
@@ -216,18 +218,42 @@ impl MissionManager {
     pub fn load(root: &mut DataRoot) -> Self {
         Self {
             active: HashMap::new(),
+            world_values: HashMap::new(),
             timer_scripts: load_id_script_table(root, r"\settings\TimerTask.txt"),
             mission_scripts: load_id_script_table(root, r"\settings\task\missions.txt"),
         }
     }
 
-    pub fn open(&mut self, world_id: i32, mission_id: u32) -> &mut Mission {
-        let entry = self
-            .active
-            .entry((world_id, mission_id))
-            .or_insert_with(|| Mission::new(mission_id));
-        *entry = Mission::new(mission_id);
-        entry
+    /// Mirrors `LuaInitMission` (`0x08146490`): returns `true` if newly opened,
+    /// `false` if already open (does NOT overwrite an active mission).
+    pub fn open(&mut self, world_id: i32, mission_id: u32) -> bool {
+        let key = (world_id, mission_id);
+        if self.active.contains_key(&key) {
+            return false;
+        }
+        self.active.insert(key, Mission::new(mission_id));
+        true
+    }
+
+    pub fn set_world_value(&mut self, world_id: i32, idx: usize, val: i32) {
+        if idx == 0 || idx >= MAX_MISSION_VALUE_COUNT {
+            return;
+        }
+        let arr = self
+            .world_values
+            .entry(world_id)
+            .or_insert([0; MAX_MISSION_VALUE_COUNT]);
+        arr[idx] = val;
+    }
+
+    pub fn get_world_value(&self, world_id: i32, idx: usize) -> i32 {
+        if idx == 0 || idx >= MAX_MISSION_VALUE_COUNT {
+            return 0;
+        }
+        self.world_values
+            .get(&world_id)
+            .map(|a| a[idx])
+            .unwrap_or(0)
     }
 
     pub fn close(&mut self, world_id: i32, mission_id: u32) -> Option<Mission> {
@@ -309,9 +335,19 @@ mod tests {
     #[test]
     fn mission_lifecycle_values_groups_and_timers() {
         let mut mgr = MissionManager::default();
-        let m = mgr.open(53, 10);
+        assert!(mgr.open(53, 10));
+        // Opening an already-open mission returns false and preserves state (`LuaInitMission`).
+        let m = mgr.get_mut(53, 10).unwrap();
         m.set_value(1, 42);
-        assert_eq!(m.get_value(1), 42);
+        assert!(!mgr.open(53, 10));
+        assert_eq!(mgr.get(53, 10).unwrap().get_value(1), 42);
+
+        mgr.set_world_value(53, 1, 99);
+        assert_eq!(mgr.get_world_value(53, 1), 99);
+        assert_eq!(mgr.get_world_value(53, 0), 0); // slot 0 ignored per `LuaGetMissionValue`
+        assert_eq!(mgr.get_world_value(53, 100), 0);
+
+        let m = mgr.get_mut(53, 10).unwrap();
         m.set_string(0, "test".into());
         assert_eq!(m.get_string(0), "test");
 
