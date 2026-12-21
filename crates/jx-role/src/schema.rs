@@ -113,6 +113,12 @@ pub struct ItemData {
     pub gold_set_id: u16,
     #[serde(default)]
     pub gold_set_total: u8,
+    /// Sum of rolled `nGeneratorLevel` across the item's magic attributes (`GetTotalMagicLevel`).
+    #[serde(default)]
+    pub magic_level_sum: i32,
+    /// Original template base price used by `KItem::GetRepairPrice`.
+    #[serde(default)]
+    pub base_price: i32,
     pub magic: Vec<MagicLineData>,
 }
 

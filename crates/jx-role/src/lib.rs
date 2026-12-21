@@ -55,6 +55,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![
                 MagicLineData { attr_id: 85, val: 20, param3: 0 },
                 MagicLineData { attr_id: 101, val: 15, param3: 0 },
@@ -141,6 +143,8 @@ mod tests {
                 gold_id: 0,
                 gold_set_id: 0,
                 gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![MagicLineData { attr_id: 153, val: 10, param3: 0 }],
             }],
             store_box: Vec::new(),

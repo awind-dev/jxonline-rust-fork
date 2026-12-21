@@ -214,10 +214,64 @@ pub struct ItemInstance {
     pub gold_set_id: u16,
     /// Total distinct pieces in `gold_set_id` required to unlock all hidden attributes on the set.
     pub gold_set_total: u8,
+    /// Sum of rolled `nGeneratorLevel` across the item's magic attributes (`GetTotalMagicLevel`).
+    pub magic_level_sum: i32,
+    /// Original template price (`KItem::GetPrice`) for authentic `GetRepairPrice` calculation.
+    pub base_price: i32,
     /// Up to 6 magic attributes: even indices (0, 2, 4) = dòng hiện, odd indices (1, 3, 5) = dòng ẩn.
     pub magic: Vec<MagicLine>,
     /// Parallel frame durations for medicine attributes; empty for equipment.
     pub magic_times: Vec<i32>,
+}
+
+/// `[Repair]` parameters loaded from `settings/item/ABradeRate.ini`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepairParams {
+    pub price_scale: i32,
+    pub magic_scale: i32,
+}
+
+impl Default for RepairParams {
+    fn default() -> Self {
+        Self {
+            price_scale: 50,
+            magic_scale: 16,
+        }
+    }
+}
+
+impl RepairParams {
+    pub fn load(root: &DataRoot) -> Self {
+        let mut out = Self::default();
+        let Ok(bytes) = root.read(r"\settings\item\ABradeRate.ini") else {
+            return out;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut in_repair = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_repair = line[1..line.len() - 1].eq_ignore_ascii_case("Repair");
+                continue;
+            }
+            if in_repair {
+                if let Some((k, v)) = line.split_once('=') {
+                    let k = k.trim();
+                    if let Ok(n) = v.trim().parse::<i32>() {
+                        if k.eq_ignore_ascii_case("ItemPriceScale") {
+                            out.price_scale = n;
+                        } else if k.eq_ignore_ascii_case("MagicPriceScale") {
+                            out.magic_scale = n;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 impl ItemInstance {
@@ -226,6 +280,35 @@ impl ItemInstance {
             self.genre,
             ITEM_GENRE_MEDICINE | ITEM_GENRE_TOWNPORTAL | ITEM_GENRE_MAGIC
         )
+    }
+
+    /// Mirrors `KItem::CanBeRepaired()` in `jx_linux_y` (`0x0806e9e0`):
+    /// only equipment (`genre == 0`), excluding masks (`detail == 11`), with finite durability
+    /// below `max_durability`.
+    pub fn can_be_repaired(&self) -> bool {
+        self.genre == ITEM_GENRE_EQUIP
+            && self.detail != 11
+            && self.durability != -1
+            && self.max_durability > 0
+            && self.durability < self.max_durability
+    }
+
+    /// Mirrors `KItem::GetRepairPrice()` in `jx_linux_y` (`0x0806f0a0`) with exact integer division order:
+    /// `(((price * price_scale) / 100) * (max_dur - cur_dur) / max_dur) * (magic_scale + magic_level_sum) / magic_scale`.
+    pub fn repair_price(&self, params: RepairParams) -> i32 {
+        if params.magic_scale == 0 || !self.can_be_repaired() {
+            return 0;
+        }
+        let price = if self.base_price > 0 {
+            self.base_price
+        } else {
+            self.price
+        } as i64;
+        let base_part = (price * params.price_scale as i64) / 100;
+        let missing = (self.max_durability - self.durability) as i64;
+        let dur_part = (base_part * missing) / self.max_durability as i64;
+        let scale_sum = (params.magic_scale + self.magic_level_sum) as i64;
+        ((dur_part * scale_sum) / params.magic_scale as i64).max(0) as i32
     }
 
     /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:217`): quest items (`genre == 4`) cannot be sold.
@@ -296,7 +379,7 @@ impl ItemInstance {
         let w = self.width.max(1);
         let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -327,6 +410,8 @@ impl ItemInstance {
             self.attack_rating_pct,
             self.gold_set_id,
             self.gold_set_total,
+            self.magic_level_sum,
+            self.base_price,
             name
         )
     }
@@ -1522,6 +1607,8 @@ impl ItemCatalog {
                         gold_id: 0,
                         gold_set_id: 0,
                         gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
@@ -1564,6 +1651,8 @@ impl ItemCatalog {
                         gold_id: 0,
                         gold_set_id: 0,
                         gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                     },
@@ -1786,6 +1875,10 @@ impl ItemCatalog {
             -1
         };
 
+        let magic_level_sum: i32 = magic
+            .iter()
+            .map(|_| tpl.level.clamp(1, 10))
+            .sum();
         ItemInstance {
             uid,
             name: tpl.name.clone(),
@@ -1818,6 +1911,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum,
+            base_price: tpl.price,
             magic,
             magic_times: Vec::new(),
         }
@@ -1927,6 +2022,8 @@ impl ItemCatalog {
                     gold_id: 0,
                     gold_set_id: 0,
                     gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                 })
@@ -1969,6 +2066,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: tpl
                 .effects
                 .iter()
@@ -2064,6 +2163,8 @@ impl ItemCatalog {
             gold_id: tpl.gold_id,
             gold_set_id: tpl.set_id,
             gold_set_total: tpl.set_total,
+            magic_level_sum: 0,
+            base_price: tpl.price,
             magic,
             magic_times: Vec::new(),
         })
@@ -2212,6 +2313,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             price: 50000,
             obj_idx: 40,
             icon: icon.to_string(),
@@ -2269,6 +2372,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 200, param3: 0 },  // Sinh lực tối đa +200
                     MagicLine { attr_id: 114, val: 15, param3: 0 },  // Kháng tất cả +15%
@@ -2309,6 +2414,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 260, param3: 0 },  // Sinh lực tối đa +260
                     MagicLine { attr_id: 114, val: 20, param3: 0 },  // Kháng tất cả +20%
@@ -2349,6 +2456,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 115, val: 30, param3: 0 },  // Tốc độ xuất chiêu +30%
                     MagicLine { attr_id: 126, val: 120, param3: 0 }, // Sát thương vật lý +120%
@@ -2391,6 +2500,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 114, val: 25, param3: 0 },  // Kháng tất cả +25%
                     MagicLine { attr_id: 85, val: 180, param3: 0 },  // Sinh lực tối đa +180
@@ -2431,6 +2542,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 85, val: 150, param3: 0 },  // Sinh lực tối đa +150
                     MagicLine { attr_id: 102, val: 30, param3: 0 },  // Kháng hỏa +30%
@@ -2471,6 +2584,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 111, val: 40, param3: 0 },  // Tốc độ di chuyển +40%
                     MagicLine { attr_id: 150, val: 25, param3: 0 },  // Né tránh +25%
@@ -2518,6 +2633,8 @@ impl ItemCatalog {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                 magic: vec![
                     MagicLine { attr_id: 115, val: 30, param3: 0 },
                     MagicLine { attr_id: 126, val: 120, param3: 0 },
@@ -2765,6 +2882,8 @@ impl ItemCatalog {
                     gold_id: 0,
                     gold_set_id: 0,
                     gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                 });
@@ -3135,6 +3254,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         }
@@ -3235,5 +3356,82 @@ mod tests {
             "expected specific skill bonus (139 with param3 > 0) on gold_id 6: {:?}",
             staff.magic
         );
+    }
+
+    #[test]
+    fn repair_rules_and_price_match_jx_linux_y() {
+        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data")
+            .join("server");
+        let params = if root_dir.exists() {
+            let root = DataRoot::open(&root_dir).expect("open data/server");
+            RepairParams::load(&root)
+        } else {
+            RepairParams::default()
+        };
+        assert_eq!(params.price_scale, 50);
+        assert_eq!(params.magic_scale, 16);
+
+        let mut it = ItemInstance {
+            uid: 1,
+            name: "Kiếm".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: 0,
+            particular: 0,
+            series: 0,
+            level: 5,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            price: 600,
+            icon: String::new(),
+            obj_idx: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 30,
+            max_durability: 60,
+            width: 1,
+            height: 2,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 8,
+            base_price: 200,
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        };
+        // (((200 * 50) / 100) * (60 - 30) / 60) * (16 + 8) / 16 = (100 * 30 / 60) * 24 / 16 = 50 * 24 / 16 = 75
+        assert!(it.can_be_repaired());
+        assert_eq!(it.repair_price(params), 75);
+
+        // Full durability -> cannot repair
+        it.durability = 60;
+        assert!(!it.can_be_repaired());
+        assert_eq!(it.repair_price(params), 0);
+
+        // Indestructible (-1) -> cannot repair
+        it.durability = -1;
+        assert!(!it.can_be_repaired());
+
+        // Mask (detail == 11) -> cannot repair per `jx_linux_y` `0x0806e9e0`
+        it.durability = 10;
+        it.detail = 11;
+        assert!(!it.can_be_repaired());
+
+        // Non-equipment -> cannot repair
+        it.detail = 0;
+        it.genre = ITEM_GENRE_MEDICINE;
+        assert!(!it.can_be_repaired());
     }
 }
