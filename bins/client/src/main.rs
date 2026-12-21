@@ -2260,6 +2260,9 @@ fn send_actions(
     if let Some(uid) = inv.pending_sell.take() {
         let _ = net.tx.send(format!("sell {uid}"));
     }
+    if let Some(uid) = inv.pending_repair.take() {
+        let _ = net.tx.send(format!("repair {uid}"));
+    }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
     }

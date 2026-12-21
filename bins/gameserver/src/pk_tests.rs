@@ -93,6 +93,8 @@ fn item(uid: u32, genre: u8) -> ItemInstance {
         gold_set_total: 0,
         magic: Vec::new(),
         magic_times: Vec::new(),
+        magic_level_sum: 0,
+        base_price: 0,
     }
 }
 

@@ -320,6 +320,8 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         gold_id: it.gold_id,
         gold_set_id: it.gold_set_id,
         gold_set_total: it.gold_set_total,
+        magic_level_sum: it.magic_level_sum,
+        base_price: it.base_price,
         magic: it
             .magic
             .iter()
@@ -365,6 +367,8 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         gold_id: d.gold_id,
         gold_set_id: d.gold_set_id,
         gold_set_total: d.gold_set_total,
+        magic_level_sum: d.magic_level_sum,
+        base_price: d.base_price,
         magic: d
             .magic
             .iter()
@@ -772,6 +776,8 @@ pub(crate) struct World {
     map_objs: Vec<MapObjInstance>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
     pub(crate) item_catalog: ItemCatalog,
+    /// `[Repair]` scaling parameters loaded from `settings/item/ABradeRate.ini`.
+    pub(crate) repair_params: crate::item::RepairParams,
     pub(crate) ground_items: Mutex<Vec<GroundItem>>,
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
@@ -1270,6 +1276,7 @@ pub fn serve(
     }
 
     let mut root = root;
+    let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
     let world = Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
@@ -1305,6 +1312,7 @@ pub fn serve(
         map_objs,
         gold_templates,
         item_catalog,
+        repair_params,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
         trades: Mutex::new(crate::trade::TradeManager::default()),
@@ -3279,6 +3287,8 @@ fn emit_script_outcome(
                     gold_id: 0,
                     gold_set_id: 0,
                     gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
                     price: 0,
                     obj_idx: 0,
                     icon: String::new(),
@@ -8196,6 +8206,80 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             save_account_snapshot(world, &name);
             reply
         }
+        "repair" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+                return "fail repair <uid>\n".to_string();
+            };
+            let reply = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.can_buy_shop() {
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                    if role.stats.fight_state != 0 {
+                        role.open_ktc = false;
+                    }
+                    return "msg Hãy mở cửa hàng NPC trong thành để sửa trang bị!\nfail need_npc\n".to_string();
+                }
+                let worn_idx = role
+                    .stats
+                    .equipped
+                    .iter()
+                    .position(|s| s.as_ref().is_some_and(|i| i.uid == uid));
+                let bag_idx = if worn_idx.is_none() {
+                    role.stats.bag.iter().position(|i| i.uid == uid)
+                } else {
+                    None
+                };
+                let (can_repair, cost, iname) = if let Some(s) = worn_idx {
+                    let it = role.stats.equipped[s].as_ref().unwrap();
+                    (
+                        it.can_be_repaired(),
+                        it.repair_price(world.repair_params),
+                        it.name.clone(),
+                    )
+                } else if let Some(bi) = bag_idx {
+                    let it = &role.stats.bag[bi];
+                    (
+                        it.can_be_repaired(),
+                        it.repair_price(world.repair_params),
+                        it.name.clone(),
+                    )
+                } else {
+                    return "msg Không tìm thấy trang bị cần sửa.\nok repair fail\n".to_string();
+                };
+                if !can_repair || cost == 0 {
+                    return "msg Trang bị này không thể sửa hoặc độ bền đang đầy!\nok repair fail\n".to_string();
+                }
+                if role.stats.cash < cost {
+                    return format!(
+                        "msg Không đủ ngân lượng để sửa [{iname}] (cần {cost} lượng)!\nok repair fail\n"
+                    );
+                }
+                role.stats.cash -= cost;
+                if let Some(s) = worn_idx {
+                    let it = role.stats.equipped[s].as_mut().unwrap();
+                    it.durability = it.max_durability.min(0xffff);
+                    role.stats.recalc_equip_bonuses(&world.player_tables);
+                } else if let Some(bi) = bag_idx {
+                    let it = &mut role.stats.bag[bi];
+                    it.durability = it.max_durability.min(0xffff);
+                }
+                role.stat_dirty = false;
+                format!(
+                    "msg Đã sửa [{iname}] (-{cost} lượng).\n{}{}ok repair {uid} {cost}\n",
+                    role.stats.stat_line(&world.player_tables),
+                    role.stats.inv_lines()
+                )
+            };
+            save_account_snapshot(world, &name);
+            reply
+        }
         "sell_white" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -8566,6 +8650,7 @@ mod tests {
             npcs: Default::default(),
             map_objs: Default::default(),
             gold_templates: Default::default(),
+            repair_params: Default::default(),
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
             obstacles: Default::default(),
@@ -8975,6 +9060,8 @@ fail admin_card_denied
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 85, val: 25, param3: 0 }],
             magic_times: Vec::new(),
         }).unwrap();
@@ -9062,6 +9149,8 @@ fail admin_card_denied
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![
                 MagicLine { attr_id: 111, val: 20, param3: 0 },
                 MagicLine { attr_id: 85, val: 20, param3: 0 },
@@ -9285,6 +9374,7 @@ fail admin_card_denied
             npcs: Mutex::new(Vec::new()),
             map_objs: Vec::new(),
             item_catalog,
+            repair_params: Default::default(),
             ground_items: Mutex::new(Vec::new()),
             next_uid: AtomicU32::new(1),
             obstacles: HashMap::new(),
