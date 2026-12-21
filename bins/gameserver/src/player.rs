@@ -83,6 +83,7 @@ pub struct SkillDef {
     pub msls_generate_data: i32,
     pub wait_time: i32,
     pub client_send: bool,
+    pub max_times: i32,
     pub stop_when_move: i32,
     pub by_missle: bool,
     pub event_skill_level: i32,
@@ -267,45 +268,19 @@ impl SkillDef {
         out
     }
 
+    /// Exact missile damage radius from `Missles.txt` (`KMissle::ProcessCollision`:
+    /// `nRangeX = DmgRange / 2` cells at ~32px/cell). No heuristic form/level guesses.
     pub fn aoe_radius(&self) -> f64 {
         if self.is_passive() || self.is_buff_or_heal() {
             return 0.0;
         }
-        // In `KMissle::ProcessCollision`, `nRangeX = DmgRange / 2` cells (~32px/cell).
-        // `DmgRange <= 1` with `IsRangeDmg == false` and `ColVanish == true` is single-target (e.g. Độc Sa Chưởng id=63 -> child=30).
-        let cell_radius = if self.missle_dmg_range > 1 {
+        if self.missle_dmg_range > 1 {
             (self.missle_dmg_range as f64 * 0.5) * 32.0
         } else if self.missle_is_range_dmg {
-            64.0
-        } else {
-            0.0
-        };
-        let form_radius = match self.missles_form {
-            3 | 4 | 5 | 6 | 12 => {
-                if self.req_level >= 150 {
-                    260.0
-                } else if self.req_level >= 80 {
-                    220.0
-                } else {
-                    170.0
-                }
-            }
-            7 => 160.0,
-            _ if self.req_level >= 150 => 220.0,
-            _ if self.req_level >= 80 => 180.0,
-            _ => 0.0,
-        };
-        let ring_radius = if self.missles_form == 3 && self.missle_speed > 0 && self.missle_life_time > 0 {
-            self.param2.max(0) as f64 + (self.missle_speed as f64) * (self.missle_life_time as f64)
-        } else {
-            0.0
-        };
-        let multi_bolt_bonus = if self.child_skill_num > 1 && cell_radius > 0.0 {
             32.0
         } else {
             0.0
-        };
-        cell_radius.max(form_radius).max(ring_radius) + multi_bolt_bonus
+        }
     }
 
     /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
@@ -576,10 +551,6 @@ impl SkillDef {
             }
             if let Some(&(pct, _, _)) = attrs.get("addphysicsdamage_p") {
                 outer_phys += (base_dmg.max(1) * pct) / 100;
-            }
-            if d.skill_style == 1 && d.missles_form == 12 && d.child_skill_num > 1 {
-                let combo_mult = 100 + ((d.child_skill_num - 1).min(3) * 15);
-                outer_phys = (outer_phys * combo_mult) / 100;
             }
             phys_dmg = outer_phys.max(1);
         } else {
@@ -907,6 +878,7 @@ impl PlayerTables {
                 let msls_generate_data = tab.get_int(row, "MslsGenerateData", 0).max(0);
                 let wait_time = tab.get_int(row, "WaitTime", 0).max(0);
                 let client_send = tab.get_int(row, "ClientSend", 0) != 0;
+                let max_times = tab.get_int(row, "MaxTimes", 0).max(0);
                 let stop_when_move = tab.get_int(row, "StopWhenMove", 0);
                 let by_missle = tab.get_int(row, "ByMissle", 0) != 0;
                 let event_skill_level = tab.get_int(row, "EventSkillLevel", 0);
@@ -990,6 +962,7 @@ impl PlayerTables {
                         msls_generate_data,
                         wait_time,
                         client_send,
+                        max_times,
                         stop_when_move,
                         by_missle,
                         event_skill_level,

@@ -117,6 +117,8 @@ pub struct SkillMeta {
     #[allow(dead_code)]
     pub client_send: bool,
     #[allow(dead_code)]
+    pub max_times: i32,
+    #[allow(dead_code)]
     pub need_shadow: bool,
     #[allow(dead_code)]
     pub max_shadow_num: u8,
@@ -529,6 +531,7 @@ impl SkillCatalog {
         let c_wait_time = col("WaitTime");
         let c_child_lv = col("ChildSkillLevel");
         let c_client_send = col("ClientSend");
+        let c_max_times = col("MaxTimes");
         let c_need_shadow = col("NeedShadow");
         let c_max_shadow = col("MaxShadowNum");
         let c_msls_gen = col("MslsGenerate");
@@ -623,6 +626,7 @@ impl SkillCatalog {
                     child_skill_id: cell_i32(&cells, c_child_id).max(0) as u16,
                     child_skill_level: cell_i32(&cells, c_child_lv),
                     client_send: cell_i32(&cells, c_client_send) != 0,
+                    max_times: cell_i32(&cells, c_max_times).max(0),
                     need_shadow: cell_i32(&cells, c_need_shadow) != 0,
                     max_shadow_num: cell_i32(&cells, c_max_shadow).clamp(0, u8::MAX as i32) as u8,
                     msls_generate: cell_i32(&cells, c_msls_gen),
