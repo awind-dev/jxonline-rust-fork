@@ -415,6 +415,8 @@ pub fn tick_auras(
                             npc_y: npc.y,
                             has_drops: npc.has_drops,
                             drop_rate_file: npc.drop_rate_file.clone(),
+                            treasure: npc.treasure,
+                            series: npc.series,
                             script: npc.script.clone(),
                             prev_temps,
                         });
@@ -690,6 +692,9 @@ mod tests {
             base_max_dmg: 10,
             base_walk_speed: 4,
             base_has_drops: false,
+            base_treasure: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 360,
             has_drops: false,
             drop_rate_file: String::new(),

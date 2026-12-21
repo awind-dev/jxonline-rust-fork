@@ -279,8 +279,21 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
-### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `CHỜ RE`
-- Mục tiêu: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`, `DropRate`.
+### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `ĐÃ RE` (phần rơi đồ)
+- Mục tiêu còn lại: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`.
+
+**Hàm rơi đồ & nhặt đồ đã RE (`jx_linux_y` 6.0 Bạch Kim):**
+- `KObj::SetItemBelong` (`0x080bbb50`): `m_nBelong = nPlayerIdx; m_nBelongTime = ~(nPlayerIdx >> 31) & 600;` (600 khung bảo vệ).
+- `KObj::Activate` (`0x080bc960`): với tiền (`m_nKind == 3`) và vật phẩm (`m_nKind == 4`), giảm `m_nBelongTime` (về `-1` khi `< 1`) và giảm `m_nLifeTime` (xóa object khi `< 1`).
+- `KNpc::DeathPunish` (`0x08098140`): lặp `m_CurrentTreasure` lần; mỗi lần `g_Random(100) < pDropRate->nMoneyRate` thì gọi `LoseMoney`, ngược lại gọi `LoseSingleItem`. Nếu `m_CurrentTreasure <= 0` thì không rơi gì.
+- `KNpc::LoseMoney` (`0x08097780`): `nMoney = (((pDropRate->nMoneyScale * m_CurrentExperience) / 100) * g_GlobalSetting.nMoneyRate) / 100`.
+- `gGenRandomItem` (`0x08094c40`):
+  - **Khoảng cấp vật phẩm ở 6.0 là bao gồm cả `max`** (`g_Random((max + 1) - min) + min`), khác mã `minhphung` cổ (`g_Random(max - min) + min`).
+  - **Hệ vật phẩm**: lấy `entry.nSeries` → `drop_rate.nSeries` → `npc.m_Series` (nếu `0..=4`) → `g_Random(5)`.
+- `KPlayer::ServerPickUpItem` (`0x080d1110`):
+  - Khoảng cách nhặt tối đa: `dx*dx + dy*dy <= 40000` (bán kính `200`).
+  - Trong 600 khung bảo vệ, chỉ chủ sở hữu và người cùng tổ đội nhặt được (riêng vật phẩm nhiệm vụ `nItemGenre == 4` chỉ chủ sở hữu).
+  - Tiền cộng thẳng qua `Earn`, không chia tổ đội.
 
 ---
 
