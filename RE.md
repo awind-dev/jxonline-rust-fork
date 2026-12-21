@@ -9,6 +9,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
 - [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
+- [re/dump/src/INDEX.md](re/dump/src/INDEX.md) — các file pseudocode C đã decompile sẵn bằng REA/Ghidra 12.2 (`KNpcSet.c`, `KPlayerPK.c`, `KNpcDeathCalcExp.c`, `KNpc_combat.c`...), ưu tiên đọc trước khi mở lại Ghidra.
 - Nguồn gốc trích xuất: `~/jxser_6_bachkim` (copy từ `/home/jxser_6_bachkim` trong VM `1ClickVMFull QLSV2.0.1`).
 - Mở bằng **REA / Ghidra 12.2**: mở trực tiếp file ELF `/home/serenity/jxonline-rust/re/dump/jx_linux_y` (Ghidra tự đọc full DWARF struct/field/prototype).
 
