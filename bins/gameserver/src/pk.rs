@@ -130,22 +130,28 @@ pub fn camp_relation(a: i32, b: i32) -> Relation {
     }
 }
 
-/// `KNpcSet::GetRelation` of attacker `a` to target `b` (account `b_acct`).
-/// Only the PK switch of the attacker counts.
+/// Relation of attacker `a` to target `b` (account `b_acct`).
+///
+/// The C++ source has only a PK switch (on or off). The three modes follow `GetRelation` in
+/// `CoreServer.dll` of VLOFFLINE, in the same order:
+/// 1. An active revenge is always a fight.
+/// 2. Đồ sát attacks every other camp, also people in Luyện công.
+/// 3. Party members are allies.
+/// 4. Else the camp table decides, and both people must have left Luyện công.
 pub fn relation(a: &Role, b: &Role, b_acct: &str) -> Relation {
     if a.revenge.as_ref().is_some_and(|r| r.active && r.aim == b_acct) {
         return Relation::Enemy;
     }
-    // PK mode 2 (Đồ sát) is `camp_free`. A party replaces the camp of its members with the camp
-    // of the leader, so the mode does not make enemies inside the party.
-    let same_party = a.team_id != 0 && a.team_id == b.team_id;
-    let camp = |r: &Role| match base_camp(&r.stats) {
-        c @ (CAMP_BEGIN | CAMP_EVENT) => c,
-        _ if r.stats.pk_mode == 2 && !same_party => CAMP_FREE,
-        c => c,
-    };
-    match camp_relation(camp(a), camp(b)) {
-        Relation::Enemy if a.stats.pk_mode == 0 => Relation::None,
+    let (ca, cb) = (base_camp(&a.stats), base_camp(&b.stats));
+    let fighting = a.stats.fight_state != 0 && b.stats.fight_state != 0;
+    if a.stats.pk_mode == 2 && fighting && ca != CAMP_BEGIN && cb != CAMP_BEGIN && ca != cb {
+        return Relation::Enemy;
+    }
+    if a.team_id != 0 && a.team_id == b.team_id {
+        return Relation::Ally;
+    }
+    match camp_relation(ca, cb) {
+        Relation::Enemy if !fighting || a.stats.pk_mode == 0 || b.stats.pk_mode == 0 => Relation::None,
         r => r,
     }
 }
@@ -162,8 +168,10 @@ pub fn can_attack(a: &Role, b: &Role, b_acct: &str) -> Result<(), &'static str> 
         "Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!"
     } else if a.team_id != 0 && a.team_id == b.team_id {
         "Không thể tấn công đồng đội!"
-    } else if ca == cb {
-        "Hai người cùng màu không thể tấn công nhau ở chế độ Chiến đấu!"
+    } else if ca == cb && ca != CAMP_FREE {
+        "Hai người cùng màu không thể tấn công nhau!"
+    } else if a.stats.pk_mode == 1 && b.stats.pk_mode == 0 {
+        "Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!"
     } else {
         "Không thể tấn công người chơi này!"
     })

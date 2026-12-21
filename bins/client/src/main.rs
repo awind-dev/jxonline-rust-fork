@@ -5181,22 +5181,25 @@ fn pvp_block(
     const FREE: i32 = 4;
     const EVENT: i32 = 6;
     let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
-    // Đồ sát is the free camp, but not inside a party.
-    let free = |camp: i32, mode: u8| camp == FREE || (mode == 2 && !same_party);
     if revenge {
         None
     } else if my_camp == 0 || camp == 0 {
         Some("Người chơi chữ trắng không thể PK!")
-    } else if my_camp == EVENT || camp == EVENT {
-        Some("Không thể tấn công người chơi này!")
+    } else if stats.pk_mode == 2 && my_camp != camp {
+        // Đồ sát: every other camp, also people in Luyện công.
+        None
     } else if stats.pk_mode == 0 {
         Some("Đang ở chế độ Luyện công, không thể tấn công người chơi khác!")
-    } else if my_camp != camp || free(my_camp, stats.pk_mode) || free(camp, pk_mode) {
-        None
     } else if same_party {
         Some("Không thể tấn công đồng đội!")
+    } else if my_camp == EVENT || camp == EVENT {
+        Some("Không thể tấn công người chơi này!")
+    } else if my_camp == camp && camp != FREE {
+        Some("Hai người cùng màu không thể tấn công nhau!")
+    } else if pk_mode == 0 {
+        Some("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
     } else {
-        Some("Cùng màu không thể tấn công ở chế độ Chiến đấu!")
+        None
     }
 }
 
@@ -5455,12 +5458,15 @@ mod tests {
             (s.cur_camp, s.pk_mode) = (my_camp, my_mode);
             pvp_block(&s, camp, mode, revenge, party).is_none()
         };
-        assert!(can(1, 1, 2, 0, false, false), "only the mode of the attacker counts");
-        assert!(!can(1, 0, 2, 1, false, false));
-        assert!(!can(1, 1, 1, 1, false, false));
-        assert!(can(1, 2, 1, 0, false, false) && can(1, 1, 1, 2, false, false));
-        assert!(!can(1, 2, 0, 0, false, false) && !can(1, 2, 6, 0, false, false));
-        assert!(!can(1, 2, 1, 2, false, true) && can(4, 1, 4, 1, false, true));
+        for a in 0..=2 {
+            for b in 0..=2 {
+                assert_eq!(can(1, a, 2, b, false, false), a == 2 || (a == 1 && b != 0), "mode {a} on {b}");
+                assert!(!can(1, a, 1, b, false, false), "own camp, mode {a} on {b}");
+                assert!(!can(1, a, 0, b, false, false) && !can(0, a, 1, b, false, false), "newbie");
+            }
+        }
+        assert!(can(4, 1, 4, 1, false, false) && !can(4, 2, 4, 0, false, false));
+        assert!(!can(1, 2, 1, 2, false, true) && !can(4, 1, 4, 1, false, true), "party");
         assert!(can(1, 0, 1, 0, true, true), "revenge ignores camp, mode and party");
     }
 

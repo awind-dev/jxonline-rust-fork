@@ -122,28 +122,37 @@ fn camp_relation_matches_gen_one_relation() {
 }
 
 #[test]
-fn only_the_pk_mode_of_the_attacker_counts() {
+fn only_do_sat_attacks_people_in_luyen_cong() {
     let t = tables();
     let rel = |ca, ma, cb, mb| relation(&person(&t, "A", ca, ma), &person(&t, "B", cb, mb), "b");
-    assert_eq!(rel(1, 0, 2, 1), Relation::None, "attacker in Luyện công");
-    assert_eq!(rel(1, 1, 2, 0), Relation::Enemy, "target in Luyện công can be attacked");
-    assert_eq!(rel(1, 1, 1, 1), Relation::Ally);
-    assert_eq!(rel(1, 2, 1, 0), Relation::Enemy, "Đồ sát attacks its own camp");
-    assert_eq!(rel(1, 1, 1, 2), Relation::Enemy, "and its own camp can attack it");
-    assert_eq!(rel(1, 2, 0, 0), Relation::Ally, "newbie is safe");
-    assert_eq!(rel(0, 2, 1, 1), Relation::Ally);
+    for a in 0..=2 {
+        for b in 0..=2 {
+            let want = if a == 2 || (a == 1 && b != 0) { Relation::Enemy } else { Relation::None };
+            assert_eq!(rel(1, a, 2, b), want, "other camp, mode {a} on mode {b}");
+            assert_eq!(rel(1, a, 1, b), Relation::Ally, "own camp, mode {a} on mode {b}");
+            assert_eq!((rel(1, a, 0, b), rel(0, a, 1, b)), (Relation::Ally, Relation::Ally), "newbie");
+        }
+    }
+    // The free camp fights itself, but Luyện công still protects there.
+    assert_eq!((rel(4, 1, 4, 1), rel(4, 2, 4, 0)), (Relation::Enemy, Relation::None));
+    assert_eq!(
+        can_attack(&person(&t, "A", 1, 1), &person(&t, "B", 2, 0), "b"),
+        Err("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
+    );
+    let mut safe = person(&t, "B", 2, 1);
+    safe.stats.fight_state = 0;
+    assert_eq!(relation(&person(&t, "A", 1, 2), &safe, "b"), Relation::None);
 }
 
 #[test]
-fn party_members_are_allies_also_in_mode_2() {
+fn party_members_are_allies_also_in_mode_2_and_in_the_free_camp() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 2), person(&t, "B", 1, 1));
     (a.team_id, b.team_id) = (5, 5);
     assert_eq!(relation(&a, &b, "b"), Relation::Ally);
     assert_eq!(can_attack(&a, &b, "b"), Err("Không thể tấn công đồng đội!"));
-    // A leader of the free camp gives the camp to everyone, as in the original.
     (a.stats.cur_camp, b.stats.cur_camp) = (4, 4);
-    assert_eq!(relation(&a, &b, "b"), Relation::Enemy);
+    assert_eq!(relation(&a, &b, "b"), Relation::Ally);
 }
 
 #[test]
@@ -187,7 +196,7 @@ fn a_miss_takes_nothing() {
 #[test]
 fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
     let t = tables();
-    let mut people = vec![("a", person(&t, "A", 1, 1)), ("main", person(&t, "M", 2, 0)), ("ally", person(&t, "Y", 1, 1))];
+    let mut people = vec![("a", person(&t, "A", 1, 2)), ("main", person(&t, "M", 2, 0)), ("ally", person(&t, "Y", 1, 1))];
     let mut safe = person(&t, "S", 2, 1);
     safe.stats.fight_state = 0;
     people.push(("safe", safe));
