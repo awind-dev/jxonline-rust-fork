@@ -7300,6 +7300,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 } else {
                     role.stats.horse = false;
                 }
+                role.stats.recalc_equip_bonuses(&world.player_tables);
                 let on = if role.stats.horse { 1 } else { 0 };
                 let msg = if role.stats.horse {
                     "Đã lên ngựa! Tốc độ di chuyển tăng mạnh."

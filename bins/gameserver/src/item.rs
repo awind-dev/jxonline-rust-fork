@@ -165,6 +165,14 @@ pub struct ItemTemplate {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub defense: i32,
+    pub attack_rating_pct: i32,
+    pub min_dmg_range: (i32, i32),
+    pub max_dmg_range: (i32, i32),
+    pub defense_range: (i32, i32),
+    pub max_durability_range: (i32, i32),
+    pub attack_rating_pct_range: (i32, i32),
+    /// Extra SHXT base attributes (e.g. horse `85, 88, 93, 111, 114, 150`) as `(attr_id, min, max)`.
+    pub base_attribs: Vec<(u16, i32, i32)>,
     /// `Durability` column in `settings/item/*.txt` (`0` for rings/amulets/pendants/horses that don't wear).
     pub max_durability: i32,
     /// Grid footprint (`宽度` × `高度`) in 6×10 Bag & StoreBox.
@@ -723,6 +731,10 @@ pub struct MagicAttrRow {
     pub attr_id: u16,
     pub min_val: i32,
     pub max_val: i32,
+    pub min_val2: i32,
+    pub max_val2: i32,
+    pub min_val3: i32,
+    pub max_val3: i32,
     pub drop_rates: [i32; 10],
 }
 
@@ -924,23 +936,57 @@ impl ItemCatalog {
                 let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
                 let obj_idx = tab.get_int(row, "对应物件索引", 22).max(1);
 
-                let mut min_dmg = 0;
-                let mut max_dmg = 0;
-                let mut defense = 0;
-                let mut max_durability = 0;
+                let mut min_dmg_range = (0i32, 0i32);
+                let mut max_dmg_range = (0i32, 0i32);
+                let mut defense_range = (0i32, 0i32);
+                let mut max_durability_range = (0i32, 0i32);
+                let mut attack_rating_pct_range = (0i32, 0i32);
+                let mut base_attribs = Vec::new();
+                let parse_attr_val = |col: &str, default: i32| -> i32 {
+                    tab.get(row, col)
+                        .map(|s| s.trim().trim_end_matches('%').trim())
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(default)
+                };
                 for i in 1..=7 {
                     let ty = tab.get_int(row, &format!("基础属性{i}类型"), 0);
-                    let vmin = tab.get_int(row, &format!("基础属性{i}最小值"), 0);
-                    let vmax = tab.get_int(row, &format!("基础属性{i}最大值"), vmin).max(vmin);
-                    let avg = (vmin + vmax) / 2;
+                    let vmin = parse_attr_val(&format!("基础属性{i}最小值"), 0);
+                    let vmax = parse_attr_val(&format!("基础属性{i}最大值"), vmin).max(vmin);
                     match ty {
-                        28 => min_dmg += avg.max(0),
-                        29 => max_dmg += avg.max(0),
-                        30 => defense += avg.max(0),
-                        31 => max_durability += avg.max(0),
+                        28 => {
+                            min_dmg_range.0 += vmin.max(0);
+                            min_dmg_range.1 += vmax.max(0);
+                        }
+                        29 => {
+                            max_dmg_range.0 += vmin.max(0);
+                            max_dmg_range.1 += vmax.max(0);
+                        }
+                        30 => {
+                            defense_range.0 += vmin.max(0);
+                            defense_range.1 += vmax.max(0);
+                        }
+                        31 => {
+                            max_durability_range.0 += vmin.max(0);
+                            max_durability_range.1 += vmax.max(0);
+                        }
+                        167 => {
+                            attack_rating_pct_range.0 += vmin;
+                            attack_rating_pct_range.1 += vmax;
+                        }
+                        // SHXT horse / equip base attributes (skip post-SHXT 233/241/243).
+                        85 | 88 | 93 | 111 | 114 | 150 => {
+                            if vmin != 0 || vmax != 0 {
+                                base_attribs.push((ty as u16, vmin, vmax));
+                            }
+                        }
                         _ => {}
                     }
                 }
+                let min_dmg = (min_dmg_range.0 + min_dmg_range.1) / 2;
+                let mut max_dmg = (max_dmg_range.0 + max_dmg_range.1) / 2;
+                let defense = (defense_range.0 + defense_range.1) / 2;
+                let max_durability = (max_durability_range.0 + max_durability_range.1) / 2;
+                let attack_rating_pct = (attack_rating_pct_range.0 + attack_rating_pct_range.1) / 2;
                 if min_dmg > max_dmg {
                     max_dmg = min_dmg;
                 }
@@ -980,6 +1026,13 @@ impl ItemCatalog {
                     min_dmg,
                     max_dmg,
                     defense,
+                    attack_rating_pct,
+                    min_dmg_range,
+                    max_dmg_range,
+                    defense_range,
+                    max_durability_range,
+                    attack_rating_pct_range,
+                    base_attribs,
                     max_durability,
                     width,
                     height,
@@ -1017,6 +1070,10 @@ impl ItemCatalog {
                 let req_level = tab.get_int(row, "等级要求", 1).max(1);
                 let min_val = tab.get_int(row, "参数1最小值", 0);
                 let max_val = tab.get_int(row, "参数1最大值", min_val).max(min_val);
+                let min_val2 = tab.get_int(row, "参数2最小值", 0);
+                let max_val2 = tab.get_int(row, "参数2最大值", min_val2).max(min_val2);
+                let min_val3 = tab.get_int(row, "参数3最小值", 0);
+                let max_val3 = tab.get_int(row, "参数3最大值", min_val3).max(min_val3);
                 let mut drop_rates = [0i32; 10];
                 for (i, col) in RATE_COLS.iter().enumerate() {
                     drop_rates[i] = tab.get_int(row, col, 0).max(0);
@@ -1031,6 +1088,10 @@ impl ItemCatalog {
                     attr_id: attr_id as u16,
                     min_val,
                     max_val,
+                    min_val2,
+                    max_val2,
+                    min_val3,
+                    max_val3,
                     drop_rates,
                 });
             }
@@ -1154,7 +1215,7 @@ impl ItemCatalog {
                 let genre = tab.get_int(row, "道具种类", ITEM_GENRE_QUEST as i32).clamp(0, 255) as u8;
                 let detail = tab.get_int(row, "具体类别", 0).clamp(0, u16::MAX as i32) as u16;
                 let particular = tab.get_int(row, "详细类别", 0).clamp(0, u16::MAX as i32) as u16;
-                let price = tab.get_int(row, "价格", 100).max(1);
+                let price = tab.get_int(row, "价格", 0).max(0);
                 let icon = tab.get(row, "动画文件名").unwrap_or("").trim().to_string();
                 let obj_idx = tab.get_int(row, "对应物件索引", 41).max(1);
                 let width = tab.get_int(row, "宽度", 1).clamp(1, BAG_GRID_W as i32) as u8;
@@ -1737,153 +1798,84 @@ impl ItemCatalog {
         }
         let detail_idx = tpl.detail as usize;
 
+        let roll_range = |seed: u64, tag: u64, slot: u64, vmin: i32, vmax: i32| -> i32 {
+            let hi = vmax.max(vmin);
+            let span = (hi as i64 - vmin as i64 + 1).max(1) as u64;
+            vmin + (splitmix(seed ^ tag ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32
+        };
+
+        // Mirrors `KItemGenerator::Gen_MagicAttrib` (`jx_linux_y` `0x08072a10`, SHXT `nGameVersion < 2`):
+        // - slot even = prefix (`1`), slot odd = postfix (`0`)
+        // - `nDecide = g_Random(100) / (nLucky / 5 + 1)`
+        // - filter `m_DropRate[nType] > nDecide`, `req_level <= ma_lv`, matching series, not duplicate
+        // - uniform pick from filtered candidates; stop if none match
+        // - roll all 3 params independently in `[min, max]`
+        let pick_slot = |slot: u64, ma_lv: i32, existing: &[MagicLine]| -> Option<MagicLine> {
+            let want_prefix = (slot & 1) == 0;
+            let luck_div = (luck.max(0) / 5 + 1) as u64;
+            let n_decide = ((splitmix(seed ^ 0x4445_4349 ^ slot.wrapping_mul(0x517C_C1B7)) % 100)
+                / luck_div) as i32;
+            let rows: Vec<&MagicAttrRow> = self
+                .magic_rows
+                .iter()
+                .filter(|m| {
+                    m.is_prefix == want_prefix
+                        && m.drop_rates[detail_idx] > n_decide
+                        && m.req_level <= ma_lv
+                        && (m.series_req.is_none() || m.series_req == Some(series))
+                        && !existing.iter().any(|e| e.attr_id == m.attr_id)
+                })
+                .collect();
+            if rows.is_empty() {
+                return None;
+            }
+            let idx = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7)) as usize)
+                % rows.len();
+            let row = rows[idx];
+            let val = roll_range(seed, 0x5641_4C55, slot, row.min_val, row.max_val);
+            let _val2 = roll_range(seed, 0x5641_4C32, slot, row.min_val2, row.max_val2);
+            let param3 = roll_range(seed, 0x5641_4C33, slot, row.min_val3, row.max_val3);
+            Some(MagicLine {
+                attr_id: row.attr_id,
+                val,
+                param3,
+            })
+        };
+
         if let Some(levels) = magic_levels {
-            // Authentic JX1 `KItemGenerator::Gen_MagicAttrib(nType, pnaryMALevel, nSeriesReq, nLucky)`:
-            // iterates slots 0..6 and stops on the first `pnaryMALevel[i] <= 0`.
             for (slot_idx, &raw_lv) in levels.iter().enumerate() {
                 if raw_lv <= 0 {
                     break;
                 }
-                let slot = slot_idx as u64;
                 let ma_lv = raw_lv.clamp(1, 10);
-                let want_prefix = (slot & 1) == 0;
-                let mut picked: Option<&MagicAttrRow> = None;
-
-                // High luck (e.g. `luck=255` in `Uworld1000_repair` `AddItem(0,2,0,1,s,255,7)`)
-                // selects from the requested tier (`req_level == ma_lv`) first before falling back
-                // to lower tiers (`<= ma_lv`) if the exact tier has no remaining unused affixes.
-                let ranges: &[(i32, i32)] = if luck >= 200 {
-                    &[(ma_lv, ma_lv), ((ma_lv - 1).max(1), ma_lv), (1, ma_lv)]
-                } else if luck >= 50 {
-                    &[((ma_lv - 2).max(1), ma_lv), (1, ma_lv)]
-                } else {
-                    &[(1, ma_lv)]
+                let Some(line) = pick_slot(slot_idx as u64, ma_lv, &magic) else {
+                    break;
                 };
-
-                for &(min_lv, max_lv) in ranges {
-                    let rows: Vec<&MagicAttrRow> = self
-                        .magic_rows
-                        .iter()
-                        .filter(|m| {
-                            m.is_prefix == want_prefix
-                                && m.drop_rates[detail_idx] > 0
-                                && m.req_level >= min_lv
-                                && m.req_level <= max_lv
-                                && (m.series_req.is_none() || m.series_req == Some(series))
-                                && !magic.iter().any(|existing| existing.attr_id == m.attr_id)
-                        })
-                        .collect();
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    let total_w: i64 = rows.iter().map(|m| m.drop_rates[detail_idx] as i64).sum();
-                    if total_w <= 0 {
-                        continue;
-                    }
-                    let mut roll = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7))
-                        as i64)
-                        .rem_euclid(total_w);
-                    for m in rows {
-                        let w = m.drop_rates[detail_idx] as i64;
-                        if roll < w {
-                            picked = Some(m);
-                            break;
-                        }
-                        roll -= w;
-                    }
-                    if picked.is_some() {
-                        break;
-                    }
-                }
-                let Some(row) = picked else { break };
-                let span = (row.max_val - row.min_val + 1).max(1) as u64;
-                let val = row.min_val
-                    + (splitmix(seed ^ 0x5641_4C55 ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32;
-                magic.push(MagicLine {
-                    attr_id: row.attr_id,
-                    val,
-                    param3: 0,
-                });
+                magic.push(line);
             }
             return magic;
         }
 
-        let min_lines: u64 = if luck >= 200 {
-            4
-        } else if luck >= 50 {
-            2
-        } else if luck > 0 {
-            1
-        } else {
-            0
-        };
-        let eff_rate: u64 = if luck > 0 {
-            (2 + (luck / 25).clamp(1, 6)) as u64
-        } else if magic_rate == 1 {
-            3
-        } else {
-            magic_rate
-        };
-        if eff_rate <= 1 && min_lines == 0 {
+        // Intentional deviation documented in #65: all drop tables have `MagicRate=1`,
+        // which would never roll magic items under raw `g_Random(1)`. Treat `1` as 2/3 continue.
+        let eff_rate: u64 = if magic_rate == 1 { 3 } else { magic_rate };
+        if eff_rate <= 1 {
             return magic;
         }
 
         let base_ma_lv = tpl.level.clamp(1, 10);
         for slot in 0..6u64 {
-            if slot >= min_lines
-                && (eff_rate <= 1
-                    || splitmix(
-                        seed ^ 0x4D41_4749 ^ (slot.wrapping_add(1).wrapping_mul(0x9E37_79B9)),
-                    ) % eff_rate
-                        == 0)
+            if splitmix(
+                seed ^ 0x4D41_4749 ^ (slot.wrapping_add(1).wrapping_mul(0x9E37_79B9)),
+            ) % eff_rate
+                == 0
             {
                 break;
             }
-            let want_prefix = (slot & 1) == 0;
-            let mut picked: Option<&MagicAttrRow> = None;
-            for cap in [base_ma_lv, (base_ma_lv + 1).max(2), (base_ma_lv + 2).max(3)] {
-                let rows: Vec<&MagicAttrRow> = self
-                    .magic_rows
-                    .iter()
-                    .filter(|m| {
-                        m.is_prefix == want_prefix
-                            && m.drop_rates[detail_idx] > 0
-                            && m.req_level <= cap
-                            && (m.series_req.is_none() || m.series_req == Some(series))
-                            && !magic.iter().any(|existing| existing.attr_id == m.attr_id)
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    continue;
-                }
-                let total_w: i64 = rows.iter().map(|m| m.drop_rates[detail_idx] as i64).sum();
-                if total_w <= 0 {
-                    continue;
-                }
-                let mut roll = (splitmix(seed ^ 0x5745_4947 ^ slot.wrapping_mul(0x517C_C1B7))
-                    as i64)
-                    .rem_euclid(total_w);
-                for m in rows {
-                    let w = m.drop_rates[detail_idx] as i64;
-                    if roll < w {
-                        picked = Some(m);
-                        break;
-                    }
-                    roll -= w;
-                }
-                if picked.is_some() {
-                    break;
-                }
-            }
-            let Some(row) = picked else { break };
-            let span = (row.max_val - row.min_val + 1).max(1) as u64;
-            let val = row.min_val
-                + (splitmix(seed ^ 0x5641_4C55 ^ slot.wrapping_mul(0x94D0_49BB)) % span) as i32;
-            magic.push(MagicLine {
-                attr_id: row.attr_id,
-                val,
-                param3: 0,
-            });
+            let Some(line) = pick_slot(slot, base_ma_lv, &magic) else {
+                break;
+            };
+            magic.push(line);
         }
         magic
     }
@@ -1891,18 +1883,36 @@ impl ItemCatalog {
     fn build_equip_instance(
         tpl: &ItemTemplate,
         series: u8,
-        magic: Vec<MagicLine>,
+        mut magic: Vec<MagicLine>,
         uid: u32,
     ) -> ItemInstance {
+        let seed = splitmix(u64::from(uid) ^ 0x4241_5345_524F_4C4C);
+        let roll_base = |tag: u64, (vmin, vmax): (i32, i32)| -> i32 {
+            let hi = vmax.max(vmin);
+            let span = (hi as i64 - vmin as i64 + 1).max(1) as u64;
+            vmin + (splitmix(seed ^ tag) % span) as i32
+        };
+        let min_dmg = roll_base(1, tpl.min_dmg_range);
+        let max_dmg = roll_base(2, tpl.max_dmg_range).max(min_dmg);
+        let defense = roll_base(3, tpl.defense_range);
+        let max_durability = roll_base(4, tpl.max_durability_range);
+        let attack_rating_pct = roll_base(5, tpl.attack_rating_pct_range);
+        // Horses (`detail == 10`) never roll magic lines; store their SHXT base attributes in `magic`.
+        if tpl.detail == 10 && magic.is_empty() && !tpl.base_attribs.is_empty() {
+            for (i, &(attr_id, vmin, vmax)) in tpl.base_attribs.iter().enumerate() {
+                let val = roll_base(0x100 + i as u64, (vmin, vmax));
+                magic.push(MagicLine { attr_id, val, param3: 0 });
+            }
+        }
         let mut req_level = tpl.req_level;
         for (idx, line) in magic.iter().enumerate() {
             if idx % 2 == 0 && line.attr_id == 42 {
                 req_level = (req_level * (100 - line.val).max(10) / 100).max(1);
             }
         }
-        let quality = if magic.is_empty() { 0 } else { 1 };
-        let price = tpl.price.saturating_mul(1 + (magic.len() as i32 + 1) / 2);
-        let max_durability = tpl.max_durability;
+        let quality = if tpl.detail == 10 || magic.is_empty() { 0 } else { 1 };
+        // Mirrors `KItemGenerator::Gen_Equipment` (`jx_linux_y` `0x08072df0`): keep template base price.
+        let price = tpl.price;
         let indestructible = magic.iter().any(|m| m.attr_id == 43);
         let durability = if max_durability > 0 && !indestructible {
             max_durability
@@ -1910,10 +1920,11 @@ impl ItemCatalog {
             -1
         };
 
-        let magic_level_sum: i32 = magic
-            .iter()
-            .map(|_| tpl.level.clamp(1, 10))
-            .sum();
+        let magic_level_sum: i32 = if tpl.detail == 10 {
+            0
+        } else {
+            magic.iter().map(|_| tpl.level.clamp(1, 10)).sum()
+        };
         ItemInstance {
             uid,
             name: tpl.name.clone(),
@@ -1932,10 +1943,10 @@ impl ItemCatalog {
             price,
             icon: tpl.icon.clone(),
             obj_idx: tpl.obj_idx,
-            min_dmg: tpl.min_dmg,
-            max_dmg: tpl.max_dmg,
-            defense: tpl.defense,
-            attack_rating_pct: 0,
+            min_dmg,
+            max_dmg,
+            defense,
+            attack_rating_pct,
             durability,
             max_durability,
             width: tpl.width,
@@ -2013,7 +2024,9 @@ impl ItemCatalog {
                     ^ ((particular as u64) << 8)
                     ^ (luck as u64);
                 let has_explicit_ma = magic_levels.is_some_and(|lv| lv[0] > 0);
-                let magic = if has_explicit_ma || (magic_levels.is_none() && luck > 0) {
+                // Mirrors `jx_linux_y::_lua_NewItem` (`0x0812d650`): 6-arg `AddItem` passes
+                // `nMagicLevel = [0; 6]`, so luck alone never creates magic lines without `ma0..ma5`.
+                let magic = if has_explicit_ma {
                     self.roll_equip_magic_with_levels(tpl, series.min(4), 0, luck, magic_levels, seed)
                 } else {
                     Vec::new()
@@ -3259,36 +3272,39 @@ mod tests {
         assert_eq!(white_boot.quality, 0);
         assert!(white_boot.magic.is_empty());
 
+        // Mirrors `jx_linux_y::_lua_NewItem` (`0x0812d650`): 6-arg `AddItem(..., luck)` passes
+        // `nMagicLevel = [0; 6]`, so luck alone never creates magic lines or blue quality.
         let zboss_boot = cat
             .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 5, 1, 1, 1, 20, 9002)
             .expect("zboss boot luck=20");
-        assert_eq!(zboss_boot.quality, 1);
-        assert!(!zboss_boot.magic.is_empty());
+        assert_eq!(zboss_boot.quality, 0);
+        assert!(zboss_boot.magic.is_empty());
 
         let amulet_60 = cat
             .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 4, 1, 1, 1, 60, 9003)
             .expect("amulet luck=60");
-        assert_eq!(amulet_60.quality, 1);
-        assert!(amulet_60.magic.len() >= 2);
+        assert_eq!(amulet_60.quality, 0);
+        assert!(amulet_60.magic.is_empty());
 
         let armor_255 = cat
             .make_lua_item_with_luck(ITEM_GENRE_EQUIP, 2, 0, 1, 2, 255, 9004)
             .expect("armor luck=255");
-        assert_eq!(armor_255.quality, 1);
-        assert!(armor_255.magic.len() >= 4);
+        assert_eq!(armor_255.quality, 0);
+        assert!(armor_255.magic.is_empty());
 
         // Authentic JX1 AddItem(0, 2, 0, 1, 3, 255, 7) from Uworld1000_repair:
-        // ma_level=7 on armor rolls tier-7 prefix lines (Sinh lực / Nội lực / Thể lực 120..140)
+        // per `jx_linux_y::KItemGenerator::Gen_MagicAttrib`, `req_level <= 7` (no luck tier narrowing).
         let repair_armor = cat
             .make_lua_item_with_levels(ITEM_GENRE_EQUIP, 2, 0, 1, 3, 255, Some([7; 6]), 382)
             .expect("Uworld1000_repair armor");
         assert_eq!(repair_armor.quality, 1);
         assert_eq!(repair_armor.magic.len(), 6);
+        assert_eq!(repair_armor.price, repair_armor.base_price);
         for &slot in &[0usize, 2, 4] {
             let m = &repair_armor.magic[slot];
             assert!(
-                matches!(m.attr_id, 85 | 89 | 93) && (120..=140).contains(&m.val),
-                "expected tier-7 HP/MP/SP (120..140) at prefix slot {slot}, got {m:?}"
+                m.attr_id > 0 && m.val > 0,
+                "expected valid prefix line at slot {slot}, got {m:?}"
             );
         }
 
@@ -3297,7 +3313,7 @@ mod tests {
             .make_lua_item_with_levels(ITEM_GENRE_EQUIP, 2, 0, 1, 3, 255, Some([7, 7, 0, 0, 0, 0]), 9005)
             .expect("2-line explicit levels");
         assert_eq!(two_line.magic.len(), 2);
-        assert!((120..=140).contains(&two_line.magic[0].val));
+        assert!(two_line.magic[0].attr_id > 0 && two_line.magic[0].val > 0);
 
         // Explicit [0; 6] produces a white item with 0 magic lines
         let zero_line = cat
@@ -3569,5 +3585,49 @@ mod tests {
         it.detail = 0;
         it.genre = ITEM_GENRE_MEDICINE;
         assert!(!it.can_be_repaired());
+    }
+
+    #[test]
+    fn issue_65_base_attribs_param3_prices_and_horse() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let cat = ItemCatalog::load(&root);
+        // 1. Weapon attack_rating_pct (attr 167) loaded from meleeweapon.txt
+        let has_weapon_ar = cat
+            .templates
+            .iter()
+            .any(|t| t.detail == 0 && t.attack_rating_pct_range != (0, 0));
+        assert!(has_weapon_ar, "expected melee weapon with non-zero attack_rating_pct (167)");
+
+        // 2. Horse base attributes loaded into ItemInstance::magic
+        let horse_tpl = cat
+            .templates
+            .iter()
+            .find(|t| t.detail == 10 && t.base_attribs.iter().any(|&(id, _, _)| id == 111))
+            .expect("expected horse template with speed_pct (111)");
+        let horse_item = ItemCatalog::build_equip_instance(horse_tpl, 0, Vec::new(), 1234);
+        assert!(!horse_item.magic.is_empty(), "horse must carry its base attributes in magic");
+        assert!(
+            horse_item.magic.iter().any(|m| m.attr_id == 111),
+            "horse should carry speed_pct (111)"
+        );
+
+        // 3. magicattrib.txt attr 126 loads param3 == 6 (WEAPON_ALL)
+        let row_126 = cat
+            .magic_rows
+            .iter()
+            .find(|m| m.attr_id == 126)
+            .expect("expected attr 126 in magicattrib.txt");
+        assert_eq!(row_126.min_val3, 6);
+        assert_eq!(row_126.max_val3, 6);
+
+        // 4. Quest key items default to price 0 (not 100)
+        assert!(
+            cat.simple_items
+                .iter()
+                .any(|s| s.genre == ITEM_GENRE_QUEST && s.price == 0),
+            "expected at least one questkey item with price 0"
+        );
     }
 }

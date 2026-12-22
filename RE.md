@@ -619,3 +619,15 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::ProcessState` | `0x0809f6f0` | Hồi máu tự nhiên mỗi 10 khung (`m_LoopFrames % 10 == 0`): `m_CurrentLife = clamp(m_CurrentLife + m_CurrentLifeReplenish, 0, m_CurrentLifeMax)`. |
 | `KNpc::DoHurt` | `0x08099270` | Bỏ qua khi đang `do_hurt`/`do_death` hoặc `HitRecover >= 100`. Tỉ lệ khựng là 50% (`0x31 < g_Random(100)`, khác bản `minhphung` bị cộng ngược `50 + HitRecover * 50 / 100`). Thời gian khựng `max(1, HurtFrame * (100 - HitRecover) / 100)`. |
 | `KNpcGold::RecoverBackData` | `0x080b44e0` | Khôi phục đầy đủ cả 5 `*Resist`, 5 `*ResistMax` và `LifeReplenish` từ bản gốc (không đặt về `0`). |
+
+---
+
+## Phần 8 — Đối chiếu sinh vật phẩm & thuộc tính gốc (`jx_linux_y`, #65)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KItemGenerator::Gen_MagicAttrib` | `0x08072a10` | Với `nGameVersion < 2` (SHXT): `nDecide = g_Random(100) / (nLucky / 5 + 1)`. Duyệt 6 khe (`slot & 1 == 0` là tiền tố), lọc `m_DropRate[nType] > nDecide`, `req_level <= ma_lv`, cùng ngũ hành và không trùng `nPropKind`. Chọn **đều** trong tập đã lọc (không theo trọng số, không nới cấp `+1/+2`). Quay đủ 3 tham số `aryRange[0..2]` độc lập trong `[nMin, nMax]`. |
+| `KItemGenerator::Gen_Equipment` | `0x08072df0` | Giữ nguyên giá mẫu (`SetAttrib_CBR`), không nhân giá theo số dòng ma pháp. |
+| `KItemGenerator::Gen_Quest` | `0x080716d0` | Lấy trực tiếp thuộc tính từ bảng `questkey.txt` (giá mặc định `0`). |
+| `KNpcAttribModify::AddPhysicsDamageP` | `0x080b18a0` | Tham số 3 (`nValue[2].abs()`): `6` = mọi vũ khí, `7` = ám khí, `8` = cận chiến, `9` = tay không, `0..=5` = loại cận chiến cụ thể (`particular`). |
+| `_lua_NewItem` | `0x0812d650` | `AddItem` 6 tham số (`iVar1 == 9` sau khi chèn version/seed/quality) đặt `nMagicLevel[0..5] = 0`, nên chỉ `luck` thôi không tự sinh dòng ma pháp. |
