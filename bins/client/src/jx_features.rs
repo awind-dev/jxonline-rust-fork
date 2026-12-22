@@ -639,6 +639,26 @@ pub struct ShopEntryView {
     pub stackable: bool,
     pub width: u8,
     pub height: u8,
+    pub preview: crate::inv_ui::ClientItem,
+}
+
+#[derive(Clone, Default)]
+struct EquipTemplateView {
+    name: String,
+    price: i32,
+    icon: String,
+    req_level: i32,
+    req_str: i32,
+    req_dex: i32,
+    req_sex: Option<u8>,
+    req_faction: Option<u8>,
+    min_dmg: i32,
+    max_dmg: i32,
+    defense: i32,
+    attack_rating_pct: i32,
+    durability: i32,
+    width: u8,
+    height: u8,
 }
 
 #[derive(Resource, Default)]
@@ -669,8 +689,7 @@ impl ShopCatalog {
         };
 
         // Load equipment tables (`genre = 0`) keyed by `(detail, particular, level)`.
-        // Value: `(name_raw, price, icon_spr, req_level, width, height)`
-        let mut equips: HashMap<(u8, u8, i32), (String, i32, String, i32, u8, u8)> = HashMap::new();
+        let mut equips: HashMap<(u8, u8, i32), EquipTemplateView> = HashMap::new();
         const EQUIP_FILES: &[(&str, u8)] = &[
             ("settings/item/meleeweapon.txt", 0),
             ("settings/item/rangeweapon.txt", 1),
@@ -698,6 +717,15 @@ impl ShopCatalog {
             let c_lv = col("等级");
             let c_w = col("宽度");
             let c_h = col("高度");
+            let base_cols: Vec<(Option<usize>, Option<usize>, Option<usize>)> = (1..=7)
+                .map(|i| {
+                    (
+                        col(&format!("基础属性{i}类型")),
+                        col(&format!("基础属性{i}最小值")),
+                        col(&format!("基础属性{i}最大值")),
+                    )
+                })
+                .collect();
             let req_cols: Vec<(Option<usize>, Option<usize>)> = (1..=6)
                 .map(|i| (col(&format!("需求属性{i}类型")), col(&format!("需求属性{i}数值"))))
                 .collect();
@@ -735,18 +763,55 @@ impl ShopCatalog {
                     .and_then(|i| cells.get(i))
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
-                let mut req_lv = if level <= 1 { 1 } else { (level - 1) * 7 };
+                let mut min_dmg = 0i32;
+                let mut max_dmg = 0i32;
+                let mut defense = 0i32;
+                let mut attack_rating_pct = 0i32;
+                let mut durability = 0i32;
+                for &(ct, cmin, cmax) in &base_cols {
+                    let ty = ct
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let vmin = cmin
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let vmax = cmax
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(vmin);
+                    let val = if vmax != 0 { vmax } else { vmin };
+                    match ty {
+                        28 => min_dmg = val,
+                        29 => max_dmg = val,
+                        30 => defense = val,
+                        31 => durability = val.max(0),
+                        167 => attack_rating_pct = val,
+                        _ => {}
+                    }
+                }
+                let mut req_level = if level <= 1 { 1 } else { (level - 1) * 7 };
+                let mut req_str = 0i32;
+                let mut req_dex = 0i32;
+                let mut req_sex = None;
+                let mut req_faction = None;
                 for &(ct, cv) in &req_cols {
                     let ty = ct
                         .and_then(|i| cells.get(i))
                         .and_then(|s| s.trim().parse::<i32>().ok())
                         .unwrap_or(0);
-                    if ty == 36 {
-                        if let Some(v) = cv
-                            .and_then(|i| cells.get(i))
-                            .and_then(|s| s.trim().parse::<i32>().ok())
-                        {
-                            req_lv = v.max(1);
+                    let val = cv
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok());
+                    if let Some(v) = val {
+                        match ty {
+                            32 => req_str = v.max(0),
+                            33 => req_dex = v.max(0),
+                            36 => req_level = v.max(1),
+                            38 => req_sex = u8::try_from(v).ok().filter(|&s| s <= 1),
+                            39 => req_faction = u8::try_from(v).ok(),
+                            _ => {}
                         }
                     }
                 }
@@ -762,9 +827,23 @@ impl ShopCatalog {
                     .filter(|&v| v > 0)
                     .unwrap_or(1)
                     .clamp(1, 10);
-                equips
-                    .entry((detail, particular, level))
-                    .or_insert((name, price, icon, req_lv, width, height));
+                equips.entry((detail, particular, level)).or_insert(EquipTemplateView {
+                    name,
+                    price,
+                    icon,
+                    req_level,
+                    req_str,
+                    req_dex,
+                    req_sex,
+                    req_faction,
+                    min_dmg,
+                    max_dmg,
+                    defense,
+                    attack_rating_pct,
+                    durability,
+                    width,
+                    height,
+                });
             }
         }
 
@@ -934,46 +1013,124 @@ impl ShopCatalog {
                 match genre {
                     1 => {
                         if let Some(pot) = potions.0.get(&(detail as u8, level)) {
+                            let name = crate::vi::item_name(&pot.name);
+                            let price = resolve_price(silver, coin, pot.price);
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre: 1,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: pot.effects.iter().map(|&(a, v, _)| (a, v)).collect(),
+                                magic_times: pot.effects.iter().map(|&(_, _, t)| t).collect(),
+                                icon: pot.icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(&pot.name),
+                                name,
                                 subtitle: pot.effect_summary(),
-                                price: resolve_price(silver, coin, pot.price),
+                                price,
                                 icon_spr: Some(pot.icon.clone()),
                                 stackable: true,
                                 width: 1,
                                 height: 1,
+                                preview,
                             });
                         }
                     }
                     0 => {
                         if let (Ok(d8), Ok(p8)) = (u8::try_from(detail), u8::try_from(part)) {
-                            if let Some((raw_name, price, icon, req_lv, w, h)) =
-                                equips.get(&(d8, p8, level))
-                            {
+                            if let Some(tpl) = equips.get(&(d8, p8, level)) {
+                                let name = crate::vi::item_name(&tpl.name);
+                                let price = resolve_price(silver, coin, tpl.price);
                                 let s_lbl = series_label_vi(series);
                                 let subtitle = if s_lbl.is_empty() {
-                                    format!("Cấp {level} · Yêu cầu cấp {req_lv}")
+                                    format!("Cấp {level} · Yêu cầu cấp {}", tpl.req_level)
                                 } else {
-                                    format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {req_lv}")
+                                    format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {}", tpl.req_level)
+                                };
+                                let preview = crate::inv_ui::ClientItem {
+                                    uid: 0,
+                                    genre: 0,
+                                    count: 1,
+                                    price,
+                                    detail,
+                                    particular: part,
+                                    series,
+                                    level,
+                                    req_level: tpl.req_level,
+                                    req_sex: tpl.req_sex,
+                                    req_str: tpl.req_str,
+                                    req_dex: tpl.req_dex,
+                                    req_faction: tpl.req_faction,
+                                    quality: 0,
+                                    active_count: 0,
+                                    min_dmg: tpl.min_dmg,
+                                    max_dmg: tpl.max_dmg,
+                                    defense: tpl.defense,
+                                    attack_rating_pct: tpl.attack_rating_pct,
+                                    durability: tpl.durability,
+                                    max_durability: tpl.durability,
+                                    width: tpl.width,
+                                    height: tpl.height,
+                                    grid_x: 0,
+                                    grid_y: 0,
+                                    grid_tab: 0,
+                                    gold_set_id: 0,
+                                    gold_set_total: 0,
+                                    magic_level_sum: 0,
+                                    base_price: price,
+                                    magic: Vec::new(),
+                                    magic_times: Vec::new(),
+                                    icon: tpl.icon.clone(),
+                                    name: name.clone(),
                                 };
                                 entries.push(ShopEntryView {
                                     buy_key,
-                                    name: crate::vi::item_name(raw_name),
+                                    name,
                                     subtitle,
-                                    price: resolve_price(silver, coin, *price),
-                                    icon_spr: (!icon.is_empty()).then(|| icon.clone()),
+                                    price,
+                                    icon_spr: (!tpl.icon.is_empty()).then(|| tpl.icon.clone()),
                                     stackable: false,
-                                    width: *w,
-                                    height: *h,
+                                    width: tpl.width,
+                                    height: tpl.height,
+                                    preview,
                                 });
                             }
                         }
                     }
                     4 | 5 => {
-                        if let Some((raw_name, price, icon, desc)) =
+                        if let Some((raw_name, tpl_price, icon, desc)) =
                             simples.get(&(genre, detail)).or_else(|| simples.get(&(genre, 0)))
                         {
+                            let name = crate::vi::item_name(raw_name);
+                            let price = resolve_price(silver, coin, *tpl_price);
                             let subtitle = if genre == 5 {
                                 "Dùng để hồi thành tức thì".to_string()
                             } else if !desc.is_empty() {
@@ -981,36 +1138,112 @@ impl ShopCatalog {
                             } else {
                                 "Vật phẩm tạp hóa".to_string()
                             };
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: Vec::new(),
+                                magic_times: Vec::new(),
+                                icon: icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(raw_name),
+                                name,
                                 subtitle,
-                                price: resolve_price(silver, coin, *price),
+                                price,
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: genre == 5,
                                 width: 1,
                                 height: 1,
+                                preview,
                             });
                         }
                     }
                     6 => {
-                        if let Some((raw_name, price, icon, desc, stackable)) =
+                        if let Some((raw_name, tpl_price, icon, desc, stackable)) =
                             magics.get(&(detail, part))
                         {
+                            let name = crate::vi::item_name(raw_name);
+                            let price = resolve_price(silver, coin, *tpl_price);
                             let subtitle = if !desc.is_empty() {
                                 desc.chars().take(54).collect()
                             } else {
                                 "Kỳ Trân dị bảo".to_string()
                             };
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre: 6,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: Vec::new(),
+                                magic_times: Vec::new(),
+                                icon: icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(raw_name),
+                                name,
                                 subtitle,
-                                price: resolve_price(silver, coin, *price),
+                                price,
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: *stackable,
                                 width: 1,
                                 height: 1,
+                                preview,
                             });
                         }
                     }
@@ -1055,6 +1288,7 @@ pub struct ShopState {
     pub page: usize,
     pub sell_mode: bool,
     pub repair_mode: bool,
+    pub hovered_entry: Option<(i32, usize)>,
     pub held_click: HeldClickGuard,
 }
 
@@ -1099,6 +1333,7 @@ pub struct ShopQtyLabel;
 
 #[derive(Component)]
 pub struct ShopBuyBtn {
+    pub entry_index: usize,
     pub key: String,
     pub stackable: bool,
     pub label: String,
@@ -1117,9 +1352,6 @@ pub struct ShopSellWhiteBtn;
 pub struct ShopRepairAllBtn;
 
 #[derive(Component)]
-pub struct ShopRepairAllActionBtn;
-
-#[derive(Component)]
 pub struct ShopCloseBtn;
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1128,7 +1360,6 @@ pub struct ShopInputParams<'w> {
     actions: ResMut<'w, HudActions>,
     shop: ResMut<'w, ShopState>,
     ui_state: ResMut<'w, InGameUiState>,
-    inv: Res<'w, crate::inv_ui::InventoryState>,
     catalog: Res<'w, ShopCatalog>,
     files: Res<'w, Files>,
     images: ResMut<'w, Assets<Image>>,
@@ -1263,6 +1494,7 @@ fn rebuild_shop_contents(
                 BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
                 BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
                 ShopBuyBtn {
+                    entry_index: pl.index,
                     key: entry.buy_key.clone(),
                     stackable: entry.stackable,
                     label,
@@ -1356,29 +1588,6 @@ pub fn spawn_shop_ui(
                 ));
             });
 
-            // Shown only when in Repair mode: repairs all damaged worn + bag gear
-            panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(40.0 * sc),
-                    top: Val::Px(47.0 * sc),
-                    width: Val::Px(134.0 * sc),
-                    height: Val::Px(21.0 * sc),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.14, 0.28, 0.16, 0.96)),
-                BorderColor::all(BORDER_GOLD),
-                ShopRepairAllActionBtn,
-            ))
-            .with_children(|b| {
-                b.spawn(BitmapText::label("Sửa tất cả", 10.5 * sc, TEXT_GOLD));
-            });
-
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1440,7 +1649,7 @@ pub fn spawn_shop_ui(
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ShopUiQueries<'w, 's> {
-    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>, Without<ShopRepairAllActionBtn>)>,
+    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
     title_q: Query<'w, 's, &'static mut Text, (With<ShopTitleText>, Without<ShopCashText>, Without<ShopPageText>, Without<ShopHoverText>)>,
     cash_q: Query<'w, 's, &'static mut Text, (With<ShopCashText>, Without<ShopTitleText>, Without<ShopPageText>, Without<ShopHoverText>)>,
@@ -1457,7 +1666,6 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
             Without<ShopRepairAllBtn>,
-            Without<ShopRepairAllActionBtn>,
         ),
     >,
     mode_q: Query<
@@ -1469,7 +1677,6 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
             Without<ShopRepairAllBtn>,
-            Without<ShopRepairAllActionBtn>,
         ),
     >,
     page_q: Query<
@@ -1481,7 +1688,6 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopModeBtn>,
             Without<ShopBuyBtn>,
             Without<ShopRepairAllBtn>,
-            Without<ShopRepairAllActionBtn>,
         ),
     >,
     btns_q: Query<
@@ -1493,7 +1699,6 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopModeBtn>,
             Without<ShopPageBtn>,
             Without<ShopRepairAllBtn>,
-            Without<ShopRepairAllActionBtn>,
         ),
     >,
     repair_mode_q: Query<
@@ -1506,22 +1711,6 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopModeBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopRepairAllActionBtn>,
-        ),
-    >,
-    repair_all_action_q: Query<
-        'w,
-        's,
-        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut Node, &'static mut BackgroundColor),
-        (
-            With<ShopRepairAllActionBtn>,
-            Without<ShopOverlay>,
-            Without<ShopItemsContainer>,
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopRepairAllBtn>,
         ),
     >,
 }
@@ -1548,6 +1737,7 @@ pub fn update_shop_ui(
             inp.shop.open = false;
             inp.shop.sell_mode = false;
             inp.shop.repair_mode = false;
+            inp.shop.hovered_entry = None;
             let _ = net.tx.send("shop_close".into());
             audio.play_ui(UiSound::WndOpenClose);
         } else if stats.fight_state != 0 {
@@ -1564,6 +1754,7 @@ pub fn update_shop_ui(
     if !inp.shop.open {
         inp.shop.sell_mode = false;
         inp.shop.repair_mode = false;
+        inp.shop.hovered_entry = None;
         inp.shop.held_click.on_close();
         *was_open = false;
         return;
@@ -1614,6 +1805,7 @@ pub fn update_shop_ui(
         inp.shop.open = false;
         inp.shop.sell_mode = false;
         inp.shop.repair_mode = false;
+        inp.shop.hovered_entry = None;
         ui_pointer.consume_left();
         let _ = net.tx.send("shop_close".into());
         audio.play_ui(UiSound::WndOpenClose);
@@ -1661,36 +1853,6 @@ pub fn update_shop_ui(
         }
         ui_pointer.consume_left();
         audio.play_ui(UiSound::WndOpenClose);
-    }
-
-    // "Sửa tất cả" button visible only during Repair mode
-    for (cn, tf, mut node, mut bg) in &mut q.repair_all_action_q {
-        node.display = if inp.shop.repair_mode { Display::Flex } else { Display::None };
-        if !inp.shop.repair_mode {
-            continue;
-        }
-        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if hot {
-            Color::srgba(0.24, 0.44, 0.26, 0.98)
-        } else {
-            Color::srgba(0.14, 0.28, 0.16, 0.96)
-        };
-        if hot && released {
-            ui_pointer.consume_left();
-            let uids: Vec<u32> = inp
-                .inv
-                .equipped
-                .iter()
-                .flatten()
-                .chain(inp.inv.bag.iter())
-                .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
-                .map(|it| it.uid)
-                .collect();
-            for uid in uids {
-                let _ = net.tx.send(format!("repair {uid}"));
-            }
-            audio.play_ui(UiSound::PickPutItem);
-        }
     }
 
     let total_pages = (*cached_total_pages).max(1);
@@ -1758,9 +1920,12 @@ pub fn update_shop_ui(
 
     let mut hover_label = if inp.shop.sell_mode {
         "[BÁN] Nhấp đồ trong Hành trang".to_string()
+    } else if inp.shop.repair_mode {
+        "[SỬA] Nhấp đồ để sửa".to_string()
     } else {
         String::new()
     };
+    let mut hovered_entry: Option<(i32, usize)> = None;
     let buy_qty = inp.shop.qty.clamp(1, 20);
     if !rebuilt {
         for (btn, cn, tf, mut bg, mut border) in &mut q.btns_q {
@@ -1769,6 +1934,7 @@ pub fn update_shop_ui(
                 bg.0 = Color::srgba(0.32, 0.28, 0.14, 0.65);
                 *border = BorderColor::all(BORDER_GOLD);
                 hover_label = btn.label.clone();
+                hovered_entry = Some((inp.shop.shop_id, btn.entry_index));
                 if buy_active && (released || right_released) {
                     if released {
                         ui_pointer.consume_left();
@@ -1788,10 +1954,9 @@ pub fn update_shop_ui(
             }
         }
     }
+    inp.shop.hovered_entry = hovered_entry;
     for mut t in &mut q.hover_text_q {
-        if inp.shop.repair_mode {
-            t.0.clear();
-        } else if t.0 != hover_label {
+        if t.0 != hover_label {
             t.0 = hover_label.clone();
         }
     }
