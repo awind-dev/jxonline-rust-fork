@@ -140,7 +140,7 @@ pub fn apply(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables
 }
 
 /// `FindAroundPlayer`: same world and within the 3x3 regions around the inviter.
-fn around(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+pub(crate) fn around(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
     let ((ax, ay), ..) = jx_data::locate_with_offset(a.1, a.2);
     let ((bx, by), ..) = jx_data::locate_with_offset(b.1, b.2);
     a.0 == b.0 && (ax - bx).abs() <= 1 && (ay - by).abs() <= 1
@@ -379,7 +379,25 @@ pub fn share_kill_exp(
     npc_level: i32,
     npc: (i32, i32, i32),
 ) -> Option<(i32, i32)> {
-    let team = teams.team_of(killer)?;
+    share_team_exp(people, teams, tables, killer, killer, exp, npc_level, npc)
+        .map(|(res, _)| res)
+}
+
+/// Distributes `exp` to the party containing `team_acct` (`KNpcDeathCalcExp::CalcExp` + `KPlayer::AddExp`).
+/// Skips queueing the `msg` line for `msg_skip` (the last-hit killer, whose `kill` line is emitted
+/// by `apply_npc_death_rewards`), returning `Some(((gained, levels), nearest_anchor))` when `team_acct`
+/// belongs to a party.
+pub fn share_team_exp(
+    people: &mut People,
+    teams: &TeamManager,
+    tables: &PlayerTables,
+    team_acct: &str,
+    msg_skip: &str,
+    exp: i32,
+    npc_level: i32,
+    npc: (i32, i32, i32),
+) -> Option<((i32, i32), Option<String>)> {
+    let team = teams.team_of(team_acct)?;
     let sharers: Vec<Sharer> = team
         .people()
         .into_iter()
@@ -396,6 +414,7 @@ pub fn share_kill_exp(
             })
         })
         .collect();
+    let anchor = nearest_in_range(npc, &sharers).map(|p| p.acct.clone());
     let split = split_kill_exp(exp, npc, &sharers, &team.leader, &tables.lead_exp_share);
     let mut killer_result = (0, 0);
     for (acct, raw) in split.exp {
@@ -408,7 +427,7 @@ pub fn share_kill_exp(
         let (gained, levels) = r.stats.add_combat_exp(boosted, npc_level, tables);
         r.stat_dirty = true;
         let level = r.stats.level;
-        if acct == killer {
+        if acct == msg_skip {
             killer_result = (gained, levels);
             continue;
         }
@@ -426,7 +445,7 @@ pub fn share_kill_exp(
             }
         }
     }
-    Some(killer_result)
+    Some((killer_result, anchor))
 }
 
 #[cfg(test)]
@@ -471,6 +490,7 @@ mod glue_tests {
             last_move_at: None,
             last_attack_at: None,
             pk_switch_at: None,
+            revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,

@@ -723,6 +723,8 @@ pub struct PlayerTables {
     pub lead_levels: Vec<(i64, i32)>,
     /// `level_add.txt` `LeadExpShare` per series (KLevelAdd::GetLeadExpShare).
     pub lead_exp_share: [i32; 5],
+    /// `PKRate.ini` and `PKPunish.txt`.
+    pub pk: crate::pk::PkConfig,
 }
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
@@ -1012,6 +1014,7 @@ impl PlayerTables {
             skill_by_name,
             lead_levels,
             lead_exp_share,
+            pk: crate::pk::PkConfig::load(root),
         }
     }
 
@@ -1214,31 +1217,6 @@ pub fn skill_exp_to_next(level: i32) -> i64 {
 
 pub const GAME_UPDATE_TIME: i32 = 10;
 
-/// Checks Minh Phụng-accurate PK attack rules (`KNpcSet.cpp:136-154`, `1168-1186`):
-/// - `pk_mode == 0` (Luyện công): cannot attack other players.
-/// - `cur_camp == 0` (chữ trắng / tân thủ): cannot attack or be attacked by players.
-/// - `pk_mode == 2` (Đồ sát / `camp_free`): can attack BOTH different-color AND same-color non-white
-///   players, even if the target is in Luyện công.
-/// - `pk_mode == 1` (Chiến đấu): can attack different-color players only; same-color cannot fight.
-pub fn can_pk_attack(attacker: &CharacterStats, target: &CharacterStats) -> Result<(), &'static str> {
-    if attacker.pk_mode == 0 {
-        return Err("Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!");
-    }
-    if attacker.cur_camp == 0 || target.cur_camp == 0 {
-        return Err("Không thể tấn công người chơi chữ trắng (tân thủ)!");
-    }
-    if attacker.pk_mode == 2 || target.pk_mode == 2 {
-        return Ok(());
-    }
-    if target.pk_mode == 0 {
-        return Err("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!");
-    }
-    if attacker.cur_camp == target.cur_camp {
-        return Err("Hai người cùng màu không thể tấn công nhau ở chế độ Chiến đấu!");
-    }
-    Ok(())
-}
-
 /// Active potion HoT state matching `KState` (`m_LifeState` / `m_ManaState` in `KNpc.cpp` & `KNpcAttribModify.cpp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PotionState {
@@ -1320,6 +1298,17 @@ pub struct AuraStateBonus {
     pub fire_enhance_p: i32,
 }
 
+/// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
+pub const TOWN_PORTAL_TIME_FRAMES: i32 = 0x708;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortalPos {
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+    pub remaining_frames: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1354,6 +1343,10 @@ pub struct CharacterStats {
     pub fight_state: i32,
     /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
+    /// PK value (`KPlayerPK::m_nPKValue`), 0 to 10.
+    pub pk_value: i32,
+    /// `KNpc::SetFightMode` ran since the last tick; it closes the revenge (`pk::tick`). Not saved.
+    pub fight_mode_set: bool,
     pub tasks: HashMap<i32, i32>,
     pub task_temps: HashMap<i32, i32>,
     pub event_items: HashMap<String, i32>,
@@ -1362,11 +1355,12 @@ pub struct CharacterStats {
     pub bag: Vec<ItemInstance>,
     pub store_box: Vec<ItemInstance>,
     pub store_cash: i32,
-    pub portals: i32,
     /// Visited coach stations (`AddStation` / `GetStation`).
     pub stations: Vec<i32>,
     /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
     pub waypoints: Vec<i32>,
+    /// Saved return point from Town Portal (`KPlayer::m_sPortalPos`).
+    pub portal_pos: Option<PortalPos>,
     /// Leadership level (统率等级); see `PlayerTables::lead_member_count`.
     pub lead_level: i32,
     /// Cumulative leadership EXP.
@@ -1387,6 +1381,14 @@ pub struct CharacterStats {
     pub aura_bonuses: Vec<(u16, AuraStateBonus)>,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
     pub disabled_use_town_p: bool,
+    /// Active player `KTimerTaskFun` id (0 = none).
+    pub timer_task_id: u32,
+    /// Remaining frames (18 FPS) for the active player timer task.
+    pub timer_rest_frames: u64,
+    /// `SetLogoutRV(flag)`: whether disconnecting should send player back to revive point.
+    pub logout_rv: bool,
+    /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
+    pub death_script: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1533,6 +1535,8 @@ impl CharacterStats {
             run_speed: tables.run_speed,
             move_state: MoveState::Stand,
             pk_mode: 0,
+            pk_value: 0,
+            fight_mode_set: false,
             skills: vec![
                 PlayerSkill { id: 53, level: 1, exp: 0 }, // 短兵物理攻击
                 PlayerSkill { id: 1, level: 1, exp: 0 },  // 长兵物理攻击
@@ -1555,9 +1559,9 @@ impl CharacterStats {
             bag: Vec::new(),
             store_box: Vec::new(),
             store_cash: 0,
-            portals: 5,
             stations: Vec::new(),
             waypoints: Vec::new(),
+            portal_pos: None,
             lead_level: 1,
             lead_exp: 0,
             equip_hp_bonus: 0,
@@ -1573,6 +1577,10 @@ impl CharacterStats {
             skill_states: Vec::new(),
             aura_bonuses: Vec::new(),
             disabled_use_town_p: false,
+            timer_task_id: 0,
+            timer_rest_frames: 0,
+            logout_rv: false,
+            death_script: String::new(),
         }
     }
 
@@ -1628,6 +1636,17 @@ impl CharacterStats {
             let drop_n = self.notes.len() - 30;
             self.notes.drain(0..drop_n);
         }
+    }
+
+    /// `KNpc::SetFightMode`: also closes the revenge, even when the value stays the same.
+    pub fn set_fight_state(&mut self, state: i32) {
+        self.fight_state = state;
+        self.fight_mode_set = true;
+    }
+
+    /// `KPlayerPK::SetPKValue`.
+    pub fn set_pk_value(&mut self, value: i32) {
+        self.pk_value = value.clamp(0, crate::pk::MAX_PK_VALUE);
     }
 
     /// Original `KNpc::DeathPunish(enumDEATH_MODE_NPC_KILL)`:
@@ -2099,6 +2118,12 @@ impl CharacterStats {
     /// Tick all active timed skill states by 1 server frame (18 FPS).
     /// Returns `true` if any state expired on this tick.
     pub fn tick_skill_states(&mut self) -> bool {
+        if let Some(ref mut p) = self.portal_pos {
+            p.remaining_frames -= 1;
+            if p.remaining_frames <= 0 {
+                self.portal_pos = None;
+            }
+        }
         if self.skill_states.is_empty() {
             if !self.aura_bonuses.is_empty() {
                 self.aura_bonuses.clear();
@@ -3449,7 +3474,7 @@ impl CharacterStats {
             .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
             .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} pk={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} pk={} pkv={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -3485,6 +3510,7 @@ impl CharacterStats {
             sit,
             self.fight_state,
             self.pk_mode,
+            self.pk_value,
             self.sex,
             faction,
             self.cash,
@@ -3494,7 +3520,7 @@ impl CharacterStats {
             slots,
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
-            self.portals.max(0),
+            self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
             self.lucky(),
             self.repute(),
             self.world_stat,
@@ -3809,6 +3835,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 85, val: 15, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -3844,6 +3872,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 111, val: 15, param3: 0 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
         });
@@ -3913,6 +3943,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![
                 MagicLine { attr_id: 85, val: 20, param3: 0 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
                 MagicLine { attr_id: 101, val: 15, param3: 0 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
@@ -3954,6 +3986,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -3990,6 +4024,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4025,6 +4061,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4091,6 +4129,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4126,6 +4166,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4179,6 +4221,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 85, val: 50, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -4340,6 +4384,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 100, val: 10, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -4435,6 +4481,9 @@ mod tests {
             base_max_dmg: 0,
             base_walk_speed: 0,
             base_has_drops: false,
+            base_treasure: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 960,
             has_drops: false,
             drop_rate_file: String::new(),
@@ -4451,6 +4500,8 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel
@@ -4524,6 +4575,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             price: 0,
             obj_idx: 0,
             icon: String::new(),
@@ -4608,6 +4661,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4732,6 +4787,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4783,6 +4840,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4846,6 +4905,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4906,6 +4967,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4955,6 +5018,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5017,6 +5082,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5248,6 +5315,8 @@ mod tests {
             req_faction: None,
             quality: 2,
             price: 100,
+            base_price: 100,
+            magic_level_sum: 0,
             icon: String::new(),
             obj_idx: 0,
             width: 1,
