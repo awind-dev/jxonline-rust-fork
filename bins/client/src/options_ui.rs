@@ -442,7 +442,7 @@ mod tests {
     use super::*;
 
     fn places() -> Option<Places> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/client/ui/ui3/UiOptions.ini");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/client/ui/ui3/uioptions.ini");
         let text = std::fs::read_to_string(path).ok()?;
         Some(Places::read(&parse_ini(&text)))
     }

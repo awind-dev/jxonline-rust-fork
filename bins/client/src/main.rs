@@ -835,7 +835,7 @@ fn setup(
     let cjk_font = match files.read("font/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => fonts.add(f),
         None => {
-            warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
+            warn!("no CJK font in data/client/font; Vietnamese/CJK text may not render");
             Handle::default()
         }
     };

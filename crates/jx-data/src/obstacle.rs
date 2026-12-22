@@ -166,8 +166,8 @@ mod tests {
     #[test]
     fn baling_region_101_95_at_521_977_is_walkable() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let srv = manifest.join("../../data/server/maps/两湖区/巴陵县/v_095/101_Region_S.dat");
-        let cli = manifest.join("../../data/client/maps/两湖区/巴陵县/v_095/101_Region_C.dat");
+        let srv = manifest.join("../../data/server/maps/两湖区/巴陵县/v_095/101_region_s.dat");
+        let cli = manifest.join("../../data/client/maps/两湖区/巴陵县/v_095/101_region_c.dat");
         if !srv.is_file() || !cli.is_file() {
             return;
         }
