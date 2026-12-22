@@ -721,7 +721,7 @@ pub fn sync_chat_ui(
             }
             ChatPart::Input => {
                 fill = Some(if chat.typing { layout.focus_color } else { Color::NONE });
-                let columns = (parts.input.w / CHAR_W) as usize - 1;
+                let columns = ((parts.input.w / CHAR_W) as usize).saturating_sub(1);
                 let (line, color) = if chat.typing {
                     (format!("{}_", chat.draft_tail(columns)), layout.input_color)
                 } else if chat.draft.is_empty() {
