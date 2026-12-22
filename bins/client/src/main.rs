@@ -832,7 +832,7 @@ fn setup(
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
     commands.insert_resource(audio);
-    let cjk_font = match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+    let cjk_font = match files.read("font/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => fonts.add(f),
         None => {
             warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
