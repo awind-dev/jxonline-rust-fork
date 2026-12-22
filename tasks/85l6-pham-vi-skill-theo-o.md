@@ -30,7 +30,15 @@ Vị trí trong mã:
 - `SkillDef::aoe_radius`, `bins/gameserver/src/player.rs:289`. Chú thích ở đây ghi `nRangeX = DmgRange / 2`, khác với mô tả trên. Đối chiếu với `ProcessCollision` trước khi sửa.
 - `collid_radius` và `dmg_radius` trong `spawn_skill_missiles`, `bins/gameserver/src/listen.rs:2351`
 - Nơi dùng `aoe_radius`: `bins/gameserver/src/listen.rs:2231`, `:5096`, `:6409`, `:6747`
-- `resolve_aura_spec`, `bins/gameserver/src/aura.rs:61`
+- `resolve_aura_spec`, `bins/gameserver/src/aura.rs:61`, gồm giá trị dự phòng 400 px ở `:67`
+- Kiểm tra hình tròn của vòng sáng: `bins/gameserver/src/aura.rs:301`, `:378`, `:461`, `:522`, `:635`
+- Kiểm tra hình tròn của đạn: `bins/gameserver/src/listen.rs:2794`, `:2926`. Giữ cách tính theo đoạn đường đạn vừa bay (`:2780`), để đạn nhanh không xuyên qua mục tiêu
+- Bùa chú nhóm: `bins/gameserver/src/listen.rs:6488` (tối thiểu 170 px), `:6506`
+- Đòn vùng trong PK: `pk::splash`, `bins/gameserver/src/pk.rs:435`, `:461`
+
+Phạm vi 10 và 14 của vòng sáng ở phần dưới là giá trị của missile con trong bảng "Bị động, vòng sáng và hồi máu" của epic `0mwk`.
+
+PR #133 sửa cùng đoạn mã đạn trong `listen.rs`. Nếu PR đó đã merge, đọc lại các vị trí trên trước khi sửa.
 
 Hàm gốc trong `re/dump/jx_linux_y`:
 

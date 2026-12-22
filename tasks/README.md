@@ -27,7 +27,7 @@ Task **sẵn sàng** khi đủ cả bốn điều kiện:
 
 Chọn `priority` nhỏ nhất trước. Nếu bằng nhau, chọn task bất kỳ.
 
-Epic chưa có task con là việc lập kế hoạch: PR của nó chỉ thêm các file task con, không sửa code game, và epic vẫn `open`.
+Epic chưa có task con là việc lập kế hoạch. Nhận nó như một task: PR của nó chỉ thêm các file task con và cập nhật file epic, không sửa code game. Epic vẫn `open`, và `owner` để trống lại trong PR đó.
 
 ## Nhận task
 
@@ -67,9 +67,9 @@ git ls-tree --name-only origin/main tasks/ | grep '/<id>-'   # không được i
 git grep -il '<từ khóa>' origin/main -- 'tasks/*-*.md'       # tìm task trùng
 ```
 
-Chép mẫu bên dưới rồi mở PR. Ai cũng tạo được task. Task mới tìm thấy khi đang làm việc khác có thể nằm chung PR đó. Người khác chỉ thấy task sau khi PR merge.
+Chép mẫu bên dưới, commit, rồi mở PR từ nhánh `chore/tao-task-<id>`. Không dùng tên `task/...` cho nhánh này, vì tên đó là dấu hiệu đã nhận task. Ai cũng tạo được task. Task mới tìm thấy khi đang làm việc khác có thể nằm chung PR đó. Người khác chỉ thấy task sau khi PR merge.
 
-- Một task vừa một PR. Việc lớn hơn thì chia thành nhiều task dưới một epic.
+- Một task vừa một PR. Việc vừa một PR không cần epic: ghi kế hoạch ngay trong file task. Việc lớn hơn thì chia thành nhiều task dưới một epic.
 - File task phải đủ để bắt đầu làm: không nhắc tới file trên máy cá nhân, đoạn chat hay đường dẫn local. Thiết kế dùng chung đặt ở epic, và task ghi rõ epic đó.
 - Không ghi thông tin cá nhân. Repo này công khai.
 
@@ -112,7 +112,7 @@ Mỗi trường nằm trên một dòng, để `git grep` đọc được.
 |---|---|---|
 | `status` | `open`, `blocked`, `done` | `blocked` chỉ dùng khi bị chặn bởi việc ngoài `tasks/`. Ghi nguyên nhân ở `## Bối cảnh`. |
 | `type` | `task`, `epic` | Epic gom các task và giữ thiết kế dùng chung. |
-| `priority` | `1` đến `4` | `1` là gấp nhất. |
+| `priority` | `1` đến `4` | `1`: chặn nhiều task khác hoặc làm hỏng game. `2`: mặc định. `3`: nên có. `4`: để sau. |
 | `parent` | một ID, hoặc để trống | Epic chứa task này. |
 | `deps` | `[]` hoặc `[k7m2, 9qhd]` | Các task phải `done` trước. Không được tạo vòng lặp. |
 | `owner` | tài khoản GitHub, hoặc để trống | Chỉ ghi khi nhận task. |
