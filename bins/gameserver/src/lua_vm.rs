@@ -907,37 +907,12 @@ pub struct NpcComputedStats {
     pub poison_res: i32,
 }
 
-/// Evaluates `NpcS.txt` level formulas via `\script\NpcLevelScript\*.lua` (cached per script file).
+/// Evaluates `NpcS.txt` level formulas via `\script\npclevelscript\*.lua` (cached per script file).
+/// Always calls the 4-arg `GetNpcLevelData(Series, Level, StyleName, ParamStr)` and
+/// 6-arg `GetNpcKeyData(Series, Level, StyleName, Param1, Param2, Param3)` matching `jx_linux_y`.
 pub struct NpcLevelScriptEvaluator<'a> {
     root: &'a DataRoot,
-    /// `(lua_state, key_data_takes_series, level_data_takes_series)`.
-    states: HashMap<String, Option<(LuaState, bool, bool)>>,
-}
-
-fn detect_get_npc_key_data_takes_series(code: &str) -> bool {
-    if let Some(pos) = code.find("GetNpcKeyData") {
-        let rest = &code[pos + "GetNpcKeyData".len()..];
-        if let Some(open) = rest.find('(') {
-            if let Some(close) = rest[open + 1..].find(')') {
-                let params = &rest[open + 1..open + 1 + close];
-                return params.matches(',').count() >= 5;
-            }
-        }
-    }
-    false
-}
-
-fn detect_get_npc_level_data_takes_series(code: &str) -> bool {
-    if let Some(pos) = code.find("GetNpcLevelData") {
-        let rest = &code[pos + "GetNpcLevelData".len()..];
-        if let Some(open) = rest.find('(') {
-            if let Some(close) = rest[open + 1..].find(')') {
-                let params = &rest[open + 1..open + 1 + close];
-                return params.matches(',').count() >= 3;
-            }
-        }
-    }
-    false
+    states: HashMap<String, Option<LuaState>>,
 }
 
 fn extract_include_paths(code: &str) -> Vec<String> {
@@ -1013,8 +988,8 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         };
 
         let eval_field = |style: &str, param: f64, p1: f64, p2: f64, p3: f64| -> i32 {
-            let base = if let Some((st, key_takes_series, _)) = state {
-                call_get_npc_key_data(st, *key_takes_series, series, lv, style, p1, p2, p3).unwrap_or_else(|| {
+            let base = if let Some(st) = state {
+                call_get_npc_key_data(st, series, lv, style, p1, p2, p3).unwrap_or_else(|| {
                     let l = lv as f64;
                     p1 * l * l + p2 * l + p3
                 })
@@ -1029,8 +1004,8 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         // rounds the returned Lua number to int.
         let eval_level_data = |style: &str, param_str: &str| -> i32 {
             let s = if param_str.trim().is_empty() { "0|0" } else { param_str.trim() };
-            if let Some((st, _, level_takes_series)) = state {
-                call_get_npc_level_data(st, *level_takes_series, series, lv, style, s)
+            if let Some(st) = state {
+                call_get_npc_level_data(st, series, lv, style, s)
                     .map(|v| v.round() as i32)
                     .unwrap_or(0)
             } else {
@@ -1066,27 +1041,19 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         }
     }
 
-    fn load_level_script(&self, vpath: &str) -> Option<(LuaState, bool, bool)> {
+    fn load_level_script(&self, vpath: &str) -> Option<LuaState> {
         let code = self.root.read_text(vpath).ok()?;
         let st = LuaState::new().ok()?;
         let _ = st.exec_chunk("include_noop", "function Include() end");
         let mut visited = HashSet::new();
         visited.insert(vpath.trim().replace('/', "\\").to_ascii_lowercase());
         let mut stack = extract_include_paths(&code);
-        let mut key_takes_series = detect_get_npc_key_data_takes_series(&code);
-        let mut level_takes_series = detect_get_npc_level_data_takes_series(&code);
         while let Some(inc) = stack.pop() {
             let k = inc.trim().replace('/', "\\").to_ascii_lowercase();
             if !visited.insert(k) {
                 continue;
             }
             if let Ok(inc_code) = self.root.read_text(&inc) {
-                if !key_takes_series {
-                    key_takes_series = detect_get_npc_key_data_takes_series(&inc_code);
-                }
-                if !level_takes_series {
-                    level_takes_series = detect_get_npc_level_data_takes_series(&inc_code);
-                }
                 for nested in extract_include_paths(&inc_code) {
                     stack.push(nested);
                 }
@@ -1097,13 +1064,12 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
             eprintln!("npc level script {vpath}: {err}");
             return None;
         }
-        Some((st, key_takes_series, level_takes_series))
+        Some(st)
     }
 }
 
 fn call_get_npc_level_data(
     st: &LuaState,
-    takes_series: bool,
     series: i32,
     level: i32,
     style: &str,
@@ -1118,17 +1084,12 @@ fn call_get_npc_level_data(
             (st.lib.settop)(st.ptr, -2);
             return None;
         }
-        let nargs = if takes_series {
-            (st.lib.pushinteger)(st.ptr, series as i64);
-            4
-        } else {
-            3
-        };
+        (st.lib.pushinteger)(st.ptr, series as i64);
         (st.lib.pushinteger)(st.ptr, level as i64);
         (st.lib.pushlstring)(st.ptr, cstyle.as_ptr(), style.len());
         (st.lib.pushlstring)(st.ptr, cparam.as_ptr(), param_str.len());
         reset_lua_budget();
-        let rc = (st.lib.pcallk)(st.ptr, nargs, 1, 0, 0, ptr::null());
+        let rc = (st.lib.pcallk)(st.ptr, 4, 1, 0, 0, ptr::null());
         if rc != 0 {
             let _ = pop_err(st.lib, st.ptr);
             return None;
@@ -1142,7 +1103,6 @@ fn call_get_npc_level_data(
 
 fn call_get_npc_key_data(
     st: &LuaState,
-    takes_series: bool,
     series: i32,
     level: i32,
     style: &str,
@@ -1158,19 +1118,14 @@ fn call_get_npc_key_data(
             (st.lib.settop)(st.ptr, -2);
             return None;
         }
-        let nargs = if takes_series {
-            (st.lib.pushinteger)(st.ptr, series as i64);
-            6
-        } else {
-            5
-        };
+        (st.lib.pushinteger)(st.ptr, series as i64);
         (st.lib.pushinteger)(st.ptr, level as i64);
         (st.lib.pushlstring)(st.ptr, cstyle.as_ptr(), style.len());
         (st.lib.pushnumber)(st.ptr, p1);
         (st.lib.pushnumber)(st.ptr, p2);
         (st.lib.pushnumber)(st.ptr, p3);
         reset_lua_budget();
-        let rc = (st.lib.pcallk)(st.ptr, nargs, 1, 0, 0, ptr::null());
+        let rc = (st.lib.pcallk)(st.ptr, 6, 1, 0, 0, ptr::null());
         if rc != 0 {
             let _ = pop_err(st.lib, st.ptr);
             return None;
