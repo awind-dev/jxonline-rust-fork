@@ -82,7 +82,7 @@ impl NpcTables {
                 }
             }
         }
-        if let Some(types) = files.text("settings/NpcRes/人物类型.txt") {
+        if let Some(types) = files.text("settings/npcres/人物类型.txt") {
             for row in rows(&types).iter().skip(1) {
                 if row.len() > 2 && (row[1] == "普通npc" || row[1].eq_ignore_ascii_case("NormalNpc")) {
                     t.folders.insert(row[0].clone(), row[2].clone());
@@ -554,7 +554,7 @@ impl PlayerRes {
         out.default_armor = lookup_change_res(&out.armor_res_tbl, 2, 18);
         out.default_weapon = lookup_change_res(&out.melee_res_tbl, 2, 0);
 
-        let Some(types_txt) = files.text("settings/NpcRes/人物类型.txt") else {
+        let Some(types_txt) = files.text("settings/npcres/人物类型.txt") else {
             return out;
         };
         let types_rows = rows(&types_txt);

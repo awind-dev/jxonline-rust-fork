@@ -693,7 +693,7 @@ mod tests {
         ["gbk_fs12.fnt", "gbk_fs14.fnt", "gbk_fs16.fnt", "vt_readable17.fnt", "vt_readable18.fnt"];
 
     fn bytes(name: &str) -> Vec<u8> {
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/Font").join(name)).unwrap()
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/font").join(name)).unwrap()
     }
 
     fn client_files() -> Files {

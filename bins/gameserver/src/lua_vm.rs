@@ -5095,7 +5095,7 @@ mod tests {
         };
         let wudu_guide = r"\script\两湖区\巴陵县\npc\巴陵_职能_五毒散人.lua";
         let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
-        let faction_entry = r"\script\Global\faction_entry.lua";
+        let faction_entry = r"\script\global\faction_entry.lua";
         if !root.exists(wudu_guide) || !root.exists(long_wu) || !root.exists(faction_entry) {
             return;
         }
