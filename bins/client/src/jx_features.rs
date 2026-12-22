@@ -1329,9 +1329,6 @@ pub struct ShopConfirmBtnArt {
 pub struct ShopOverlay;
 
 #[derive(Component)]
-pub struct ShopHoverText;
-
-#[derive(Component)]
 pub struct ShopItemsContainer;
 
 #[derive(Component)]
@@ -1561,25 +1558,6 @@ pub fn spawn_shop_ui(
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(12.0 * sc),
-                    top: Val::Px(48.0 * sc),
-                    width: Val::Px((SHOP_W - 24.0) * sc),
-                    height: Val::Px(20.0 * sc),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|t| {
-                t.spawn((
-                    BitmapText::label("", 10.5 * sc, Color::srgb(0.95, 0.95, 0.85)),
-                    ShopHoverText,
-                ));
-            });
-
-            panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
                     left: Val::Px(ITEM_BOX_LEFT * sc),
                     top: Val::Px(ITEM_BOX_TOP * sc),
                     width: Val::Px(ITEM_BOX_W * sc),
@@ -1751,7 +1729,6 @@ fn spawn_shop_confirm_ui(
 pub struct ShopUiQueries<'w, 's> {
     overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>, Without<ShopModeBtn>, Without<ShopRepairAllBtn>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
-    hover_text_q: Query<'w, 's, &'static mut BitmapText, With<ShopHoverText>>,
     btn_art_q: Query<'w, 's, (&'static ShopBtnArt, &'static mut ImageNode)>,
     close_q: Query<
         'w,
@@ -2031,13 +2008,6 @@ pub fn update_shop_ui(
         }
     }
 
-    let mut hover_label = if inp.shop.sell_mode {
-        "[BÁN] Nhấp đồ trong Hành trang".to_string()
-    } else if inp.shop.repair_mode {
-        "[SỬA] Nhấp đồ để sửa".to_string()
-    } else {
-        String::new()
-    };
     let mut hovered_entry: Option<(i32, usize)> = None;
     if !rebuilt {
         for (btn, cn, tf, mut bg, mut border) in &mut q.btns_q {
@@ -2045,7 +2015,6 @@ pub fn update_shop_ui(
             if hot {
                 bg.0 = Color::srgba(0.32, 0.28, 0.14, 0.65);
                 *border = BorderColor::all(BORDER_GOLD);
-                hover_label = btn.label.clone();
                 hovered_entry = Some((inp.shop.shop_id, btn.entry_index));
                 if buy_active && (released || right_released) {
                     if released {
@@ -2079,11 +2048,6 @@ pub fn update_shop_ui(
         }
     }
     inp.shop.hovered_entry = hovered_entry;
-    for mut t in &mut q.hover_text_q {
-        if t.text != hover_label {
-            t.text = hover_label.clone();
-        }
-    }
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
