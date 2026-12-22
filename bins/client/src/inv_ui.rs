@@ -1241,7 +1241,10 @@ pub fn update_inventory_ui(
             }
         }
     } else if right_click {
-        if inv.held.is_some() {
+        if shop.open && (shop.sell_mode || shop.repair_mode) {
+            // While Sell/Repair cursor is active, lock right-click (left-click only).
+            ui_pointer.consume_right();
+        } else if inv.held.is_some() {
             inv.held = None;
             inv.click_consumed = true;
             ui_pointer.consume_right();
@@ -1250,18 +1253,10 @@ pub fn update_inventory_ui(
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Bag(idx)) => {
-                    if let Some((uid, genre, quality, sellable, repairable)) = inv
+                    if let Some((uid, genre, quality, sellable)) = inv
                         .bag
                         .get(idx)
-                        .map(|item| {
-                            (
-                                item.uid,
-                                item.genre,
-                                item.quality,
-                                item.is_sellable(),
-                                item.can_be_repaired(),
-                            )
-                        })
+                        .map(|item| (item.uid, item.genre, item.quality, item.is_sellable()))
                     {
                         inv.selected_bag_uid = Some(uid);
                         inv.click_consumed = true;
@@ -1269,11 +1264,6 @@ pub fn update_inventory_ui(
                         if p0.box_open {
                             inv.pending_box_put = Some((uid, None));
                             audio.play_ui(UiSound::PickPutItem);
-                        } else if shop.open && shop.repair_mode {
-                            if repairable {
-                                inv.pending_repair = Some(uid);
-                                audio.play_ui(UiSound::PickPutItem);
-                            }
                         } else if shop.open {
                             if sellable && quality < 2 {
                                 inv.pending_sell = Some(uid);
@@ -1285,21 +1275,6 @@ pub fn update_inventory_ui(
                             inv.pending_equip = Some((uid, None));
                             audio.play_ui(UiSound::PickPutItem);
                         }
-                    }
-                }
-                Some(InvSlotRef::Equip(slot))
-                    if shop.open && shop.repair_mode =>
-                {
-                    if let Some((uid, repairable)) = inv
-                        .equipped_in_slot(slot)
-                        .map(|it| (it.uid, it.can_be_repaired()))
-                    {
-                        if repairable {
-                            inv.pending_repair = Some(uid);
-                            audio.play_ui(UiSound::PickPutItem);
-                        }
-                        inv.click_consumed = true;
-                        ui_pointer.consume_right();
                     }
                 }
                 Some(InvSlotRef::Equip(slot))
