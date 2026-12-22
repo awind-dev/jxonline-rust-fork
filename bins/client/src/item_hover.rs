@@ -205,6 +205,12 @@ pub fn item_lines(
     if trading && item.is_sellable() {
         out.push(line(format!("Giá: {}", item.sell_price()), WHITE));
     }
+    if item.can_be_repaired() {
+        let cost = item.repair_price();
+        if cost > 0 {
+            out.push(line(format!("Giá sửa: {cost} lượng"), YELLOW));
+        }
+    }
     let story = story.map(|s| line(s, WHITE));
     if item.genre != 0 {
         out.extend(story);

@@ -1073,6 +1073,9 @@ pub struct ShopSellBtn(pub u32);
 pub struct ShopSellWhiteBtn;
 
 #[derive(Component)]
+pub struct ShopRepairAllBtn;
+
+#[derive(Component)]
 pub struct ShopCloseBtn;
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1307,6 +1310,7 @@ fn rebuild_shop_contents(
     sell_mode: bool,
     catalog: &ShopCatalog,
     bag: &[crate::inv_ui::ClientItem],
+    equipped: &[Option<crate::inv_ui::ClientItem>],
     files: &Files,
     images: &mut Assets<Image>,
 ) {
@@ -1401,6 +1405,32 @@ fn rebuild_shop_contents(
                         .with_children(|b| {
                             b.spawn((
                                 BitmapText::label(format!("Bán {white_count} đồ trắng (+{white_total}l)"), 10.5, TEXT_GOLD),
+                            ));
+                        });
+                    }
+                    let repair_items: Vec<_> = equipped
+                        .iter()
+                        .flatten()
+                        .chain(bag.iter())
+                        .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
+                        .collect();
+                    if !repair_items.is_empty() {
+                        let r_count = repair_items.len();
+                        let r_total: i32 = repair_items.iter().map(|it| it.repair_price()).sum();
+                        srow.spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.14, 0.26, 0.16, 0.96)),
+                            BorderColor::all(BORDER_GOLD),
+                            ShopRepairAllBtn,
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                BitmapText::label(format!("Sửa {r_count} đồ (-{r_total}l)"), 10.5, TEXT_GOLD),
                             ));
                         });
                     }
@@ -1701,6 +1731,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     mode_q: Query<
@@ -1721,6 +1752,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     step_q: Query<
@@ -1735,6 +1767,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     preset_q: Query<
@@ -1755,6 +1788,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     page_q: Query<
@@ -1769,6 +1803,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     btns_q: Query<
@@ -1783,6 +1818,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopPageBtn>,
             Without<ShopSellBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     sell_q: Query<
@@ -1797,6 +1833,7 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
             Without<ShopSellWhiteBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
     sell_white_q: Query<
@@ -1812,6 +1849,23 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
             Without<ShopSellBtn>,
+            Without<ShopRepairAllBtn>,
+        ),
+    >,
+    repair_all_q: Query<
+        'w,
+        's,
+        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
+        (
+            With<ShopRepairAllBtn>,
+            Without<ShopCloseBtn>,
+            Without<ShopModeBtn>,
+            Without<ShopQtyStepBtn>,
+            Without<ShopQtyPresetBtn>,
+            Without<ShopPageBtn>,
+            Without<ShopBuyBtn>,
+            Without<ShopSellBtn>,
+            Without<ShopSellWhiteBtn>,
         ),
     >,
 }
@@ -1993,6 +2047,7 @@ pub fn update_shop_ui(
                 inp.shop.sell_mode,
                 &inp.catalog,
                 &inp.inv.bag,
+                &inp.inv.equipped,
                 &inp.files,
                 &mut inp.images,
             );
@@ -2042,6 +2097,30 @@ pub fn update_shop_ui(
             if hot && released {
                 ui_pointer.consume_left();
                 let _ = net.tx.send("sell_white".into());
+                audio.play_ui(UiSound::PickPutItem);
+            }
+        }
+        for (cn, tf, mut bg) in &mut q.repair_all_q {
+            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+            bg.0 = if hot {
+                Color::srgba(0.20, 0.38, 0.22, 0.98)
+            } else {
+                Color::srgba(0.14, 0.26, 0.16, 0.96)
+            };
+            if hot && released {
+                ui_pointer.consume_left();
+                let uids: Vec<u32> = inp
+                    .inv
+                    .equipped
+                    .iter()
+                    .flatten()
+                    .chain(inp.inv.bag.iter())
+                    .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
+                    .map(|it| it.uid)
+                    .collect();
+                for uid in uids {
+                    let _ = net.tx.send(format!("repair {uid}"));
+                }
                 audio.play_ui(UiSound::PickPutItem);
             }
         }
