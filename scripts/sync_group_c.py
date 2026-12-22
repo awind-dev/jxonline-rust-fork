@@ -89,7 +89,11 @@ EXCLUDED_PREFIXES = (
     "script/task/metempsychosis/",
     "script/task/partner/",
     "script/event/leize_upplatina/",
+    "settings/partner/",
+    "settings/task/partner/",
 )
+
+JUNK_SUFFIXES = (".bak", ".old", ".extra", ".tmp", ".swp", "~", ".orig")
 
 COUNT_RE = re.compile(r"^\s*Count\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
 SECTION_NUM_RE = re.compile(r"^\s*\[\s*\d+\s*\]", re.MULTILINE)
@@ -192,6 +196,9 @@ def main() -> int:
                     skipped_group_a += 1
                     continue
                 if rel_low.startswith(EXCLUDED_PREFIXES):
+                    skipped_excluded += 1
+                    continue
+                if "/cvs/" in f"/{rel_low}" or rel_low.endswith(JUNK_SUFFIXES):
                     skipped_excluded += 1
                     continue
 
