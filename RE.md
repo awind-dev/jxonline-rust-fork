@@ -608,7 +608,21 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 
 ---
 
-## Phần 7 — Đối chiếu sinh vật phẩm & thuộc tính gốc (`jx_linux_y`, #65)
+## Phần 7 — Đối chiếu kháng, hồi máu và `DoHurt` của quái (`jx_linux_y`, #76)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KNpcTemplate::InitNpcBaseData` | `0x080bb000` | Đọc `HurtFrame` (mặc định `10`), `HitRecover` (mặc định `0`), `*ResistMax` (mặc định `0`). |
+| `KNpcTemplate::InitNpcLevelData` | `0x080b8fb0` | Gọi `GetNpcLevelDataFromScript` với tham số mặc định `"0|0"` cho `LifeReplenish`, `FireResist`, `ColdResist`, `LightResist`, `PoisonResist`, `PhysicsResist`. |
+| `KNpcTemplate::GetNpcLevelDataFromScript` | `0x080b8ec0` | Gọi Lua `GetNpcLevelData(nSeries, nLevel, szDataName, szParam)` rồi làm tròn `ROUND(lua_tonumber(...))` về `int`. |
+| `KNpc::LoadDataFromTemplate` | `0x0809ffe0` | Sao chép `*Resist`, `*ResistMax`, `LifeReplenish`, `HitRecover`, `HurtFrame` từ template vào `KNpc`. |
+| `KNpc::ProcessState` | `0x0809f6f0` | Hồi máu tự nhiên mỗi 10 khung (`m_LoopFrames % 10 == 0`): `m_CurrentLife = clamp(m_CurrentLife + m_CurrentLifeReplenish, 0, m_CurrentLifeMax)`. |
+| `KNpc::DoHurt` | `0x08099270` | Bỏ qua khi đang `do_hurt`/`do_death` hoặc `HitRecover >= 100`. Tỉ lệ khựng là 50% (`0x31 < g_Random(100)`, khác bản `minhphung` bị cộng ngược `50 + HitRecover * 50 / 100`). Thời gian khựng `max(1, HurtFrame * (100 - HitRecover) / 100)`. |
+| `KNpcGold::RecoverBackData` | `0x080b44e0` | Khôi phục đầy đủ cả 5 `*Resist`, 5 `*ResistMax` và `LifeReplenish` từ bản gốc (không đặt về `0`). |
+
+---
+
+## Phần 8 — Đối chiếu sinh vật phẩm & thuộc tính gốc (`jx_linux_y`, #65)
 
 | Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
 |---|---|---|
