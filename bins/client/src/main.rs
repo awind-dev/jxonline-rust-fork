@@ -397,6 +397,8 @@ pub(crate) struct RemotePlayers {
     pub(crate) camps: HashMap<u32, i32>,
     pub(crate) pk_modes: HashMap<u32, u8>,
     pub(crate) status_flags: HashMap<u32, u8>,
+    /// The person of my active revenge (cừu sát).
+    pub(crate) revenge: Option<u32>,
     pub(crate) hps: HashMap<u32, (i32, i32)>,
     pub(crate) curses: HashMap<u32, Vec<u16>>,
     pub(crate) dead: std::collections::HashSet<u32>,
@@ -921,6 +923,7 @@ fn spawn_net_reader(
                         || l.starts_with("mhit ")
                         || l.starts_with("ppk ")
                         || l.starts_with("pstatus ")
+                        || l.starts_with("pk_revenge ")
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
@@ -1159,7 +1162,12 @@ fn network(
         }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
+            let (synced, pk_value) = (stats.synced, stats.pk_value);
             let leveled = stats.apply_stat_line(&msg);
+            // `KPlayerPK::SetPKValue` (`MSG_PK_VALUE`).
+            if synced && stats.pk_value != pk_value {
+                chat.push_sys(&format!("Điểm PK hiện tại của bạn là {}!", stats.pk_value));
+            }
             if stats.hp <= 0 {
                 dialog.dead = true;
                 dialog.open = false;
@@ -1250,6 +1258,11 @@ fn network(
             let id = parts[1].parse::<u32>().unwrap_or(0);
             let mode = parts[2].parse::<i32>().unwrap_or(0).clamp(0, 2) as u8;
             remote_players.pk_modes.insert(id, mode);
+            continue;
+        }
+        // `pk_revenge <state> <player_id> <name>`: 0 closed, 1 countdown, 2 active.
+        if parts.first() == Some(&"pk_revenge") && parts.len() >= 3 {
+            remote_players.revenge = if parts[1] == "2" { parts[2].parse().ok() } else { None };
             continue;
         }
         if parts.first() == Some(&"pmove") && parts.len() >= 7 {
@@ -2247,6 +2260,9 @@ fn send_actions(
     if let Some(uid) = inv.pending_sell.take() {
         let _ = net.tx.send(format!("sell {uid}"));
     }
+    if let Some(uid) = inv.pending_repair.take() {
+        let _ = net.tx.send(format!("repair {uid}"));
+    }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
     }
@@ -2700,9 +2716,9 @@ fn walk(
         // Ctrl+right-click on another player opens the player menu instead of casting.
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
         let people_click = right_click && ctrl && hovered_remote.is_some();
-        if people_click && nav.team.can_invite(&f.role) {
+        if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
-                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos });
+                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos, invite: nav.team.can_invite(&f.role) });
             }
         }
         let right_click = right_click && !people_click;
@@ -3574,22 +3590,10 @@ fn walk(
                     }
                     p.pvp_target = None;
                 } else if p.attack_cd <= 0.0 {
-                    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
                     let target_camp = nav.remote.camps.get(&pid).copied().unwrap_or(0);
                     let target_pk = nav.remote.pk_modes.get(&pid).copied().unwrap_or(0);
-                    let pk_err = if my_camp == 0 || target_camp == 0 {
-                        Some("Người chơi chữ trắng không thể PK!")
-                    } else if stats.pk_mode == 0 {
-                        Some("Đang ở chế độ Luyện công, không thể tấn công người chơi khác!")
-                    } else if stats.pk_mode == 2 || target_pk == 2 {
-                        None
-                    } else if target_pk == 0 {
-                        Some("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
-                    } else if stats.pk_mode == 1 && my_camp == target_camp {
-                        Some("Cùng màu không thể tấn công ở chế độ Chiến đấu!")
-                    } else {
-                        None
-                    };
+                    let revenge = nav.remote.revenge == Some(pid);
+                    let pk_err = pvp_block(&stats, target_camp, target_pk, revenge, nav.team.has_member(pid));
                     if let Some(msg) = pk_err {
                         p.attack_cd = 0.6;
                         nav.chat.push_sys(msg);
@@ -4805,6 +4809,9 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
+        remote.revenge = None;
+    }
     world.insert_resource(char_ui::CharSelectState::default());
 
     {
@@ -5166,22 +5173,50 @@ fn sync_remote_players(
     }
 }
 
+/// Why I cannot attack another player, `None` when I can: the rules of `pk::relation` on the server.
+fn pvp_block(
+    stats: &hud_ui::PlayerStats,
+    camp: i32,
+    pk_mode: u8,
+    revenge: bool,
+    same_party: bool,
+) -> Option<&'static str> {
+    const FREE: i32 = 4;
+    const EVENT: i32 = 6;
+    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
+    if revenge {
+        None
+    } else if my_camp == 0 || camp == 0 {
+        Some("Người chơi chữ trắng không thể PK!")
+    } else if stats.pk_mode == 2 && my_camp != camp {
+        // Đồ sát: every other camp, also people in Luyện công.
+        None
+    } else if stats.pk_mode == 0 {
+        Some("Đang ở chế độ Luyện công, không thể tấn công người chơi khác!")
+    } else if same_party {
+        Some("Không thể tấn công đồng đội!")
+    } else if my_camp == EVENT || camp == EVENT {
+        Some("Không thể tấn công người chơi này!")
+    } else if my_camp == camp && camp != FREE {
+        Some("Hai người cùng màu không thể tấn công nhau!")
+    } else if pk_mode == 0 {
+        Some("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
+    } else {
+        None
+    }
+}
+
 fn sync_remote_player_name_colors(
     stats: Res<hud_ui::PlayerStats>,
     remote: Res<RemotePlayers>,
+    team: Res<team_ui::TeamState>,
     mut labels: Query<(&RemotePlayerName, &mut WorldText)>,
     mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), Without<RemotePlayerHpFill>>,
     mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), Without<RemotePlayerHpBg>>,
 ) {
-    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
-    let can_fight = |camp: i32, other_pk: u8| -> bool {
-        if stats.fight_state == 0 || my_camp == 0 || camp == 0 || stats.pk_mode == 0 {
-            return false;
-        }
-        if stats.pk_mode == 2 {
-            return true;
-        }
-        stats.pk_mode == 1 && (other_pk == 2 || (other_pk == 1 && my_camp != camp))
+    let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
+        stats.fight_state != 0
+            && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
     for (name, mut label) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
@@ -5191,7 +5226,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
-        *vis = if !dead && !can_fight(camp, other_pk) {
+        *vis = if !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
@@ -5201,7 +5236,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
-        if !dead && !can_fight(camp, other_pk) {
+        if !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
             sp.custom_size = Some(Vec2::new(44.0 * ratio, 3.0));
@@ -5418,6 +5453,25 @@ fn animate_remote_players(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pvp_block_follows_the_server_relation() {
+        let can = |my_camp, my_mode, camp, mode, revenge, party| {
+            let mut s = hud_ui::PlayerStats::default();
+            (s.cur_camp, s.pk_mode) = (my_camp, my_mode);
+            pvp_block(&s, camp, mode, revenge, party).is_none()
+        };
+        for a in 0..=2 {
+            for b in 0..=2 {
+                assert_eq!(can(1, a, 2, b, false, false), a == 2 || (a == 1 && b != 0), "mode {a} on {b}");
+                assert!(!can(1, a, 1, b, false, false), "own camp, mode {a} on {b}");
+                assert!(!can(1, a, 0, b, false, false) && !can(0, a, 1, b, false, false), "newbie");
+            }
+        }
+        assert!(can(4, 1, 4, 1, false, false) && !can(4, 2, 4, 0, false, false));
+        assert!(!can(1, 2, 1, 2, false, true) && !can(4, 1, 4, 1, false, true), "party");
+        assert!(can(1, 0, 1, 0, true, true), "revenge ignores camp, mode and party");
+    }
 
     #[test]
     fn leaving_the_game_removes_the_scene_but_no_resource() {

@@ -9,6 +9,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
 - [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
+- [re/dump/src/INDEX.md](re/dump/src/INDEX.md) — các file pseudocode C đã decompile sẵn bằng REA/Ghidra 12.2 (`KNpcSet.c`, `KPlayerPK.c`, `KNpcDeathCalcExp.c`, `KNpc_combat.c`...), ưu tiên đọc trước khi mở lại Ghidra.
 - Nguồn gốc trích xuất: `~/jxser_6_bachkim` (copy từ `/home/jxser_6_bachkim` trong VM `1ClickVMFull QLSV2.0.1`).
 - Mở bằng **REA / Ghidra 12.2**: mở trực tiếp file ELF `/home/serenity/jxonline-rust/re/dump/jx_linux_y` (Ghidra tự đọc full DWARF struct/field/prototype).
 
@@ -279,8 +280,65 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
-### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `CHỜ RE`
-- Mục tiêu: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`, `DropRate`.
+### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `ĐÃ RE` (phần rơi đồ)
+- Mục tiêu còn lại: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`.
+
+**Hàm rơi đồ & nhặt đồ đã RE (`jx_linux_y` 6.0 Bạch Kim):**
+- `KObj::SetItemBelong` (`0x080bbb50`): `m_nBelong = nPlayerIdx; m_nBelongTime = ~(nPlayerIdx >> 31) & 600;` (600 khung bảo vệ).
+- `KObj::Activate` (`0x080bc960`): với tiền (`m_nKind == 3`) và vật phẩm (`m_nKind == 4`), giảm `m_nBelongTime` (về `-1` khi `< 1`) và giảm `m_nLifeTime` (xóa object khi `< 1`).
+- `KNpc::DeathPunish` (`0x08098140`): lặp `m_CurrentTreasure` lần; mỗi lần `g_Random(100) < pDropRate->nMoneyRate` thì gọi `LoseMoney`, ngược lại gọi `LoseSingleItem`. Nếu `m_CurrentTreasure <= 0` thì không rơi gì.
+- `KNpc::LoseMoney` (`0x08097780`): `nMoney = (((pDropRate->nMoneyScale * m_CurrentExperience) / 100) * g_GlobalSetting.nMoneyRate) / 100`.
+- `gGenRandomItem` (`0x08094c40`):
+  - **Khoảng cấp vật phẩm ở 6.0 là bao gồm cả `max`** (`g_Random((max + 1) - min) + min`), khác mã `minhphung` cổ (`g_Random(max - min) + min`).
+  - **Hệ vật phẩm**: lấy `entry.nSeries` → `drop_rate.nSeries` → `npc.m_Series` (nếu `0..=4`) → `g_Random(5)`.
+- `KPlayer::ServerPickUpItem` (`0x080d1110`):
+  - Khoảng cách nhặt tối đa: `dx*dx + dy*dy <= 40000` (bán kính `200`).
+  - Trong 600 khung bảo vệ, chỉ chủ sở hữu và người cùng tổ đội nhặt được (riêng vật phẩm nhiệm vụ `nItemGenre == 4` chỉ chủ sở hữu).
+  - Tiền cộng thẳng qua `Earn`, không chia tổ đội.
+
+---
+
+### Feature 7: Giao dịch (`Trade`) & chống tràn ngân lượng — `ĐÃ RE`
+
+**Hàm liên quan:**
+- `KItemList::TradeCheckCanPlace` (`0x08076930`)
+- `KPlayer::TradeMoveMoney` (`0x080c28d0`)
+- `KPlayer::CancelTrade` (`0x080c2740`)
+- `KProtocolProcess::IsPermitedInTrade` (`0x080f0550`)
+- `KInventory::AddMoney` (`0x08203a70`)
+- `KItemList::AddMoney` (`0x08076f00`)
+
+**Ghi nhận thực tế từ bản 6.0 Bạch Kim (`jx_linux_y`):**
+- **`KInventory::AddMoney` (`0x08203a70`):** kiểm tra `iVar1 = nMoney + m_nMoney; if (-1 < iVar1) { m_nMoney = iVar1; return 1; } return 0;` — từ chối mọi giao dịch làm tổng tiền âm hoặc tràn `i32`. `KItemList::AddMoney` (`0x08076f00`) gọi thẳng xuống hàm này.
+- **`KPlayer::TradeMoveMoney` (`0x080c28d0`):** thoát ngay nếu `m_cTrade.m_nTradeLock != 0`; đặt lại tiền giao dịch về `0` nếu số tiền `< 0` hoặc `> GetEquipmentMoney()`.
+- **`KPlayer::CancelTrade` (`0x080c2740`):** gọi `RecoverTrade`, dọn ô giao dịch, giải phóng trạng thái giao dịch và khôi phục trạng thái menu.
+- **`KProtocolProcess::IsPermitedInTrade` (`0x080f0550`):** danh sách trắng các gói tin được phép gửi trong lúc đang giao dịch (chặn dùng vật phẩm, nhặt đồ, mua/bán, vứt đồ).
+- **`KItemList::TradeCheckCanPlace` (`0x08076930`):** kiểm tra túi đồ có đủ chỗ trống trước khi commit; nếu không đủ chỗ thì giữ phiên giao dịch mở và hủy trạng thái xác nhận để hai bên sắp xếp lại túi.
+
+---
+
+### Feature 8: `KNpcDeathCalcExp` — Chia EXP & chủ sở hữu đồ rơi theo sát thương (Issue #77) — `ĐÃ RE`
+
+**Hàm đã RE (`jx_linux_y`, 6.0 Bạch Kim, Ghidra 12.2 + DWARF):**
+| Hàm C++ gốc | Địa chỉ | Size | Ghi chú |
+|---|---|---|---|
+| `KNpcDeathCalcExp::Active()` | `0x080b2710` | 91 | Chỉ chạy khi `m_Kind == 0`; giảm `m_nTime` từng slot (3 slot, `0x24 / 0xc`), về `<= 0` thì xóa slot (`m_nTime = m_nAttackIdx = m_nTotalDamage = 0`) |
+| `KNpcDeathCalcExp::AddDamage(int, int)` | `0x080b2770` | 243 | Chỉ `m_Kind == 0`, player hợp lệ; nếu có tổ đội thì gộp vào `g_Team[nID].m_nCaptain`; tối đa **3 bên** (`defMAX_CALC_EXP_NUM = 3`), timer **`1200` khung** (`0x4b0`) |
+| `KNpcDeathCalcExp::Clear()` | `0x080b2870` | 23 | `memset(m_sCalcInfo, 0, sizeof(m_sCalcInfo))` |
+| `KNpcDeathCalcExp::Init(int)` | `0x080b2890` | 37 | Gán `m_nNpcIdx` và xóa `m_sCalcInfo` |
+| `KNpcDeathCalcExp::CalcExp(int)` | `0x080b28c0` | 693 | Tính theo `max(m_CurrentLifeMax_Yin, m_CurrentLifeMax_Yan)`, chia `ROUND((dmg / max_hp) * m_Experience)`, trả về `nMaxPlayer` (người/đại diện đội gây nhiều sát thương nhất trong tầm) |
+| `KNpcDeathCalcExp::GetDistributeInfo(...)` | `0x080b2b80` | 1072 | Trả về bảng phân bổ `TDistributeInfo` theo team/solo và `nBonusPlan` (dùng cho chia thưởng mở rộng ở bản 6.0) |
+| `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | 1538 | Bản 6.0 nhận thêm tham số `nAttacker`; ngưỡng khoảng cách **`0x100001`** (`dist^2 <= 1024^2`), thành viên không phải `nAttacker` dùng hệ số `sqrt(n)` (tối đa `60%`) |
+
+**Khác biệt quan trọng giữa `jx_linux_y` (6.0) và `original-jxonline-minhphung/`:**
+- **Ngưỡng khoảng cách chia EXP:** đã cập nhật `SHARE_EXP_DISTANCE = 1024` (`0x100000` / `0x100001`) theo đúng `jx_linux_y` (6.0 Bạch Kim) ở cả solo & tổ đội (trước đó giữ `768` theo `original-jxonline-minhphung/GameDataDef.h:37` và spec cũ của issue #77).
+- **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot như `original-jxonline-minhphung/KNpcDeathCalcExp.cpp` (`continue;`).
+- **Sát thương kẹp máu còn lại:** `original-jxonline-minhphung/KNpc.cpp:2340` kẹp `min(nDamage, m_CurrentLife)` trước khi trừ máu; bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
+
+**Đã cài đặt trong Rust (nhánh `feat/npc-death-calc-exp`):**
+- `bins/gameserver/src/combat.rs`: `NpcDeathCalcExp`, `MAX_CALC_EXP_NUM = 3`, `MAX_CALC_EXP_TIME = 1200`, `NpcInstance::record_damage`, `NpcDeathEvent::{hp_max, damage_records}`, `active()` mỗi tick, `clear()` khi hồi sinh.
+- `bins/gameserver/src/team/{mod,share,glue}.rs`: `TeamManager::leader_map`, `in_share_range`, `nearest_in_range`, `share_team_exp`.
+- `bins/gameserver/src/aura.rs` & `listen.rs`: ghi sát thương trên mọi đường gây sát thương (đánh thường, splash, đạn bay, missile, aura độc, poison DoT, phản đòn), `distribute_npc_death_exp` trả về `DeathExpResult { killer_exp, drop_owner }`.
 
 ---
 

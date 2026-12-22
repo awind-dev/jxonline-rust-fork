@@ -24,8 +24,8 @@ pub fn status_bg(female: bool) -> &'static str {
     if female { FEMALE_IMG } else { MALE_IMG }
 }
 
-/// The 27 stats of the client, in `StatusField` order.
-pub const FIELDS: [StatusField; 27] = [
+/// The 28 stats of the client, in `StatusField` order.
+pub const FIELDS: [StatusField; 28] = [
     StatusField::Name,
     StatusField::Title,
     StatusField::Lucky,
@@ -53,6 +53,7 @@ pub const FIELDS: [StatusField; 27] = [
     StatusField::RLight,
     StatusField::RFire,
     StatusField::RPois,
+    StatusField::PkValue,
 ];
 
 /// One text section: rect, `Font=` and `Color=`. All have `HAlign=1` (centred).
@@ -98,6 +99,7 @@ pub fn field_spec(f: StatusField) -> FieldSpec {
         StatusField::RLight => s(140.0, 317.0, 56.0, 14.0, 14.0, GOLD),      // [ResistLighting] Kháng lôi
         StatusField::RFire => s(140.0, 332.0, 56.0, 14.0, 14.0, GOLD),       // [ResistFire] Kháng hỏa
         StatusField::RPois => s(140.0, 347.0, 56.0, 14.0, 14.0, GOLD),       // [ResistPoison] Kháng độc
+        StatusField::PkValue => s(369.0, 92.0, 44.0, 14.0, 12.0, GREEN),     // [PKValue] Điểm PK
     }
 }
 
@@ -339,7 +341,7 @@ mod tests {
 
     #[test]
     fn every_stat_field_has_one_place_inside_the_window() {
-        assert_eq!(FIELDS.len(), 27);
+        assert_eq!(FIELDS.len(), 28);
         for (i, f) in FIELDS.iter().enumerate() {
             assert!(inside_window(field_spec(*f).rect), "field {i}");
             assert!(!FIELDS[..i].contains(f), "field {i} is listed twice");
