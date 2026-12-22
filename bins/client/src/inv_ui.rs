@@ -1157,22 +1157,60 @@ pub fn update_inventory_ui(
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Equip(slot)) => {
-                    if let Some(uid) = inv.equipped_in_slot(slot).map(|it| it.uid) {
-                        inv.held = Some(HeldItem { origin: HeldOrigin::Worn, uid });
-                        inv.click_consumed = true;
-                        ui_pointer.consume_left();
-                        p0.ui_dirty = true;
-                        audio.play_ui(UiSound::PickPutItem);
+                    if let Some((uid, repairable)) = inv
+                        .equipped_in_slot(slot)
+                        .map(|it| (it.uid, it.can_be_repaired()))
+                    {
+                        if shop.open && shop.repair_mode {
+                            if repairable {
+                                inv.pending_repair = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else {
+                            inv.held = Some(HeldItem { origin: HeldOrigin::Worn, uid });
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                            p0.ui_dirty = true;
+                            audio.play_ui(UiSound::PickPutItem);
+                        }
                     }
                 }
                 Some(InvSlotRef::Bag(idx)) => {
-                    if let Some((uid, genre, count, item_name)) = inv
+                    if let Some((uid, genre, count, item_name, quality, sellable, repairable)) = inv
                         .bag
                         .get(idx)
-                        .map(|item| (item.uid, item.genre, item.count, item.name.clone()))
+                        .map(|item| {
+                            (
+                                item.uid,
+                                item.genre,
+                                item.count,
+                                item.name.clone(),
+                                item.quality,
+                                item.is_sellable(),
+                                item.can_be_repaired(),
+                            )
+                        })
                     {
                         let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-                        if shift && (genre == 1 || genre == 5) && count > 1 {
+                        if shop.open && shop.sell_mode {
+                            if sellable && quality < 2 {
+                                inv.pending_sell = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.selected_bag_uid = Some(uid);
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else if shop.open && shop.repair_mode {
+                            if repairable {
+                                inv.pending_repair = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.selected_bag_uid = Some(uid);
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else if shift && (genre == 1 || genre == 5) && count > 1 {
                             let max_qty = count - 1;
                             p0.split = Some(crate::p0_ui::SplitPrompt {
                                 origin: HeldOrigin::Bag,

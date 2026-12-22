@@ -637,6 +637,8 @@ pub struct ShopEntryView {
     pub price: i32,
     pub icon_spr: Option<String>,
     pub stackable: bool,
+    pub width: u8,
+    pub height: u8,
 }
 
 #[derive(Resource, Default)]
@@ -667,8 +669,8 @@ impl ShopCatalog {
         };
 
         // Load equipment tables (`genre = 0`) keyed by `(detail, particular, level)`.
-        // Value: `(name_raw, price, icon_spr, req_level)`
-        let mut equips: HashMap<(u8, u8, i32), (String, i32, String, i32)> = HashMap::new();
+        // Value: `(name_raw, price, icon_spr, req_level, width, height)`
+        let mut equips: HashMap<(u8, u8, i32), (String, i32, String, i32, u8, u8)> = HashMap::new();
         const EQUIP_FILES: &[(&str, u8)] = &[
             ("settings/item/meleeweapon.txt", 0),
             ("settings/item/rangeweapon.txt", 1),
@@ -694,6 +696,8 @@ impl ShopCatalog {
             let c_icon = col("动画文件名");
             let c_price = col("价格");
             let c_lv = col("等级");
+            let c_w = col("宽度");
+            let c_h = col("高度");
             let req_cols: Vec<(Option<usize>, Option<usize>)> = (1..=6)
                 .map(|i| (col(&format!("需求属性{i}类型")), col(&format!("需求属性{i}数值"))))
                 .collect();
@@ -746,9 +750,21 @@ impl ShopCatalog {
                         }
                     }
                 }
+                let width = c_w
+                    .and_then(|i| cells.get(i))
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(1)
+                    .clamp(1, 6);
+                let height = c_h
+                    .and_then(|i| cells.get(i))
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(1)
+                    .clamp(1, 10);
                 equips
                     .entry((detail, particular, level))
-                    .or_insert((name, price, icon, req_lv));
+                    .or_insert((name, price, icon, req_lv, width, height));
             }
         }
 
@@ -925,12 +941,14 @@ impl ShopCatalog {
                                 price: resolve_price(silver, coin, pot.price),
                                 icon_spr: Some(pot.icon.clone()),
                                 stackable: true,
+                                width: 1,
+                                height: 1,
                             });
                         }
                     }
                     0 => {
                         if let (Ok(d8), Ok(p8)) = (u8::try_from(detail), u8::try_from(part)) {
-                            if let Some((raw_name, price, icon, req_lv)) =
+                            if let Some((raw_name, price, icon, req_lv, w, h)) =
                                 equips.get(&(d8, p8, level))
                             {
                                 let s_lbl = series_label_vi(series);
@@ -946,6 +964,8 @@ impl ShopCatalog {
                                     price: resolve_price(silver, coin, *price),
                                     icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                     stackable: false,
+                                    width: *w,
+                                    height: *h,
                                 });
                             }
                         }
@@ -968,6 +988,8 @@ impl ShopCatalog {
                                 price: resolve_price(silver, coin, *price),
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: genre == 5,
+                                width: 1,
+                                height: 1,
                             });
                         }
                     }
@@ -987,6 +1009,8 @@ impl ShopCatalog {
                                 price: resolve_price(silver, coin, *price),
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: *stackable,
+                                width: 1,
+                                height: 1,
                             });
                         }
                     }
@@ -1030,6 +1054,7 @@ pub struct ShopState {
     pub qty: u16,
     pub page: usize,
     pub sell_mode: bool,
+    pub repair_mode: bool,
     pub held_click: HeldClickGuard,
 }
 
@@ -1092,6 +1117,9 @@ pub struct ShopSellWhiteBtn;
 pub struct ShopRepairAllBtn;
 
 #[derive(Component)]
+pub struct ShopRepairAllActionBtn;
+
+#[derive(Component)]
 pub struct ShopCloseBtn;
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1099,6 +1127,7 @@ pub struct ShopInputParams<'w> {
     chat: ResMut<'w, ChatState>,
     actions: ResMut<'w, HudActions>,
     shop: ResMut<'w, ShopState>,
+    ui_state: ResMut<'w, InGameUiState>,
     inv: Res<'w, crate::inv_ui::InventoryState>,
     catalog: Res<'w, ShopCatalog>,
     files: Res<'w, Files>,
@@ -1173,9 +1202,7 @@ fn rebuild_shop_contents(
     container_entity: Entity,
     shop_id: i32,
     page_idx: usize,
-    sell_mode: bool,
     catalog: &ShopCatalog,
-    bag: &[crate::inv_ui::ClientItem],
     files: &Files,
     images: &mut Assets<Image>,
 ) -> (usize, usize) {
@@ -1183,153 +1210,81 @@ fn rebuild_shop_contents(
     let sc = crate::bag_layout::SCALE;
     commands.entity(container_entity).despawn_related::<Children>();
 
-    let (total_pages, clamped_page) = if sell_mode {
-        let sellable: Vec<&crate::inv_ui::ClientItem> =
-            bag.iter().filter(|it| it.is_sellable()).collect();
-        let sizes: Vec<(u8, u8)> = sellable.iter().map(|it| (it.width.max(1), it.height.max(1))).collect();
-        let pages = pack_shop_pages(&sizes);
-        let total = pages.len().max(1);
-        let clamped = page_idx.min(total - 1);
-        commands.entity(container_entity).with_children(|grid| {
-            for gy in 0..GRID_ROWS {
-                for gx in 0..GRID_COLS {
-                    grid.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(gx as f32 * CELL * sc),
-                            top: Val::Px(gy as f32 * CELL * sc),
-                            width: Val::Px(CELL * sc),
-                            height: Val::Px(CELL * sc),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BorderColor::all(Color::srgba(0.35, 0.30, 0.18, 0.22)),
-                    ));
-                }
-            }
-            for pl in &pages[clamped] {
-                let it = sellable[pl.index];
-                let icon = (!it.icon.is_empty())
-                    .then(|| crate::ui::load_spr_frame(files, images, &it.icon, 0))
-                    .flatten();
-                let sell_val = it.sell_price();
-                let label = format!("{} (+{sell_val}l)", it.name);
+    let entries: &[ShopEntryView] = catalog
+        .shops
+        .get(&shop_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let sizes: Vec<(u8, u8)> = entries
+        .iter()
+        .map(|it| (it.width.max(1), it.height.max(1)))
+        .collect();
+    let pages = pack_shop_pages(&sizes);
+    let total = pages.len().max(1);
+    let clamped = page_idx.min(total - 1);
+
+    commands.entity(container_entity).with_children(|grid| {
+        for gy in 0..GRID_ROWS {
+            for gx in 0..GRID_COLS {
                 grid.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(pl.gx as f32 * CELL * sc),
-                        top: Val::Px(pl.gy as f32 * CELL * sc),
-                        width: Val::Px(pl.w as f32 * CELL * sc),
-                        height: Val::Px(pl.h as f32 * CELL * sc),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
+                        left: Val::Px(gx as f32 * CELL * sc),
+                        top: Val::Px(gy as f32 * CELL * sc),
+                        width: Val::Px(CELL * sc),
+                        height: Val::Px(CELL * sc),
                         border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
-                    BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
-                    ShopSellBtn { uid: it.uid, label },
-                ))
-                .with_children(|cell| {
-                    if let Some(h) = icon {
-                        cell.spawn((
-                            ImageNode::new(h),
-                            Node {
-                                max_width: Val::Percent(92.0),
-                                max_height: Val::Percent(92.0),
-                                ..default()
-                            },
-                        ));
-                    }
-                    if it.count > 1 {
-                        cell.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                right: Val::Px(1.0),
-                                bottom: Val::Px(0.0),
-                                ..default()
-                            },
-                            BitmapText::label(format!("{}", it.count), 9.5, Color::WHITE),
-                        ));
-                    }
-                });
+                    BorderColor::all(Color::srgba(0.35, 0.30, 0.18, 0.22)),
+                ));
             }
-        });
-        (total, clamped)
-    } else {
-        let entries: &[ShopEntryView] = catalog
-            .shops
-            .get(&shop_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let sizes: Vec<(u8, u8)> = vec![(1u8, 1u8); entries.len()];
-        let pages = pack_shop_pages(&sizes);
-        let total = pages.len().max(1);
-        let clamped = page_idx.min(total - 1);
-        commands.entity(container_entity).with_children(|grid| {
-            for gy in 0..GRID_ROWS {
-                for gx in 0..GRID_COLS {
-                    grid.spawn((
+        }
+        for pl in &pages[clamped] {
+            let entry = &entries[pl.index];
+            let icon = entry
+                .icon_spr
+                .as_deref()
+                .and_then(|s| crate::ui::load_spr_frame(files, images, s, 0));
+            let unit_label = if shop_id == 0 { "Xu" } else { "lượng" };
+            let label = format!("{} — {} {unit_label}", entry.name, entry.price);
+            grid.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(pl.gx as f32 * CELL * sc),
+                    top: Val::Px(pl.gy as f32 * CELL * sc),
+                    width: Val::Px(pl.w as f32 * CELL * sc),
+                    height: Val::Px(pl.h as f32 * CELL * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
+                BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
+                ShopBuyBtn {
+                    key: entry.buy_key.clone(),
+                    stackable: entry.stackable,
+                    label,
+                },
+            ))
+            .with_children(|cell| {
+                if let Some(h) = icon {
+                    cell.spawn((
+                        ImageNode::new(h),
                         Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(gx as f32 * CELL * sc),
-                            top: Val::Px(gy as f32 * CELL * sc),
-                            width: Val::Px(CELL * sc),
-                            height: Val::Px(CELL * sc),
-                            border: UiRect::all(Val::Px(1.0)),
+                            max_width: Val::Percent(92.0),
+                            max_height: Val::Percent(92.0),
                             ..default()
                         },
-                        BorderColor::all(Color::srgba(0.35, 0.30, 0.18, 0.22)),
                     ));
+                } else {
+                    cell.spawn(BitmapText::label("?", 11.0, TEXT_GOLD));
                 }
-            }
-            for pl in &pages[clamped] {
-                let entry = &entries[pl.index];
-                let icon = entry
-                    .icon_spr
-                    .as_deref()
-                    .and_then(|s| crate::ui::load_spr_frame(files, images, s, 0));
-                let unit_label = if shop_id == 0 { "Xu" } else { "lượng" };
-                let label = format!("{} — {} {unit_label}", entry.name, entry.price);
-                grid.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(pl.gx as f32 * CELL * sc),
-                        top: Val::Px(pl.gy as f32 * CELL * sc),
-                        width: Val::Px(pl.w as f32 * CELL * sc),
-                        height: Val::Px(pl.h as f32 * CELL * sc),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
-                    BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
-                    ShopBuyBtn {
-                        key: entry.buy_key.clone(),
-                        stackable: entry.stackable,
-                        label,
-                    },
-                ))
-                .with_children(|cell| {
-                    if let Some(h) = icon {
-                        cell.spawn((
-                            ImageNode::new(h),
-                            Node {
-                                max_width: Val::Percent(92.0),
-                                max_height: Val::Percent(92.0),
-                                ..default()
-                            },
-                        ));
-                    } else {
-                        cell.spawn(BitmapText::label("?", 11.0, TEXT_GOLD));
-                    }
-                });
-            }
-        });
-        (total, clamped)
-    };
-    (total_pages, clamped_page)
+            });
+        }
+    });
+    (total, clamped)
 }
 
 pub fn spawn_shop_ui(
@@ -1401,6 +1356,29 @@ pub fn spawn_shop_ui(
                 ));
             });
 
+            // Shown only when in Repair mode: repairs all damaged worn + bag gear
+            panel.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(40.0 * sc),
+                    top: Val::Px(47.0 * sc),
+                    width: Val::Px(134.0 * sc),
+                    height: Val::Px(21.0 * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.14, 0.28, 0.16, 0.96)),
+                BorderColor::all(BORDER_GOLD),
+                ShopRepairAllActionBtn,
+            ))
+            .with_children(|b| {
+                b.spawn(BitmapText::label("Sửa tất cả", 10.5 * sc, TEXT_GOLD));
+            });
+
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1462,7 +1440,7 @@ pub fn spawn_shop_ui(
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ShopUiQueries<'w, 's> {
-    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
+    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>, Without<ShopRepairAllActionBtn>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
     title_q: Query<'w, 's, &'static mut Text, (With<ShopTitleText>, Without<ShopCashText>, Without<ShopPageText>, Without<ShopHoverText>)>,
     cash_q: Query<'w, 's, &'static mut Text, (With<ShopCashText>, Without<ShopTitleText>, Without<ShopPageText>, Without<ShopHoverText>)>,
@@ -1478,8 +1456,8 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopModeBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
             Without<ShopRepairAllBtn>,
+            Without<ShopRepairAllActionBtn>,
         ),
     >,
     mode_q: Query<
@@ -1490,8 +1468,8 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopCloseBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
             Without<ShopRepairAllBtn>,
+            Without<ShopRepairAllActionBtn>,
         ),
     >,
     page_q: Query<
@@ -1502,8 +1480,8 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
             Without<ShopRepairAllBtn>,
+            Without<ShopRepairAllActionBtn>,
         ),
     >,
     btns_q: Query<
@@ -1514,23 +1492,11 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
             Without<ShopPageBtn>,
-            Without<ShopSellBtn>,
             Without<ShopRepairAllBtn>,
+            Without<ShopRepairAllActionBtn>,
         ),
     >,
-    sell_q: Query<
-        'w,
-        's,
-        (&'static ShopSellBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor, &'static mut BorderColor),
-        (
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopRepairAllBtn>,
-        ),
-    >,
-    repair_all_q: Query<
+    repair_mode_q: Query<
         'w,
         's,
         (&'static ComputedNode, &'static UiGlobalTransform),
@@ -1540,7 +1506,22 @@ pub struct ShopUiQueries<'w, 's> {
             Without<ShopModeBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
+            Without<ShopRepairAllActionBtn>,
+        ),
+    >,
+    repair_all_action_q: Query<
+        'w,
+        's,
+        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut Node, &'static mut BackgroundColor),
+        (
+            With<ShopRepairAllActionBtn>,
+            Without<ShopOverlay>,
+            Without<ShopItemsContainer>,
+            Without<ShopCloseBtn>,
+            Without<ShopModeBtn>,
+            Without<ShopPageBtn>,
+            Without<ShopBuyBtn>,
+            Without<ShopRepairAllBtn>,
         ),
     >,
 }
@@ -1565,6 +1546,8 @@ pub fn update_shop_ui(
     if std::mem::take(&mut inp.actions.open_shop) {
         if inp.shop.open {
             inp.shop.open = false;
+            inp.shop.sell_mode = false;
+            inp.shop.repair_mode = false;
             let _ = net.tx.send("shop_close".into());
             audio.play_ui(UiSound::WndOpenClose);
         } else if stats.fight_state != 0 {
@@ -1579,6 +1562,8 @@ pub fn update_shop_ui(
         n.display = if inp.shop.open { Display::Flex } else { Display::None };
     }
     if !inp.shop.open {
+        inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
         inp.shop.held_click.on_close();
         *was_open = false;
         return;
@@ -1594,6 +1579,7 @@ pub fn update_shop_ui(
     if inp.shop.loaded_shop_id != inp.shop.shop_id {
         inp.shop.page = 0;
         inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
     }
 
     let shop_heading = shop_heading_for_id(inp.shop.shop_id);
@@ -1626,6 +1612,8 @@ pub fn update_shop_ui(
     });
     if released && close_hot {
         inp.shop.open = false;
+        inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
         ui_pointer.consume_left();
         let _ = net.tx.send("shop_close".into());
         audio.play_ui(UiSound::WndOpenClose);
@@ -1642,33 +1630,67 @@ pub fn update_shop_ui(
         } else {
             buy_hot = hot;
         }
-        if hot && released && inp.shop.sell_mode != mbtn.0 {
-            inp.shop.sell_mode = mbtn.0;
-            inp.shop.page = 0;
-            dirty = true;
+        if hot && released {
+            if mbtn.0 {
+                // Authentic `UiShop`: toggle Sell cursor mode (do NOT replace shop grid!)
+                inp.shop.sell_mode = !inp.shop.sell_mode;
+                inp.shop.repair_mode = false;
+                if inp.shop.sell_mode {
+                    inp.ui_state.inventory_open = true;
+                }
+            } else {
+                // Back to Buy mode
+                inp.shop.sell_mode = false;
+                inp.shop.repair_mode = false;
+            }
             ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
 
     let repair_hot = cursor.is_some_and(|pt| {
-        q.repair_all_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+        q.repair_mode_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
     });
     if released && repair_hot {
-        ui_pointer.consume_left();
-        let uids: Vec<u32> = inp
-            .inv
-            .equipped
-            .iter()
-            .flatten()
-            .chain(inp.inv.bag.iter())
-            .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
-            .map(|it| it.uid)
-            .collect();
-        for uid in uids {
-            let _ = net.tx.send(format!("repair {uid}"));
+        // Authentic `UiShop`: toggle Repair mode and open character Equipment window + Bag
+        inp.shop.repair_mode = !inp.shop.repair_mode;
+        inp.shop.sell_mode = false;
+        if inp.shop.repair_mode {
+            inp.ui_state.status_open = true;
+            inp.ui_state.inventory_open = true;
         }
-        audio.play_ui(UiSound::PickPutItem);
+        ui_pointer.consume_left();
+        audio.play_ui(UiSound::WndOpenClose);
+    }
+
+    // "Sửa tất cả" button visible only during Repair mode
+    for (cn, tf, mut node, mut bg) in &mut q.repair_all_action_q {
+        node.display = if inp.shop.repair_mode { Display::Flex } else { Display::None };
+        if !inp.shop.repair_mode {
+            continue;
+        }
+        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        bg.0 = if hot {
+            Color::srgba(0.24, 0.44, 0.26, 0.98)
+        } else {
+            Color::srgba(0.14, 0.28, 0.16, 0.96)
+        };
+        if hot && released {
+            ui_pointer.consume_left();
+            let uids: Vec<u32> = inp
+                .inv
+                .equipped
+                .iter()
+                .flatten()
+                .chain(inp.inv.bag.iter())
+                .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
+                .map(|it| it.uid)
+                .collect();
+            for uid in uids {
+                let _ = net.tx.send(format!("repair {uid}"));
+            }
+            audio.play_ui(UiSound::PickPutItem);
+        }
     }
 
     let total_pages = (*cached_total_pages).max(1);
@@ -1692,11 +1714,12 @@ pub fn update_shop_ui(
         }
     }
 
+    let buy_active = !inp.shop.sell_mode && !inp.shop.repair_mode;
     for (art, mut img) in &mut q.btn_art_q {
         let idx = match art.btn {
-            ShopBtn::Buy => if !inp.shop.sell_mode || (buy_hot && left_held) { 1 } else { 0 },
+            ShopBtn::Buy => if buy_active || (buy_hot && left_held) { 1 } else { 0 },
             ShopBtn::Sell => if inp.shop.sell_mode || (sell_hot && left_held) { 1 } else { 0 },
-            ShopBtn::Repair => if repair_hot && left_held { 1 } else { 0 },
+            ShopBtn::Repair => if inp.shop.repair_mode || (repair_hot && left_held) { 1 } else { 0 },
             ShopBtn::PrevPage => if prev_hot && left_held { 1 } else if prev_hot && art.frames.len() > 2 { 2 } else { 0 },
             ShopBtn::NextPage => if next_hot && left_held { 1 } else if next_hot && art.frames.len() > 2 { 2 } else { 0 },
             ShopBtn::Close => if close_hot && left_held { 1 } else if close_hot && art.frames.len() > 2 { 2 } else { 0 },
@@ -1706,12 +1729,9 @@ pub fn update_shop_ui(
         }
     }
 
-    let cur_bag_sig = bag_signature(&inp.inv.bag);
     let mut rebuilt = false;
     if inp.shop.loaded_shop_id != inp.shop.shop_id
         || inp.shop.loaded_page != inp.shop.page
-        || inp.shop.loaded_sell_mode != inp.shop.sell_mode
-        || inp.shop.loaded_bag_sig != cur_bag_sig
         || dirty
     {
         if let Ok(container_ent) = q.container_q.single() {
@@ -1720,9 +1740,7 @@ pub fn update_shop_ui(
                 container_ent,
                 inp.shop.shop_id,
                 inp.shop.page,
-                inp.shop.sell_mode,
                 &inp.catalog,
-                &inp.inv.bag,
                 &inp.files,
                 &mut inp.images,
             );
@@ -1731,8 +1749,6 @@ pub fn update_shop_ui(
             inp.shop.loaded_shop_id = inp.shop.shop_id;
             inp.shop.loaded_qty = inp.shop.qty;
             inp.shop.loaded_page = cp;
-            inp.shop.loaded_sell_mode = inp.shop.sell_mode;
-            inp.shop.loaded_bag_sig = cur_bag_sig;
             rebuilt = true;
             for mut t in &mut q.page_text_q {
                 t.0 = format!("{} / {}", cp + 1, tp);
@@ -1740,7 +1756,11 @@ pub fn update_shop_ui(
         }
     }
 
-    let mut hover_label = String::new();
+    let mut hover_label = if inp.shop.sell_mode {
+        "[BÁN] Nhấp đồ trong Hành trang".to_string()
+    } else {
+        String::new()
+    };
     let buy_qty = inp.shop.qty.clamp(1, 20);
     if !rebuilt {
         for (btn, cn, tf, mut bg, mut border) in &mut q.btns_q {
@@ -1749,7 +1769,7 @@ pub fn update_shop_ui(
                 bg.0 = Color::srgba(0.32, 0.28, 0.14, 0.65);
                 *border = BorderColor::all(BORDER_GOLD);
                 hover_label = btn.label.clone();
-                if released || right_released {
+                if buy_active && (released || right_released) {
                     if released {
                         ui_pointer.consume_left();
                     } else {
@@ -1767,29 +1787,11 @@ pub fn update_shop_ui(
                 *border = BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35));
             }
         }
-        for (sbtn, cn, tf, mut bg, mut border) in &mut q.sell_q {
-            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-            if hot {
-                bg.0 = Color::srgba(0.20, 0.34, 0.16, 0.65);
-                *border = BorderColor::all(BORDER_GOLD);
-                hover_label = sbtn.label.clone();
-                if released || right_released {
-                    if released {
-                        ui_pointer.consume_left();
-                    } else {
-                        ui_pointer.consume_right();
-                    }
-                    let _ = net.tx.send(format!("sell {}", sbtn.uid));
-                    audio.play_ui(UiSound::PickPutItem);
-                }
-            } else {
-                bg.0 = Color::srgba(0.08, 0.08, 0.07, 0.45);
-                *border = BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35));
-            }
-        }
     }
     for mut t in &mut q.hover_text_q {
-        if t.0 != hover_label {
+        if inp.shop.repair_mode {
+            t.0.clear();
+        } else if t.0 != hover_label {
             t.0 = hover_label.clone();
         }
     }
