@@ -520,3 +520,17 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `OB_*` | 14 | ❌ Chưa có | Thao tác đối tượng (`Object` trên map) |
 
 *(Tra cứu đầy đủ tên + địa chỉ + symbol của cả 1.244 hàm tại [re/dump/lua_functions.txt](re/dump/lua_functions.txt).)*
+
+---
+
+## Phần 5 — Đối chiếu Xa phu, Điểm dừng, Bến thuyền & Thổ Địa Phù (`jx_linux_y`, #49)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KPlayer::UseTownPortal` | `0x080c6c20` | Chỉ chạy khi `m_FightMode != 0`; lưu `m_sPortalPos` (`SubWorldID`, `MpsX`, `MpsY`, `m_nTime = 0x708` = 1800 frame / 100s), dịch chuyển về `m_sDeathRevivalPos`, đặt `m_FightMode = 0`. |
+| `KPlayer::BackToTownPortal` | `0x080c22d0` | Khi `m_sPortalPos.m_nTime > 0`, dịch chuyển về `m_sPortalPos`, xóa về `0`, đặt `m_FightMode = 1`. |
+| `LuaUseTownPortal` | `0x08128af0` | Gọi `KPlayer::UseTownPortal`. |
+| `LuaReturnFromTownPortal` | `0x08128ab0` | Gọi `KPlayer::BackToTownPortal`. |
+| `g_GetPriceToStation` | `0x08112dc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `StationPrice.txt`. |
+| `g_GetPriceToDock` | `0x08112bc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `WharfPrice.txt`. |
+| `g_GetPriceToWayPoint` | `0x08112ac0` | **Không** chặn `cur == next` (vì StationID và WayPointID khác không gian ID); đọc ô `(wp + 1, station + 1)` của `WayPointPrice.txt`. |

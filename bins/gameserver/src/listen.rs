@@ -474,6 +474,8 @@ impl Role {
                     remaining_frames: s.remaining_frames,
                 })
                 .collect(),
+            stations: self.stats.stations.clone(),
+            waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
             saved_at_unix: 0,
@@ -552,6 +554,8 @@ impl Role {
         stats.ensure_grids_placed();
         stats.store_cash = data.store_cash.max(0);
         stats.portals = data.portals.max(0);
+        stats.stations = data.stations.clone();
+        stats.waypoints = data.waypoints.clone();
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -5220,7 +5224,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 for m in outcome.messages {
                     out.push_str(&format!("msg {}\n", clean_line(&m)));
                 }
-                if let Some((w, wx, wy)) = outcome.warped {
+                if let Some((w, mut wx, mut wy)) = outcome.warped {
+                    if wx == 0 && wy == 0 {
+                        let (rw, rx, ry) = world.resolve_revive_pos(w, role.stats.rev_pos.1, 53);
+                        role.world = rw;
+                        role.x = rx;
+                        role.y = ry;
+                        wx = rx;
+                        wy = ry;
+                    }
                     out.push_str(&format!("warp {w} {wx} {wy}\n"));
                     out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
                 }
@@ -7635,6 +7647,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     53
                 };
                 let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                if role.stats.fight_state != 0 {
+                    role.stats.portal_pos = Some(crate::player::PortalPos {
+                        world: role.world,
+                        x: role.x,
+                        y: role.y,
+                        remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+                    });
+                }
                 role.world = rw;
                 role.x = rx;
                 role.y = ry;
@@ -7984,6 +8004,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         53
                     };
                     let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                    if role.stats.fight_state != 0 {
+                        role.stats.portal_pos = Some(crate::player::PortalPos {
+                            world: role.world,
+                            x: role.x,
+                            y: role.y,
+                            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+                        });
+                    }
                     role.world = rw;
                     role.x = rx;
                     role.y = ry;
@@ -8087,6 +8115,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         53
                     };
                     let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+                    if role.stats.fight_state != 0 {
+                        role.stats.portal_pos = Some(crate::player::PortalPos {
+                            world: role.world,
+                            x: role.x,
+                            y: role.y,
+                            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+                        });
+                    }
                     role.world = rw;
                     role.x = rx;
                     role.y = ry;
