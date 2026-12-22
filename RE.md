@@ -1,6 +1,6 @@
 # RE.md — Tài liệu Reverse Engineering `jx_linux_y` (6.0 Bạch Kim)
 
-Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_linux_y`** (bản **6.0 Bạch Kim**, **không bị pack, không bị strip, đầy đủ `debug_info` DWARF & 8.054 hàm gốc C++**), dùng để đối chiếu với mã nguồn cổ `original-jxonline-minhphung/` khi phát triển `jxonline-rust`.
+Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_linux_y`** (bản **6.0 Bạch Kim**, **không bị pack, không bị strip, đầy đủ `debug_info` DWARF & 8.054 hàm gốc C++**), dùng làm nguồn đối chiếu RE duy nhất khi phát triển `jxonline-rust`.
 
 ---
 
@@ -210,7 +210,7 @@ table_check:
 - **`Đồ sát (2)` (`LAB_080b665f`):** **Đánh được `0`, `1`, `2` khác màu**, **KHÔNG** đánh được người **cùng màu phe (`1..=3`)**, **cùng tổ đội (`team1 >= 0 && team1 == team2`)**, hoặc **cùng bang hội (`m_cTong.m_nFlag != 0 && dwTong1 == dwTong2`)** — trừ khi đang **Cừu sát**, **Bang chiến (`KTongWar`)**, hoặc **phe tự do (`camp == 4`)**. *(Khớp với PR #80 commit `21a3443`.)*
 - **`Luyện công (0)`:** **Không chủ động đánh được ai**, nhưng có thể **tự vệ đánh trả `Đồ sát (2)` khác màu/đội/bang**.
 - **Cừu sát (`GetEnmityPKState() == 2`):** luôn đánh được nhau ở mọi chế độ.
-- **So với `original-jxonline-minhphung/`:** bản Minh Phụng cổ (`KNpcSet.cpp:1182`) chỉ kiểm tra cờ PK của **người đánh** (`nId1`), nên `Chiến đấu` đánh được `Luyện công`. Bản **6.0 Bạch Kim (`jx_linux_y`)** kiểm tra **cả hai** (`pk1` và `pk2`) và bổ sung `KTongWar` (bang chiến).
+- **Lưu ý PK:** bản **6.0 Bạch Kim (`jx_linux_y`)** kiểm tra **cả hai** cờ PK (`pk1` và `pk2`) và bổ sung `KTongWar` (bang chiến).
 
 **Cấu hình `~/jxser_6_bachkim/server1/settings/npc/pkrate.ini`:**
 `rate=20`, `FactionPKFaction=1`, `KillerPKFaction=1`, `EnmityPK=2`, `KillPartnerPK=1`, `BeKilled=-1`, `ButcherPKExercise=1`, `NotSubPKExpPercent=-50`, `NotEnmityExpPercent=-50`, `NotFightExpPercent=-80`.
@@ -330,10 +330,10 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 | `KNpcDeathCalcExp::GetDistributeInfo(...)` | `0x080b2b80` | 1072 | Trả về bảng phân bổ `TDistributeInfo` theo team/solo và `nBonusPlan` (dùng cho chia thưởng mở rộng ở bản 6.0) |
 | `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | 1538 | Bản 6.0 nhận thêm tham số `nAttacker`; ngưỡng khoảng cách **`0x100001`** (`dist^2 <= 1024^2`), thành viên không phải `nAttacker` dùng hệ số `sqrt(n)` (tối đa `60%`) |
 
-**Khác biệt quan trọng giữa `jx_linux_y` (6.0) và `original-jxonline-minhphung/`:**
-- **Ngưỡng khoảng cách chia EXP:** đã cập nhật `SHARE_EXP_DISTANCE = 1024` (`0x100000` / `0x100001`) theo đúng `jx_linux_y` (6.0 Bạch Kim) ở cả solo & tổ đội (trước đó giữ `768` theo `original-jxonline-minhphung/GameDataDef.h:37` và spec cũ của issue #77).
-- **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot như `original-jxonline-minhphung/KNpcDeathCalcExp.cpp` (`continue;`).
-- **Sát thương kẹp máu còn lại:** `original-jxonline-minhphung/KNpc.cpp:2340` kẹp `min(nDamage, m_CurrentLife)` trước khi trừ máu; bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
+**Ghi chú đối chiếu `jx_linux_y` (6.0):**
+- **Ngưỡng khoảng cách chia EXP:** đã cập nhật `SHARE_EXP_DISTANCE = 1024` (`0x100000` / `0x100001`) theo đúng `jx_linux_y` (6.0 Bạch Kim) ở cả solo & tổ đội.
+- **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot (`continue;`).
+- **Sát thương kẹp máu còn lại:** bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
 
 **Đã cài đặt trong Rust (nhánh `feat/npc-death-calc-exp`):**
 - `bins/gameserver/src/combat.rs`: `NpcDeathCalcExp`, `MAX_CALC_EXP_NUM = 3`, `MAX_CALC_EXP_TIME = 1200`, `NpcInstance::record_damage`, `NpcDeathEvent::{hp_max, damage_records}`, `active()` mỗi tick, `clear()` khi hồi sinh.
@@ -539,7 +539,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 
 ## Phần 6 — Đối chiếu mã thuộc tính `KNpcAttribModify` / `KMagicAttrib.h` (#43)
 
-Đối chiếu `original-jxonline-minhphung/shared/Core/Src/KMagicAttrib.h` & `KNpcAttribModify.cpp` với `EquipBonuses` / `compute_equip_bonuses` trong `bins/gameserver/src/player.rs`:
+Đối chiếu `KNpcAttribModify` trong `jx_linux_y` với `EquipBonuses` / `compute_equip_bonuses` trong `bins/gameserver/src/player.rs`:
 
 | Mã (`attr_id`) | Tên gốc (`KMagicAttrib.h`) | Trạng thái Rust | Ghi chú |
 |---|---|---|---|
