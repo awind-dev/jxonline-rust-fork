@@ -113,6 +113,12 @@ pub struct ItemData {
     pub gold_set_id: u16,
     #[serde(default)]
     pub gold_set_total: u8,
+    /// Sum of rolled `nGeneratorLevel` across the item's magic attributes (`GetTotalMagicLevel`).
+    #[serde(default)]
+    pub magic_level_sum: i32,
+    /// Original template base price used by `KItem::GetRepairPrice`.
+    #[serde(default)]
+    pub base_price: i32,
     pub magic: Vec<MagicLineData>,
 }
 
@@ -195,6 +201,9 @@ pub struct RoleData {
     pub fight_state: i32,
     #[serde(default)]
     pub pk_mode: u8,
+    /// PK value (`KPlayerPK::m_nPKValue`), 0 to 10.
+    #[serde(default)]
+    pub pk_value: i32,
     #[serde(default)]
     pub horse: bool,
     pub skills: Vec<SkillData>,
@@ -223,6 +232,12 @@ pub struct RoleData {
     /// Persistent timed skill states (`AddSkillState`, e.g. 440 Tiên Thảo Lộ, 441 Thiên Sơn Bảo Lộ, 442 Bách Quả Lộ).
     #[serde(default)]
     pub skill_states: Vec<SkillStateData>,
+    /// Active player `KTimerTaskFun` id (0 = none).
+    #[serde(default)]
+    pub timer_task_id: u32,
+    /// Remaining frames (18 FPS) for the active player timer task.
+    #[serde(default)]
+    pub timer_rest_frames: u64,
     /// Place in the level ranking of all characters (`BaseInfo.nWorldStat`), 0 when not ranked.
     /// Goddess sets it when it starts.
     #[serde(default)]
@@ -356,6 +371,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         cash: 0,
         fight_state: 0,
         pk_mode: 0,
+        pk_value: 0,
         horse: false,
         skills: vec![
             SkillData { id: 53, level: 1, exp: 0 },
@@ -375,6 +391,8 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         lead_level: 1,
         lead_exp: 0,
         skill_states: Vec::new(),
+        timer_task_id: 0,
+        timer_rest_frames: 0,
         world_stat: 0,
         saved_at_unix: 0,
     }

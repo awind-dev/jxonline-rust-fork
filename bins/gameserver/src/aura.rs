@@ -302,6 +302,7 @@ fn npc_missing_poison(
     })
 }
 
+/// `pk_kills` gets `(victim, caster)` for each player that an aura kills.
 pub fn tick_auras(
     now: u64,
     root: &jx_data::DataRoot,
@@ -309,6 +310,8 @@ pub fn tick_auras(
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
+    pk_kills: &mut Vec<(String, String)>,
+    team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     struct PulseJob {
         caster_acct: String,
@@ -375,6 +378,8 @@ pub fn tick_auras(
                 if scene_dist(job.x, job.y, npc.x, npc.y) <= job.spec.radius {
                     // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
                     let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
+                    let key = crate::combat::party_key_from(team_leaders, &job.caster_acct);
+                    npc.record_damage(key, imm_dmg);
                     npc.hp = (npc.hp - imm_dmg).max(0);
                     if npc.aggro.is_none() {
                         npc.aggro = Some(job.caster_acct.clone());
@@ -392,6 +397,7 @@ pub fn tick_auras(
                         npc.poison_ticks = 0;
                         npc.poison_dmg = 0;
                         npc.poison_interval = 0;
+                        let damage_records = npc.death_calc_exp.take_entries();
                         let prev_temps = accounts
                             .get(&job.caster_acct)
                             .and_then(|a| a.role.as_ref())
@@ -407,6 +413,7 @@ pub fn tick_auras(
                             acct: job.caster_acct.clone(),
                             npc_id: npc.id,
                             exp: npc.exp,
+                            hp_max: npc.hp_max,
                             npc_level: npc.level,
                             npc_elite: npc.elite,
                             npc_name: npc.name.clone(),
@@ -419,6 +426,7 @@ pub fn tick_auras(
                             series: npc.series,
                             script: npc.script.clone(),
                             prev_temps,
+                            damage_records,
                         });
                         npc.recover_gold_data();
                         continue;
@@ -437,70 +445,64 @@ pub fn tick_auras(
 
         if job.spec.target_enemy && job.spec.poison_dmg > 0 {
             // Mirror hostile aura effects (e.g. Vô Hình Độc 69) onto PK-eligible players as well as NPCs.
-            let caster_stats_opt = accounts
-                .get(&job.caster_acct)
-                .and_then(|a| a.role.as_ref())
-                .map(|r| r.stats.clone());
-            if let Some(caster_stats) = caster_stats_opt {
-                let caster_hash = crate::team::fnv1a(&job.caster_acct);
-                let mut caster_hits: Vec<String> = Vec::new();
-                for (target_acct, tacc) in accounts.iter_mut() {
-                    if target_acct == &job.caster_acct {
-                        continue;
-                    }
-                    let Some(trole) = tacc.role.as_mut() else {
-                        continue;
-                    };
-                    if trole.world != job.world
-                        || trole.stats.is_dead()
-                        || trole.stats.fight_state == 0
-                    {
-                        continue;
-                    }
-                    let t_safe = safe_zones
-                        .get(&trole.world)
-                        .is_some_and(|s| s.contains(&(trole.x.div_euclid(32), trole.y.div_euclid(32))));
-                    if t_safe || scene_dist(job.x, job.y, trole.x, trole.y) > job.spec.radius {
-                        continue;
-                    }
-                    if crate::player::can_pk_attack(&caster_stats, &trole.stats).is_err() {
-                        continue;
-                    }
-                    let (_, _, _, _, base_rpois) = trole.stats.resistances(tables);
-                    let eff_rpois = (base_rpois
-                        + trole.status.curse_res_delta(now, Some(SkillElement::Poison)))
-                    .clamp(-100, 90);
-                    let imm_dmg = (job.spec.poison_dmg * (100 - eff_rpois) / 100).max(1);
-                    trole.stats.life = (trole.stats.life - imm_dmg).max(0);
-                    trole.last_combat_tick = now;
-                    trole.stat_dirty = true;
-                    let target_hash = crate::team::fnv1a(target_acct);
-                    caster_hits.push(format!(
-                        "hit {target_hash} {imm_dmg} {} {}",
-                        trole.stats.life, trole.stats.life_max
-                    ));
-                    trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
-                    if trole.stats.life > 0 {
-                        let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
-                        trole.status.apply_poison_mix(
-                            now,
-                            &job.caster_acct,
-                            job.spec.poison_dmg,
-                            job.spec.poison_ticks as u16,
-                            job.spec.poison_interval,
-                            poison_reduce,
-                        );
-                    } else {
-                        trole.status.clear();
-                        trole.stats.clear_potion_states();
-                        trole.stats.skill_states.clear();
-                        trole.active_aura = None;
-                    }
+            let targets: Vec<String> = match accounts.get(&job.caster_acct).and_then(|a| a.role.as_ref()) {
+                Some(caster) => accounts
+                    .iter()
+                    .filter(|(acct, _)| **acct != job.caster_acct)
+                    .filter_map(|(acct, a)| Some((acct, a.role.as_ref()?)))
+                    .filter(|(acct, r)| {
+                        let t_safe = safe_zones
+                            .get(&r.world)
+                            .is_some_and(|s| s.contains(&(r.x.div_euclid(32), r.y.div_euclid(32))));
+                        r.world == job.world
+                            && !r.stats.is_dead()
+                            && r.stats.fight_state != 0
+                            && !t_safe
+                            && scene_dist(job.x, job.y, r.x, r.y) <= job.spec.radius
+                            && crate::pk::can_attack(caster, r, acct).is_ok()
+                    })
+                    .map(|(acct, _)| acct.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            let caster_hash = crate::team::fnv1a(&job.caster_acct);
+            let mut caster_hits: Vec<String> = Vec::new();
+            for target_acct in targets {
+                let Some(trole) = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()) else {
+                    continue;
+                };
+                let (_, _, _, _, base_rpois) = trole.stats.resistances(tables);
+                let eff_rpois = (base_rpois
+                    + trole.status.curse_res_delta(now, Some(SkillElement::Poison)))
+                .clamp(-100, 90);
+                let imm_dmg = tables.pk.scale(job.spec.poison_dmg * (100 - eff_rpois) / 100);
+                trole.stats.life = (trole.stats.life - imm_dmg).max(0);
+                trole.last_combat_tick = now;
+                trole.stat_dirty = true;
+                caster_hits.push(format!(
+                    "hit {} {imm_dmg} {} {}",
+                    crate::team::fnv1a(&target_acct),
+                    trole.stats.life,
+                    trole.stats.life_max
+                ));
+                trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
+                if trole.stats.life > 0 {
+                    let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
+                    trole.status.apply_poison_mix(
+                        now,
+                        &job.caster_acct,
+                        job.spec.poison_dmg,
+                        job.spec.poison_ticks as u16,
+                        job.spec.poison_interval,
+                        poison_reduce,
+                    );
+                } else {
+                    pk_kills.push((target_acct, job.caster_acct.clone()));
                 }
-                if !caster_hits.is_empty() {
-                    if let Some(crole) = accounts.get_mut(&job.caster_acct).and_then(|a| a.role.as_mut()) {
-                        crole.pending_events.extend(caster_hits);
-                    }
+            }
+            if !caster_hits.is_empty() {
+                if let Some(crole) = accounts.get_mut(&job.caster_acct).and_then(|a| a.role.as_mut()) {
+                    crole.pending_events.extend(caster_hits);
                 }
             }
         }
@@ -711,6 +713,8 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         }
     }
 
@@ -742,6 +746,7 @@ mod tests {
             last_move_at: None,
             last_attack_at: None,
             pk_switch_at: None,
+            revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
@@ -782,6 +787,8 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
         );
 
         assert!(npcs[0].hp < 500, "near NPC should take immediate aura poison hit");
@@ -807,6 +814,8 @@ mod tests {
             &sz,
             &mut accounts,
             &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
         );
         let aura_in_safe = accounts
             .get("wudu_test")
@@ -823,6 +832,8 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
         );
         assert!(npcs[0].hp < 500 && npcs[0].poison_ticks > 0, "aura must automatically resume after leaving safe zone");
 
@@ -835,6 +846,8 @@ mod tests {
             &safe_zones,
             &mut accounts,
             &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
         );
         let aura_after_death = accounts
             .get("wudu_test")
