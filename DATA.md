@@ -130,3 +130,154 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 - `script/misc/` (8), `script/tong/` (5), `script/traogiaithdnb/` (2), `script/update_feature/` (2), `script/updateconfig/` (2), `script/vlkh/` (2), `script/vonghoa/` (2)
 - `script/task/150skilltask/` (3 — skill 150), `script/task/metempsychosis/` (1 — trùng sinh), `script/task/partner/` (12 — bạn đồng hành)
 - `script/vng_event/` (42), `script/vng_feature/` (2), `script/vng_lib/` (8)
+
+---
+
+## 6. Cây nạp dữ liệu phía Server (`gameserver` Loading Tree)
+
+> Quét tĩnh toàn bộ `bins/gameserver/src/*.rs` (loại trừ `#[cfg(test)]`), sau đó lần đệ quy theo các bảng `settings/*.txt|ini` (`Skills.txt`, `NpcS.txt`, `MapList.ini`, `TimerTask.txt`, `missions.txt`, `magicscript.txt`) và mọi lệnh Lua `Include` / `dofile` / `LoadScript` / `OpenTabFile` / chuỗi đường dẫn tĩnh (`\script\...`, `\settings\...`).
+
+### 6.1 Tổng quan thống kê (BFS từ Rust roots)
+
+- **Tổng file gốc gọi trực tiếp từ Rust:** **178** file (`depth 0`)
+- **Tổng file chạm tới qua đệ quy bảng + Lua:** **591** file
+  - `maps/`: **1** file gốc (`worldset.ini`) + **129** file `.wor` + **35.843** file `*_region_s.dat` (nạp động theo map đang bật)
+  - `settings/`: **130** file
+  - `script/`: **460** file (chưa tính script NPC/obj/trap nhúng bên trong từng `*_region_s.dat`)
+- **Phân bố theo độ sâu (`depth`):** `0`: 178 · `1`: 356 · `2`: 29 · `3`: 12 · `4`: 8 · `5`: 3 · `6`: 4 · `7`: 1
+
+### 6.2 Cây nạp cấp 0 → cấp 1 từ từng module Rust (`bins/gameserver/src/`)
+
+```text
+gameserver (bins/gameserver/src/)
+├── boot.rs (kiểm tra & nạp khởi động — 55 file)
+│   ├── settings/skills.txt                ──► 194 file script/skill/*.lua
+│   ├── settings/missles.txt
+│   ├── settings/npcs.txt                  ──► 46 file script/npclevelscript/*.lua
+│   │                                      ──► 49 file settings/droprate/*.ini
+│   │                                      ──► 9 file settings/item/*droprate.ini
+│   ├── settings/npcres/人物类型.txt
+│   ├── settings/武器物理攻击对照表.txt
+│   ├── settings/item/                     ──► meleeweapon, rangeweapon, armor, helm, boot, belt,
+│   │                                          amulet, ring, cuff, pendant, horse, potion, questkey,
+│   │                                          townportal, magicattrib, meleeres, rangeres, armorres,
+│   │                                          helmres, horseres, abraderate.ini
+│   ├── settings/npc/                      ──► npcgoldtemplate.txt, pkrate.ini
+│   │   └── player/                        ──► level_exp, level_add, level_lead_exp, pkpunish.txt,
+│   │                                          basevalue.ini, newplayerbaseattribute.ini
+│   ├── settings/tong/tongset.ini
+│   ├── settings/buysell.txt, goods.txt
+│   ├── settings/faction/门派设定.ini
+│   ├── settings/obj/                      ──► objdata.txt, moneyobj.txt
+│   ├── settings/maplist.ini               ──► 22 file settings/droprate/*.ini (NormalDropRate)
+│   ├── settings/revivepos.ini
+│   ├── settings/weather/weather.ini
+│   ├── settings/timertask.txt             ──► 8 script hẹn giờ (xem mục 6.3)
+│   ├── settings/task/missions.txt         ──► 2 script mission (xem mục 6.3)
+│   ├── settings/station.txt, stationprice.txt, waypoint.txt, waypointprice.txt, wharf.txt, wharfprice.txt
+│   ├── maps/worldset.ini                  ──► 167 map ID (129 .wor có trên đĩa)
+│   ├── script/serverscript.lua            ──► script/gmscript.lua
+│   ├── script/gmscript.lua
+│   └── script/npclevelscript/npclevelscript.lua (+ 48 file cùng thư mục)
+├── world.rs & region.rs (nạp bản đồ động)
+│   ├── maps/worldset.ini
+│   ├── settings/maplist.ini
+│   └── maps/<folder>.wor                  ──► 35.843 file *_region_s.dat
+│                                              └── (runtime) script NPC / obj / trap nhúng trong region
+├── item.rs (vật phẩm, shop, drop rate)
+│   ├── settings/item/004/goldequip.txt, 004/magicattrib_ge.txt
+│   ├── settings/item/magicscript.txt      ──► 5 file script/item/*.lua hiện có trên đĩa
+│   ├── settings/item/npcdroprate.ini, armydroprate.ini
+│   └── (dùng chung các bảng item/*, buysell.txt, goods.txt, npcs.txt, maplist.ini, objdata.txt)
+├── combat.rs
+│   ├── settings/npc/npcgoldtemplate.txt, settings/npcs.txt
+│   └── settings/vi_dict.tsv
+├── listen.rs
+│   └── settings/obj/objdata.txt, settings/revivepos.ini
+└── map_spawns.rs (hardcode vị trí/script nhiệm vụ & NPC môn phái — 52+ file)
+    ├── script/global/路人_武林盟传人.lua   ──► kéo theo chuỗi Include sâu nhất (depth 7, xem mục 6.3)
+    ├── script/task/newtask/branch/{zhengpai,xiepai,zhongli}/enemy_*.lua
+    └── script/{两湖区,中原北区,中原南区,江南区,西北北区,西北南区,西南北区,西南南区}/.../*.lua
+```
+
+### 6.3 Cây đệ quy Lua `Include` / `dofile` / `OpenTabFile` (từ các script gốc)
+
+```text
+script/global/路人_武林盟传人.lua                          [từ map_spawns.rs]
+├── script/event/mid_autumn/autumn_portal.lua
+├── script/event/nanfangjiefangri/event.lua
+├── script/event/tongwar/head.lua
+│   ├── script/dailogsys/dailogsay.lua
+│   │   └── script/task/system/task_string.lua
+│   │       └── script/lib/string.lua
+│   ├── script/event/tongwar/headinfo.lua
+│   ├── script/event/tongwar/tongwar_signup.lua
+│   ├── script/lib/awardtemplet.lua
+│   ├── script/task/random/treasure_head.lua
+│   │   ├── script/class/ktabex.lua
+│   │   │   └── script/class/ktabfile.lua
+│   │   │       ├── script/class/lerror.lua
+│   │   │       └── script/lib/mem.lua
+│   │   ├── script/lib/gb_taskfuncs.lua
+│   │   ├── script/task/system/task_debug.lua
+│   │   └── script/task/system/task_string.lua (đã liệt kê)
+│   └── script/tong/tong_header.lua
+├── script/event/wulinling/wulinling.lua
+│   └── script/event/wulinling/head.lua
+├── script/global/fuyuan.lua
+├── script/task/newtask/education/jiaoyutasknpc.lua
+│   ├── script/task/newtask/education_setnpcpos.lua
+│   │   └── script/task/newtask/newtask_head.lua
+│   ├── script/task/newtask/master/master_head.lua
+│   └── script/task/newtask/newtask_head.lua (đã liệt kê)
+├── script/task/newtask/newtask_head.lua (đã liệt kê)
+├── script/task/system/task_string.lua (đã liệt kê)
+└── script/vng_event/vip_account_2011/npc/volamtruyennhan.lua   ◄── kéo VNG + activitysys + dailogsys
+    ├── script/vng_event/vip_account_2011/npc/head.lua
+    │   ├── script/dailogsys/g_dialog.lua
+    │   │   ├── script/dailogsys/dailog.lua
+    │   │   │   ├── script/activitysys/functionlib.lua
+    │   │   │   │   └── script/lib/string.lua (đã liệt kê)
+    │   │   │   ├── script/activitysys/ladderfunlib.lua
+    │   │   │   │   ├── script/activitysys/functionlib.lua (đã liệt kê)
+    │   │   │   │   ├── script/lib/common.lua
+    │   │   │   │   └── script/lib/string.lua (đã liệt kê)
+    │   │   │   └── script/dailogsys/dailogsay.lua (đã liệt kê)
+    │   │   ├── script/dailogsys/dailogsay.lua (đã liệt kê)
+    │   │   └── script/lib/baseclass.lua
+    │   ├── script/lib/awardtemplet.lua (đã liệt kê)
+    │   └── script/vng_lib/extpoint.lua
+    │       ├── script/lib/log.lua
+    │       └── script/vng_lib/extpoint_head.lua
+    └── script/vng_lib/bittask_lib.lua
+        └── script/activitysys/functionlib.lua (đã liệt kê)
+
+script/serverscript.lua                                    [từ boot.rs]
+└── script/gmscript.lua
+
+script/npclevelscript/npclevelscript.lua                   [từ boot.rs / settings/npcs.txt]
+└── (+ 48 file script/npclevelscript/*.lua cùng thư mục)
+
+settings/timertask.txt                                     [từ boot.rs]
+├── script/missions/clearskill/timer.lua
+│   └── script/missions/clearskill/testhole.lua
+│       └── script/missions/clearskill/head.lua
+├── script/missions/宋金战场pk战/宋金战场消息触发器.lua
+├── script/missions/宋金战场pk战/赛程总时间触发器.lua
+├── script/两湖区/巴陵县/npc/tw_ontime.lua
+├── script/中原南区/武当派/十方殿/npc/wd_ontime.lua
+├── script/中原南区/稻香村/npc/稻香村_合药记时器.lua
+├── script/江南区/龙泉村/npc/修刀任务记时器.lua
+└── script/西南南区/翠烟门/守玉厅/npc/cy20_ontimer.lua
+    └── script/global/timerhead.lua
+
+settings/task/missions.txt                                 [từ boot.rs]
+├── script/missions/clearskill/mission.lua
+│   └── script/missions/clearskill/testhole.lua (đã liệt kê)
+└── script/missions/宋金战场pk战/宋金战场pk大战.lua
+```
+
+### 6.4 Lưu ý quan trọng khi dọn dữ liệu
+
+- Cây nạp trên giải thích chính xác vì sao **`vng_event/`**, **`vng_lib/`**, **`dailogsys/`**, **`activitysys/`**, **`tong/`** vẫn còn bị kéo vào: chuỗi gốc xuất phát từ **`script/global/路人_武林盟传人.lua`** (được tham chiếu bởi `map_spawns.rs`).
+- Ngoài **591** file tĩnh ở mục 6.1, server còn nạp động script NPC / `obj` / `trap` được nhúng bên trong **35.843** file `*_region_s.dat` của 129 bản đồ đang bật trong `maps/worldset.ini`.
