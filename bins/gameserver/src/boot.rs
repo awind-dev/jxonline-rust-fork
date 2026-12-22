@@ -8,7 +8,6 @@ const BOOT_FILES: &[&str] = &[
     r"\settings\Skills.txt",
     r"\settings\Missles.txt",
     r"\settings\NpcS.txt",
-    r"\settings\武器物理攻击对照表.txt",
     r"\settings\item\MeleeWeapon.txt",
     r"\settings\item\RangeWeapon.txt",
     r"\settings\item\Armor.txt",
@@ -36,7 +35,6 @@ const BOOT_FILES: &[&str] = &[
     r"\settings\tong\TongSet.ini",
     r"\settings\buysell.txt",
     r"\settings\goods.txt",
-    r"\settings\faction\门派设定.ini",
     r"\settings\obj\ObjData.txt",
     r"\settings\obj\MoneyObj.txt",
     r"\settings\MapList.ini",
@@ -51,7 +49,6 @@ const BOOT_FILES: &[&str] = &[
     r"\settings\Wharf.txt",
     r"\settings\WharfPrice.txt",
     r"\maps\WorldSet.ini",
-    r"\script\ServerScript.lua",
     r"\script\gmscript.lua",
     r"\script\npclevelscript\npclevelscript.lua",
 ];
