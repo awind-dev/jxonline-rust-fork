@@ -28,7 +28,7 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 | `settings/npcres/*` | Mapping sprite NPC/nhân vật (`人物类型.txt`, `状态图形对照表.txt`, `普通npc资源*.txt`, `主角动作*.txt`, ...) | `SHXT 2006` | Đã gộp `NpcRes/` → `npcres/` |
 | `settings/obj/ObjData.txt` | Vật thể trên map | `SHXT 2006` | |
 | `settings/武器物理攻击对照表.txt` | Bảng sát thương vật lý vũ khí | `SHXT 2006` | |
-| `settings/vi_dict.tsv`, `settings/skill_names_vi.txt` | Từ điển Việt hóa tên NPC/item/skill/map | `Tự tạo/Repo` | |
+| `settings/vi_dict.tsv` | Từ điển Việt hóa duy nhất (`skill`, `skill_desc`, `npc`, `item`, `map`) | `Tự tạo/Repo` | Đã gộp `skill_names_vi.txt` vào `vi_dict.tsv` (PR #124) |
 | `ui/五行.ini`, `ui/杂烩.ini`, `ui/ui3/*.ini` | Bố cục UI gốc (`npc买卖界面.ini`, `买卖确认.ini`, `UiPubLicSetting.ini`, `UiOptions.ini`, ...) | `SHXT 2006` | Đã đổi `Ui/` → `ui/` |
 | `font/` | 5 file bitmap font (`gbk_fs12/14/16.fnt`, `vt_readable17/18.fnt`) + `NotoSansSC-Regular.otf` | `SHXT 2006` + `Tự tạo/Repo` | Đã gộp `Font/` + `fonts/` → `font/` khớp `ALLOWED_DIRS` & `UiPubLicSetting.ini` |
 | `cursors/*.cur` | 8 con trỏ (`normal`, `attack`, `talk`, `pickup`, `use`, `buy`, `sell`, `repair`) | `SHXT 2006` | `repair.cur` unpack từ `update01.pak` |
@@ -84,3 +84,49 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 ## 4. Ghi chú về `re/dump/server_6_0/` (không dùng trực tiếp khi chạy)
 
 - Các file gốc (chưa đổi mã UTF-8) lấy từ `~/jxser_6_bachkim/server1/` để phục vụ đối chiếu/RE được giữ riêng trên nhánh `chore/dump-emei-scripts-99` (issue #99), **không** ghi đè vào `data/server/`.
+
+---
+
+## 5. Toàn bộ file trong `data/server/` KHÔNG có trong `~/SHXT 2006/data/*.pak`
+
+> Kết quả quét hash `g_FileName2Id` (GBK, signed char) đối chiếu với **98.312 ID** trong toàn bộ `~/SHXT 2006/data/*.pak`.
+
+### 5.1 Nhóm `settings/` (chỉ thiếu 39 file — hầu hết settings khác đều có trong SHXT 2006)
+- **Có đủ 100% trong SHXT 2006:** `buysell.txt`, `goods.txt`, `maplist.ini`, `missles.txt`, `skills.txt`, `npcs.txt`, `revivepos.ini`, `station*.txt`, `waypoint*.txt`, `wharf*.txt`, `timertask.txt`, `faction/`, `npc/` (8/8), `npcres/` (1/1), `obj/` (2/2), `tong/` (1/1), `weather/` (1/1), `武器物理攻击对照表.txt`, và 33/36 file `settings/item/`.
+- **Không có trong SHXT 2006 (39 file):**
+  - `settings/vi_dict.tsv` *(tự tạo/repo)*
+  - `settings/item/` (3): `goldequip.txt`, `magicattrib_ge.txt`, `magicscript.txt`
+  - `settings/task/` (5): `killmostert.txt`, `partner_task_def.txt`, `player_task_def.txt`, `player_tmp_task_def.txt`, `world_task_def.txt`
+  - `settings/droprate/` (30):
+    - `boss/` (18): `baiyingyingdroprate.ini`, `bosstask_lev20..90.ini` (8 file), `damahudroprate.ini`, `hanmengdroprate.ini`, `qingxiaoshitaidroprate.ini`, `shansinandroprate.ini`, `tangburandroprate.ini`, `wangzuodroprate.ini`, `xuanjizidroprate.ini`, `xuanjuedashidroprate.ini`, `yanxiaoqiandroprate.ini`
+    - `citydefence/` (5): `duizhang.ini`, `xianfeng.ini`, `xiaoxiao.ini`, `zhujiang.ini`, `zhushuai.ini`
+    - `goldennpc/` (2): `boatboss_droprate.ini`, `duobaozei_droprate.ini`
+    - Gốc (5): `npcdroprate_boatthief.ini`, `npcdroprate_changgemenarea.ini`, `npcdroprate_changgemenareaboss.ini`, `npcdroprate_fenglindubei.ini`, `npcdroprate_fenglindunan.ini`
+
+### 5.2 Nhóm `maps/` (tổng hợp theo khu vực — file server `*_region_s.dat` & `worldset.ini`)
+- `maps/worldset.ini` (1 file, chỉ server)
+- `maps/两湖区` (5.193 thiếu / 22 có) · `maps/中原北区` (4.936 / 2.512) · `maps/中原南区` (6.451 / 1.334) · `maps/江南区` (7.888 / 5.712) · `maps/特殊用地` (517 / 618) · `maps/西北北区` (0 / 1.171) · `maps/西北南区` (1.935 / 4) · `maps/西南北区` (4.504 / 3.587) · `maps/西南南区` (3.894 / 1.473).
+
+### 5.3 Nhóm `script/` có đủ 100% trong SHXT 2006
+- `script/npclevelscript/` (49/49)
+- `script/skill/` (194/194)
+- `script/class/` (3/3)
+- `script/gmscript.lua` (1/1)
+
+### 5.4 Nhóm `script/` cốt lõi chỉ có ở server (cần giữ cho SHXT)
+- **8 khu vực bản đồ** (script NPC thoại, chiến đấu, `trap/`, `obj/` — tổng **1.654** file không có trong pak client):
+  - `东北区` (1), `两湖区` (249), `中原北区` (255), `中原南区` (341), `江南区` (218), `西北北区` (54), `西北南区` (118), `西南北区` (288), `西南南区` (124).
+- `script/serverscript.lua` (1)
+- `script/global/` (15/60 thiếu): `equip_system.lua`, `faction_entry.lua`, `global_tiejiang.lua`, `global_zahuodian.lua`, `head_qianzhuang.lua`, `itemset.lua`, `judgeoffline_special.lua`, `recoin_goldenequip.lua`, `systemconfig.lua`, `各派接引弟子/sect_common.lua`, `特殊用地/宋金报名点/obj/jin_box.lua`, `song_box.lua`, `紫色及黄金装备铸造.lua`, `路人_易容术士.lua`, `路人_衙门卫兵.lua`
+- `script/item/` (2/11 thiếu): `battles/songjinskill.lua`, `class/virtualitem.lua`
+- `script/lib/` (16/24 thiếu): `awardtemplet.lua`, `baseclass.lua`, `composeclass.lua`, `composeex.lua`, `compose_jinnang.lua`, `composelistclass.lua`, `coordinate.lua`, `droptemplet.lua`, `file.lua`, `log.lua`, `objbuffer_head.lua`, `pay.lua`, `pfunction.lua`, `progressbar.lua`, `sharedata.lua`, `timerlist.lua`
+- `script/missions/` (13/29 thiếu): `basemission/lib.lua`, `boss/bigboss.lua`, `bw/{bwhead,bwmanager_chengdu,bwmanager}.lua`, `championship/obj/box.lua`, `citywar_global/{citywar_function,infocenter_head,ladder}.lua`, `freshman_match/{freshman_data,freshman_info,head,obj/box}.lua`
+- `script/task/newtask/` (2): `branch/extent_prize.lua`, `master/extent_prize.lua`
+- `script/task/` khác (SHXT): `killmonster/killmonster.lua`, `task_award_extend.lua`, `tollgate/*` (8 file)
+
+### 5.5 Nhóm `script/` đời sau / VNG chỉ có ở server (ngoài phạm vi SHXT — có thể dọn)
+- `script/activitysys/` (9), `script/baoruongthanbi/` (5), `script/battles/` (4), `script/bonus_onlinetime/` (2), `script/bonusvlmc/` (6), `script/dailogsys/` (3)
+- `script/event/` (55 file — gồm cả `leize_upplatina/` đồ Bạch Kim, `birthday_jieri/200905/`, `jiefang_jieri/200804..201004/`, `zhongqiu*`, `springfestival08/`, `tongwar/`, ...)
+- `script/misc/` (8), `script/tong/` (5), `script/traogiaithdnb/` (2), `script/update_feature/` (2), `script/updateconfig/` (2), `script/vlkh/` (2), `script/vonghoa/` (2)
+- `script/task/150skilltask/` (3 — skill 150), `script/task/metempsychosis/` (1 — trùng sinh), `script/task/partner/` (12 — bạn đồng hành)
+- `script/vng_event/` (42), `script/vng_feature/` (2), `script/vng_lib/` (8)
