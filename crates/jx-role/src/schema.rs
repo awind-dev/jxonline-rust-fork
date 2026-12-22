@@ -136,7 +136,7 @@ fn default_lead_level() -> i32 {
 }
 
 fn default_portals() -> i32 {
-    5
+    0
 }
 
 /// Map normalized or Chinese faction name to `magic_requiremenpai` (39) ID (`0..=9`).
@@ -392,7 +392,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         bag: Vec::new(),
         store_box: Vec::new(),
         store_cash: 0,
-        portals: 5,
+        portals: 0,
         quick_potions: starter_quick_potions(),
         lead_level: 1,
         lead_exp: 0,

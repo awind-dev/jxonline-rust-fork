@@ -459,7 +459,7 @@ impl Role {
             bag: self.stats.bag.iter().map(item_to_data).collect(),
             store_box: self.stats.store_box.iter().map(item_to_data).collect(),
             store_cash: self.stats.store_cash,
-            portals: self.stats.portals,
+            portals: 0,
             quick_potions: self.stats.quick_potions,
             lead_level: self.stats.lead_level,
             lead_exp: self.stats.lead_exp,
@@ -553,7 +553,24 @@ impl Role {
         stats.store_box = data.store_box.iter().map(|it| item_from_data(it, catalog)).collect();
         stats.ensure_grids_placed();
         stats.store_cash = data.store_cash.max(0);
-        stats.portals = data.portals.max(0);
+        // Migrate legacy portal counter to actual TownPortal items in bag.
+        if data.portals > 0 {
+            let mut next_uid = stats
+                .equipped
+                .iter()
+                .flatten()
+                .chain(stats.bag.iter())
+                .chain(stats.store_box.iter())
+                .map(|i| i.uid)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            grant_town_portals(catalog, &mut stats, data.portals, || {
+                let u = next_uid;
+                next_uid = next_uid.saturating_add(1);
+                u
+            });
+        }
         stats.stations = data.stations.clone();
         stats.waypoints = data.waypoints.clone();
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
@@ -3148,6 +3165,122 @@ fn clean_line(s: &str) -> String {
 
 fn escape_dlg_text(s: &str) -> String {
     s.replace('\r', "").replace('\n', "\\n")
+}
+
+/// Kích thước một region gốc (KSubWorld.cpp:40-41: 512x1024).
+const SYNC_REGION_WIDTH: i32 = 512;
+const SYNC_REGION_HEIGHT: i32 = 1024;
+
+/// Kiểm tra tọa độ (ax, ay) có nằm trong vùng 3x3 region quanh (bx, by) hay không (KRegion::m_nConnectRegion[8]).
+fn in_sync_region(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+    (ax.div_euclid(SYNC_REGION_WIDTH) - bx.div_euclid(SYNC_REGION_WIDTH)).abs() <= 1
+        && (ay.div_euclid(SYNC_REGION_HEIGHT) - by.div_euclid(SYNC_REGION_HEIGHT)).abs() <= 1
+}
+
+fn make_town_portal_item(
+    catalog: &ItemCatalog,
+    uid: u32,
+) -> Option<crate::item::ItemInstance> {
+    catalog
+        .make_lua_item(ITEM_GENRE_TOWNPORTAL, 0, 0, 1, 0, uid)
+        .or_else(|| catalog.make_good_instance(446, uid).map(|(it, _)| it))
+}
+
+fn grant_town_portals(
+    catalog: &ItemCatalog,
+    stats: &mut CharacterStats,
+    count: i32,
+    mut next_uid: impl FnMut() -> u32,
+) -> i32 {
+    let mut granted = 0;
+    for _ in 0..count.max(0) {
+        let Some(item) = make_town_portal_item(catalog, next_uid()) else {
+            break;
+        };
+        if stats.add_to_bag(item).is_ok() {
+            granted += 1;
+        } else {
+            break;
+        }
+    }
+    granted
+}
+
+/// Đường xử lý duy nhất cho Thổ Địa Phù (`use_portal`, `usepotion`, `useitem`).
+/// Khớp gốc `KItemList::EatMecidine` (KItemList.cpp:1041-1080) & `KPlayer::UseTownPortal` (KPlayer.cpp:4460):
+/// - Chỉ dùng được khi còn sống, đang ở trạng thái chiến đấu (`fight_state != 0`), và không bị `DisabledUseTownP`.
+/// - Trừ vật phẩm Thổ Địa Phù trong hành trang.
+/// - Nếu đang ngồi (`MoveState::Sit`), tự động đứng dậy (`MoveState::Stand`).
+fn try_use_town_portal(
+    world: &World,
+    name: &str,
+    role: &mut Role,
+    consume: impl FnOnce(&mut CharacterStats) -> bool,
+    no_item_reply: &str,
+    ok_line: impl FnOnce(i32) -> String,
+) -> Result<String, String> {
+    if role.stats.is_dead() {
+        return Err("fail player_dead\n".to_string());
+    }
+    if role.stats.fight_state == 0 {
+        return Err(
+            "msg Không thể sử dụng Thổ Địa Phù ngoài khu vực chiến đấu!\nfail not_in_combat\n"
+                .to_string(),
+        );
+    }
+    if role.stats.disabled_use_town_p {
+        return Err(
+            "msg Tại khu vực này không thể sử dụng Thổ Địa Phù!\nfail town_portal_disabled\n"
+                .to_string(),
+        );
+    }
+    if !consume(&mut role.stats) {
+        return Err(no_item_reply.to_string());
+    }
+    if role.stats.move_state == MoveState::Sit {
+        role.stats.move_state = MoveState::Stand;
+    }
+    let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
+        || world.default_revive.contains_key(&role.stats.rev_pos.0)
+    {
+        role.stats.rev_pos.0
+    } else {
+        53
+    };
+    let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
+    // Preserve `portal_pos` for `ReturnFromPortal` (PR #86 / `KPlayer::UseTownPortal` `0x080c6c20`).
+    role.stats.portal_pos = Some(crate::player::PortalPos {
+        world: role.world,
+        x: role.x,
+        y: role.y,
+        remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+    });
+    role.world = rw;
+    role.x = rx;
+    role.y = ry;
+    role.stats.set_fight_state(0);
+    role.last_trap_id = 0;
+    role.open_box_at = None;
+    role.open_shop_at = None;
+    role.open_shop_id = 0;
+    role.open_ktc = false;
+    role.dialog = None;
+    role.stat_dirty = false;
+    {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        for npc in npcs.iter_mut() {
+            if npc.aggro.as_deref() == Some(name) {
+                npc.aggro = None;
+            }
+        }
+    }
+    let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
+    Ok(format!(
+        "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}{}",
+        role.stats.stat_line(&world.player_tables),
+        role.stats.inv_lines(),
+        ok_line(rw),
+    ))
 }
 
 fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
@@ -6583,16 +6716,11 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             }
             out
         }
-        // npcs <x> <y> <rx> [ry]: NPCs in the player's world near (x, y).
+        // npcs [x y rx [ry]]: server-authoritative 3x3 region sync (512x1024 per region, KSubWorld/KRegion).
+        // Client-supplied coordinates and radius are ignored to prevent map-hack snooping.
         "npcs" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
-            };
-            let v: Vec<i32> = parts.filter_map(|p| p.parse().ok()).collect();
-            let (cx, cy, rx, ry) = match v[..] {
-                [cx, cy, r] => (cx, cy, r.clamp(600, 4000), (r * 2).clamp(1200, 8000)),
-                [cx, cy, rx, ry] => (cx, cy, rx.clamp(600, 4000), ry.clamp(1200, 8000)),
-                _ => return "fail npcs <x> <y> <rx> [ry]\n".to_string(),
             };
             let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
@@ -6602,14 +6730,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let mut out = String::new();
             flush_pending(role, &world.player_tables, &mut out);
             let role_world = role.world;
+            let (cx, cy) = (role.x, role.y);
             let mut n = 0;
             {
                 let npcs = world.npcs.lock().expect("npcs");
                 for npc in npcs.iter() {
                     if npc.world == role_world
                         && npc.visible_at(now)
-                        && (npc.x - cx).abs() <= rx
-                        && (npc.y - cy).abs() <= ry
+                        && in_sync_region(npc.x, npc.y, cx, cy)
                     {
                         let mut status_flags: u8 = 0;
                         if npc.poison_ticks > 0 {
@@ -6654,14 +6782,14 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             {
                 let ground = world.ground_items.lock().expect("ground_items");
                 for g in ground.iter() {
-                    if g.world == role_world && (g.x - cx).abs() <= rx && (g.y - cy).abs() <= ry {
+                    if g.world == role_world && in_sync_region(g.x, g.y, cx, cy) {
                         out.push_str(&g.protocol_line());
                     }
                 }
             }
             out.push_str("drops_end\n");
             for obj in &world.map_objs {
-                if obj.world == role_world && (obj.x - cx).abs() <= rx && (obj.y - cy).abs() <= ry {
+                if obj.world == role_world && in_sync_region(obj.x, obj.y, cx, cy) {
                     out.push_str(&format!(
                         "mapobj {} {} {} {} {} {}\n",
                         obj.id,
@@ -6683,8 +6811,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 };
                 if other.world != role_world
                     || other.stats.is_dead()
-                    || (other.x - cx).abs() > rx
-                    || (other.y - cy).abs() > ry
+                    || !in_sync_region(other.x, other.y, cx, cy)
                 {
                     continue;
                 }
@@ -7172,6 +7299,21 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let Some(wid) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
                 return "fail warp <world_id>\n".to_string();
             };
+            {
+                let accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "msg Không thể dịch chuyển khi đã tử vong!\nfail player_dead\n".to_string();
+                }
+                if role.stats.fight_state != 0 {
+                    return "msg Không thể dịch chuyển khi đang ở trạng thái chiến đấu!\nfail in_combat\n".to_string();
+                }
+                if role.stats.disabled_use_town_p {
+                    return "msg Tại khu vực này không thể dịch chuyển!\nfail town_portal_disabled\n".to_string();
+                }
+            }
             if !world.loaded_worlds.contains_key(&wid) {
                 return "fail map_not_loaded\n".to_string();
             }
@@ -7614,7 +7756,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             save_account_snapshot(world, &name);
             out
         }
-        // Thổ Địa Phù (TownPortal)
+        // Thổ Địa Phù (TownPortal) — dùng chung helper try_use_town_portal
         "use_portal" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
@@ -7624,86 +7766,17 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
-                if role.stats.is_dead() {
-                    return "fail player_dead\n".to_string();
+                match try_use_town_portal(
+                    world,
+                    &name,
+                    role,
+                    |stats| stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL),
+                    "msg Không có Thổ Địa Phù trong hành trang! Hãy mua thêm ở Tiệm Tạp Hóa.\nfail no_portal\n",
+                    |rw| format!("ok use_portal {rw}\n"),
+                ) {
+                    Ok(reply) => reply,
+                    Err(err) => return err,
                 }
-                if role.stats.disabled_use_town_p {
-                    return "msg Tại khu vực này không thể sử dụng Thổ Địa Phù!\nfail town_portal_disabled\n".to_string();
-                }
-                if role.stats.portals <= 0 {
-                    if role.stats.cash >= 500 {
-                        role.stats.cash -= 500;
-                    } else {
-                        return "msg Hết Thổ Địa Phù! Cần 500 lượng hoặc mua thêm.\nfail no_portal\n".to_string();
-                    }
-                } else {
-                    role.stats.portals -= 1;
-                }
-                let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
-                    || world.default_revive.contains_key(&role.stats.rev_pos.0)
-                {
-                    role.stats.rev_pos.0
-                } else {
-                    53
-                };
-                let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
-                if role.stats.fight_state != 0 {
-                    role.stats.portal_pos = Some(crate::player::PortalPos {
-                        world: role.world,
-                        x: role.x,
-                        y: role.y,
-                        remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
-                    });
-                }
-                role.world = rw;
-                role.x = rx;
-                role.y = ry;
-                role.stats.set_fight_state(0);
-                role.last_trap_id = 0;
-                role.open_box_at = None;
-                role.open_shop_at = None;
-                role.open_shop_id = 0;
-                role.open_ktc = false;
-                role.dialog = None;
-                role.stat_dirty = false;
-                {
-                    let mut npcs = world.npcs.lock().expect("npcs");
-                    for npc in npcs.iter_mut() {
-                        if npc.aggro.as_deref() == Some(name.as_str()) {
-                            npc.aggro = None;
-                        }
-                    }
-                }
-                let mut out = format!(
-                    "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {} lá)\n",
-                    role.stats.portals
-                );
-                out.push_str(&role.stats.stat_line(&world.player_tables));
-                out.push_str(&format!("ok use_portal {rw}\n"));
-                out
-            };
-            save_account_snapshot(world, &name);
-            out
-        }
-        "buy_portal" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let out = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
-                };
-                if role.stats.cash < 2000 {
-                    return "msg Cần 2.000 lượng để mua 5 lá Thổ Địa Phù!\nfail no_cash\n".to_string();
-                }
-                role.stats.cash -= 2000;
-                role.stats.portals = (role.stats.portals + 5).min(99);
-                format!(
-                    "msg Đã mua 5 lá Thổ Địa Phù (-2.000 lượng, hiện có {} lá).\n{}ok buy_portal\n",
-                    role.stats.portals,
-                    role.stats.stat_line(&world.player_tables)
-                )
             };
             save_account_snapshot(world, &name);
             out
@@ -7883,8 +7956,15 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     }
                     _ => {
                         role.stats.attr_points = role.stats.attr_points.saturating_add(2);
-                        role.stats.portals = (role.stats.portals + 3).min(99);
-                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng và +3 lá Thổ Địa Phù!\n"));
+                        let granted = grant_town_portals(&world.item_catalog, &mut role.stats, 3, || {
+                            world.next_uid.fetch_add(1, Ordering::Relaxed)
+                        });
+                        if granted > 0 {
+                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng và +{granted} lá Thổ Địa Phù!\n"));
+                            out.push_str(&role.stats.inv_lines());
+                        } else {
+                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng!\n"));
+                        }
                     }
                 }
                 out.push_str(&role.stats.stat_line(&world.player_tables));
@@ -7991,52 +8071,20 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     );
                 };
                 if q.genre == ITEM_GENRE_TOWNPORTAL {
-                    if !role.stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL) {
-                        return format!(
-                            "msg Đã hết Thổ Địa Phù ở phím tắt [{slot}]! Hãy mua thêm ở Tiệm Tạp Hóa.\nok usepotion 0\n"
-                        );
+                    let no_msg = format!(
+                        "msg Đã hết Thổ Địa Phù ở phím tắt [{slot}]! Hãy mua thêm ở Tiệm Tạp Hóa.\nok usepotion 0\n"
+                    );
+                    match try_use_town_portal(
+                        world,
+                        &name,
+                        role,
+                        |stats| stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL),
+                        &no_msg,
+                        |_| format!("ok usepotion {slot}\n"),
+                    ) {
+                        Ok(reply) => reply,
+                        Err(err) => return err,
                     }
-                    let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
-                        || world.default_revive.contains_key(&role.stats.rev_pos.0)
-                    {
-                        role.stats.rev_pos.0
-                    } else {
-                        53
-                    };
-                    let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
-                    if role.stats.fight_state != 0 {
-                        role.stats.portal_pos = Some(crate::player::PortalPos {
-                            world: role.world,
-                            x: role.x,
-                            y: role.y,
-                            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
-                        });
-                    }
-                    role.world = rw;
-                    role.x = rx;
-                    role.y = ry;
-                    role.stats.set_fight_state(0);
-                    role.last_trap_id = 0;
-                    role.open_box_at = None;
-                    role.open_shop_at = None;
-                    role.open_shop_id = 0;
-                    role.open_ktc = false;
-                    role.dialog = None;
-                    role.stat_dirty = false;
-                    {
-                        let mut npcs = world.npcs.lock().expect("npcs");
-                        for npc in npcs.iter_mut() {
-                            if npc.aggro.as_deref() == Some(name.as_str()) {
-                                npc.aggro = None;
-                            }
-                        }
-                    }
-                    let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
-                    format!(
-                        "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}ok usepotion {slot}\n",
-                        role.stats.stat_line(&world.player_tables),
-                        role.stats.inv_lines()
-                    )
                 } else {
                     if role.stats.potion_count(q.detail, q.level) <= 0 {
                         return format!(
@@ -8102,52 +8150,28 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
-                    if role.stats.bag[idx].count <= 1 {
-                        role.stats.bag.remove(idx);
-                    } else {
-                        role.stats.bag[idx].count -= 1;
-                    }
-                    let target_town = if world.revive_positions.contains_key(&role.stats.rev_pos)
-                        || world.default_revive.contains_key(&role.stats.rev_pos.0)
-                    {
-                        role.stats.rev_pos.0
-                    } else {
-                        53
-                    };
-                    let (rw, rx, ry) = world.resolve_revive_pos(target_town, role.stats.rev_pos.1, 53);
-                    if role.stats.fight_state != 0 {
-                        role.stats.portal_pos = Some(crate::player::PortalPos {
-                            world: role.world,
-                            x: role.x,
-                            y: role.y,
-                            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
-                        });
-                    }
-                    role.world = rw;
-                    role.x = rx;
-                    role.y = ry;
-                    role.stats.set_fight_state(0);
-                    role.last_trap_id = 0;
-                    role.open_box_at = None;
-                    role.open_shop_at = None;
-                    role.open_shop_id = 0;
-                    role.open_ktc = false;
-                    role.dialog = None;
-                    role.stat_dirty = false;
-                    {
-                        let mut npcs = world.npcs.lock().expect("npcs");
-                        for npc in npcs.iter_mut() {
-                            if npc.aggro.as_deref() == Some(name.as_str()) {
-                                npc.aggro = None;
+                    match try_use_town_portal(
+                        world,
+                        &name,
+                        role,
+                        |stats| {
+                            if let Some(pos) = stats.bag.iter().position(|i| i.uid == uid) {
+                                if stats.bag[pos].count <= 1 {
+                                    stats.bag.remove(pos);
+                                } else {
+                                    stats.bag[pos].count -= 1;
+                                }
+                                true
+                            } else {
+                                false
                             }
-                        }
+                        },
+                        "fail no_item\n",
+                        |_| format!("ok useitem {uid}\n"),
+                    ) {
+                        Ok(reply) => UseItemAction::Reply(reply),
+                        Err(err) => return err,
                     }
-                    let rem = role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL);
-                    UseItemAction::Reply(format!(
-                        "warp {rw} {rx} {ry}\nmsg Sử dụng Thổ Địa Phù hồi thành an toàn! (Còn {rem} lá)\n{}{}ok useitem {uid}\n",
-                        role.stats.stat_line(&world.player_tables),
-                        role.stats.inv_lines()
-                    ))
                 } else if item_genre == ITEM_GENRE_MEDICINE {
                     let detail = role.stats.bag[idx].detail as u8;
                     let level = role.stats.bag[idx].level;
@@ -9866,5 +9890,258 @@ fail admin_card_denied
             assert!(ask(bad).starts_with("fail ladder"), "{bad}");
         }
         assert!(command("ladder 1", &mut None, 1, &world).starts_with("fail login"));
+    }
+
+    #[test]
+    fn in_sync_region_matches_3x3_512x1024_grid() {
+        let px = 512 * 10 + 100;
+        let py = 1024 * 5 + 200;
+        assert!(in_sync_region(px, py, px, py));
+        assert!(in_sync_region(512 * 9, 1024 * 4, px, py));
+        assert!(in_sync_region(512 * 11 + 511, 1024 * 6 + 1023, px, py));
+        assert!(!in_sync_region(512 * 8 + 511, py, px, py));
+        assert!(!in_sync_region(512 * 12, py, px, py));
+        assert!(!in_sync_region(px, 1024 * 3 + 1023, px, py));
+        assert!(!in_sync_region(px, 1024 * 7, px, py));
+    }
+
+    #[test]
+    fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
+        let Some(world) = world_with_role("acc") else { return };
+        let (pw, px, py) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.world = 53;
+            role.x = 512 * 10 + 100;
+            role.y = 1024 * 10 + 100;
+            (role.world, role.x, role.y)
+        };
+        let make_npc = |id: u32, x: i32, y: i32, name: &str| NpcInstance {
+            id,
+            world: pw,
+            template: 1,
+            name: name.into(),
+            base_name: name.into(),
+            script: String::new(),
+            kind: 0,
+            level: 1,
+            elite: 0,
+            can_be_gold: false,
+            gold_type: None,
+            series: 0,
+            treasure: 0,
+            base_treasure: 0,
+            cur_frame: 0,
+            spawn_x: x,
+            spawn_y: y,
+            x,
+            y,
+            hp: 100,
+            hp_max: 100,
+            exp: 10,
+            ar: 10,
+            def: 10,
+            min_dmg: 1,
+            max_dmg: 2,
+            walk_speed: 4,
+            attack_frame: 18,
+            ai_mode: 5,
+            vision_radius: 400,
+            active_radius: 400,
+            phys_res: 0,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 0,
+            base_hp_max: 100,
+            base_exp: 10,
+            base_ar: 10,
+            base_def: 10,
+            base_min_dmg: 1,
+            base_max_dmg: 2,
+            base_walk_speed: 4,
+            base_has_drops: false,
+            revive_ticks: 100,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            state: NpcState::Stand,
+            aggro: None,
+            next_attack_tick: 0,
+            patrol_target: None,
+            next_patrol_tick: 0,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 0,
+            poison_dmg: 0,
+            next_poison_tick: 0,
+            poison_interval: 0,
+            poison_caster: None,
+            curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
+        };
+        let far_x = px + 512 * 3;
+        let far_y = py;
+        {
+            let mut npcs = world.npcs.lock().unwrap();
+            npcs.push(make_npc(101, px + 50, py + 50, "NearNpc"));
+            npcs.push(make_npc(102, px + 512, py - 1024, "AdjRegionNpc"));
+            npcs.push(make_npc(103, far_x, far_y, "FarNpc"));
+        }
+        // Client tries to snoop at far_x, far_y with max radius 4000x8000.
+        let reply = command(
+            &format!("npcs {far_x} {far_y} 4000 8000"),
+            &mut Some("acc".to_string()),
+            1,
+            &world,
+        );
+        assert!(reply.contains("NearNpc"), "{reply}");
+        assert!(reply.contains("AdjRegionNpc"), "{reply}");
+        assert!(!reply.contains("FarNpc"), "must not leak distant NPC: {reply}");
+    }
+
+    #[test]
+    fn warp_blocks_dead_combat_and_disabled_town_portal() {
+        let Some(world) = world_with_role("acc") else { return };
+        let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.life = 0;
+        }
+        let dead_res = run("warp 53");
+        assert!(dead_res.contains("fail player_dead") && dead_res.contains("msg "), "{dead_res}");
+
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.life = role.stats.life_max;
+            role.stats.fight_state = 1;
+        }
+        let combat_res = run("warp 53");
+        assert!(combat_res.contains("fail in_combat") && combat_res.contains("msg "), "{combat_res}");
+
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.fight_state = 0;
+            role.stats.disabled_use_town_p = true;
+        }
+        let disabled_res = run("warp 53");
+        assert!(
+            disabled_res.contains("fail town_portal_disabled") && disabled_res.contains("msg "),
+            "{disabled_res}"
+        );
+    }
+
+    #[test]
+    fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
+        let Some(world) = world_with_role("acc") else { return };
+        let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+        // buy_portal command must be removed.
+        let buy_res = run("buy_portal");
+        assert!(buy_res.starts_with("fail "), "buy_portal should be removed: {buy_res}");
+
+        // Prepare role with cash, no town portal items, fight_state = 1.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.cash = 5000;
+            role.stats.fight_state = 1;
+            role.stats.disabled_use_town_p = false;
+            role.stats.bag.retain(|i| i.genre != ITEM_GENRE_TOWNPORTAL);
+        }
+        let no_item = run("use_portal");
+        assert!(no_item.contains("fail no_portal"), "{no_item}");
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts["acc"].role.as_ref().unwrap();
+            assert_eq!(role.stats.cash, 5000, "must not charge 500 cash fallback");
+        }
+
+        // Grant 3 TownPortal items and bind slot 8 to TownPortal.
+        let first_uid = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            let granted = grant_town_portals(&world.item_catalog, &mut role.stats, 3, || {
+                world.next_uid.fetch_add(1, Ordering::Relaxed)
+            });
+            assert_eq!(granted, 3, "expected TownPortal template in catalog");
+            role.stats.quick_potions[7] = Some(QuickPotionRef {
+                genre: ITEM_GENRE_TOWNPORTAL,
+                detail: 0,
+                level: 1,
+            });
+            role.stats
+                .bag
+                .iter()
+                .find(|i| i.genre == ITEM_GENRE_TOWNPORTAL)
+                .unwrap()
+                .uid
+        };
+
+        // 1) All three paths must reject when fight_state == 0.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats.fight_state = 0;
+        }
+        for cmd in ["use_portal".to_string(), "usepotion 8".to_string(), format!("useitem {first_uid}")] {
+            let res = run(&cmd);
+            assert!(res.contains("fail not_in_combat"), "{cmd}: {res}");
+        }
+
+        // 2) All three paths must reject when disabled_use_town_p == true.
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.fight_state = 1;
+            role.stats.disabled_use_town_p = true;
+        }
+        for cmd in ["use_portal".to_string(), "usepotion 8".to_string(), format!("useitem {first_uid}")] {
+            let res = run(&cmd);
+            assert!(res.contains("fail town_portal_disabled"), "{cmd}: {res}");
+        }
+
+        // 3) All three paths succeed in combat when sitting, stand up, and consume 1 item each.
+        for (expected_rem, cmd) in [
+            (2, "use_portal".to_string()),
+            (1, "usepotion 8".to_string()),
+            (0, format!("useitem {first_uid}")),
+        ] {
+            {
+                let mut accounts = world.accounts.lock().unwrap();
+                let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+                role.stats.fight_state = 1;
+                role.stats.disabled_use_town_p = false;
+                role.stats.move_state = MoveState::Sit;
+            }
+            let res = run(&cmd);
+            assert!(res.contains("warp "), "{cmd}: {res}");
+            assert!(res.contains(&format!("(Còn {expected_rem} lá)")), "{cmd}: {res}");
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts["acc"].role.as_ref().unwrap();
+            assert_eq!(role.stats.move_state, MoveState::Stand, "{cmd} must stand up");
+            assert_eq!(role.stats.fight_state, 0, "{cmd} must clear fight_state");
+            assert_eq!(role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL), expected_rem);
+        }
+    }
+
+    #[test]
+    fn legacy_portals_counter_migrates_to_bag_items() {
+        let Some(world) = world_with_role("acc") else { return };
+        let mut data = jx_role::starter_role_data("acc", "tester", 1, 0, 53);
+        data.portals = 3;
+        let role = Role::from_role_data(
+            &data,
+            &world.player_tables,
+            &world.item_catalog,
+            &HashMap::new(),
+            (53, 100, 100),
+        );
+        assert_eq!(role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL), 3);
+        let resaved = role.to_role_data("acc");
+        assert_eq!(resaved.portals, 0, "migrated counter must be zeroed on save");
     }
 }

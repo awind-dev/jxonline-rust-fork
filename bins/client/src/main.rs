@@ -1587,7 +1587,6 @@ fn network(
             && !msg.starts_with("ok box_")
             && !msg.starts_with("ok datau_")
             && !msg.starts_with("ok use_portal")
-            && !msg.starts_with("ok buy_portal")
             && !msg.starts_with("ok cast ")
             && !msg.starts_with("ok aura ")
             && !msg.starts_with("pmove ")
@@ -1699,7 +1698,6 @@ fn network(
                     | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
-                    | ["ok", "buy_portal"]
                     | ["ok", "datau_open"]
                     | ["ok", "datau_accept"]
                     | ["ok", "datau_complete"]

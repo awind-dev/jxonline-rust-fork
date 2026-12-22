@@ -1355,7 +1355,6 @@ pub struct CharacterStats {
     pub bag: Vec<ItemInstance>,
     pub store_box: Vec<ItemInstance>,
     pub store_cash: i32,
-    pub portals: i32,
     /// Visited coach stations (`AddStation` / `GetStation`).
     pub stations: Vec<i32>,
     /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
@@ -1526,7 +1525,6 @@ impl CharacterStats {
             bag: Vec::new(),
             store_box: Vec::new(),
             store_cash: 0,
-            portals: 5,
             stations: Vec::new(),
             waypoints: Vec::new(),
             portal_pos: None,
@@ -3471,7 +3469,7 @@ impl CharacterStats {
             slots,
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
-            self.portals.max(0),
+            self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
             self.lucky(),
             self.repute(),
             self.world_stat,
