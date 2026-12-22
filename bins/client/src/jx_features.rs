@@ -2545,8 +2545,8 @@ pub struct StateGraphicCatalog(pub HashMap<u16, StateGraphicDef>);
 impl StateGraphicCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
-        let Some(txt) = files.text("settings/NpcRes/状态图形对照表.txt") else {
-            warn!("missing settings/NpcRes/状态图形对照表.txt");
+        let Some(txt) = files.text("settings/npcres/状态图形对照表.txt") else {
+            warn!("missing settings/npcres/状态图形对照表.txt");
             return Self(map);
         };
         for (row_idx, line) in txt.lines().skip(1).enumerate() {

@@ -91,7 +91,7 @@ impl AudioTables {
     pub fn load(files: &Files) -> Self {
         let mut out = Self::default();
 
-        if let Some(txt) = files.text("Ui/杂烩.ini") {
+        if let Some(txt) = files.text("ui/杂烩.ini") {
             let sections = parse_ini(&txt);
             if let Some(sec) = sections.iter().find(|s| s.name.eq_ignore_ascii_case("JustLaunched")) {
                 let count = sec.num("TitleMusicCount").unwrap_or(0.0).max(0.0) as usize;
@@ -1633,9 +1633,9 @@ mod tests {
         let Some(files) = client_files() else { return };
 
         for wav in [
-            "Sound/sound_i002.wav",
-            "Sound/sound_m39.wav",
-            "Sound/sound_m40.wav",
+            "sound/sound_i002.wav",
+            "sound/sound_m39.wav",
+            "sound/sound_m40.wav",
         ] {
             let bytes = files.read(wav).expect("wav file present");
             let samples = decode_sfx_44100(bytes, Some("wav")).expect("wav decode");
@@ -1643,7 +1643,7 @@ mod tests {
             assert!(samples.iter().any(|&s| s.abs() > 0.001), "{wav} decoded silent");
         }
 
-        for mp3 in ["Music/Music001.mp3", "Music/Music150.mp3"] {
+        for mp3 in ["music/Music001.mp3", "music/Music150.mp3"] {
             let bytes: Arc<[u8]> = Arc::from(files.read(mp3).expect("mp3 file present"));
             let mut stream =
                 BgmStream::open(bytes, Some("mp3".into()), 1.0, true).expect("mp3 open");

@@ -699,7 +699,10 @@ fn enqueue_themes(queue: &mut VecDeque<Job>, setting: &[u8]) {
 }
 
 fn write_side(root: &Path, side: &str, virtual_path: &str, bytes: &[u8]) -> Result<(), String> {
-    let rel = virtual_path.trim_start_matches(['\\', '/']).replace('\\', "/");
+    let rel = virtual_path
+        .trim_start_matches(['\\', '/'])
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     let path = root.join(side).join(rel);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1168,7 +1171,7 @@ fn ground_names(d: &[u8], out: &mut HashSet<String>) {
 fn export_npc() -> Result<(), String> {
     let root = out_root();
     let cs = root.join("client/settings");
-    let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
+    let types = decode(&fs::read(cs.join("npcres/人物类型.txt")).map_err(|e| e.to_string())?);
     let res = decode(&fs::read(cs.join("npcres/普通npc资源.txt")).map_err(|e| e.to_string())?);
     let rows: std::collections::HashMap<String, Vec<String>> = res
         .lines()
@@ -1237,7 +1240,7 @@ fn default_equip_idx(path: &Path) -> usize {
 fn export_player() -> Result<(), String> {
     let root = out_root();
     let cs = root.join("client/settings");
-    let types = decode(&fs::read(cs.join("NpcRes/人物类型.txt")).map_err(|e| e.to_string())?);
+    let types = decode(&fs::read(cs.join("npcres/人物类型.txt")).map_err(|e| e.to_string())?);
     let shadows = decode(&fs::read(cs.join("npcres/主角动作阴影对应表.txt")).map_err(|e| e.to_string())?);
     let helm_equip = default_equip_idx(&cs.join("item/HelmRes.txt"));
     let armor_equip = default_equip_idx(&cs.join("item/ArmorRes.txt"));
@@ -1421,7 +1424,7 @@ fn export_audio() -> Result<(), String> {
     let root = out_root();
     let client_root = root.join("client");
     let music_src = Path::new(GAME_ROOT).join("Music");
-    let music_dst = client_root.join("Music");
+    let music_dst = client_root.join("music");
     fs::create_dir_all(&music_dst).map_err(|e| e.to_string())?;
 
     let mut seen: HashSet<String> = HashSet::new();
