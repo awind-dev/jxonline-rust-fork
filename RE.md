@@ -534,3 +534,74 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `g_GetPriceToStation` | `0x08112dc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `StationPrice.txt`. |
 | `g_GetPriceToDock` | `0x08112bc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `WharfPrice.txt`. |
 | `g_GetPriceToWayPoint` | `0x08112ac0` | **Không** chặn `cur == next` (vì StationID và WayPointID khác không gian ID); đọc ô `(wp + 1, station + 1)` của `WayPointPrice.txt`. |
+
+---
+
+## Phần 6 — Đối chiếu mã thuộc tính `KNpcAttribModify` / `KMagicAttrib.h` (#43)
+
+Đối chiếu `original-jxonline-minhphung/shared/Core/Src/KMagicAttrib.h` & `KNpcAttribModify.cpp` với `EquipBonuses` / `compute_equip_bonuses` trong `bins/gameserver/src/player.rs`:
+
+| Mã (`attr_id`) | Tên gốc (`KMagicAttrib.h`) | Trạng thái Rust | Ghi chú |
+|---|---|---|---|
+| `56` / `166` | `attackrating_v` / `attackratingenhance_v` | ✅ Có | Cộng `ar` |
+| `57` / `167` | `attackrating_p` / `attackratingenhance_p` | ✅ Có | Cộng `ar_pct` |
+| `58` | `ignoredefense_p` | ✅ Có | Cộng `ignore_def` |
+| `66` / `136` | `steallife_p` / `steallifeenhance_p` | ✅ Có | Hút sinh lực trong `apply_steal` |
+| `67` / `137` | `stealmana_p` / `stealmanaenhance_p` | ✅ Có | Hút nội lực trong `apply_steal` |
+| `68` / `138` | `stealstamina_p` / `stealstaminaenhance_p` | ✅ Có | Hút thể lực trong `apply_steal` |
+| `69` / `145` | `knockback_p` / `knockbackenhance_p` | 🟡 Parse | Đã lưu `knockback_pct`, chưa kích hoạt hiệu ứng đẩy lùi |
+| `70` / `146` | `deadlystrike_p` / `deadlystrikeenhance_p` | ✅ Có | Cộng `deadly_strike` (chí mạng) |
+| `72` / `147` | `stun_p` / `stunenhance_p` | 🟡 Parse | Đã lưu `stun_pct`, chưa kích hoạt choáng từ trang bị |
+| `85` / `86` | `lifemax_v` / `lifemax_p` | ✅ Có | Cộng sinh lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `88` | `lifereplenish_v` | ✅ Có | Hồi sinh lực |
+| `89` / `90` | `manamax_v` / `manamax_p` | ✅ Có | Cộng nội lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `92` | `manareplenish_v` | ✅ Có | Hồi nội lực |
+| `93` / `94` | `staminamax_v` / `staminamax_p` | ✅ Có | Cộng thể lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `96` | `staminareplenish_v` | ✅ Có | Hồi thể lực |
+| `97..=100` | `strength_v` / `dexterity_v` / `vitality_v` / `energy_v` | ✅ Có | Cộng 4 chỉ số gốc |
+| `101..=105` | `poisonres_p` / `fireres_p` / `lightingres_p` / `physicsres_p` / `coldres_p` | ✅ Có | Cộng kháng từng hệ |
+| `106` / `108` / `110` | `freezetimereduce_p` / `poisontimereduce_p` / `stuntimereduce_p` | ✅ Có | Giảm thời gian đóng băng / trúng độc / choáng |
+| `107` / `109` | `burntimereduce_p` / `poisondamagereduce_v` | 🟡 Parse | Đã lưu `burn_reduce`, `poison_dmg_reduce`, chưa áp vào tick cháy/độc |
+| `111` | `fastwalkrun_p` | ✅ Có | Tốc độ di chuyển `%` |
+| `112` | `visionradius_p` | ❌ Chưa có | Chưa có tầm nhìn phía server |
+| `113` | `fasthitrecover_v` | ✅ Có | Thời gian phục hồi (`no_hurt_chance_pct` / `hurt_frames`) |
+| `114` | `allres_p` | ✅ Có | Kháng tất cả |
+| `115` / `116` | `attackspeed_v` / `castspeed_v` | ✅ Có | Tốc độ đánh / xuất chiêu |
+| `117..=120` | `meleedamagereturn_v/p`, `rangedamagereturn_v/p` | ✅ Có | Phản đòn cận chiến / tầm xa |
+| `121..=126` | `addphysicsdamage_v/p`, `add{fire,cold,lighting,poison}damage_v` | ✅ Có | Sát thương ngoại công |
+| `127` / `128` | `slowmissle_b` / `changecamp_b` | ❌ Chưa có | Dành cho skill/trạng thái đặc biệt |
+| `129..=133` | `{physics,cold,fire,poison,lighting}armor_v` | ❌ Chưa có | Khiên hấp thụ sát thương theo hệ |
+| `134` | `damagetomana_p` | ✅ Có | Chuyển hóa sát thương thành nội lực |
+| `135` | `lucky_v` | ✅ Có | May mắn |
+| `139..=144` | `allskill_v`, `{metal,wood,water,fire,earth}skill_v` | ✅ Có | Cộng cấp kỹ năng (hỗ trợ `param3`) |
+| `148` | `badstatustimereduce_v` | 🟡 Parse | Đã lưu `bad_status_reduce`, chưa gộp vào `reduce_frames` |
+| `149` | `manashield_p` | 🟡 Parse | Đã lưu `mana_shield_pct`, chưa trừ mana thay máu |
+| `150` / `151` | `adddefense_v` / `adddefense_p` | ✅ Có | Né tránh phẳng / `%` trong `defense()` |
+| `152` | `fatallystrikeenhance_p` | 🟡 Parse | Đã lưu `fatally_strike`, chưa kích hoạt trọng kích |
+| `153` / `154` | `lifepotion_v` / `manapotion_v` | ✅ Có | Thuốc hồi máu / mana (`apply_potion_template`) |
+| `155..=160` | `{physics,cold,fire,lighting,poison,all}resmax_p` | ✅ Có | Nâng trần kháng trên `75%` (clamp `0..=100`) trong `resistances()` |
+| `161` / `163` | `coldenhance_p` / `lightingenhance_p` | 🟡 Parse | Đã lưu `cold_enhance`, `light_enhance` |
+| `162` | `fireenhance_p` | ✅ Có | Áp vào `fire_enh` trong `snapshot_equip_elem_damage()` |
+| `164` | `poisonenhance_p` | ✅ Có | Rút ngắn chu kỳ độc trong `snapshot_equip_elem_damage()` |
+| `165` | `magicenhance_p` | ❌ Chưa có | Chưa có sát thương ma pháp |
+| `168..=172` | `add{physics,cold,fire,lighting,poison}magic_v` | ✅ Có | Sát thương nội công theo hệ |
+| `176` | `expenhance_p` | ✅ Có | Tăng `%` EXP (mở rộng SHXT) |
+
+*Đã bỏ khối cộng chỉ số viết cứng theo mã kỹ năng trong `compute_equip_bonuses` (tránh cộng nhầm kỹ năng chủ động `10`, `20`, `29`, `172` và tránh tính đúp kỹ năng bị động với `evaluate_skill_damage_with_passives`).*
+
+### 6.1 Kiểm chứng trực tiếp với `jx_linux_y` (6.0 Bạch Kim, REA + Ghidra 12.2)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Kết quả decompile |
+|---|---|---|
+| `KNpcAttribModify::LifeMaxP` | `0x080ae440` | `m_CurrentLifeMax_Yin += (nValue[0] * m_LifeMax) / 100` (tính trên gốc `m_LifeMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::ManaMaxP` | `0x080ae2a0` | `m_CurrentManaMax_Yin += (nValue[0] * m_ManaMax) / 100` (tính trên gốc `m_ManaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::StaminaMaxP` | `0x080adeb0` | `m_CurrentStaminaMax += (nValue[0] * m_StaminaMax) / 100` (tính trên gốc `m_StaminaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::AttackRatingP` | `0x080ae710` | `m_CurrentAttackRating += (nValue[0] * m_AttackRating) / 100` |
+| `KNpcAttribModify::AllresP` | `0x080ae790` | Cộng `nValue[0]` vào cả 5 `m_Current*Resist_Yin` |
+| `KNpcAttribModify::AllResMaxP` | `0x080ad8a0` | Cộng `nValue[0]` vào cả 5 `m_Current*ResistMax` |
+| `KNpcAttribModify::DeadlyStrikeP` | `0x080ae5c0` | `m_CurrentDeadlyStrike += nValue[0]` |
+| `KNpcAttribModify::FireEnhanceP` | `0x080adb90` | `m_CurrentFireEnhance += nValue[0]` |
+| `KNpcAttribModify::ManaShieldP` | `0x080ae1b0` | `m_CurrentManaShield += nValue[0]` |
+| `KNpcAttribModify::PoisonDamageReduceV` | `0x080ae070` | **Trừ trực tiếp** `m_PoisonState.nValue[0] -= nValue[0]`; nếu `< 1` thì đặt `m_PoisonState.nTime = 0` (không phải chỉ số bị động) |
+| `KNpcAttribModify::BurnTimeReduceP` | `0x080acac0` | **Stub rỗng** (`return;`, 5 byte) |
+| `KNpcAttribModify::BadStatusTimeReduceV` | `0x080acab0` | **Stub rỗng** (`return;`, 5 byte) |
