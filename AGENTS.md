@@ -38,12 +38,12 @@
 
 `tasks/` is the only task tracker: one file per task, `tasks/<id>-<slug>.md`. Do not create GitHub issues and do not use any other tracker, even if a tool, a skill or a global instruction suggests one. Read `tasks/README.md` for the exact commands, the file format and the template.
 
-1. **Find:** run `git fetch origin --prune`, then pick a task that is `status: open`, has all `deps` `done`, and has no `task/<id>-<slug>` branch on `origin` or open PR.
+1. **Find:** run `git fetch origin --prune`, then pick a task that is `status: open`, has all `deps` `done`, and has no `task/<id>-<slug>` branch on `origin` or open PR. Skip an epic that already has child tasks. An epic without children is planning work: its PR only adds the child task files.
 2. **Claim before any other work:** create the branch `task/<id>-<slug>` from `origin/main`, set `owner:` in the task file, commit, then push. If the push is rejected, someone else has the task: pick another one. Never force-push.
 3. **Implement** using `re/dump/jx_linux_y` (6.0 Bạch Kim) as the single RE reference. Update `RE.md` with newly RE'd functions/addresses.
 4. **Finish:** tick the conditions you verified, set `status: done` in the same PR as the code, and create the PR in Vietnamese via `gh pr create` with the task ID in the title.
 
-**Planning:** write one `tasks/<id>-<slug>.md` per task, and put the plan in the epic file. Do not write `tasks/plan.md` or `tasks/todo.md`: parallel branches would conflict on them. A task file must be complete on its own, with no reference to local files.
+**Planning:** write one `tasks/<id>-<slug>.md` per task. Work that fits in one PR needs no epic: put its spec and plan in the task file. For larger work, put the shared spec and plan in an epic file. Do not write `tasks/plan.md` or `tasks/todo.md`: parallel branches would conflict on them. A task file must be complete on its own, with no reference to local files.
 
 ## Runtime data
 

@@ -25,6 +25,8 @@ Phụ thuộc `85l6`, vì vùng hồi máu của 93 dùng cách tính phạm vi 
 
 **282:** thêm `fatallystrikeres_p` vào buff có thời hạn. Thuộc tính này giảm đòn trọng kích (trừ 1/4 máu hiện tại), không giảm chí mạng. PK đang truyền kháng bằng 0 vào `apply_fatally_strike`. Truyền kháng của mục tiêu vào đó.
 
+PR #132 làm phần hồi máu theo nhịp cho 269 của Thúy Yên (`bins/gameserver/src/replenish.rs`), lấy mana của buff từ `skill_cost_v`, và sửa cùng nhánh code. Nếu PR đó đã merge, dùng lại cơ chế này cho 93, không viết cơ chế thứ hai.
+
 Vị trí trong mã:
 
 - Nhánh `93 | 269 | 332 | 712` và nhánh `89`: `bins/gameserver/src/listen.rs:6174`
