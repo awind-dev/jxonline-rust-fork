@@ -27,6 +27,8 @@ pub struct NpcGoldTemplate {
     pub light_res: i32,
     pub poison_res: i32,
     pub phys_res: i32,
+    /// `NpcGoldTemplate.txt` `Treasure` bonus added when NPC rolls elite/gold (`KNpcGold.cpp:168`).
+    pub treasure: i32,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -59,6 +61,7 @@ impl NpcGoldTemplateTable {
                 light_res: tab.get_int(row, "LightingResist", 0),
                 poison_res: tab.get_int(row, "PoisonResist", 0),
                 phys_res: tab.get_int(row, "PhycicsResist", 0),
+                treasure: tab.get_int(row, "Treasure", 0),
             });
         }
         Self { rows }
@@ -88,6 +91,8 @@ pub struct NpcTemplate {
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
+    /// `NpcS.txt` `Treasure` column: number of drop rolls per death (`jx_linux_y::KNpc::DeathPunish`).
+    pub treasure: i32,
 }
 
 #[derive(Default)]
@@ -124,7 +129,8 @@ impl NpcTemplateTable {
             let ai_mode = tab.get_int(row, "AIMode", 4);
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
             let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
-            let has_drops = !drop_rate_file.is_empty();
+            let treasure = tab.get_int(row, "Treasure", 0);
+            let has_drops = !drop_rate_file.is_empty() && treasure > 0;
             let revive_ticks = if revive_frame > 0 {
                 (revive_frame as u64).max(180)
             } else if walk_speed == 0 {
@@ -172,6 +178,7 @@ impl NpcTemplateTable {
                 revive_ticks,
                 has_drops,
                 drop_rate_file,
+                treasure,
             });
         }
         Self { rows }
@@ -508,6 +515,9 @@ pub struct NpcInstance {
     pub base_max_dmg: i32,
     pub base_walk_speed: i32,
     pub base_has_drops: bool,
+    pub base_treasure: i32,
+    pub series: u8,
+    pub treasure: i32,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
@@ -737,6 +747,7 @@ impl NpcInstance {
         self.max_dmg = self.base_max_dmg;
         self.walk_speed = self.base_walk_speed;
         self.has_drops = self.base_has_drops;
+        self.treasure = self.base_treasure;
         self.phys_res = 0;
         self.fire_res = 0;
         self.cold_res = 0;
@@ -762,7 +773,8 @@ impl NpcInstance {
         self.light_res = tpl.light_res;
         self.poison_res = tpl.poison_res;
         self.phys_res = tpl.phys_res;
-        self.has_drops = true;
+        self.treasure = self.base_treasure.saturating_add(tpl.treasure);
+        self.has_drops = self.treasure > 0;
     }
 
     /// Mirrors `KNpcGold::RandChangeGold()` (`KNpc.cpp:5059`): 20% chance on revive for `bSpecialNpc` spawns.
@@ -865,6 +877,8 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             let vision_radius = tpl.map(|t| t.vision_radius).unwrap_or(400);
             let active_radius = tpl.map(|t| t.active_radius).unwrap_or(700);
             let has_drops = tpl.is_some_and(|t| t.has_drops);
+            let treasure = tpl.map(|t| t.treasure).unwrap_or(0);
+            let series = tpl.map(|t| t.series.clamp(0, 4) as u8).unwrap_or(0);
             let drop_rate_file = tpl.map(|t| t.drop_rate_file.clone()).unwrap_or_default();
             // Mirrors KNpcSet::Add (`KNpcSet.cpp:324`): only `bSpecialNpc` spawns get `m_cGold.SetGoldTypeAndBackData()`
             let can_be_gold = s.special && kind == 0 && walk_speed > 0 && s.script.is_empty();
@@ -910,6 +924,9 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 base_max_dmg: stats.max_dmg,
                 base_walk_speed: walk_speed,
                 base_has_drops: has_drops,
+                base_treasure: treasure,
+                series,
+                treasure,
                 revive_ticks: tpl.map(|t| t.revive_ticks).unwrap_or(960),
                 has_drops,
                 drop_rate_file,
@@ -1036,6 +1053,8 @@ pub struct NpcDeathEvent {
     pub npc_y: i32,
     pub has_drops: bool,
     pub drop_rate_file: String,
+    pub treasure: i32,
+    pub series: u8,
     pub script: String,
     pub prev_temps: [i32; 3],
     /// Accumulated per-party damage records from `KNpcDeathCalcExp::CalcExp`
@@ -1186,6 +1205,8 @@ pub fn tick_npcs(
                         npc_y: npc.y,
                         has_drops: npc.has_drops,
                         drop_rate_file: npc.drop_rate_file.clone(),
+                        treasure: npc.treasure,
+                        series: npc.series,
                         script: npc.script.clone(),
                         prev_temps,
                         damage_records,
@@ -1317,6 +1338,8 @@ pub fn tick_npcs(
                                             npc_y: npc.y,
                                             has_drops: npc.has_drops,
                                             drop_rate_file: npc.drop_rate_file.clone(),
+                                            treasure: npc.treasure,
+                                            series: npc.series,
                                             script: npc.script.clone(),
                                             prev_temps,
                                             damage_records,
@@ -1345,6 +1368,9 @@ pub fn tick_npcs(
                                     x: role.x,
                                     y: role.y,
                                     spawned_tick: now,
+                                    owner: None,
+                                    belong_until: 0,
+                                    life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
                                     kind: GroundKind::Money(dropped_money),
                                 });
                             }
@@ -1603,6 +1629,9 @@ mod tests {
             base_max_dmg: 20,
             base_walk_speed: 6,
             base_has_drops: false,
+            base_treasure: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 360,
             has_drops: false,
             drop_rate_file: String::new(),
@@ -1774,6 +1803,9 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             base_max_dmg: 20,
             base_walk_speed: 6,
             base_has_drops: true,
+            base_treasure: 1,
+            series: 0,
+            treasure: 1,
             revive_ticks: 960,
             has_drops: true,
             drop_rate_file: String::new(),
@@ -1893,6 +1925,9 @@ pc\战斗_wul20_罗宵七鬼.lua"
             base_max_dmg: 20,
             base_walk_speed: 4,
             base_has_drops: false,
+            base_treasure: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 360,
             has_drops: false,
             drop_rate_file: String::new(),

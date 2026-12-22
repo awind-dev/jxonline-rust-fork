@@ -227,6 +227,9 @@ fn return_items(world: &World, role: &mut Role, items: Vec<ItemInstance>) {
                     x: role.x,
                     y: role.y,
                     spawned_tick: now,
+                    owner: None,
+                    belong_until: 0,
+                    life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
                     kind: GroundKind::Item(returned),
                 });
             }

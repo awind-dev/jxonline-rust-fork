@@ -589,6 +589,9 @@ pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, vict
             x: v.x,
             y: v.y,
             spawned_tick: now,
+            owner: None,
+            belong_until: 0,
+            life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
             kind,
         });
     }

@@ -1531,7 +1531,13 @@ pub fn serve(
             }
             if now % 90 == 0 {
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                ground.retain(|g| now.saturating_sub(g.spawned_tick) <= 18 * 180);
+                for g in ground.iter_mut() {
+                    if g.owner.is_some() && now >= g.belong_until {
+                        g.owner = None;
+                        g.belong_until = 0;
+                    }
+                }
+                ground.retain(|g| now.saturating_sub(g.spawned_tick) < g.life_ticks);
             }
             if now % (18 * 30) == 0 {
                 println!("tick {}  up {}s", now, started.elapsed().as_secs());
@@ -1683,64 +1689,96 @@ fn apply_npc_death_rewards(
         ));
     }
     datau_on_kill(role, out);
-    if ev.has_drops || ev.npc_elite > 0 {
-        let seed = now ^ ((ev.npc_id as u64) << 16) ^ (ev.npc_x as u64);
+    // Verified against `jx_linux_y::KNpc::DeathPunish` (`0x08098140`):
+    // loop `m_CurrentTreasure` times; each iteration rolls money OR item.
+    if ev.has_drops && ev.treasure > 0 {
+        let base_seed = now ^ ((ev.npc_id as u64) << 16) ^ (ev.npc_x as u64);
         let df = (!ev.drop_rate_file.is_empty()).then_some(ev.drop_rate_file.as_str());
-        let money_amt = world
+        let (money_rate, _) = world
             .item_catalog
-            .roll_money_drop_for_world(ev.npc_world, df, ev.npc_level, seed);
+            .money_drop_params_for_world(ev.npc_world, df);
+        let rolls = ev.treasure.clamp(0, 32) as u64;
+        let belong_until = now.saturating_add(crate::item::OBJ_BELONG_TIME_TICKS);
         let mut drops_to_spawn = Vec::new();
-        let mut drop_notice = String::new();
-        if money_amt > 0 {
-            let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
-            drops_to_spawn.push(GroundItem {
-                id: money_id,
-                world: ev.npc_world,
-                x: ev.npc_x,
-                y: ev.npc_y,
-                spawned_tick: now,
-                kind: GroundKind::Money(money_amt),
-            });
-            drop_notice = format!("Rơi {money_amt} lượng bạc");
-        }
-        let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-        let rolled_item = world
-            .item_catalog
-            .roll_equip_drop_for_world_with_luck(
-                ev.npc_world,
-                df,
-                ev.npc_level,
-                role.stats.lucky(),
-                item_uid,
-                seed ^ 0x9933,
-            );
-        if let Some(item) = rolled_item {
-            let ((rx, ry), cell, dx, dy) =
-                jx_data::locate_with_offset(ev.npc_x + 28, ev.npc_y + 20);
+        let mut total_money = 0i32;
+        let mut dropped_names: Vec<String> = Vec::new();
+        let luck = role.stats.lucky();
+        for i in 0..rolls {
+            let iter_seed = base_seed.wrapping_add(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let roll_pct = ((iter_seed ^ (iter_seed >> 30)) % 100) as i32;
+            let scatter_angle = (i as f64) * 2.399963229728653;
+            let scatter_r = if i == 0 { 0.0 } else { 24.0 + ((i % 3) as f64) * 14.0 };
+            let cand_x = ev.npc_x + (scatter_r * scatter_angle.cos()) as i32;
+            let cand_y = ev.npc_y + (scatter_r * scatter_angle.sin()) as i32;
+            let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(cand_x, cand_y);
             let offset_ok = world
                 .obstacles
                 .get(&(ev.npc_world, rx, ry))
                 .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
-            let (ix, iy) = if offset_ok && money_amt > 0 {
-                (ev.npc_x + 28, ev.npc_y + 20)
+            let (gx, gy) = if offset_ok { (cand_x, cand_y) } else { (ev.npc_x, ev.npc_y) };
+
+            if roll_pct < money_rate {
+                let money_amt = world
+                    .item_catalog
+                    .roll_money_amount_for_world(ev.npc_world, df, ev.exp);
+                if money_amt > 0 {
+                    let money_id = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    let mut g = GroundItem {
+                        id: money_id,
+                        world: ev.npc_world,
+                        x: gx,
+                        y: gy,
+                        spawned_tick: now,
+                        owner: Some(ev.acct.clone()),
+                        belong_until,
+                        life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
+                        kind: GroundKind::Money(money_amt),
+                    };
+                    g.life_ticks = world.item_catalog.obj_lifetime(g.obj_idx());
+                    drops_to_spawn.push(g);
+                    total_money = total_money.saturating_add(money_amt);
+                }
             } else {
-                (ev.npc_x, ev.npc_y)
-            };
-            if drop_notice.is_empty() {
-                drop_notice = format!("Rơi [{}]", item.name);
-            } else {
-                drop_notice.push_str(&format!(" và [{}]", item.name));
+                let item_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                if let Some(item) = world
+                    .item_catalog
+                    .roll_equip_drop_for_world_with_luck_and_series(
+                        ev.npc_world,
+                        df,
+                        ev.npc_level,
+                        ev.series,
+                        luck,
+                        item_uid,
+                        iter_seed ^ 0x9933,
+                    )
+                {
+                    let life_ticks = world.item_catalog.obj_lifetime(item.obj_idx);
+                    dropped_names.push(format!("[{}]", item.name));
+                    drops_to_spawn.push(GroundItem {
+                        id: item_uid,
+                        world: ev.npc_world,
+                        x: gx,
+                        y: gy,
+                        spawned_tick: now,
+                        owner: Some(ev.acct.clone()),
+                        belong_until,
+                        life_ticks,
+                        kind: GroundKind::Item(item),
+                    });
+                }
             }
-            drops_to_spawn.push(GroundItem {
-                id: item_uid,
-                world: ev.npc_world,
-                x: ix,
-                y: iy,
-                spawned_tick: now,
-                kind: GroundKind::Item(item),
-            });
         }
         if !drops_to_spawn.is_empty() {
+            let mut parts = Vec::new();
+            if total_money > 0 {
+                parts.push(format!("{total_money} lượng bạc"));
+            }
+            if dropped_names.len() <= 3 {
+                parts.extend(dropped_names);
+            } else {
+                parts.push(format!("{} vật phẩm", dropped_names.len()));
+            }
+            let drop_notice = format!("Rơi {}", parts.join(", "));
             {
                 let mut ground = world.ground_items.lock().expect("ground_items");
                 ground.extend(drops_to_spawn);
@@ -2093,6 +2131,8 @@ fn tick_projectiles(world: &World, now: u64) {
                             npc_y: npc.y,
                             has_drops: npc.has_drops,
                             drop_rate_file: npc.drop_rate_file.clone(),
+                            treasure: npc.treasure,
+                            series: npc.series,
                             script: npc.script.clone(),
                             prev_temps: proj.prev_temps,
                             damage_records,
@@ -2183,6 +2223,8 @@ fn tick_projectiles(world: &World, now: u64) {
                             npc_y: other.y,
                             has_drops: other.has_drops,
                             drop_rate_file: other.drop_rate_file.clone(),
+                            treasure: other.treasure,
+                            series: other.series,
                             script: other.script.clone(),
                             prev_temps: proj.prev_temps,
                             damage_records,
@@ -2751,6 +2793,8 @@ fn tick_missiles(world: &World, now: u64) {
                                 npc_y: npc.y,
                                 has_drops: npc.has_drops,
                                 drop_rate_file: npc.drop_rate_file.clone(),
+                                treasure: npc.treasure,
+                                series: npc.series,
                                 script: npc.script.clone(),
                                 prev_temps: m.prev_temps,
                                 damage_records,
@@ -2862,6 +2906,8 @@ fn tick_missiles(world: &World, now: u64) {
                                 npc_y: npc.y,
                                 has_drops: npc.has_drops,
                                 drop_rate_file: npc.drop_rate_file.clone(),
+                                treasure: npc.treasure,
+                                series: npc.series,
                                 script: npc.script.clone(),
                                 prev_temps: m.prev_temps,
                                 damage_records,
@@ -3807,6 +3853,9 @@ fn apply_mission_and_npc_ops_depth(
                         elite: if *is_boss != 0 { 1 } else { 0 },
                         can_be_gold: false,
                         gold_type: None,
+                        series: 0,
+                        treasure: 0,
+                        base_treasure: 0,
                         cur_frame: 0,
                         spawn_x: *mps_x,
                         spawn_y: *mps_y,
@@ -6337,6 +6386,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                     npc_y: npc.y,
                                     has_drops: npc.has_drops,
                                     drop_rate_file: npc.drop_rate_file.clone(),
+                                    treasure: npc.treasure,
+                                    series: npc.series,
                                     script: npc.script.clone(),
                                     prev_temps,
                                     damage_records,
@@ -6420,6 +6471,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 npc_y: other.y,
                                 has_drops: other.has_drops,
                                 drop_rate_file: other.drop_rate_file.clone(),
+                                treasure: other.treasure,
+                                series: other.series,
                                 script: other.script.clone(),
                                 prev_temps,
                                 damage_records,
@@ -6735,26 +6788,59 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             enum PickupStep {
                 Done(String),
                 RunScript {
-                    picked_meta: (u32, i32, i32, i32, u64),
+                    picked_meta: (u32, i32, i32, i32, u64, Option<String>, u64, u64),
                     item: crate::item::ItemInstance,
                     script: String,
                 },
             }
+            let now = world.frames.load(Ordering::Relaxed);
             let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
+                let picker_team = accounts
+                    .get(&name)
+                    .and_then(|a| a.role.as_ref())
+                    .map(|r| r.team_id)
+                    .unwrap_or(0);
+                let (picker_world, picker_x, picker_y, picker_dead) = {
+                    let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                        return "fail enter first\n".to_string();
+                    };
+                    (role.world, role.x, role.y, role.stats.is_dead())
                 };
-                if role.stats.is_dead() {
+                if picker_dead {
                     return "fail player_dead\n".to_string();
                 }
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                let Some(pos) = ground.iter().position(|g| g.id == drop_id && g.world == role.world) else {
+                let Some(pos) = ground.iter().position(|g| g.id == drop_id && g.world == picker_world) else {
                     return "fail no_drop\n".to_string();
                 };
-                if scene_dist(ground[pos].x, ground[pos].y, role.x, role.y) > 170.0 {
+                // Verified against `jx_linux_y::KPlayer::ServerPickUpItem` (`0x080d1110`):
+                // max pickup distance squared is 40000 (radius 200).
+                let dx = (ground[pos].x - picker_x) as i64;
+                let dy = (ground[pos].y - picker_y) as i64;
+                if dx * dx + dy * dy > 40_000 {
                     return "fail too_far\n".to_string();
                 }
+                // Ownership protection window (`OBJ_BELONG_TIME = 600` frames):
+                // only owner (and teammates, except for quest items) may pick up.
+                if let Some(owner) = ground[pos].owner.as_deref() {
+                    if now < ground[pos].belong_until && owner != name {
+                        let is_quest = matches!(
+                            &ground[pos].kind,
+                            GroundKind::Item(it) if it.genre == crate::item::ITEM_GENRE_QUEST
+                        );
+                        let same_team = !is_quest
+                            && picker_team > 0
+                            && accounts
+                                .get(owner)
+                                .and_then(|a| a.role.as_ref())
+                                .is_some_and(|r| r.team_id == picker_team);
+                        if !same_team {
+                            return "msg Vật phẩm này đang được bảo vệ cho chủ sở hữu!\nfail not_owner\n".to_string();
+                        }
+                    }
+                }
+                let role = accounts.get_mut(&name).and_then(|a| a.role.as_mut()).unwrap();
                 let picked = ground.remove(pos);
                 let mut out = String::new();
                 match picked.kind {
@@ -6782,6 +6868,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                     picked.x,
                                     picked.y,
                                     picked.spawned_tick,
+                                    picked.owner,
+                                    picked.belong_until,
+                                    picked.life_ticks,
                                 ),
                                 item,
                                 script: script_vpath.to_string(),
@@ -6804,6 +6893,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                             x: picked.x,
                                             y: picked.y,
                                             spawned_tick: picked.spawned_tick,
+                                            owner: picked.owner,
+                                            belong_until: picked.belong_until,
+                                            life_ticks: picked.life_ticks,
                                             kind: GroundKind::Item(item),
                                         },
                                     );
@@ -6817,7 +6909,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
             let out = match step {
                 PickupStep::Done(out) => out,
                 PickupStep::RunScript {
-                    picked_meta: (gid, gworld, gx, gy, gtick),
+                    picked_meta: (gid, gworld, gx, gy, gtick, gowner, gbelong, glife),
                     item,
                     script,
                 } => {
@@ -6859,6 +6951,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                     x: gx,
                                     y: gy,
                                     spawned_tick: gtick,
+                                    owner: gowner,
+                                    belong_until: gbelong,
+                                    life_ticks: glife,
                                     kind: GroundKind::Item(item),
                                 });
                                 return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
@@ -6971,6 +7066,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         x: role.x,
                         y: role.y,
                         spawned_tick: now,
+                        owner: None,
+                        belong_until: 0,
+                        life_ticks: world.item_catalog.obj_lifetime(item.obj_idx),
                         kind: GroundKind::Item(item),
                     });
                 }
@@ -9467,6 +9565,8 @@ fail admin_card_denied
             npc_y: 1000,
             has_drops: false,
             drop_rate_file: String::new(),
+            treasure: 0,
+            series: 0,
             script: String::new(),
             prev_temps: [0, 0, 0],
             damage_records: vec![
