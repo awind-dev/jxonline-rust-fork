@@ -1786,7 +1786,11 @@ impl CharacterStats {
 
     pub fn compute_equip_bonuses(&self) -> EquipBonuses {
         let mut b = EquipBonuses::default();
+        let equipped_weapon = self.equipped[2].as_ref().filter(|w| !w.is_broken());
         for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if slot == 10 && !self.horse {
+                continue;
+            }
             let Some(item) = item_opt else { continue };
             if item.is_broken() {
                 continue;
@@ -1798,7 +1802,8 @@ impl CharacterStats {
             b.ar_pct += item.attack_rating_pct;
             for (idx, line) in item.magic.iter().enumerate() {
                 // Even indices (0,2,4) = dòng hiện; odd indices (1,3,5) = dòng ẩn unlocked by Five Elements.
-                if (idx & 1) == 1 && (idx >> 1) >= active {
+                // Horses (`detail == 10`) store their always-active SHXT base attributes in `magic`.
+                if item.detail != 10 && (idx & 1) == 1 && (idx >> 1) >= active {
                     continue;
                 }
                 match line.attr_id {
@@ -1854,7 +1859,22 @@ impl CharacterStats {
                     123 => b.cold_dmg += line.val,
                     124 => b.light_dmg += line.val,
                     125 => b.poison_dmg += line.val,
-                    126 => b.dmg_pct += line.val,
+                    126 => {
+                        // Mirrors `KNpcAttribModify::AddPhysicsDamageP` (`jx_linux_y` `0x080b18a0` / `minhphung:153`):
+                        // `param3.abs()`: 6=all, 7=range, 8=melee, 9=unarmed, 0..=5=specific melee particular.
+                        let wt = line.param3.abs();
+                        let matches = match wt {
+                            6 => true,
+                            7 => equipped_weapon.is_some_and(|w| w.detail == 1),
+                            8 => equipped_weapon.is_some_and(|w| w.detail == 0),
+                            9 => equipped_weapon.is_none(),
+                            0..=5 => equipped_weapon.is_some_and(|w| w.detail == 0 && w.particular == wt as u16),
+                            _ => false,
+                        };
+                        if matches {
+                            b.dmg_pct += line.val;
+                        }
+                    }
                     134 => b.dmg_to_mana += line.val,
                     135 => b.lucky += line.val,
                     139 => {
@@ -3492,7 +3512,7 @@ impl CharacterStats {
             self.attr_points,
             self.skill_points,
             self.walk_speed,
-            self.run_speed + if self.horse { 6 } else { 0 },
+            self.run_speed,
             tables.attack_frame,
             tables.cast_frame,
             eb.attack_speed,

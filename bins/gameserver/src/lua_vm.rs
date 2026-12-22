@@ -4909,8 +4909,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("failed to build AddItem {spec:?}"));
             next_uid += 1;
             if item.genre == crate::item::ITEM_GENRE_EQUIP && item.detail == 5 {
-                assert_eq!(item.quality, 1, "zboss boot with luck=20 should be blue");
-                assert!(!item.magic.is_empty(), "zboss boot should have magic lines");
+                // `jx_linux_y::_lua_NewItem` (`0x0812d650`): 6-arg `AddItem` passes `nMagicLevel=[0;6]`.
+                assert_eq!(item.quality, 0, "6-arg AddItem zboss boot stays white");
+                assert!(item.magic.is_empty(), "6-arg AddItem zboss boot has no magic lines");
                 got_boot = true;
             } else if item.genre == crate::item::ITEM_GENRE_TOWNPORTAL {
                 got_tp += 1;
@@ -4977,8 +4978,9 @@ mod tests {
             .expect("sword must build from ItemCatalog");
         assert_eq!(sword.genre, crate::item::ITEM_GENRE_EQUIP);
         assert_eq!(sword.detail, 0);
-        assert_eq!(sword.quality, 1, "Bảo kiếm must be blue");
-        assert!(sword.magic.len() >= 2, "luck=50 sword must have >= 2 magic lines");
+        // `jx_linux_y::_lua_NewItem` (`0x0812d650`): 6-arg `AddItem` passes `nMagicLevel=[0;6]`.
+        assert_eq!(sword.quality, 0, "6-arg AddItem sword stays white");
+        assert!(sword.magic.is_empty(), "6-arg AddItem sword has no magic lines");
         assert_ne!(sword.name, "Bích Thường Phụng Điệp");
 
         let amulet_spec = o.added_items[1];
@@ -4999,8 +5001,8 @@ mod tests {
             .expect("amulet must build from ItemCatalog");
         assert_eq!(amulet.genre, crate::item::ITEM_GENRE_EQUIP);
         assert_eq!(amulet.detail, 4);
-        assert_eq!(amulet.quality, 1, "Dây chuyền must be blue");
-        assert!(amulet.magic.len() >= 2, "luck=60 amulet must have >= 2 magic lines");
+        assert_eq!(amulet.quality, 0, "6-arg AddItem amulet stays white");
+        assert!(amulet.magic.is_empty(), "6-arg AddItem amulet has no magic lines");
     }
 
     #[test]
