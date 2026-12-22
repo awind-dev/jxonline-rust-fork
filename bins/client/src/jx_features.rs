@@ -637,6 +637,28 @@ pub struct ShopEntryView {
     pub price: i32,
     pub icon_spr: Option<String>,
     pub stackable: bool,
+    pub width: u8,
+    pub height: u8,
+    pub preview: crate::inv_ui::ClientItem,
+}
+
+#[derive(Clone, Default)]
+struct EquipTemplateView {
+    name: String,
+    price: i32,
+    icon: String,
+    req_level: i32,
+    req_str: i32,
+    req_dex: i32,
+    req_sex: Option<u8>,
+    req_faction: Option<u8>,
+    min_dmg: i32,
+    max_dmg: i32,
+    defense: i32,
+    attack_rating_pct: i32,
+    durability: i32,
+    width: u8,
+    height: u8,
 }
 
 #[derive(Resource, Default)]
@@ -667,8 +689,7 @@ impl ShopCatalog {
         };
 
         // Load equipment tables (`genre = 0`) keyed by `(detail, particular, level)`.
-        // Value: `(name_raw, price, icon_spr, req_level)`
-        let mut equips: HashMap<(u8, u8, i32), (String, i32, String, i32)> = HashMap::new();
+        let mut equips: HashMap<(u8, u8, i32), EquipTemplateView> = HashMap::new();
         const EQUIP_FILES: &[(&str, u8)] = &[
             ("settings/item/meleeweapon.txt", 0),
             ("settings/item/rangeweapon.txt", 1),
@@ -694,6 +715,17 @@ impl ShopCatalog {
             let c_icon = col("动画文件名");
             let c_price = col("价格");
             let c_lv = col("等级");
+            let c_w = col("宽度");
+            let c_h = col("高度");
+            let base_cols: Vec<(Option<usize>, Option<usize>, Option<usize>)> = (1..=7)
+                .map(|i| {
+                    (
+                        col(&format!("基础属性{i}类型")),
+                        col(&format!("基础属性{i}最小值")),
+                        col(&format!("基础属性{i}最大值")),
+                    )
+                })
+                .collect();
             let req_cols: Vec<(Option<usize>, Option<usize>)> = (1..=6)
                 .map(|i| (col(&format!("需求属性{i}类型")), col(&format!("需求属性{i}数值"))))
                 .collect();
@@ -731,24 +763,87 @@ impl ShopCatalog {
                     .and_then(|i| cells.get(i))
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
-                let mut req_lv = if level <= 1 { 1 } else { (level - 1) * 7 };
+                let mut min_dmg = 0i32;
+                let mut max_dmg = 0i32;
+                let mut defense = 0i32;
+                let mut attack_rating_pct = 0i32;
+                let mut durability = 0i32;
+                for &(ct, cmin, cmax) in &base_cols {
+                    let ty = ct
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let vmin = cmin
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let vmax = cmax
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .unwrap_or(vmin);
+                    let val = if vmax != 0 { vmax } else { vmin };
+                    match ty {
+                        28 => min_dmg = val,
+                        29 => max_dmg = val,
+                        30 => defense = val,
+                        31 => durability = val.max(0),
+                        167 => attack_rating_pct = val,
+                        _ => {}
+                    }
+                }
+                let mut req_level = if level <= 1 { 1 } else { (level - 1) * 7 };
+                let mut req_str = 0i32;
+                let mut req_dex = 0i32;
+                let mut req_sex = None;
+                let mut req_faction = None;
                 for &(ct, cv) in &req_cols {
                     let ty = ct
                         .and_then(|i| cells.get(i))
                         .and_then(|s| s.trim().parse::<i32>().ok())
                         .unwrap_or(0);
-                    if ty == 36 {
-                        if let Some(v) = cv
-                            .and_then(|i| cells.get(i))
-                            .and_then(|s| s.trim().parse::<i32>().ok())
-                        {
-                            req_lv = v.max(1);
+                    let val = cv
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| s.trim().parse::<i32>().ok());
+                    if let Some(v) = val {
+                        match ty {
+                            32 => req_str = v.max(0),
+                            33 => req_dex = v.max(0),
+                            36 => req_level = v.max(1),
+                            38 => req_sex = u8::try_from(v).ok().filter(|&s| s <= 1),
+                            39 => req_faction = u8::try_from(v).ok(),
+                            _ => {}
                         }
                     }
                 }
-                equips
-                    .entry((detail, particular, level))
-                    .or_insert((name, price, icon, req_lv));
+                let width = c_w
+                    .and_then(|i| cells.get(i))
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(1)
+                    .clamp(1, 6);
+                let height = c_h
+                    .and_then(|i| cells.get(i))
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(1)
+                    .clamp(1, 10);
+                equips.entry((detail, particular, level)).or_insert(EquipTemplateView {
+                    name,
+                    price,
+                    icon,
+                    req_level,
+                    req_str,
+                    req_dex,
+                    req_sex,
+                    req_faction,
+                    min_dmg,
+                    max_dmg,
+                    defense,
+                    attack_rating_pct,
+                    durability,
+                    width,
+                    height,
+                });
             }
         }
 
@@ -918,42 +1013,124 @@ impl ShopCatalog {
                 match genre {
                     1 => {
                         if let Some(pot) = potions.0.get(&(detail as u8, level)) {
+                            let name = crate::vi::item_name(&pot.name);
+                            let price = resolve_price(silver, coin, pot.price);
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre: 1,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: pot.effects.iter().map(|&(a, v, _)| (a, v)).collect(),
+                                magic_times: pot.effects.iter().map(|&(_, _, t)| t).collect(),
+                                icon: pot.icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(&pot.name),
+                                name,
                                 subtitle: pot.effect_summary(),
-                                price: resolve_price(silver, coin, pot.price),
+                                price,
                                 icon_spr: Some(pot.icon.clone()),
                                 stackable: true,
+                                width: 1,
+                                height: 1,
+                                preview,
                             });
                         }
                     }
                     0 => {
                         if let (Ok(d8), Ok(p8)) = (u8::try_from(detail), u8::try_from(part)) {
-                            if let Some((raw_name, price, icon, req_lv)) =
-                                equips.get(&(d8, p8, level))
-                            {
+                            if let Some(tpl) = equips.get(&(d8, p8, level)) {
+                                let name = crate::vi::item_name(&tpl.name);
+                                let price = resolve_price(silver, coin, tpl.price);
                                 let s_lbl = series_label_vi(series);
                                 let subtitle = if s_lbl.is_empty() {
-                                    format!("Cấp {level} · Yêu cầu cấp {req_lv}")
+                                    format!("Cấp {level} · Yêu cầu cấp {}", tpl.req_level)
                                 } else {
-                                    format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {req_lv}")
+                                    format!("Cấp {level} · {s_lbl} · Yêu cầu cấp {}", tpl.req_level)
+                                };
+                                let preview = crate::inv_ui::ClientItem {
+                                    uid: 0,
+                                    genre: 0,
+                                    count: 1,
+                                    price,
+                                    detail,
+                                    particular: part,
+                                    series,
+                                    level,
+                                    req_level: tpl.req_level,
+                                    req_sex: tpl.req_sex,
+                                    req_str: tpl.req_str,
+                                    req_dex: tpl.req_dex,
+                                    req_faction: tpl.req_faction,
+                                    quality: 0,
+                                    active_count: 0,
+                                    min_dmg: tpl.min_dmg,
+                                    max_dmg: tpl.max_dmg,
+                                    defense: tpl.defense,
+                                    attack_rating_pct: tpl.attack_rating_pct,
+                                    durability: tpl.durability,
+                                    max_durability: tpl.durability,
+                                    width: tpl.width,
+                                    height: tpl.height,
+                                    grid_x: 0,
+                                    grid_y: 0,
+                                    grid_tab: 0,
+                                    gold_set_id: 0,
+                                    gold_set_total: 0,
+                                    magic_level_sum: 0,
+                                    base_price: price,
+                                    magic: Vec::new(),
+                                    magic_times: Vec::new(),
+                                    icon: tpl.icon.clone(),
+                                    name: name.clone(),
                                 };
                                 entries.push(ShopEntryView {
                                     buy_key,
-                                    name: crate::vi::item_name(raw_name),
+                                    name,
                                     subtitle,
-                                    price: resolve_price(silver, coin, *price),
-                                    icon_spr: (!icon.is_empty()).then(|| icon.clone()),
+                                    price,
+                                    icon_spr: (!tpl.icon.is_empty()).then(|| tpl.icon.clone()),
                                     stackable: false,
+                                    width: tpl.width,
+                                    height: tpl.height,
+                                    preview,
                                 });
                             }
                         }
                     }
                     4 | 5 => {
-                        if let Some((raw_name, price, icon, desc)) =
+                        if let Some((raw_name, tpl_price, icon, desc)) =
                             simples.get(&(genre, detail)).or_else(|| simples.get(&(genre, 0)))
                         {
+                            let name = crate::vi::item_name(raw_name);
+                            let price = resolve_price(silver, coin, *tpl_price);
                             let subtitle = if genre == 5 {
                                 "Dùng để hồi thành tức thì".to_string()
                             } else if !desc.is_empty() {
@@ -961,32 +1138,112 @@ impl ShopCatalog {
                             } else {
                                 "Vật phẩm tạp hóa".to_string()
                             };
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: Vec::new(),
+                                magic_times: Vec::new(),
+                                icon: icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(raw_name),
+                                name,
                                 subtitle,
-                                price: resolve_price(silver, coin, *price),
+                                price,
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: genre == 5,
+                                width: 1,
+                                height: 1,
+                                preview,
                             });
                         }
                     }
                     6 => {
-                        if let Some((raw_name, price, icon, desc, stackable)) =
+                        if let Some((raw_name, tpl_price, icon, desc, stackable)) =
                             magics.get(&(detail, part))
                         {
+                            let name = crate::vi::item_name(raw_name);
+                            let price = resolve_price(silver, coin, *tpl_price);
                             let subtitle = if !desc.is_empty() {
                                 desc.chars().take(54).collect()
                             } else {
                                 "Kỳ Trân dị bảo".to_string()
                             };
+                            let preview = crate::inv_ui::ClientItem {
+                                uid: 0,
+                                genre: 6,
+                                count: 1,
+                                price,
+                                detail,
+                                particular: part,
+                                series,
+                                level,
+                                req_level: 0,
+                                req_sex: None,
+                                req_str: 0,
+                                req_dex: 0,
+                                req_faction: None,
+                                quality: 0,
+                                active_count: 0,
+                                min_dmg: 0,
+                                max_dmg: 0,
+                                defense: 0,
+                                attack_rating_pct: 0,
+                                durability: 0,
+                                max_durability: 0,
+                                width: 1,
+                                height: 1,
+                                grid_x: 0,
+                                grid_y: 0,
+                                grid_tab: 0,
+                                gold_set_id: 0,
+                                gold_set_total: 0,
+                                magic_level_sum: 0,
+                                base_price: price,
+                                magic: Vec::new(),
+                                magic_times: Vec::new(),
+                                icon: icon.clone(),
+                                name: name.clone(),
+                            };
                             entries.push(ShopEntryView {
                                 buy_key,
-                                name: crate::vi::item_name(raw_name),
+                                name,
                                 subtitle,
-                                price: resolve_price(silver, coin, *price),
+                                price,
                                 icon_spr: (!icon.is_empty()).then(|| icon.clone()),
                                 stackable: *stackable,
+                                width: 1,
+                                height: 1,
+                                preview,
                             });
                         }
                     }
@@ -1018,6 +1275,17 @@ impl ShopCatalog {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ShopConfirmState {
+    pub shop_id: i32,
+    pub key: String,
+    pub name: String,
+    pub unit_price: i32,
+    pub stackable: bool,
+    pub qty: u16,
+    pub input: String,
+}
+
 #[derive(Resource, Default)]
 pub struct ShopState {
     pub open: bool,
@@ -1030,20 +1298,44 @@ pub struct ShopState {
     pub qty: u16,
     pub page: usize,
     pub sell_mode: bool,
+    pub repair_mode: bool,
+    pub hovered_entry: Option<(i32, usize)>,
+    pub confirm: Option<ShopConfirmState>,
     pub held_click: HeldClickGuard,
+}
+
+#[derive(Component)]
+pub struct ShopConfirmOverlay;
+
+#[derive(Component)]
+pub struct ShopConfirmNameText;
+
+#[derive(Component)]
+pub struct ShopConfirmQtyText;
+
+#[derive(Component)]
+pub struct ShopConfirmPriceText;
+
+#[derive(Component)]
+pub struct ShopConfirmCurrencyText;
+
+#[derive(Component)]
+pub struct ShopConfirmBtnArt {
+    pub btn: crate::shop_layout::ConfirmBtn,
+    pub frames: Vec<Handle<Image>>,
 }
 
 #[derive(Component)]
 pub struct ShopOverlay;
 
 #[derive(Component)]
-pub struct ShopTitleText;
-
-#[derive(Component)]
-pub struct ShopCashText;
-
-#[derive(Component)]
 pub struct ShopItemsContainer;
+
+#[derive(Component)]
+pub struct ShopBtnArt {
+    pub btn: crate::shop_layout::ShopBtn,
+    pub frames: Vec<Handle<Image>>,
+}
 
 #[derive(Component)]
 pub struct ShopModeBtn(pub bool);
@@ -1062,12 +1354,17 @@ pub struct ShopQtyLabel;
 
 #[derive(Component)]
 pub struct ShopBuyBtn {
+    pub entry_index: usize,
     pub key: String,
     pub stackable: bool,
+    pub label: String,
 }
 
 #[derive(Component)]
-pub struct ShopSellBtn(pub u32);
+pub struct ShopSellBtn {
+    pub uid: u32,
+    pub label: String,
+}
 
 #[derive(Component)]
 pub struct ShopSellWhiteBtn;
@@ -1083,7 +1380,7 @@ pub struct ShopInputParams<'w> {
     chat: ResMut<'w, ChatState>,
     actions: ResMut<'w, HudActions>,
     shop: ResMut<'w, ShopState>,
-    inv: Res<'w, crate::inv_ui::InventoryState>,
+    ui_state: ResMut<'w, InGameUiState>,
     catalog: Res<'w, ShopCatalog>,
     files: Res<'w, Files>,
     images: ResMut<'w, Assets<Image>>,
@@ -1098,206 +1395,43 @@ fn bag_signature(bag: &[crate::inv_ui::ClientItem]) -> u64 {
     h
 }
 
-fn shop_heading_for_id(shop_id: i32) -> String {
-    match shop_id {
-        0 => "Kỳ Trân Các".to_string(),
-        12 => "Hiệu Thuốc Phượng Tường".to_string(),
-        20 => "Tiệm Tạp Hóa Phượng Tường".to_string(),
-        id if id > 0 => format!("Cửa Hàng (Sale {id})"),
-        _ => "Cửa Hàng".to_string(),
-    }
-}
-
-fn spawn_shop_entry_row(
-    page: &mut ChildSpawnerCommands,
+fn spawn_shop_spr_btn<M: Component>(
+    parent: &mut ChildSpawnerCommands,
     files: &Files,
     images: &mut Assets<Image>,
-    entry: &ShopEntryView,
-    qty: u16,
+    btn: crate::shop_layout::ShopBtn,
+    marker: M,
 ) {
-    let icon = entry
-        .icon_spr
-        .as_deref()
-        .and_then(|spr| crate::ui::load_spr_frame(files, images, spr, 0));
-    let eff_qty = if entry.stackable { qty.clamp(1, 20) } else { 1 };
-    let total = entry.price.saturating_mul(eff_qty as i32);
-    let btn_label = if entry.stackable {
-        format!("Mua x{eff_qty} ({total}l)")
-    } else {
-        format!("Mua ({total}l)")
-    };
-    page.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(5.0)),
-            ..default()
-        },
-        BackgroundColor(BG_CARD),
-        BorderColor::all(BORDER_DIM),
-    ))
-    .with_children(|row| {
-        row.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|left| {
-            if let Some(h) = icon {
-                left.spawn((
-                    ImageNode::new(h),
-                    Node {
-                        width: Val::Px(26.0),
-                        height: Val::Px(26.0),
-                        ..default()
-                    },
-                ));
-            }
-            left.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(1.0),
-                ..default()
-            })
-            .with_children(|col| {
-                col.spawn((
-                    BitmapText::label(format!("{} ({}l)", entry.name, entry.price), 12.5, TEXT_MAIN),
-                ));
-                if !entry.subtitle.is_empty() {
-                    col.spawn((
-                        BitmapText::label(entry.subtitle.clone(), 10.0, TEXT_MUTED),
-                    ));
-                }
-            });
-        });
-        row.spawn((
+    let sc = crate::bag_layout::SCALE;
+    let spec = btn.spec();
+    let frames = crate::ui::load_spr_frames(files, images, spec.path);
+    let art = files.spr(spec.path).map_or((spec.w, spec.h), |s| (s.width as f32, s.height as f32));
+    parent
+        .spawn((
             Node {
-                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                position_type: PositionType::Absolute,
+                left: Val::Px(spec.left * sc),
+                top: Val::Px(spec.top * sc),
+                width: Val::Px(spec.w * sc),
+                height: Val::Px(spec.h * sc),
                 ..default()
             },
-            BackgroundColor(BG_BTN),
-            BorderColor::all(BORDER_GOLD),
-            ShopBuyBtn {
-                key: entry.buy_key.clone(),
-                stackable: entry.stackable,
-            },
+            marker,
         ))
-        .with_children(|b| {
-            b.spawn((
-                BitmapText::label(btn_label, 11.0, TEXT_GOLD),
+        .with_children(|area| {
+            area.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Px(art.0 * sc),
+                    height: Val::Px(art.1 * sc),
+                    ..default()
+                },
+                frames.first().cloned().map(ImageNode::new).unwrap_or_default(),
+                ShopBtnArt { btn, frames },
             ));
         });
-    });
-}
-
-fn spawn_sell_entry_row(
-    page: &mut ChildSpawnerCommands,
-    files: &Files,
-    images: &mut Assets<Image>,
-    it: &crate::inv_ui::ClientItem,
-) {
-    let icon = (!it.icon.is_empty())
-        .then(|| crate::ui::load_spr_frame(files, images, &it.icon, 0))
-        .flatten();
-    let sell_val = it.sell_price();
-    let title = if it.count > 1 {
-        format!("{} x{}", it.name, it.count)
-    } else if it.quality >= 2 {
-        format!("[Hoàng Kim] {} (Cấp {})", it.name, it.level)
-    } else if it.genre == 0 {
-        format!("{} (Cấp {})", it.name, it.level)
-    } else {
-        it.name.clone()
-    };
-    let name_color = if it.quality >= 2 {
-        Color::srgb(1.0, 0.86, 0.22)
-    } else if it.quality > 0 {
-        Color::srgb(0.45, 0.82, 1.0)
-    } else if it.genre == 1 || it.genre == 5 {
-        TEXT_JADE
-    } else {
-        TEXT_MAIN
-    };
-    let subtitle = if it.genre == 0 {
-        it.stats_summary()
-    } else if it.genre == 5 {
-        "Thổ Địa Phù · Giá gốc 500l".to_string()
-    } else {
-        format!("Dược phẩm · Giá gốc {}l/bình", it.price)
-    };
-    page.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(5.0)),
-            ..default()
-        },
-        BackgroundColor(BG_CARD),
-        BorderColor::all(BORDER_DIM),
-    ))
-    .with_children(|row| {
-        row.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|left| {
-            if let Some(h) = icon {
-                left.spawn((
-                    ImageNode::new(h),
-                    Node {
-                        width: Val::Px(26.0),
-                        height: Val::Px(26.0),
-                        ..default()
-                    },
-                ));
-            }
-            left.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(1.0),
-                ..default()
-            })
-            .with_children(|col| {
-                col.spawn((
-                    BitmapText::label(title, 12.0, name_color),
-                ));
-                if !subtitle.is_empty() {
-                    col.spawn((
-                        BitmapText::label(subtitle, 9.8, TEXT_MUTED),
-                    ));
-                }
-            });
-        });
-        row.spawn((
-            Node {
-                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.18, 0.28, 0.14, 0.96)),
-            BorderColor::all(BORDER_GOLD),
-            ShopSellBtn(it.uid),
-        ))
-        .with_children(|b| {
-            b.spawn((
-                BitmapText::label(format!("Bán (+{sell_val}l)"), 11.0, TEXT_JADE),
-            ));
-        });
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1305,319 +1439,91 @@ fn rebuild_shop_contents(
     commands: &mut Commands,
     container_entity: Entity,
     shop_id: i32,
-    qty: u16,
     page_idx: usize,
-    sell_mode: bool,
     catalog: &ShopCatalog,
-    bag: &[crate::inv_ui::ClientItem],
-    equipped: &[Option<crate::inv_ui::ClientItem>],
     files: &Files,
     images: &mut Assets<Image>,
-) {
+) -> (usize, usize) {
+    use crate::shop_layout::{pack_shop_pages, CELL, GRID_COLS, GRID_ROWS};
+    let sc = crate::bag_layout::SCALE;
     commands.entity(container_entity).despawn_related::<Children>();
-    let qty = qty.clamp(1, 20);
-    let sellable_items: Vec<&crate::inv_ui::ClientItem> =
-        bag.iter().filter(|it| it.is_sellable()).collect();
-    let sell_count = sellable_items.len();
 
-    commands.entity(container_entity).with_children(|panel| {
-        // Mode switcher: Mua hàng | Bán đồ (N)
-        panel
-            .spawn(Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(6.0),
-                ..default()
-            })
-            .with_children(|mrow| {
-                for (is_sell, label) in [
-                    (false, "Mua hàng".to_string()),
-                    (true, format!("Bán đồ ({sell_count})")),
-                ] {
-                    let active = sell_mode == is_sell;
-                    mrow.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(if active { BG_BTN_HI } else { BG_BTN }),
-                        BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM }),
-                        ShopModeBtn(is_sell),
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            BitmapText::label(label, 12.0, if active { TEXT_GOLD } else { TEXT_MAIN }),
-                        ));
-                    });
-                }
-            });
+    let entries: &[ShopEntryView] = catalog
+        .shops
+        .get(&shop_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let sizes: Vec<(u8, u8)> = entries
+        .iter()
+        .map(|it| (it.width.max(1), it.height.max(1)))
+        .collect();
+    let pages = pack_shop_pages(&sizes);
+    let total = pages.len().max(1);
+    let clamped = page_idx.min(total - 1);
 
-        let total_pages: usize;
-        let clamped_page: usize;
-
-        if sell_mode {
-            let white_count = sellable_items
-                .iter()
-                .filter(|it| it.genre == 0 && it.quality == 0)
-                .count();
-            let white_total: i32 = sellable_items
-                .iter()
-                .filter(|it| it.genre == 0 && it.quality == 0)
-                .map(|it| it.sell_price())
-                .sum();
-
-            panel
-                .spawn((
+    commands.entity(container_entity).with_children(|grid| {
+        for gy in 0..GRID_ROWS {
+            for gx in 0..GRID_COLS {
+                grid.spawn((
                     Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(gx as f32 * CELL * sc),
+                        top: Val::Px(gy as f32 * CELL * sc),
+                        width: Val::Px(CELL * sc),
+                        height: Val::Px(CELL * sc),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
                         ..default()
                     },
-                    BackgroundColor(BG_HEADER),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|srow| {
-                    srow.spawn((
-                        BitmapText::label("Giá thu mua: 25% giá gốc (tối thiểu 1l)", 10.5, TEXT_MUTED),
-                    ));
-                    if white_count > 0 {
-                        srow.spawn((
-                            Node {
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.32, 0.22, 0.10, 0.96)),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopSellWhiteBtn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                BitmapText::label(format!("Bán {white_count} đồ trắng (+{white_total}l)"), 10.5, TEXT_GOLD),
-                            ));
-                        });
-                    }
-                    let repair_items: Vec<_> = equipped
-                        .iter()
-                        .flatten()
-                        .chain(bag.iter())
-                        .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
-                        .collect();
-                    if !repair_items.is_empty() {
-                        let r_count = repair_items.len();
-                        let r_total: i32 = repair_items.iter().map(|it| it.repair_price()).sum();
-                        srow.spawn((
-                            Node {
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.14, 0.26, 0.16, 0.96)),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopRepairAllBtn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                BitmapText::label(format!("Sửa {r_count} đồ (-{r_total}l)"), 10.5, TEXT_GOLD),
-                            ));
-                        });
-                    }
-                });
-
-            total_pages = sellable_items.len().div_ceil(SHOP_PAGE_SIZE).max(1);
-            clamped_page = page_idx.min(total_pages - 1);
-            let start = clamped_page * SHOP_PAGE_SIZE;
-            let end = (start + SHOP_PAGE_SIZE).min(sellable_items.len());
-            let visible = if start < end { &sellable_items[start..end] } else { &[] };
-
-            panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(5.0),
-                    ..default()
-                })
-                .with_children(|list| {
-                    if visible.is_empty() {
-                        list.spawn((
-                            BitmapText::label("Hành trang không có vật phẩm nào có thể bán.", 12.0, TEXT_MUTED),
-                        ));
-                    } else {
-                        for it in visible {
-                            spawn_sell_entry_row(list, files, images, it);
-                        }
-                    }
-                });
-        } else {
-            let all_entries = catalog.shops.get(&shop_id).cloned().unwrap_or_default();
-            let has_stackable = all_entries.iter().any(|e| e.stackable);
-            total_pages = all_entries.len().div_ceil(SHOP_PAGE_SIZE).max(1);
-            clamped_page = page_idx.min(total_pages - 1);
-            let start = clamped_page * SHOP_PAGE_SIZE;
-            let end = (start + SHOP_PAGE_SIZE).min(all_entries.len());
-            let visible_entries = if start < end {
-                &all_entries[start..end]
-            } else {
-                &[]
-            };
-
-            if has_stackable {
-                panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                            flex_direction: FlexDirection::Row,
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_HEADER),
-                        BorderColor::all(BORDER_DIM),
-                    ))
-                    .with_children(|qrow| {
-                        qrow.spawn((
-                            BitmapText::label(format!("Số lượng mua: x{qty}"), 11.5, TEXT_GOLD),
-                            ShopQtyLabel,
-                        ));
-                        qrow.spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(4.0),
-                            ..default()
-                        })
-                        .with_children(|ctrl| {
-                            for (delta, lbl) in [(-1i32, "-"), (1i32, "+")] {
-                                ctrl.spawn((
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(BG_BTN),
-                                    BorderColor::all(BORDER_GOLD),
-                                    ShopQtyStepBtn(delta),
-                                ))
-                                .with_children(|b| {
-                                    b.spawn((
-                                        BitmapText::label(lbl, 11.5, TEXT_MAIN),
-                                    ));
-                                });
-                            }
-                            for preset in [1u16, 5u16, 10u16, 20u16] {
-                                let active = qty == preset;
-                                ctrl.spawn((
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(if active { BG_BTN_HI } else { BG_BTN }),
-                                    BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM }),
-                                    ShopQtyPresetBtn(preset),
-                                ))
-                                .with_children(|b| {
-                                    b.spawn((
-                                        BitmapText::label(format!("{preset}"), 11.0, TEXT_GOLD),
-                                    ));
-                                });
-                            }
-                        });
-                    });
+                    BorderColor::all(Color::srgba(0.35, 0.30, 0.18, 0.22)),
+                ));
             }
-
-            panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(5.0),
-                    ..default()
-                })
-                .with_children(|list| {
-                    if visible_entries.is_empty() {
-                        list.spawn((
-                            BitmapText::label("Không có vật phẩm nào trong quầy này.", 12.0, TEXT_MUTED),
-                        ));
-                    } else {
-                        for entry in visible_entries {
-                            spawn_shop_entry_row(list, files, images, entry, qty);
-                        }
-                    }
-                });
         }
-
-        if total_pages > 1 {
-            panel
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
+        for pl in &pages[clamped] {
+            let entry = &entries[pl.index];
+            let icon = entry
+                .icon_spr
+                .as_deref()
+                .and_then(|s| crate::ui::load_spr_frame(files, images, s, 0));
+            let unit_label = if shop_id == 0 { "Xu" } else { "lượng" };
+            let label = format!("{} — {} {unit_label}", entry.name, entry.price);
+            grid.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(pl.gx as f32 * CELL * sc),
+                    top: Val::Px(pl.gy as f32 * CELL * sc),
+                    width: Val::Px(pl.w as f32 * CELL * sc),
+                    height: Val::Px(pl.h as f32 * CELL * sc),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    column_gap: Val::Px(12.0),
-                    padding: UiRect::top(Val::Px(2.0)),
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
-                })
-                .with_children(|pager| {
-                    pager
-                        .spawn((
-                            Node {
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BG_BTN),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopPageBtn(-1),
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                BitmapText::label("< Trước", 11.0, TEXT_GOLD),
-                            ));
-                        });
-                    pager.spawn((
-                        BitmapText::label(format!("Trang {} / {}", clamped_page + 1, total_pages), 11.5, TEXT_MAIN),
+                },
+                BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
+                BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
+                ShopBuyBtn {
+                    entry_index: pl.index,
+                    key: entry.buy_key.clone(),
+                    stackable: entry.stackable,
+                    label,
+                },
+            ))
+            .with_children(|cell| {
+                if let Some(h) = icon {
+                    cell.spawn((
+                        ImageNode::new(h),
+                        Node {
+                            max_width: Val::Percent(92.0),
+                            max_height: Val::Percent(92.0),
+                            ..default()
+                        },
                     ));
-                    pager
-                        .spawn((
-                            Node {
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BG_BTN),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopPageBtn(1),
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                BitmapText::label("Sau >", 11.0, TEXT_GOLD),
-                            ));
-                        });
-                });
+                } else {
+                    cell.spawn(BitmapText::label("?", 11.0, TEXT_GOLD));
+                }
+            });
         }
-
-        panel.spawn((
-            BitmapText::label("Mẹo: Chuột phải vào vật phẩm trong Hành trang bên phải để bán nhanh!", 10.0, TEXT_MUTED),
-        ));
     });
+    (total, clamped)
 }
 
 pub fn spawn_shop_ui(
@@ -1625,99 +1531,205 @@ pub fn spawn_shop_ui(
     files: &Files,
     images: &mut Assets<Image>,
 ) {
-    let _ = (&files, &images);
+    use crate::shop_layout::{
+        ShopBtn, ITEM_BOX_H, ITEM_BOX_LEFT, ITEM_BOX_TOP, ITEM_BOX_W, SHOP_H, SHOP_IMG, SHOP_W,
+    };
+    let sc = crate::bag_layout::SCALE;
+    let bg = crate::ui::load_spr_frame(files, images, SHOP_IMG, 0);
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(14.0),
-                top: Val::Px(52.0),
-                width: Val::Px(510.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(8.0)),
+                left: Val::Px(40.0 * sc),
+                top: Val::Px(40.0 * sc),
+                width: Val::Px(SHOP_W * sc),
+                height: Val::Px(SHOP_H * sc),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(BG_MODAL),
-            BorderColor::all(BORDER_GOLD),
+            bg.map(ImageNode::new)
+                .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
             GlobalZIndex(UiLayer::DOCK_LEFT),
             UiSurface::new(UiSurfaceKind::ShopModal, UiLayer::DOCK_LEFT),
             UiBlocker,
             ShopOverlay,
         ))
         .with_children(|panel| {
-            panel
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                        column_gap: Val::Px(12.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(Val::Px(5.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_HEADER),
-                ))
-                .with_children(|hdr| {
-                    hdr.spawn((
-                        BitmapText::label("Cửa Hàng", 14.5, TEXT_GOLD),
-                        ShopTitleText,
-                    ));
-                    hdr.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(10.0),
-                        ..default()
-                    })
-                    .with_children(|right| {
-                        right.spawn((
-                            BitmapText::label("Ngân lượng: 0 lượng", 12.0, TEXT_JADE),
-                            ShopCashText,
-                        ));
-                        right.spawn((
-                            Node {
-                                width: Val::Px(26.0),
-                                height: Val::Px(24.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.45, 0.14, 0.12)),
-                            BorderColor::all(BORDER_GOLD),
-                            ShopCloseBtn,
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                BitmapText::label("×", 15.0, Color::WHITE),
-                            ));
-                        });
-                    });
-                });
-
             panel.spawn((
                 Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(ITEM_BOX_LEFT * sc),
+                    top: Val::Px(ITEM_BOX_TOP * sc),
+                    width: Val::Px(ITEM_BOX_W * sc),
+                    height: Val::Px(ITEM_BOX_H * sc),
                     ..default()
                 },
                 ShopItemsContainer,
             ));
+
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::Buy, ShopModeBtn(false));
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::Sell, ShopModeBtn(true));
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::Repair, ShopRepairAllBtn);
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::PrevPage, ShopPageBtn(-1));
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::NextPage, ShopPageBtn(1));
+            spawn_shop_spr_btn(panel, files, images, ShopBtn::Close, ShopCloseBtn);
+        });
+    spawn_shop_confirm_ui(commands, files, images);
+}
+
+fn rgb_u8((r, g, b): (u8, u8, u8)) -> Color {
+    Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+fn spawn_shop_confirm_ui(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+) {
+    use crate::shop_layout::{
+        ConfirmBtn, CONFIRM_BUY_IMG, CONFIRM_BUY_POS, CONFIRM_CURRENCY_RECT,
+        CONFIRM_CURRENCY_RGB, CONFIRM_H, CONFIRM_IMG, CONFIRM_NAME_RECT, CONFIRM_NAME_RGB,
+        CONFIRM_PRICE_RECT, CONFIRM_PRICE_RGB, CONFIRM_QTY_RECT, CONFIRM_QTY_RGB, CONFIRM_W,
+        SHOP_W,
+    };
+    let sc = crate::bag_layout::SCALE;
+    let bg = crate::ui::load_spr_frame(files, images, CONFIRM_IMG, 0);
+    let hdr = crate::ui::load_spr_frame(files, images, CONFIRM_BUY_IMG, 0);
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px((40.0 + (SHOP_W - CONFIRM_W) * 0.5) * sc),
+                top: Val::Px(190.0 * sc),
+                width: Val::Px(CONFIRM_W * sc),
+                height: Val::Px(CONFIRM_H * sc),
+                display: Display::None,
+                ..default()
+            },
+            bg.map(ImageNode::new)
+                .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
+            GlobalZIndex(UiLayer::DOCK_LEFT + 2),
+            UiBlocker,
+            ShopConfirmOverlay,
+        ))
+        .with_children(|p| {
+            if let Some(h) = hdr {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(CONFIRM_BUY_POS.0 * sc),
+                        top: Val::Px(CONFIRM_BUY_POS.1 * sc),
+                        ..default()
+                    },
+                    ImageNode::new(h),
+                ));
+            }
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(CONFIRM_NAME_RECT.0 * sc),
+                    top: Val::Px(CONFIRM_NAME_RECT.1 * sc),
+                    width: Val::Px(CONFIRM_NAME_RECT.2 * sc),
+                    height: Val::Px(CONFIRM_NAME_RECT.3 * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+            ))
+            .with_children(|t| {
+                t.spawn((
+                    BitmapText::label("", 11.0 * sc, rgb_u8(CONFIRM_NAME_RGB)),
+                    ShopConfirmNameText,
+                ));
+            });
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(CONFIRM_QTY_RECT.0 * sc),
+                    top: Val::Px(CONFIRM_QTY_RECT.1 * sc),
+                    width: Val::Px(CONFIRM_QTY_RECT.2 * sc),
+                    height: Val::Px(CONFIRM_QTY_RECT.3 * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_children(|t| {
+                t.spawn((
+                    BitmapText::label("1", 11.5 * sc, rgb_u8(CONFIRM_QTY_RGB)),
+                    ShopConfirmQtyText,
+                ));
+            });
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(CONFIRM_PRICE_RECT.0 * sc),
+                    top: Val::Px(CONFIRM_PRICE_RECT.1 * sc),
+                    width: Val::Px(CONFIRM_PRICE_RECT.2 * sc),
+                    height: Val::Px(CONFIRM_PRICE_RECT.3 * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_children(|t| {
+                t.spawn((
+                    BitmapText::label("0", 11.5 * sc, rgb_u8(CONFIRM_PRICE_RGB)),
+                    ShopConfirmPriceText,
+                ));
+            });
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(CONFIRM_CURRENCY_RECT.0 * sc),
+                    top: Val::Px(CONFIRM_CURRENCY_RECT.1 * sc),
+                    width: Val::Px(CONFIRM_CURRENCY_RECT.2 * sc),
+                    height: Val::Px(CONFIRM_CURRENCY_RECT.3 * sc),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_children(|t| {
+                t.spawn((
+                    BitmapText::label("lượng", 10.5 * sc, rgb_u8(CONFIRM_CURRENCY_RGB)),
+                    ShopConfirmCurrencyText,
+                ));
+            });
+
+            for btn in ConfirmBtn::ALL {
+                let spec = btn.spec();
+                let mut frames = Vec::new();
+                for f_idx in 0..3 {
+                    if let Some(h) = crate::ui::load_spr_frame(files, images, spec.path, f_idx) {
+                        frames.push(h);
+                    }
+                }
+                let first = frames.first().cloned();
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(spec.left * sc),
+                        top: Val::Px(spec.top * sc),
+                        width: Val::Px(spec.w * sc),
+                        height: Val::Px(spec.h * sc),
+                        ..default()
+                    },
+                    first
+                        .map(ImageNode::new)
+                        .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.25, 0.20, 0.12, 0.9))),
+                    ShopConfirmBtnArt { btn, frames },
+                ));
+            }
         });
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ShopUiQueries<'w, 's> {
-    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
+    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>, Without<ShopModeBtn>, Without<ShopRepairAllBtn>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
-    title_q: Query<'w, 's, &'static mut Text, (With<ShopTitleText>, Without<ShopCashText>)>,
-    cash_q: Query<'w, 's, &'static mut Text, (With<ShopCashText>, Without<ShopTitleText>)>,
+    btn_art_q: Query<'w, 's, (&'static ShopBtnArt, &'static mut ImageNode)>,
     close_q: Query<
         'w,
         's,
@@ -1725,147 +1737,58 @@ pub struct ShopUiQueries<'w, 's> {
         (
             With<ShopCloseBtn>,
             Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
             Without<ShopRepairAllBtn>,
         ),
     >,
     mode_q: Query<
         'w,
         's,
+        (&'static ShopModeBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut Node),
         (
-            &'static ShopModeBtn,
-            &'static ComputedNode,
-            &'static UiGlobalTransform,
-            &'static mut BackgroundColor,
-            &'static mut BorderColor,
-        ),
-        (
+            Without<ShopOverlay>,
+            Without<ShopItemsContainer>,
             Without<ShopCloseBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
-            Without<ShopRepairAllBtn>,
-        ),
-    >,
-    step_q: Query<
-        'w,
-        's,
-        (&'static ShopQtyStepBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
-        (
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopQtyPresetBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
-            Without<ShopRepairAllBtn>,
-        ),
-    >,
-    preset_q: Query<
-        'w,
-        's,
-        (
-            &'static ShopQtyPresetBtn,
-            &'static ComputedNode,
-            &'static UiGlobalTransform,
-            &'static mut BackgroundColor,
-            &'static mut BorderColor,
-        ),
-        (
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
             Without<ShopRepairAllBtn>,
         ),
     >,
     page_q: Query<
         'w,
         's,
-        (&'static ShopPageBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
+        (&'static ShopPageBtn, &'static ComputedNode, &'static UiGlobalTransform),
         (
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
             Without<ShopRepairAllBtn>,
         ),
     >,
     btns_q: Query<
         'w,
         's,
-        (&'static ShopBuyBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
+        (&'static ShopBuyBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor, &'static mut BorderColor),
         (
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
             Without<ShopPageBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
             Without<ShopRepairAllBtn>,
         ),
     >,
-    sell_q: Query<
+    repair_mode_q: Query<
         'w,
         's,
-        (&'static ShopSellBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
-        (
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopSellWhiteBtn>,
-            Without<ShopRepairAllBtn>,
-        ),
-    >,
-    sell_white_q: Query<
-        'w,
-        's,
-        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
-        (
-            With<ShopSellWhiteBtn>,
-            Without<ShopCloseBtn>,
-            Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
-            Without<ShopPageBtn>,
-            Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopRepairAllBtn>,
-        ),
-    >,
-    repair_all_q: Query<
-        'w,
-        's,
-        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor),
+        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut Node),
         (
             With<ShopRepairAllBtn>,
+            Without<ShopOverlay>,
+            Without<ShopItemsContainer>,
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
-            Without<ShopQtyStepBtn>,
-            Without<ShopQtyPresetBtn>,
             Without<ShopPageBtn>,
             Without<ShopBuyBtn>,
-            Without<ShopSellBtn>,
-            Without<ShopSellWhiteBtn>,
         ),
     >,
 }
@@ -1881,13 +1804,19 @@ pub fn update_shop_ui(
     mut inp: ShopInputParams,
     mut q: ShopUiQueries,
     mut was_open: Local<bool>,
+    mut cached_total_pages: Local<usize>,
 ) {
+    use crate::shop_layout::ShopBtn;
     if !f.in_game {
         return;
     }
     if std::mem::take(&mut inp.actions.open_shop) {
         if inp.shop.open {
             inp.shop.open = false;
+            inp.shop.sell_mode = false;
+            inp.shop.repair_mode = false;
+            inp.shop.hovered_entry = None;
+            inp.shop.confirm = None;
             let _ = net.tx.send("shop_close".into());
             audio.play_ui(UiSound::WndOpenClose);
         } else if stats.fight_state != 0 {
@@ -1902,6 +1831,10 @@ pub fn update_shop_ui(
         n.display = if inp.shop.open { Display::Flex } else { Display::None };
     }
     if !inp.shop.open {
+        inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
+        inp.shop.hovered_entry = None;
+        inp.shop.confirm = None;
         inp.shop.held_click.on_close();
         *was_open = false;
         return;
@@ -1917,106 +1850,114 @@ pub fn update_shop_ui(
     if inp.shop.loaded_shop_id != inp.shop.shop_id {
         inp.shop.page = 0;
         inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
     }
 
-    let shop_heading = shop_heading_for_id(inp.shop.shop_id);
-    for mut t in &mut q.title_q {
-        if t.0 != shop_heading {
-            t.0 = shop_heading.clone();
-        }
-    }
-    for mut t in &mut q.cash_q {
-        t.0 = format!("Ngân lượng: {} lượng", stats.cash);
+    let is_ktc = inp.shop.shop_id == 0;
+    if is_ktc {
+        // Kỳ Trân Các: chỉ mua, không bán/sửa
+        inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
     }
 
-    let allow_ptr = ui_pointer.allows(UiSurfaceKind::ShopModal);
+    let confirm_open = inp.shop.confirm.is_some();
+    let allow_ptr = !confirm_open && ui_pointer.allows(UiSurfaceKind::ShopModal);
     let cursor = if allow_ptr { ui_pointer.cursor_phys } else { None };
     let left_held = mouse.pressed(MouseButton::Left);
     let left_just_released = mouse.just_released(MouseButton::Left);
     let click_ready = inp.shop.held_click.allow_click(left_held, left_just_released);
-    if !click_ready && left_just_released {
+    if !click_ready && left_just_released && !confirm_open {
         ui_pointer.consume_left();
     }
-    let released = click_ready
+    let released = !confirm_open
+        && click_ready
         && left_just_released
         && ui_pointer.allows_left(UiSurfaceKind::ShopModal);
+    let right_released = allow_ptr
+        && mouse.just_released(MouseButton::Right)
+        && ui_pointer.allows_right(UiSurfaceKind::ShopModal);
 
-    if released {
-        if let Some(pt) = cursor {
-            if q.close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
-                inp.shop.open = false;
-                ui_pointer.consume_left();
-                let _ = net.tx.send("shop_close".into());
-                audio.play_ui(UiSound::WndOpenClose);
-                return;
-            }
-        }
+    let close_hot = cursor.is_some_and(|pt| {
+        q.close_q.iter().any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+    });
+    if released && close_hot {
+        inp.shop.open = false;
+        inp.shop.sell_mode = false;
+        inp.shop.repair_mode = false;
+        inp.shop.hovered_entry = None;
+        inp.shop.confirm = None;
+        ui_pointer.consume_left();
+        let _ = net.tx.send("shop_close".into());
+        audio.play_ui(UiSound::WndOpenClose);
+        return;
     }
 
     let mut dirty = false;
-    for (mbtn, cn, tf, mut bg, mut border) in &mut q.mode_q {
-        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        if hot && released && inp.shop.sell_mode != mbtn.0 {
-            inp.shop.sell_mode = mbtn.0;
-            inp.shop.page = 0;
-            dirty = true;
-            ui_pointer.consume_left();
-            audio.play_ui(UiSound::WndOpenClose);
+    let mut buy_hot = false;
+    let mut sell_hot = false;
+    for (mbtn, cn, tf, mut node) in &mut q.mode_q {
+        if mbtn.0 && is_ktc {
+            node.display = Display::None;
+            continue;
         }
-        let active = inp.shop.sell_mode == mbtn.0;
-        bg.0 = if active || hot { BG_BTN_HI } else { BG_BTN };
-        *border = BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM });
-    }
-
-    for (step, cn, tf, mut bg) in &mut q.step_q {
+        node.display = Display::Flex;
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
+        if mbtn.0 {
+            sell_hot = hot;
+        } else {
+            buy_hot = hot;
+        }
         if hot && released {
-            let next_qty = (inp.shop.qty as i32 + step.0).clamp(1, 20) as u16;
-            if next_qty != inp.shop.qty {
-                inp.shop.qty = next_qty;
-                dirty = true;
+            if mbtn.0 {
+                // Authentic `UiShop`: toggle Sell cursor mode (do NOT replace shop grid!)
+                inp.shop.sell_mode = !inp.shop.sell_mode;
+                inp.shop.repair_mode = false;
+                if inp.shop.sell_mode {
+                    inp.ui_state.inventory_open = true;
+                }
+            } else {
+                // Back to Buy mode
+                inp.shop.sell_mode = false;
+                inp.shop.repair_mode = false;
             }
             ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
 
-    for (preset, cn, tf, mut bg, mut border) in &mut q.preset_q {
-        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        if hot && released && inp.shop.qty != preset.0 {
-            inp.shop.qty = preset.0;
-            dirty = true;
-            ui_pointer.consume_left();
-            audio.play_ui(UiSound::WndOpenClose);
+    let mut repair_hot = false;
+    for (cn, tf, mut node) in &mut q.repair_mode_q {
+        if is_ktc {
+            node.display = Display::None;
+            continue;
         }
-        let active = inp.shop.qty == preset.0;
-        bg.0 = if active || hot { BG_BTN_HI } else { BG_BTN };
-        *border = BorderColor::all(if active { BORDER_GOLD } else { BORDER_DIM });
+        node.display = Display::Flex;
+        if cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
+            repair_hot = true;
+        }
+    }
+    if released && repair_hot {
+        // Authentic `UiShop`: toggle Repair mode and open character Equipment window + Bag
+        inp.shop.repair_mode = !inp.shop.repair_mode;
+        inp.shop.sell_mode = false;
+        if inp.shop.repair_mode {
+            inp.ui_state.status_open = true;
+            inp.ui_state.inventory_open = true;
+        }
+        ui_pointer.consume_left();
+        audio.play_ui(UiSound::WndOpenClose);
     }
 
-    let total_pages = if inp.shop.sell_mode {
-        inp.inv
-            .bag
-            .iter()
-            .filter(|i| i.is_sellable())
-            .count()
-            .div_ceil(SHOP_PAGE_SIZE)
-            .max(1)
-    } else {
-        inp.catalog
-            .shops
-            .get(&inp.shop.shop_id)
-            .map(|v| v.len().div_ceil(SHOP_PAGE_SIZE).max(1))
-            .unwrap_or(1)
-    };
-    if inp.shop.page >= total_pages {
-        inp.shop.page = total_pages - 1;
-        dirty = true;
-    }
-    for (pbtn, cn, tf, mut bg) in &mut q.page_q {
+    let total_pages = (*cached_total_pages).max(1);
+    let mut prev_hot = false;
+    let mut next_hot = false;
+    for (pbtn, cn, tf) in &mut q.page_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-        bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
+        if pbtn.0 < 0 {
+            prev_hot = hot;
+        } else {
+            next_hot = hot;
+        }
         if hot && released {
             let next_page = (inp.shop.page as i32 + pbtn.0).clamp(0, total_pages as i32 - 1) as usize;
             if next_page != inp.shop.page {
@@ -2028,100 +1969,307 @@ pub fn update_shop_ui(
         }
     }
 
-    let cur_bag_sig = bag_signature(&inp.inv.bag);
+    let buy_active = !inp.shop.sell_mode && !inp.shop.repair_mode;
+    for (art, mut img) in &mut q.btn_art_q {
+        let idx = match art.btn {
+            ShopBtn::Buy => if buy_active || (buy_hot && left_held) { 1 } else { 0 },
+            ShopBtn::Sell => if inp.shop.sell_mode || (sell_hot && left_held) { 1 } else { 0 },
+            ShopBtn::Repair => if inp.shop.repair_mode || (repair_hot && left_held) { 1 } else { 0 },
+            ShopBtn::PrevPage => if prev_hot && left_held { 1 } else if prev_hot && art.frames.len() > 2 { 2 } else { 0 },
+            ShopBtn::NextPage => if next_hot && left_held { 1 } else if next_hot && art.frames.len() > 2 { 2 } else { 0 },
+            ShopBtn::Close => if close_hot && left_held { 1 } else if close_hot && art.frames.len() > 2 { 2 } else { 0 },
+        };
+        if let Some(h) = art.frames.get(idx).or_else(|| art.frames.first()) {
+            img.image = h.clone();
+        }
+    }
+
     let mut rebuilt = false;
     if inp.shop.loaded_shop_id != inp.shop.shop_id
-        || inp.shop.loaded_qty != inp.shop.qty
         || inp.shop.loaded_page != inp.shop.page
-        || inp.shop.loaded_sell_mode != inp.shop.sell_mode
-        || inp.shop.loaded_bag_sig != cur_bag_sig
         || dirty
     {
         if let Ok(container_ent) = q.container_q.single() {
-            rebuild_shop_contents(
+            let (tp, cp) = rebuild_shop_contents(
                 &mut commands,
                 container_ent,
                 inp.shop.shop_id,
-                inp.shop.qty,
                 inp.shop.page,
-                inp.shop.sell_mode,
                 &inp.catalog,
-                &inp.inv.bag,
-                &inp.inv.equipped,
                 &inp.files,
                 &mut inp.images,
             );
+            *cached_total_pages = tp;
+            inp.shop.page = cp;
             inp.shop.loaded_shop_id = inp.shop.shop_id;
             inp.shop.loaded_qty = inp.shop.qty;
-            inp.shop.loaded_page = inp.shop.page;
-            inp.shop.loaded_sell_mode = inp.shop.sell_mode;
-            inp.shop.loaded_bag_sig = cur_bag_sig;
+            inp.shop.loaded_page = cp;
             rebuilt = true;
         }
     }
 
-    let buy_qty = inp.shop.qty.clamp(1, 20);
+    let mut hovered_entry: Option<(i32, usize)> = None;
     if !rebuilt {
-        for (btn, cn, tf, mut bg) in &mut q.btns_q {
+        for (btn, cn, tf, mut bg, mut border) in &mut q.btns_q {
             let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-            bg.0 = if hot { BG_BTN_HI } else { BG_BTN };
-            if hot && released {
-                ui_pointer.consume_left();
-                if btn.stackable && buy_qty > 1 {
-                    let _ = net.tx.send(format!("buy {} {}", btn.key, buy_qty));
-                } else {
-                    let _ = net.tx.send(format!("buy {}", btn.key));
+            if hot {
+                bg.0 = Color::srgba(0.32, 0.28, 0.14, 0.65);
+                *border = BorderColor::all(BORDER_GOLD);
+                hovered_entry = Some((inp.shop.shop_id, btn.entry_index));
+                if buy_active && (released || right_released) {
+                    if released {
+                        ui_pointer.consume_left();
+                    } else {
+                        ui_pointer.consume_right();
+                    }
+                    if let Some(entry) = inp
+                        .catalog
+                        .shops
+                        .get(&inp.shop.shop_id)
+                        .and_then(|v| v.get(btn.entry_index))
+                    {
+                        let init_qty = 1u16;
+                        inp.shop.confirm = Some(ShopConfirmState {
+                            shop_id: inp.shop.shop_id,
+                            key: entry.buy_key.clone(),
+                            name: entry.name.clone(),
+                            unit_price: entry.price,
+                            stackable: entry.stackable,
+                            qty: init_qty,
+                            input: init_qty.to_string(),
+                        });
+                        audio.play_ui(UiSound::WndOpenClose);
+                    }
+                }
+            } else {
+                bg.0 = Color::srgba(0.08, 0.08, 0.07, 0.45);
+                *border = BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35));
+            }
+        }
+    }
+    inp.shop.hovered_entry = hovered_entry;
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ShopConfirmQueries<'w, 's> {
+    overlay_q: Query<'w, 's, &'static mut Node, (With<ShopConfirmOverlay>, Without<ShopConfirmBtnArt>)>,
+    name_q: Query<
+        'w,
+        's,
+        &'static mut BitmapText,
+        (
+            With<ShopConfirmNameText>,
+            Without<ShopConfirmQtyText>,
+            Without<ShopConfirmPriceText>,
+            Without<ShopConfirmCurrencyText>,
+        ),
+    >,
+    qty_q: Query<
+        'w,
+        's,
+        &'static mut BitmapText,
+        (
+            With<ShopConfirmQtyText>,
+            Without<ShopConfirmNameText>,
+            Without<ShopConfirmPriceText>,
+            Without<ShopConfirmCurrencyText>,
+        ),
+    >,
+    price_q: Query<
+        'w,
+        's,
+        &'static mut BitmapText,
+        (
+            With<ShopConfirmPriceText>,
+            Without<ShopConfirmNameText>,
+            Without<ShopConfirmQtyText>,
+            Without<ShopConfirmCurrencyText>,
+        ),
+    >,
+    currency_q: Query<
+        'w,
+        's,
+        &'static mut BitmapText,
+        (
+            With<ShopConfirmCurrencyText>,
+            Without<ShopConfirmNameText>,
+            Without<ShopConfirmQtyText>,
+            Without<ShopConfirmPriceText>,
+        ),
+    >,
+    btn_q: Query<
+        'w,
+        's,
+        (
+            &'static ShopConfirmBtnArt,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static mut ImageNode,
+            &'static mut Node,
+        ),
+        Without<ShopConfirmOverlay>,
+    >,
+}
+
+/// Authentic SHXT 2006 `买卖确认.ini` quantity & confirmation popup when buying an item.
+pub fn update_shop_confirm_ui(
+    f: Res<Form>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    stats: Res<PlayerStats>,
+    net: Res<Net>,
+    audio: Res<Audio>,
+    mut ui_pointer: ResMut<UiPointerState>,
+    mut shop: ResMut<ShopState>,
+    mut q: ShopConfirmQueries,
+) {
+    use crate::shop_layout::{ConfirmBtn, CONFIRM_CANT_BUY_RGB, CONFIRM_PRICE_RGB};
+    if !f.in_game {
+        return;
+    }
+    let is_open = shop.open && shop.confirm.is_some();
+    for mut node in &mut q.overlay_q {
+        node.display = if is_open { Display::Flex } else { Display::None };
+    }
+    if !is_open {
+        return;
+    }
+
+    let left_held = mouse.pressed(MouseButton::Left);
+    let left_released = mouse.just_released(MouseButton::Left);
+    let cursor = ui_pointer.cursor_phys;
+
+    let mut action_ok = false;
+    let mut action_cancel = false;
+    if keys.just_pressed(KeyCode::Escape) {
+        action_cancel = true;
+    } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        action_ok = true;
+    }
+
+    let stackable = shop.confirm.as_ref().is_some_and(|c| c.stackable);
+    let mut qty_delta: i32 = 0;
+
+    for (art, cn, tf, mut img, mut node) in &mut q.btn_q {
+        let hidden = !stackable && matches!(art.btn, ConfirmBtn::Inc | ConfirmBtn::Dec);
+        node.display = if hidden { Display::None } else { Display::Flex };
+        if hidden {
+            continue;
+        }
+        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        let frame_idx = if hot && left_held {
+            1
+        } else if hot && art.frames.len() > 2 {
+            2
+        } else {
+            0
+        };
+        if let Some(h) = art.frames.get(frame_idx).or_else(|| art.frames.first()) {
+            img.image = h.clone();
+        }
+        if hot && left_released {
+            ui_pointer.consume_left();
+            match art.btn {
+                ConfirmBtn::Inc => qty_delta += 1,
+                ConfirmBtn::Dec => qty_delta -= 1,
+                ConfirmBtn::Ok => action_ok = true,
+                ConfirmBtn::Cancel => action_cancel = true,
+            }
+        }
+    }
+
+    if action_cancel {
+        shop.confirm = None;
+        audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+
+    if let Some(cfg) = shop.confirm.as_mut() {
+        if cfg.stackable {
+            // Direct numeric typing (`MaxLen=2`: 1..=99)
+            let digits = [
+                (KeyCode::Digit0, '0'), (KeyCode::Numpad0, '0'),
+                (KeyCode::Digit1, '1'), (KeyCode::Numpad1, '1'),
+                (KeyCode::Digit2, '2'), (KeyCode::Numpad2, '2'),
+                (KeyCode::Digit3, '3'), (KeyCode::Numpad3, '3'),
+                (KeyCode::Digit4, '4'), (KeyCode::Numpad4, '4'),
+                (KeyCode::Digit5, '5'), (KeyCode::Numpad5, '5'),
+                (KeyCode::Digit6, '6'), (KeyCode::Numpad6, '6'),
+                (KeyCode::Digit7, '7'), (KeyCode::Numpad7, '7'),
+                (KeyCode::Digit8, '8'), (KeyCode::Numpad8, '8'),
+                (KeyCode::Digit9, '9'), (KeyCode::Numpad9, '9'),
+            ];
+            for (kc, ch) in digits {
+                if keys.just_pressed(kc) && cfg.input.len() < 2 {
+                    if cfg.input == "0" {
+                        cfg.input.clear();
+                    }
+                    cfg.input.push(ch);
+                    if let Ok(v) = cfg.input.parse::<u16>() {
+                        cfg.qty = v.clamp(1, 99);
+                    }
                 }
             }
-        }
-        for (sbtn, cn, tf, mut bg) in &mut q.sell_q {
-            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-            bg.0 = if hot {
-                Color::srgba(0.28, 0.42, 0.20, 0.98)
-            } else {
-                Color::srgba(0.18, 0.28, 0.14, 0.96)
-            };
-            if hot && released {
-                ui_pointer.consume_left();
-                let _ = net.tx.send(format!("sell {}", sbtn.0));
+            if keys.just_pressed(KeyCode::Backspace) {
+                cfg.input.pop();
+                cfg.qty = cfg.input.parse::<u16>().unwrap_or(1).clamp(1, 99);
+            }
+            if qty_delta != 0 {
+                cfg.qty = (cfg.qty as i32 + qty_delta).clamp(1, 99) as u16;
+                cfg.input = cfg.qty.to_string();
                 audio.play_ui(UiSound::PickPutItem);
             }
+        } else {
+            cfg.qty = 1;
+            cfg.input = "1".to_string();
         }
-        for (cn, tf, mut bg) in &mut q.sell_white_q {
-            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-            bg.0 = if hot {
-                Color::srgba(0.46, 0.32, 0.14, 0.98)
+    }
+
+    if action_ok {
+        if let Some(cfg) = shop.confirm.take() {
+            let buy_qty = cfg.qty.clamp(1, 99);
+            if cfg.stackable && buy_qty > 1 {
+                let _ = net.tx.send(format!("buy {} {}", cfg.key, buy_qty));
             } else {
-                Color::srgba(0.32, 0.22, 0.10, 0.96)
-            };
-            if hot && released {
-                ui_pointer.consume_left();
-                let _ = net.tx.send("sell_white".into());
-                audio.play_ui(UiSound::PickPutItem);
+                let _ = net.tx.send(format!("buy {}", cfg.key));
+            }
+            audio.play_ui(UiSound::PickPutItem);
+        }
+        return;
+    }
+
+    if let Some(cfg) = shop.confirm.as_ref() {
+        let total = (cfg.unit_price.max(1) as i64).saturating_mul(cfg.qty.max(1) as i64);
+        let can_afford = (stats.cash as i64) >= total;
+        let qty_str = if cfg.input.is_empty() { "1".to_string() } else { cfg.input.clone() };
+        let currency = if cfg.shop_id == 0 { "Xu" } else { "lượng" };
+        let price_color = rgb_u8(if can_afford {
+            CONFIRM_PRICE_RGB
+        } else {
+            CONFIRM_CANT_BUY_RGB
+        });
+        for mut t in &mut q.name_q {
+            if t.text != cfg.name {
+                t.text = cfg.name.clone();
             }
         }
-        for (cn, tf, mut bg) in &mut q.repair_all_q {
-            let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
-            bg.0 = if hot {
-                Color::srgba(0.20, 0.38, 0.22, 0.98)
-            } else {
-                Color::srgba(0.14, 0.26, 0.16, 0.96)
-            };
-            if hot && released {
-                ui_pointer.consume_left();
-                let uids: Vec<u32> = inp
-                    .inv
-                    .equipped
-                    .iter()
-                    .flatten()
-                    .chain(inp.inv.bag.iter())
-                    .filter(|it| it.can_be_repaired() && it.repair_price() > 0)
-                    .map(|it| it.uid)
-                    .collect();
-                for uid in uids {
-                    let _ = net.tx.send(format!("repair {uid}"));
-                }
-                audio.play_ui(UiSound::PickPutItem);
+        for mut t in &mut q.qty_q {
+            if t.text != qty_str {
+                t.text = qty_str.clone();
+            }
+        }
+        for mut t in &mut q.price_q {
+            let s = total.to_string();
+            if t.text != s {
+                t.text = s;
+            }
+            if t.color != price_color {
+                t.color = price_color;
+            }
+        }
+        for mut t in &mut q.currency_q {
+            if t.text != currency {
+                t.text = currency.to_string();
             }
         }
     }

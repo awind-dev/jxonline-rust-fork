@@ -18,7 +18,7 @@ use crate::inv_ui::{
     item_grid_pos, accrued_by, series_name, ClientItem, InvSlotRef, InventoryState, BAG_GRID_H,
     BAG_GRID_W, BAG_TABS, EQUIP_SLOT_LABELS,
 };
-use crate::jx_features::ShopState;
+use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
@@ -518,6 +518,7 @@ pub enum HoverTarget {
     Worn(usize),
     Item(u32),
     QuickSlot(u8),
+    Shop(i32, usize),
 }
 
 #[derive(Default)]
@@ -542,6 +543,7 @@ pub struct HoverSources<'w, 's> {
     inv: Res<'w, InventoryState>,
     p0: Res<'w, P0State>,
     shop: Res<'w, ShopState>,
+    catalog: Res<'w, ShopCatalog>,
     pointer: Res<'w, UiPointerState>,
     potions: Res<'w, PotionCatalog>,
     stories: Res<'w, ItemStories>,
@@ -568,6 +570,23 @@ impl HoverSources<'_, '_> {
                 }
                 Some(InvSlotRef::Bag(i)) => return of_item(self.inv.bag.get(i)?),
                 None => {}
+            }
+        }
+        if self.shop.open && self.pointer.allows(UiSurfaceKind::ShopModal) {
+            if let Some((shop_id, idx)) = self.shop.hovered_entry {
+                if let Some(entry) = self.catalog.shops.get(&shop_id).and_then(|v| v.get(idx)) {
+                    let item = &entry.preview;
+                    let mut lines = item_lines(item, self.stories.of(item), None, &self.stats, false);
+                    let unit = if shop_id == 0 { "Xu" } else { "lượng" };
+                    let insert_at = usize::from(!lines.is_empty());
+                    lines.insert(insert_at, line(format!("Giá: {} {unit}", entry.price), YELLOW));
+                    let tip = ItemTip {
+                        icon: item.icon.clone(),
+                        cells: item.dims(),
+                        lines: wrap_lines(lines),
+                    };
+                    return Some((HoverTarget::Shop(shop_id, idx), tip));
+                }
             }
         }
         if self.p0.box_open && self.pointer.allows(UiSurfaceKind::StoreBoxPanel) {

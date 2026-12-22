@@ -12,7 +12,7 @@ use crate::Form;
 
 // In CursorMode order. Embed the loose CUR files so the client can also run
 // from a different working directory or with an alternate client data root.
-const CURSOR_ARTWORK: [&[u8]; 7] = [
+const CURSOR_ARTWORK: [&[u8]; 8] = [
     include_bytes!("../../../data/client/cursors/normal.cur"),
     include_bytes!("../../../data/client/cursors/attack.cur"),
     include_bytes!("../../../data/client/cursors/talk.cur"),
@@ -20,6 +20,7 @@ const CURSOR_ARTWORK: [&[u8]; 7] = [
     include_bytes!("../../../data/client/cursors/use.cur"),
     include_bytes!("../../../data/client/cursors/buy.cur"),
     include_bytes!("../../../data/client/cursors/sell.cur"),
+    include_bytes!("../../../data/client/cursors/repair.cur"),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -32,6 +33,7 @@ pub(super) enum CursorMode {
     Use,
     Buy,
     Sell,
+    Repair,
 }
 
 impl CursorMode {
@@ -57,14 +59,14 @@ impl CursorMode {
 #[derive(Resource)]
 pub(super) struct GameCursor {
     pub(super) mode: CursorMode,
-    icons: [CursorIcon; 7],
+    icons: [CursorIcon; 8],
 }
 
 type CursorImage = (Image, (u16, u16));
 
 pub(super) fn load(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     use SystemCursorIcon::{ContextMenu, Copy, Crosshair, Default as Arrow, Grab, Pointer};
-    let fallbacks = [Arrow, Crosshair, ContextMenu, Grab, Pointer, Copy, Copy];
+    let fallbacks = [Arrow, Crosshair, ContextMenu, Grab, Pointer, Copy, Copy, Pointer];
     let icons = std::array::from_fn(|index| match decode_cursor(CURSOR_ARTWORK[index]) {
         Some((image, hotspot)) => CustomCursor::Image(CustomCursorImage {
             handle: images.add(image),
@@ -99,12 +101,12 @@ pub(super) fn apply(
     let desired = if window.focused && window.cursor_position().is_some() {
         let mode = if !form.in_game {
             CursorMode::Normal
+        } else if shop.open && shop.sell_mode {
+            CursorMode::Sell
+        } else if shop.open && shop.repair_mode {
+            CursorMode::Repair
         } else if shop.open && pointer.allows(UiSurfaceKind::ShopModal) {
-            if shop.sell_mode {
-                CursorMode::Sell
-            } else {
-                CursorMode::Buy
-            }
+            CursorMode::Buy
         } else {
             cursor.mode
         };
@@ -187,7 +189,7 @@ mod tests {
 
         let cursor = app.world().resource::<GameCursor>();
         let images = app.world().resource::<Assets<Image>>();
-        let expected = [(5, 5), (5, 5), (8, 21), (7, 12), (10, 21), (2, 2), (2, 2)];
+        let expected = [(5, 5), (5, 5), (8, 21), (7, 12), (10, 21), (2, 2), (2, 2), (2, 2)];
         for (icon, hotspot) in cursor.icons.iter().zip(expected) {
             let CursorIcon::Custom(CustomCursor::Image(icon)) = icon else {
                 panic!("expected a bundled cursor image");

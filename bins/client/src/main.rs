@@ -32,6 +32,7 @@ mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
 mod status_ui;
+mod shop_layout;
 mod store_box_layout;
 mod store_box_ui;
 mod ui;
@@ -718,6 +719,7 @@ fn main() {
                         pathfind::sync_path_grid,
                         dialog_ui::update_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                         jx_features::update_shop_ui,
+                        jx_features::update_shop_confirm_ui,
                         jx_features::update_world_map,
                         p0_ui::handle_p0_buttons_and_keys,
                         store_box_ui::update_store_box,
