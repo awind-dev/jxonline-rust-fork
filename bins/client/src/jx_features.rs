@@ -1751,7 +1751,7 @@ fn spawn_shop_confirm_ui(
 pub struct ShopUiQueries<'w, 's> {
     overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>, Without<ShopModeBtn>, Without<ShopRepairAllBtn>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
-    hover_text_q: Query<'w, 's, &'static mut Text, With<ShopHoverText>>,
+    hover_text_q: Query<'w, 's, &'static mut BitmapText, With<ShopHoverText>>,
     btn_art_q: Query<'w, 's, (&'static ShopBtnArt, &'static mut ImageNode)>,
     close_q: Query<
         'w,
@@ -2080,8 +2080,8 @@ pub fn update_shop_ui(
     }
     inp.shop.hovered_entry = hovered_entry;
     for mut t in &mut q.hover_text_q {
-        if t.0 != hover_label {
-            t.0 = hover_label.clone();
+        if t.text != hover_label {
+            t.text = hover_label.clone();
         }
     }
 }
@@ -2092,7 +2092,7 @@ pub struct ShopConfirmQueries<'w, 's> {
     name_q: Query<
         'w,
         's,
-        &'static mut Text,
+        &'static mut BitmapText,
         (
             With<ShopConfirmNameText>,
             Without<ShopConfirmQtyText>,
@@ -2103,7 +2103,7 @@ pub struct ShopConfirmQueries<'w, 's> {
     qty_q: Query<
         'w,
         's,
-        &'static mut Text,
+        &'static mut BitmapText,
         (
             With<ShopConfirmQtyText>,
             Without<ShopConfirmNameText>,
@@ -2114,7 +2114,7 @@ pub struct ShopConfirmQueries<'w, 's> {
     price_q: Query<
         'w,
         's,
-        (&'static mut Text, &'static mut TextColor),
+        &'static mut BitmapText,
         (
             With<ShopConfirmPriceText>,
             Without<ShopConfirmNameText>,
@@ -2125,7 +2125,7 @@ pub struct ShopConfirmQueries<'w, 's> {
     currency_q: Query<
         'w,
         's,
-        &'static mut Text,
+        &'static mut BitmapText,
         (
             With<ShopConfirmCurrencyText>,
             Without<ShopConfirmNameText>,
@@ -2275,34 +2275,37 @@ pub fn update_shop_confirm_ui(
     }
 
     if let Some(cfg) = shop.confirm.as_ref() {
-        let total = (cfg.unit_price as i64).saturating_mul(cfg.qty as i64);
+        let total = (cfg.unit_price.max(1) as i64).saturating_mul(cfg.qty.max(1) as i64);
         let can_afford = (stats.cash as i64) >= total;
         let qty_str = if cfg.input.is_empty() { "1".to_string() } else { cfg.input.clone() };
         let currency = if cfg.shop_id == 0 { "Xu" } else { "lượng" };
+        let price_color = rgb_u8(if can_afford {
+            CONFIRM_PRICE_RGB
+        } else {
+            CONFIRM_CANT_BUY_RGB
+        });
         for mut t in &mut q.name_q {
-            if t.0 != cfg.name {
-                t.0 = cfg.name.clone();
+            if t.text != cfg.name {
+                t.text = cfg.name.clone();
             }
         }
         for mut t in &mut q.qty_q {
-            if t.0 != qty_str {
-                t.0 = qty_str.clone();
+            if t.text != qty_str {
+                t.text = qty_str.clone();
             }
         }
-        for (mut t, mut c) in &mut q.price_q {
+        for mut t in &mut q.price_q {
             let s = total.to_string();
-            if t.0 != s {
-                t.0 = s;
+            if t.text != s {
+                t.text = s;
             }
-            c.0 = rgb_u8(if can_afford {
-                CONFIRM_PRICE_RGB
-            } else {
-                CONFIRM_CANT_BUY_RGB
-            });
+            if t.color != price_color {
+                t.color = price_color;
+            }
         }
         for mut t in &mut q.currency_q {
-            if t.0 != currency {
-                t.0 = currency.to_string();
+            if t.text != currency {
+                t.text = currency.to_string();
             }
         }
     }
