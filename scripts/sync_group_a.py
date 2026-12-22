@@ -36,7 +36,9 @@ GROUP_A_FILES = [
     "settings/item/cuff.txt",
     "settings/item/helm.txt",
     "settings/item/horse.txt",
-    "settings/item/magicscript.txt",
+    "settings/item/004/magicscript.txt",
+    "settings/item/004/goldequip.txt",
+    "settings/item/004/magicattrib_ge.txt",
     "settings/item/meleeweapon.txt",
     "settings/item/pendant.txt",
     "settings/item/potion.txt",
@@ -115,6 +117,9 @@ def main() -> int:
             dst_rel = rel.lower()
             copy_lower(src, data_client / dst_rel)
             copy_lower(src, data_server / dst_rel)
+            if dst_rel == "settings/item/004/magicscript.txt":
+                copy_lower(src, data_client / "settings/item/magicscript.txt")
+                copy_lower(src, data_server / "settings/item/magicscript.txt")
             copied_files += 1
 
         copied_dir_files = 0
