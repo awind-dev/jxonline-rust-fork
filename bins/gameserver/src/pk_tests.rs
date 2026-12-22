@@ -377,3 +377,36 @@ fn only_the_launcher_pays_for_a_revenge_kill() {
         assert!(r(&mut acc, killer).revenge.is_none() && r(&mut acc, victim).revenge.is_none());
     }
 }
+
+#[test]
+fn strike_lowers_the_resistance_of_a_countered_element() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    let res = b.stats.resistances(&t).0;
+    // Series 0 (Kim) counters series 1 (Mộc) of the target. Series 2 (Thủy) does not.
+    for (series, delta) in [(0, 40), (2, 0)] {
+        let eval = EvaluatedSkillDamage { phys_dmg: 1000, series, series_damage_p: 40, ..Default::default() };
+        let dmg = strike(&t, &mut a, "a", &mut b, "b", &blow(&eval)).unwrap();
+        assert_eq!(dmg, 1000 * (100 - (res - delta)) / 100 * 20 / 100, "series {series}");
+    }
+}
+
+#[test]
+fn deadly_strike_doubles_only_the_physical_part_of_an_outer_skill() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    let (rphy, rcold, ..) = b.stats.resistances(&t);
+    for (is_outer, times) in [(true, 2), (false, 1)] {
+        let eval = EvaluatedSkillDamage {
+            phys_dmg: 1000,
+            elem_dmg: 1000,
+            elem: Some(SkillElement::Cold),
+            is_outer,
+            deadly_pct: 100,
+            ..Default::default()
+        };
+        let dmg = strike(&t, &mut a, "a", &mut b, "b", &blow(&eval)).unwrap();
+        let full = 1000 * (100 - rphy) / 100 * times + 1000 * (100 - rcold) / 100;
+        assert_eq!(dmg, full * 20 / 100, "outer {is_outer}");
+    }
+}

@@ -169,12 +169,22 @@ pub struct EvaluatedSkillDamage {
     pub steal_life: i32,
     /// Skill `stealmana_p`. Equipment `137` is added at hit time.
     pub steal_mana: i32,
+    /// `Skills.txt` `Series` (`0..=4` = Kim/Mộc/Thủy/Hỏa/Thổ, `-1` = none).
+    pub series: i32,
+    /// `seriesdamage_p` from skill Lua script (five-element counter resistance reduction).
+    pub series_damage_p: i32,
     /// Equipment `72`/`147` (`magic_stun*_p`) snapshotted at cast time.
     pub stun_pct: i32,
     /// Equipment `69`/`145` (`magic_knockback*_p`) snapshotted at cast time.
     pub knockback_pct: i32,
     /// Equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
     pub fatally_strike_pct: i32,
+}
+
+/// Authentic JX1 five-element counter check (`0x0808b420`):
+/// 0=Kim, 1=Mộc, 2=Thủy, 3=Hỏa, 4=Thổ (Kim→Mộc→Thổ→Thủy→Hỏa→Kim).
+pub fn series_counters(attacker: i32, defender: i32) -> bool {
+    matches!((attacker, defender), (0, 1) | (1, 4) | (4, 2) | (2, 3) | (3, 0))
 }
 
 /// `KNpcAttribModify::MixPoisonDamage`: returns mixed `(damage, total_time, interval)`.
@@ -393,6 +403,115 @@ impl SkillDef {
         }
     }
 
+    /// Returns a cloned `SkillDef` with per-level Lua overrides applied
+    /// (`LoadSkillLevelData` `0x08102b70` / `AddMagicAttribute` `0x081023e0`).
+    pub fn resolved_at_level(&self, root: &DataRoot, level: i32) -> SkillDef {
+        let mut out = self.clone();
+        if self.lvl_set_script.is_empty() || self.lvl_settings.is_empty() {
+            return out;
+        }
+        let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, level.max(1));
+        if let Some(&(v1, _, _)) = attrs.get("skill_misslenum_v") {
+            if v1 > 0 {
+                out.child_skill_num = v1;
+            }
+        }
+        if let Some(&(v1, _, _)) = attrs.get("skill_misslesform_v") {
+            out.missles_form = v1;
+        }
+        if let Some(&(v1, _, _)) = attrs.get("missle_speed_v") {
+            if v1 > 0 {
+                out.missle_speed = v1;
+            }
+        }
+        if let Some(&(v1, _, _)) = attrs.get("skill_attackradius") {
+            if v1 > 0 {
+                out.attack_radius = v1;
+            }
+        }
+        if let Some(&(v1, _, _)) = attrs.get("skill_eventskilllevel") {
+            if v1 != 0 {
+                out.event_skill_level = v1;
+            }
+        }
+        if let Some(&(v1, _, v3)) = attrs.get("skill_collideevent") {
+            out.collide_event = v1 != 0;
+            if v3 > 0 {
+                out.collide_skill_id = v3 as u16;
+            }
+        }
+        if let Some(&(v1, _, v3)) = attrs.get("skill_flyevent") {
+            out.fly_event = v1 != 0;
+            if v3 > 0 {
+                out.fly_skill_id = v3 as u16;
+            }
+        }
+        if let Some(&(v1, _, v3)) = attrs.get("skill_vanishedevent") {
+            out.vanished_event = v1 != 0;
+            if v3 > 0 {
+                out.vanished_skill_id = v3 as u16;
+            }
+        }
+        out
+    }
+
+    /// Mana cost from Lua `skill_cost_v` when declared, falling back to `self.mana_cost(level)`.
+    pub fn mana_cost_at_level(&self, root: &DataRoot, level: i32) -> i32 {
+        let lv = level.max(1);
+        if self
+            .lvl_settings
+            .iter()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_cost_v"))
+        {
+            let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
+            if let Some(&(v1, _, _)) = attrs.get("skill_cost_v") {
+                if v1 >= 0 {
+                    return v1;
+                }
+            }
+        }
+        self.mana_cost(lv)
+    }
+
+    /// Practice EXP gain per hit from Lua `addskillexp1` (`v2`), defaulting to `1` per Bạch Kim 6.0.
+    pub fn skill_exp_gain_at_level(&self, root: &DataRoot, level: i32) -> i64 {
+        let lv = level.max(1);
+        if self
+            .lvl_settings
+            .iter()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("addskillexp1"))
+        {
+            let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
+            if let Some(&(_v1, v2, _v3)) = attrs.get("addskillexp1") {
+                if v2 > 0 {
+                    return v2 as i64;
+                }
+            }
+        }
+        1
+    }
+
+    /// Required practice EXP for `level -> level + 1` from Lua `skill_skillexp_v`,
+    /// falling back to `skill_exp_to_next(level)`.
+    pub fn skill_exp_to_next_at_level(&self, root: &DataRoot, level: i32) -> i64 {
+        if level <= 0 || level >= 20 {
+            return 0;
+        }
+        if self
+            .lvl_settings
+            .iter()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_skillexp_v"))
+        {
+            let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, level);
+            if let Some(&(v1, _, _)) = attrs.get("skill_skillexp_v") {
+                if v1 > 0 {
+                    return v1 as i64;
+                }
+            }
+        }
+        skill_exp_to_next(level)
+    }
+
     pub fn is_outer_attack(&self) -> bool {
         self.is_physical
     }
@@ -448,10 +567,12 @@ impl SkillDef {
         skill_lv: i32,
         seed: u64,
     ) -> EvaluatedSkillDamage {
-        Self::evaluate_skill_damage_with_passives(root, None, &[], sdef, skill_id, base_dmg, skill_lv, seed)
+        Self::evaluate_skill_damage_with_passives_and_energy(
+            root, None, &[], sdef, skill_id, base_dmg, skill_lv, 0, seed,
+        )
     }
 
-    /// Evaluates Minh Phụng-style outer vs inner skill damage from `Skills.txt` + `GetSkillLevelData`,
+    /// Evaluates Bạch Kim 6.0-aligned outer vs inner skill damage from `Skills.txt` + `GetSkillLevelData`,
     /// combining any learned passive/support skills (`skill_style == 3` and `id != skill_id`)
     /// generically across all sects and elements (`Poison`, `Cold`, `Fire`, `Light`, `Physics`).
     pub fn evaluate_skill_damage_with_passives(
@@ -462,6 +583,32 @@ impl SkillDef {
         skill_id: u16,
         base_dmg: i32,
         skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        Self::evaluate_skill_damage_with_passives_and_energy(
+            root,
+            tables,
+            learned_skills,
+            sdef,
+            skill_id,
+            base_dmg,
+            skill_lv,
+            0,
+            seed,
+        )
+    }
+
+    /// Evaluates skill damage with the caster's current Energy (`KPlayer::GetEngergyDamage`, `0x080bf2a0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_skill_damage_with_passives_and_energy(
+        root: &DataRoot,
+        tables: Option<&PlayerTables>,
+        learned_skills: &[PlayerSkill],
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        energy: i32,
         seed: u64,
     ) -> EvaluatedSkillDamage {
         let lv = skill_lv.max(1);
@@ -546,22 +693,28 @@ impl SkillDef {
         let elem = Self::detect_element_from_attrs(&attrs, skill_id);
 
         let mut phys_dmg = 0i32;
+        let mut weapon_enh_phys = 0i32;
         let mut elem_dmg = 0i32;
+        let mut passive_elem_dmg = 0i32;
 
         if is_outer {
             let enh_pct = attrs
                 .get("physicsenhance_p")
                 .map(|(v1, _, _)| *v1)
                 .unwrap_or(0);
-            let mut outer_phys = (base_dmg.max(1) * (100 + enh_pct).max(0)) / 100;
+            let add_phys_v = attrs
+                .get("addphysicsdamage_v")
+                .map(|&t| Self::roll_triple(t, seed ^ 0x1102))
+                .unwrap_or(0);
+            let phys_base_in = base_dmg.max(1) + add_phys_v;
+            let mut outer_phys = (phys_base_in * (100 + enh_pct).max(0)) / 100;
             if let Some(&t) = attrs.get("physicsdamage_v") {
                 outer_phys += Self::roll_triple(t, seed ^ 0x1101);
             }
-            if let Some(&t) = attrs.get("addphysicsdamage_v") {
-                outer_phys += Self::roll_triple(t, seed ^ 0x1102);
-            }
+            // Mirrors `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): `GetWeaponEnhance()`
+            // (`addphysicsdamage_p`, e.g. Bổng pháp) is added AFTER `synergy_pct`.
             if let Some(&(pct, _, _)) = attrs.get("addphysicsdamage_p") {
-                outer_phys += (base_dmg.max(1) * pct) / 100;
+                weapon_enh_phys = (phys_base_in * pct) / 100;
             }
             phys_dmg = outer_phys.max(1);
         } else {
@@ -569,7 +722,7 @@ impl SkillDef {
                 elem_dmg += Self::roll_triple(t, seed ^ 0x2201);
             }
             if let Some(&t) = attrs.get("addphysicsmagic_v") {
-                elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
+                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
             }
             if let Some(&(pct, _, _)) = attrs.get("magicdamage_p") {
                 elem_dmg += (lv * 10 * (100 + pct).max(0)) / 100;
@@ -578,18 +731,39 @@ impl SkillDef {
 
         for (key, salt) in [
             ("colddamage_v", 0x3301u64),
-            ("addcolddamage_v", 0x3302),
-            ("addcoldmagic_v", 0x3303),
             ("firedamage_v", 0x3304),
-            ("addfiredamage_v", 0x3305),
-            ("addfiremagic_v", 0x3306),
             ("lightingdamage_v", 0x3307),
-            ("addlightingdamage_v", 0x3308),
-            ("addlightingmagic_v", 0x3309),
             ("magicdamage_v", 0x330A),
         ] {
             if let Some(&t) = attrs.get(key) {
                 elem_dmg += Self::roll_triple(t, seed ^ salt);
+            }
+        }
+        // Mirrors `KNpc::CalcFireAttribDamage` (`0x08092c10`):
+        // - Outer (`is_outer`): add `add*damage_v` only (never `add*magic_v` or Energy).
+        // - Inner (`!is_outer`): add `add*magic_v` only (plus `GetEngergyDamage` for fire skills).
+        if is_outer {
+            for (key, salt) in [
+                ("addcolddamage_v", 0x3302u64),
+                ("addfiredamage_v", 0x3305),
+                ("addlightingdamage_v", 0x3308),
+            ] {
+                if let Some(&t) = attrs.get(key) {
+                    passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
+                }
+            }
+        } else {
+            for (key, salt) in [
+                ("addcoldmagic_v", 0x3303u64),
+                ("addfiremagic_v", 0x3306),
+                ("addlightingmagic_v", 0x3309),
+            ] {
+                if let Some(&t) = attrs.get(key) {
+                    passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
+                }
+            }
+            if attrs.get("firedamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
+                passive_elem_dmg += energy.max(0);
             }
         }
 
@@ -654,7 +828,7 @@ impl SkillDef {
             .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
             .unwrap_or(0);
 
-        if phys_dmg == 0 && elem_dmg == 0 {
+        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
             } else {
@@ -673,6 +847,12 @@ impl SkillDef {
                 poison_dmg = (poison_dmg * mult / 100).max(1);
             }
         }
+        if weapon_enh_phys != 0 {
+            phys_dmg = (phys_dmg + weapon_enh_phys).max(1);
+        }
+        if passive_elem_dmg != 0 {
+            elem_dmg = (elem_dmg + passive_elem_dmg).max(0);
+        }
 
         EvaluatedSkillDamage {
             phys_dmg,
@@ -685,11 +865,18 @@ impl SkillDef {
             stun_frames,
             is_outer,
             ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
-            deadly_pct: attrs.get("deadlystrike_p").map(|(v1, _, _)| *v1).unwrap_or(0)
-                + attrs.get("deadlystrikeenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            // Mirrors `jx_linux_y`: deadly strike only applies to physical/outer attacks.
+            deadly_pct: if is_outer {
+                attrs.get("deadlystrike_p").map(|(v1, _, _)| *v1).unwrap_or(0)
+                    + attrs.get("deadlystrikeenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0)
+            } else {
+                0
+            },
             steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            series: d.series,
+            series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             ..Default::default()
         }
     }
@@ -883,7 +1070,7 @@ impl PlayerTables {
                 let eqt_limit = tab.get_int(row, "EqtLimit", -2);
                 let horse_limit = tab.get_int(row, "HorseLimit", 0);
                 let skill_style = tab.get_int(row, "SkillStyle", 0);
-                let missles_form = tab.get_int(row, "MisslesForm", 1);
+                let missles_form = tab.get_int(row, "MisslesForm", 0);
                 let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
                 let child_skill_level = tab.get_int(row, "ChildSkillLevel", 0);
                 let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
@@ -935,7 +1122,7 @@ impl PlayerTables {
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
-                for idx in 1..=10 {
+                for idx in 1..=20 {
                     let s_col = format!("LvlSetting{idx}");
                     let d_col = format!("LvlData{idx}");
                     let setting = tab.get(row, &s_col).unwrap_or("").trim().to_string();
@@ -3450,7 +3637,29 @@ impl CharacterStats {
         amount: i64,
         tables: &PlayerTables,
     ) -> Option<(i32, bool)> {
-        if amount <= 0 || !tables.skill_def(skill_id).is_some_and(|d| d.is_exp_skill) {
+        self.add_skill_exp_inner(skill_id, amount, tables, None)
+    }
+
+    /// Gain practice EXP using `skill_skillexp_v` from the skill's Lua script when available.
+    pub fn add_skill_exp_with_root(
+        &mut self,
+        skill_id: u16,
+        amount: i64,
+        tables: &PlayerTables,
+        root: &DataRoot,
+    ) -> Option<(i32, bool)> {
+        self.add_skill_exp_inner(skill_id, amount, tables, Some(root))
+    }
+
+    fn add_skill_exp_inner(
+        &mut self,
+        skill_id: u16,
+        amount: i64,
+        tables: &PlayerTables,
+        root: Option<&DataRoot>,
+    ) -> Option<(i32, bool)> {
+        let sdef = tables.skill_def(skill_id)?;
+        if amount <= 0 || !sdef.is_exp_skill {
             return None;
         }
         let (_, max_level) = tables.skill_limits(skill_id);
@@ -3462,7 +3671,10 @@ impl CharacterStats {
         entry.exp = entry.exp.saturating_add(amount);
         let mut leveled = false;
         while entry.level < cap {
-            let need = skill_exp_to_next(entry.level);
+            let need = match root {
+                Some(r) => sdef.skill_exp_to_next_at_level(r, entry.level),
+                None => skill_exp_to_next(entry.level),
+            };
             if need <= 0 || entry.exp < need {
                 break;
             }

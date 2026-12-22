@@ -758,6 +758,16 @@ impl NpcInstance {
     /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1),
     /// plus any active curse resistance modifiers (e.g. Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên, Đoạn Cân Hủ Cốt).
     pub fn apply_resist(&self, raw_dmg: i32, elem: Option<crate::player::SkillElement>) -> i32 {
+        self.apply_resist_with_delta(raw_dmg, elem, 0)
+    }
+
+    /// Applies resistance with an extra delta (e.g. `seriesdamage_p` five-element counter reduction).
+    pub fn apply_resist_with_delta(
+        &self,
+        raw_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        extra_res_delta: i32,
+    ) -> i32 {
         let curse_delta: i32 = self
             .curses
             .iter()
@@ -780,8 +790,41 @@ impl NpcInstance {
             None => (self.phys_res, self.phys_res_max),
         };
         let cap = if res_max > 0 { res_max.min(95) } else { 95 };
-        let res = (base_res + curse_delta).clamp(-150, cap);
+        let res = (base_res + curse_delta + extra_res_delta).clamp(-150, cap);
         ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+    }
+
+    /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
+    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
+    pub fn apply_split_resist_channels(
+        &self,
+        phys_dmg: i32,
+        elem_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        atk_series: i32,
+        series_damage_p: i32,
+    ) -> (i32, i32) {
+        let series_delta = if series_damage_p > 0
+            && crate::player::series_counters(atk_series, self.series as i32)
+        {
+            -series_damage_p
+        } else {
+            0
+        };
+        let m_phys = if phys_dmg > 0 {
+            self.apply_resist_with_delta(phys_dmg, None, series_delta)
+        } else {
+            0
+        };
+        let m_elem = if elem_dmg > 0 {
+            match elem {
+                Some(_) => self.apply_resist_with_delta(elem_dmg, elem, series_delta),
+                None => self.apply_resist_with_delta(elem_dmg, None, series_delta),
+            }
+        } else {
+            0
+        };
+        (m_phys, m_elem)
     }
 
     /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope: strips post-SHXT
@@ -812,17 +855,8 @@ impl NpcInstance {
         elem_dmg: i32,
         elem: Option<crate::player::SkillElement>,
     ) -> i32 {
-        let mut total = 0i32;
-        if phys_dmg > 0 {
-            total += self.apply_resist(phys_dmg, None);
-        }
-        if elem_dmg > 0 {
-            total += match elem {
-                Some(_) => self.apply_resist(elem_dmg, elem),
-                None => self.apply_resist(elem_dmg, None),
-            };
-        }
-        total.max(1)
+        let (mp, me) = self.apply_split_resist_channels(phys_dmg, elem_dmg, elem, -1, 0);
+        (mp + me).max(1)
     }
 
     /// Mirrors `KNpcGold::RecoverBackData()` (`KNpc.cpp:1076`): revert elite/gold monster back to base stats on death.

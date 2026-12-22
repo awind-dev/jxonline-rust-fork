@@ -14,7 +14,10 @@ use crate::combat::{
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
-use crate::player::{faction_camp, AbradeKind, CharacterStats, EvaluatedSkillDamage, MoveState, PlayerTables, SkillElement};
+use crate::player::{
+    faction_camp, series_counters, AbradeKind, CharacterStats, EvaluatedSkillDamage, MoveState, PlayerTables,
+    SkillElement,
+};
 use crate::team::{around, fnv1a, wire_name};
 
 /// `NPCCAMP` in `GameDataDef.h`.
@@ -339,6 +342,12 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     }
     let (rphy, rcold, rlight, rfire, rpois) = target.stats.resistances(tables);
     let tb = target.stats.compute_equip_bonuses();
+    // `seriesdamage_p`: the countering element lowers every resistance of the target.
+    let series_delta = if eval.series_damage_p > 0 && series_counters(eval.series, target.stats.series as i32) {
+        -eval.series_damage_p
+    } else {
+        0
+    };
     let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
         if amount <= 0 {
             return 0;
@@ -350,17 +359,19 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
             Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
         };
-        let res = (base + target.status.curse_res_delta(now, elem)).clamp(-100, 90);
+        let res = (base + target.status.curse_res_delta(now, elem) + series_delta).clamp(-100, 90);
         let after_res = (amount * (100 - res) / 100).max(1);
         apply_elemental_armor(after_res, armor).0
     };
-    let sum = mitigate(eval.phys_dmg, None)
+    // Deadly strike doubles only the physical part.
+    let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let sum = phys
         + mitigate(eval.elem_dmg, eval.elem)
         + mitigate(eval.eq_fire, Some(SkillElement::Fire))
         + mitigate(eval.eq_cold, Some(SkillElement::Cold))
         + mitigate(eval.eq_light, Some(SkillElement::Light))
         + mitigate(eval.eq_poison, Some(SkillElement::Poison));
-    let full = apply_deadly_strike(sum.max(1), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
     for (poison, ticks, interval) in

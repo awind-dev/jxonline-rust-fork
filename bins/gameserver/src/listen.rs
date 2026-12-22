@@ -1999,7 +1999,37 @@ fn apply_equip_elem_effect(
 }
 
 pub(crate) fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::EvaluatedSkillDamage) -> i32 {
+    if !eval.is_outer {
+        return 0;
+    }
     eval.deadly_pct + stats.compute_equip_bonuses().deadly_strike
+}
+
+/// Applies per-channel resistance + `seriesdamage_p` counter reduction, rolls deadly strike
+/// ONLY on the physical channel (`jx_linux_y::KNpc::ReceiveDamage`), and applies element effects.
+#[allow(clippy::too_many_arguments)]
+fn compute_npc_hit_damage(
+    npc: &mut crate::combat::NpcInstance,
+    now: u64,
+    caster_acct: &str,
+    skill_lv: i32,
+    stats: &CharacterStats,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    phys_base: i32,
+    elem_base: i32,
+    elem: Option<crate::player::SkillElement>,
+    seed: u64,
+) -> i32 {
+    let (m_phys, m_elem) = npc.apply_split_resist_channels(
+        phys_base,
+        elem_base,
+        elem,
+        eval_dmg.series,
+        eval_dmg.series_damage_p,
+    );
+    let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
+    let total = (crit_phys + m_elem).max(1);
+    apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1)
 }
 
 fn apply_skill_element_effect_inner(
@@ -2061,7 +2091,7 @@ fn apply_skill_element_effect_inner(
             target.stun_until = target.stun_until.max(now + dur);
             base
         }
-        Some(crate::player::SkillElement::Fire) => (base * 125) / 100,
+        Some(crate::player::SkillElement::Fire) => base,
         None => base,
     }
 }
@@ -2113,19 +2143,16 @@ fn tick_projectiles(world: &World, now: u64) {
                 let npc = &mut npcs[primary_idx];
                 let was_unaggroed = npc.aggro.is_none();
                 if !proj.uses_ar || check_hit_target(proj.player_ar, npc.def, proj.eval_dmg.ignore_def, proj.seed) {
-                    let mitigated = npc.apply_split_resist(proj.phys_base, proj.elem_base, proj.elem);
-                    let dmg = apply_deadly_strike(
-                        apply_skill_element_effect(
-                            npc,
-                            now,
-                            &proj.acct,
-                            proj.skill_lv,
-                            &proj.eval_dmg,
-                            proj.elem,
-                            mitigated,
-                        )
-                        .max(1),
-                        hit_deadly_pct(&role.stats, &proj.eval_dmg),
+                    let dmg = compute_npc_hit_damage(
+                        npc,
+                        now,
+                        &proj.acct,
+                        proj.skill_lv,
+                        &role.stats,
+                        &proj.eval_dmg,
+                        proj.phys_base,
+                        proj.elem_base,
+                        proj.elem,
                         proj.seed ^ 0xC817,
                     );
                     primary_dmg = Some(dmg);
@@ -2204,19 +2231,16 @@ fn tick_projectiles(world: &World, now: u64) {
                     if scene_dist(other.x, other.y, tx, ty) > proj.aoe_radius {
                         continue;
                     }
-                    let smitigated = other.apply_split_resist(splash_phys, splash_elem, proj.elem);
-                    let sdmg = apply_deadly_strike(
-                        apply_skill_element_effect(
-                            other,
-                            now,
-                            &proj.acct,
-                            proj.skill_lv,
-                            &proj.eval_dmg,
-                            proj.elem,
-                            smitigated,
-                        )
-                        .max(1),
-                        hit_deadly_pct(&role.stats, &proj.eval_dmg),
+                    let sdmg = compute_npc_hit_damage(
+                        other,
+                        now,
+                        &proj.acct,
+                        proj.skill_lv,
+                        &role.stats,
+                        &proj.eval_dmg,
+                        splash_phys,
+                        splash_elem,
+                        proj.elem,
                         proj.seed ^ 0xC817 ^ (other.id as u64),
                     );
                     other.record_damage(&proj_key, sdmg);
@@ -2310,7 +2334,13 @@ fn spawn_skill_missiles(
     let count = sdef.child_skill_num.max(1) as usize;
     let speed = sdef.missle_speed.max(0) as f64;
     let base_life = sdef.missle_life_time.max(1) as u32;
-    let first_step = sdef.param2.max(0) as f64;
+    // In `jx_linux_y`, `Param2 == 65537` (`0x0001_0001`) encodes two 16-bit flags for
+    // `CastWall`/`CastLine` (launch from caster, aim toward target), not a 65537px step.
+    let first_step = if sdef.param2 > 0 && sdef.param2 < 10_000 {
+        sdef.param2 as f64
+    } else {
+        0.0
+    };
     let dx = (aim_x - origin_x) as f64;
     let dy = (aim_y - origin_y) as f64;
     let base_angle = if dx != 0.0 || dy != 0.0 {
@@ -2770,21 +2800,39 @@ fn tick_missiles(world: &World, now: u64) {
                     if !m.uses_ar
                         || check_hit_target(m.player_ar, npc.def, m.eval_dmg.ignore_def, tseed)
                     {
-                        let mitigated = npc.apply_split_resist(m.phys_base, m.elem_base, m.elem);
-                        let dmg = apply_deadly_strike(
-                            apply_skill_element_effect(
-                                npc,
-                                now,
-                                &m.acct,
-                                m.skill_lv,
-                                &m.eval_dmg,
-                                m.elem,
-                                mitigated,
-                            )
-                            .max(1),
-                            hit_deadly_pct(&role.stats, &m.eval_dmg),
+                        let dmg = compute_npc_hit_damage(
+                            npc,
+                            now,
+                            &m.acct,
+                            m.skill_lv,
+                            &role.stats,
+                            &m.eval_dmg,
+                            m.phys_base,
+                            m.elem_base,
+                            m.elem,
                             tseed,
                         );
+                        if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
+                            let (exp_gain, leveled) = {
+                                let root = world.root.lock().expect("root");
+                                let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
+                                (
+                                    gain,
+                                    role.stats.add_skill_exp_with_root(
+                                        m.skill_id,
+                                        gain,
+                                        &world.player_tables,
+                                        &root,
+                                    ),
+                                )
+                            };
+                            let _ = exp_gain;
+                            if let Some((new_lv, true)) = leveled {
+                                role.pending_msgs
+                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                role.stat_dirty = true;
+                            }
+                        }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         hit_fx.push((
@@ -2883,21 +2931,39 @@ fn tick_missiles(world: &World, now: u64) {
                     if !m.uses_ar
                         || check_hit_target(m.player_ar, npc.def, m.eval_dmg.ignore_def, tseed)
                     {
-                        let mitigated = npc.apply_split_resist(m.phys_base, m.elem_base, m.elem);
-                        let dmg = apply_deadly_strike(
-                            apply_skill_element_effect(
-                                npc,
-                                now,
-                                &m.acct,
-                                m.skill_lv,
-                                &m.eval_dmg,
-                                m.elem,
-                                mitigated,
-                            )
-                            .max(1),
-                            hit_deadly_pct(&role.stats, &m.eval_dmg),
+                        let dmg = compute_npc_hit_damage(
+                            npc,
+                            now,
+                            &m.acct,
+                            m.skill_lv,
+                            &role.stats,
+                            &m.eval_dmg,
+                            m.phys_base,
+                            m.elem_base,
+                            m.elem,
                             tseed,
                         );
+                        if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
+                            let (exp_gain, leveled) = {
+                                let root = world.root.lock().expect("root");
+                                let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
+                                (
+                                    gain,
+                                    role.stats.add_skill_exp_with_root(
+                                        m.skill_id,
+                                        gain,
+                                        &world.player_tables,
+                                        &root,
+                                    ),
+                                )
+                            };
+                            let _ = exp_gain;
+                            if let Some((new_lv, true)) = leveled {
+                                role.pending_msgs
+                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                role.stat_dirty = true;
+                            }
+                        }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         hit_fx.push((
@@ -2996,7 +3062,7 @@ fn tick_missiles(world: &World, now: u64) {
             );
             let root = world.root.lock().expect("root");
             let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives(
+            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
                 &root,
                 Some(&world.player_tables),
                 &boosted,
@@ -3004,6 +3070,7 @@ fn tick_missiles(world: &World, now: u64) {
                 ev.event_skill_id,
                 base_dmg,
                 ev.event_skill_lv,
+                role.stats.energy,
                 ev.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut dmg);
@@ -4905,7 +4972,8 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
         0
     } else {
-        sdef.map(|d| d.mana_cost(skill_lv)).unwrap_or(4)
+        let root = world.root.lock().expect("root");
+        sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
     };
     if attacker.stats.mana < mana_cost {
         return "fail no_mana\n".to_string();
@@ -4933,7 +5001,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
             crate::player::EvaluatedSkillDamage::default()
         } else {
             let boosted = attacker.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives(
+            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
                 &root,
                 Some(&world.player_tables),
                 &boosted,
@@ -4941,6 +5009,7 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
                 skill_id,
                 raw,
                 skill_lv,
+                attacker.stats.energy,
                 seed ^ 0x5A5A,
             );
             attacker.stats.snapshot_equip_elem_damage(&mut ev);
@@ -4977,7 +5046,12 @@ fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, sk
     };
     let dmg = struck.unwrap_or(0);
     if struck.is_some() && !is_pure_curse {
-        if let Some((new_lv, true)) = attacker.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+        let leveled = sdef.and_then(|d| {
+            let root = world.root.lock().expect("root");
+            let gain = d.skill_exp_gain_at_level(&root, skill_lv);
+            attacker.stats.add_skill_exp_with_root(skill_id, gain, &world.player_tables, &root)
+        });
+        if let Some((new_lv, true)) = leveled {
             attacker
                 .pending_msgs
                 .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
@@ -6034,11 +6108,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let uses_ar = d.is_use_ar;
 
                 role.stats.mana -= mana_cost;
-                if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                    role.pending_msgs
-                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                    role.stat_dirty = true;
-                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -6327,7 +6396,8 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
                     0
                 } else {
-                    sdef.map(|d| d.mana_cost(skill_lv)).unwrap_or(4)
+                    let root = world.root.lock().expect("root");
+                    sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
                 };
                 if role.stats.mana < mana_cost {
                     return "fail no_mana\n".to_string();
@@ -6347,7 +6417,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
                     let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives(
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
                         &root,
                         Some(&world.player_tables),
                         &boosted,
@@ -6355,6 +6425,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         skill_id,
                         base_dmg,
                         skill_lv,
+                        role.stats.energy,
                         seed ^ 0x5A5A,
                     );
                     role.stats.snapshot_equip_elem_damage(&mut ev);
@@ -6402,11 +6473,6 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 ));
 
                 role.stats.mana -= mana_cost;
-                if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                    role.pending_msgs
-                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                    role.stat_dirty = true;
-                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -6462,11 +6528,65 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return out;
                 }
 
-                // Check hit via `AttackRating` (`player_ar` vs `npc.def`) when basic attack,
-                // `IsUseAR` is enabled on `SkillDef`, or outer physical attack (`eval_dmg.is_outer`).
+                // Mirrors `jx_linux_y`: only roll AttackRating when basic attack or `IsUseAR == 1`.
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
-                    || sdef.is_some_and(|d| d.is_use_ar)
-                    || eval_dmg.is_outer;
+                    || sdef.is_some_and(|d| d.is_use_ar);
+
+                // Route moving missile skills (e.g. 357 Phi Long Tại Thiên, 359 Thiên Hạ Vô Cẩu)
+                // through `spawn_skill_missiles` so every missile flies, homes, collides, and
+                // triggers `CollideEvent` (e.g. 389 Long Chiến Ư Dã) independently.
+                if let Some(d) = sdef.filter(|d| {
+                    !CharacterStats::is_basic_attack(skill_id)
+                        && d.child_skill_id > 0
+                        && d.missle_move_kind != 0
+                        && !d.client_send
+                }) {
+                    drop(npcs);
+                    let resolved = {
+                        let root = world.root.lock().expect("root");
+                        d.resolved_at_level(&root, skill_lv)
+                    };
+                    let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
+                    let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                    if abraded {
+                        role.inv_dirty = true;
+                        role.pending_msgs.extend(notices);
+                    }
+                    role.stat_dirty = true;
+                    let mut out = String::new();
+                    flush_pending(role, &world.player_tables, &mut out);
+                    out.push_str(&format!("ok attack {npc_id}\n"));
+                    drop(accounts);
+                    if let Some((pw, pline)) = pending_cast_push {
+                        push_to_world_others(world, "", pw, &pline);
+                    }
+                    spawn_skill_missiles(
+                        world,
+                        &name,
+                        tworld,
+                        skill_id,
+                        ax,
+                        ay,
+                        ax,
+                        ay,
+                        tx,
+                        ty,
+                        Some(npc_id),
+                        skill_lv,
+                        &resolved,
+                        player_ar,
+                        seed,
+                        uses_ar,
+                        phys_base,
+                        elem_base,
+                        elem,
+                        &eval_dmg,
+                        prev_temps,
+                        0,
+                        now,
+                    );
+                    return out;
+                }
 
                 let flight_frames = sdef
                     .map(|d| d.projectile_flight_frames(skill_id, dist))
@@ -6506,7 +6626,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     return out;
                 }
 
-                let apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
+                let _apply_elem = |target: &mut crate::combat::NpcInstance, base: i32| -> i32 {
                     apply_skill_element_effect(target, now, &name, skill_lv, &eval_dmg, elem, base)
                 };
 
@@ -6519,12 +6639,35 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
                     if !uses_ar || check_hit_target(player_ar, npc.def, eval_dmg.ignore_def, seed) {
-                        let mitigated = npc.apply_split_resist(phys_base, elem_base, elem);
-                        let dmg = apply_deadly_strike(
-                            apply_elem(npc, mitigated).max(1),
-                            hit_deadly_pct(&role.stats, &eval_dmg),
+                        let dmg = compute_npc_hit_damage(
+                            npc,
+                            now,
+                            &name,
+                            skill_lv,
+                            &role.stats,
+                            &eval_dmg,
+                            phys_base,
+                            elem_base,
+                            elem,
                             seed ^ 0xC817,
                         );
+                        if let Some(dsdef) = sdef {
+                            let leveled = {
+                                let root = world.root.lock().expect("root");
+                                let gain = dsdef.skill_exp_gain_at_level(&root, skill_lv);
+                                role.stats.add_skill_exp_with_root(
+                                    skill_id,
+                                    gain,
+                                    &world.player_tables,
+                                    &root,
+                                )
+                            };
+                            if let Some((new_lv, true)) = leveled {
+                                role.pending_msgs
+                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                role.stat_dirty = true;
+                            }
+                        }
                         npc.record_damage(&atk_key, dmg);
                         npc.hp = (npc.hp - dmg).max(0);
                         if npc.hp <= 0 {
@@ -6604,10 +6747,16 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         if scene_dist(other.x, other.y, cx_aoe, cy_aoe) > aoe_radius {
                             continue;
                         }
-                        let smitigated = other.apply_split_resist(splash_phys, splash_elem, elem);
-                        let sdmg = apply_deadly_strike(
-                            apply_elem(other, smitigated).max(1),
-                            hit_deadly_pct(&role.stats, &eval_dmg),
+                        let sdmg = compute_npc_hit_damage(
+                            other,
+                            now,
+                            &name,
+                            skill_lv,
+                            &role.stats,
+                            &eval_dmg,
+                            splash_phys,
+                            splash_elem,
+                            elem,
                             seed ^ 0xC817 ^ (other.id as u64),
                         );
                         other.record_damage(&atk_key, sdmg);
