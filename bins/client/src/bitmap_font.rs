@@ -764,7 +764,6 @@ mod tests {
         let files = client_files();
         let mut names: Vec<String> = Vec::new();
         for (path, columns) in [
-            ("settings/skill_names_vi.txt", &[][..]),
             ("settings/vi_dict.tsv", &[][..]),
             ("settings/item/meleeweapon.txt", &["名称", "说明文字"][..]),
             ("settings/item/rangeweapon.txt", &["名称", "说明文字"]),

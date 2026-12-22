@@ -480,26 +480,9 @@ impl PotionCatalog {
     }
 }
 
-fn load_skill_names_vi(files: &Files) -> HashMap<u16, (String, String)> {
-    let mut out = HashMap::new();
-    let Some(txt) = files.text("settings/skill_names_vi.txt") else {
-        return out;
-    };
-    for line in txt.lines().skip(1) {
-        let mut parts = line.trim_end_matches('\r').splitn(3, '\t');
-        let Some(id_s) = parts.next() else { continue };
-        let Ok(id) = id_s.trim().parse::<u16>() else { continue };
-        let name = parts.next().unwrap_or("").trim().to_string();
-        let desc = parts.next().unwrap_or("").trim().to_string();
-        out.insert(id, (name, desc));
-    }
-    out
-}
-
 impl SkillCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
-        let vi_map = load_skill_names_vi(files);
         let Some(txt) = files.text("settings/Skills.txt") else {
             warn!("missing settings/Skills.txt");
             return Self(map);
@@ -585,17 +568,10 @@ impl SkillCatalog {
                 continue;
             };
             let raw_name = cells.get(c_name).map(|s| s.trim()).unwrap_or("");
-            let fallback_name = crate::vi::skill_name(id, raw_name);
+            let name = crate::vi::skill_name(id, raw_name);
             let icon = cells.get(c_icon).map(|s| s.trim()).unwrap_or("").to_string();
             let raw_desc = cell_str(&cells, c_desc);
-            let (name, desc) = if let Some((vi_name, vi_desc)) = vi_map.get(&id) {
-                (
-                    if vi_name.is_empty() { fallback_name } else { vi_name.clone() },
-                    if vi_desc.is_empty() { raw_desc } else { vi_desc.clone() },
-                )
-            } else {
-                (fallback_name, raw_desc)
-            };
+            let desc = crate::vi::skill_desc(id).unwrap_or(raw_desc);
 
             let mut lvl_settings = Vec::new();
             for &(cs, cd) in &lvl_cols {
