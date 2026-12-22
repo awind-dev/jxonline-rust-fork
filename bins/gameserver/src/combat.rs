@@ -417,6 +417,22 @@ impl CombatStatus {
         };
         self.poison_caster = Some(caster_acct.to_string());
     }
+
+    /// Mirrors `KNpcAttribModify::PoisonDamageReduceV` (`0x080ae070`, attr `109`):
+    /// directly subtracts `reduce_v` from `m_PoisonState.nValue[0]`; clears poison if `< 1`.
+    pub fn apply_poison_damage_reduce(&mut self, reduce_v: i32) {
+        if reduce_v <= 0 || self.poison_ticks == 0 {
+            return;
+        }
+        let next = self.poison_dmg - reduce_v;
+        self.poison_dmg = next;
+        if next < 1 {
+            self.poison_dmg = 0;
+            self.poison_ticks = 0;
+            self.poison_interval = 0;
+            self.poison_caster = None;
+        }
+    }
 }
 
 /// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
@@ -1106,6 +1122,61 @@ pub fn apply_deadly_strike(dmg: i32, pct: i32, seed: u64) -> i32 {
     }
 }
 
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`, `m_CurrentManaShield`):
+/// `nManaDamage = pct * dmg / 100`. If current mana covers it, deduct from both mana and HP dmg.
+/// Otherwise mana becomes `0` and HP damage is **not** reduced.
+pub fn apply_mana_shield(dmg: i32, mana: i32, mana_shield_pct: i32) -> (i32, i32) {
+    if dmg <= 0 || mana_shield_pct <= 0 {
+        return (dmg, mana);
+    }
+    let mana_dmg = (mana_shield_pct as i64 * dmg as i64 / 100) as i32;
+    let new_mana = mana - mana_dmg;
+    if new_mana < 0 {
+        (dmg, 0)
+    } else {
+        ((dmg - mana_dmg).max(0), new_mana)
+    }
+}
+
+/// Mirrors elemental armor absorption (`KNpc.cpp:2156-2225`, attrs `129..=133`):
+/// returns `(remaining_damage, remaining_armor)`.
+pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
+    if dmg <= 0 || armor_pool <= 0 {
+        return (dmg, armor_pool.max(0));
+    }
+    let next = armor_pool - dmg;
+    if next < 0 {
+        (-next, 0)
+    } else {
+        (0, next)
+    }
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `FatallyStrike` at `0xe4`):
+/// returns extra HP damage equal to `(max(0, 100 - res_pct) * (target_life / 4)) / 100` on hit.
+pub fn apply_fatally_strike(target_life: i32, pct: i32, res_pct: i32, seed: u64) -> i32 {
+    if target_life > 0 && pct > 0 && rng_percent(seed) < pct.min(100) {
+        let eff = (100 - res_pct).max(0) as i64;
+        (eff * (target_life / 4) as i64 / 100) as i32
+    } else {
+        0
+    }
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `KnockBack` at `0xc4`).
+pub fn roll_knockback(pct: i32, seed: u64) -> bool {
+    pct > 0 && rng_percent(seed) < pct.min(100)
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `Stun` at `0xf4`).
+pub fn roll_stun_frames(pct: i32, base_frames: u64, seed: u64) -> u64 {
+    if pct > 0 && base_frames > 0 && rng_percent(seed) < pct.min(100) {
+        base_frames
+    } else {
+        0
+    }
+}
+
 pub fn damage_roll(min_dmg: i32, max_dmg: i32, seed: u64) -> i32 {
     let lo = min_dmg.max(1);
     let hi = max_dmg.max(lo);
@@ -1419,17 +1490,21 @@ pub fn tick_npcs(
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
                     if check_hit_target(npc.ar, role.stats.defense(), 0, seed) {
+                        let eb = role.stats.compute_equip_bonuses();
                         let (rphy, _, _, _, _) = role.stats.resistances(player_tables);
                         let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
                         // Mirrors KNpc::CalcDamage: nDamage = nDamage * (100 - nRes) / 100.
-                        let dmg = (raw * (100 - rphy) / 100).max(1);
+                        let mitigated = (raw * (100 - rphy) / 100).max(1);
+                        let (after_armor, _) = apply_elemental_armor(mitigated, eb.physics_armor_v);
+                        let (dmg, new_mana) =
+                            apply_mana_shield(after_armor, role.stats.mana, eb.mana_shield_pct);
+                        role.stats.mana = new_mana;
                         role.stats.life = (role.stats.life - dmg).max(0);
                         if role.stats.move_state == crate::player::MoveState::Sit {
                             role.stats.move_state = crate::player::MoveState::Stand;
                         }
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
                         if dmg > 0 {
-                            let eb = role.stats.compute_equip_bonuses();
                             // `magic_damagetomana_p` (`KNpc::CalcDamage`): mana += pct * damage taken / 100.
                             if eb.dmg_to_mana > 0 {
                                 role.stats.mana =
@@ -2451,5 +2526,49 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(saw_resist, "expected at least one NpcS.txt monster with non-zero resist via GetNpcLevelData");
         assert!(saw_regen, "expected at least one NpcS.txt monster with non-zero LifeReplenish via GetNpcLevelData");
         assert!(saw_hit_recover_100, "expected at least one NpcS.txt monster with HitRecover >= 100");
+    }
+
+    #[test]
+    fn mana_shield_matches_calc_damage_0x0809e790() {
+        // Enough mana: deducts from both mana and HP damage.
+        assert_eq!(apply_mana_shield(100, 80, 30), (70, 50));
+        // Insufficient mana: mana becomes 0, HP damage is NOT reduced.
+        assert_eq!(apply_mana_shield(100, 20, 30), (100, 0));
+        // Zero/disabled shield: unchanged.
+        assert_eq!(apply_mana_shield(100, 80, 0), (100, 80));
+    }
+
+    #[test]
+    fn elemental_armor_absorbs_and_breaks_cleanly() {
+        assert_eq!(apply_elemental_armor(40, 100), (0, 60));
+        assert_eq!(apply_elemental_armor(120, 100), (20, 0));
+        assert_eq!(apply_elemental_armor(50, 0), (50, 0));
+    }
+
+    #[test]
+    fn fatally_strike_knockback_and_stun_roll_match_receive_damage() {
+        // 100% fatally strike on 400 HP with 0 res -> 100 extra dmg; with 40% res -> 60 extra dmg.
+        assert_eq!(apply_fatally_strike(400, 100, 0, 1), 100);
+        assert_eq!(apply_fatally_strike(400, 100, 40, 1), 60);
+        assert_eq!(apply_fatally_strike(400, 100, 120, 1), 0);
+        assert_eq!(apply_fatally_strike(400, 0, 0, 1), 0);
+        // Knockback & stun at 0% / 100%.
+        assert!(!roll_knockback(0, 1));
+        assert!(roll_knockback(100, 1));
+        assert_eq!(roll_stun_frames(0, 18, 1), 0);
+        assert_eq!(roll_stun_frames(100, 18, 1), 18);
+    }
+
+    #[test]
+    fn poison_damage_reduce_v_matches_0x080ae070() {
+        let mut st = CombatStatus::default();
+        st.apply_poison_mix(0, "p1", 50, 5, 10, 0);
+        st.apply_poison_damage_reduce(20);
+        assert_eq!(st.poison_dmg, 30);
+        assert!(st.poison_ticks > 0);
+        st.apply_poison_damage_reduce(30);
+        assert_eq!(st.poison_dmg, 0);
+        assert_eq!(st.poison_ticks, 0);
+        assert!(st.poison_caster.is_none());
     }
 }
