@@ -20,19 +20,6 @@ pub const ITEM_BOX_W: f32 = GRID_COLS as f32 * CELL; // 168.0
 pub const ITEM_BOX_H: f32 = GRID_ROWS as f32 * CELL; // 280.0
 pub const PAGE_CAP: usize = GRID_COLS * GRID_ROWS; // 60 items per page (1x1)
 
-/// Heading & page indicator rectangles inside `买卖面板.spr`.
-pub const TITLE_RECT: Rect4 = (14.0, 22.0, 186.0, 22.0);
-pub const TITLE_FONT: f32 = 13.0;
-pub const TITLE_RGB: (u8, u8, u8) = (255, 217, 78);
-
-pub const PAGE_RECT: Rect4 = (56.0, 353.0, 106.0, 16.0);
-pub const PAGE_FONT: f32 = 11.5;
-pub const PAGE_RGB: (u8, u8, u8) = (255, 217, 78);
-
-pub const CASH_RECT: Rect4 = (14.0, 404.0, 186.0, 18.0);
-pub const CASH_FONT: f32 = 11.5;
-pub const CASH_RGB: (u8, u8, u8) = (255, 217, 78);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShopBtn {
     Buy,
@@ -87,39 +74,42 @@ pub struct ShopGridPlacement {
     pub h: usize,
 }
 
-/// Pack items onto 6×10 shop pages row-by-row (first-fit). Returns `(placements_by_page)`.
+/// Pack items onto 6×10 shop pages following original JX `CoreShell.cpp` (`GDI_TRADE_NPC_ITEM`)
+/// + `KInventory::FindRoom`: column-major scan (`gx` outer, `gy` inner), advancing to a new page
+/// without backfilling earlier pages when the current page cannot fit the next item.
 pub fn pack_shop_pages(sizes: &[(u8, u8)]) -> Vec<Vec<ShopGridPlacement>> {
     let mut pages: Vec<Vec<ShopGridPlacement>> = vec![Vec::new()];
-    let mut grids: Vec<[[bool; GRID_COLS]; GRID_ROWS]> = vec![[[false; GRID_COLS]; GRID_ROWS]];
+    let mut grid = [[false; GRID_COLS]; GRID_ROWS];
 
     for (index, &(raw_w, raw_h)) in sizes.iter().enumerate() {
         let w = (raw_w as usize).clamp(1, GRID_COLS);
         let h = (raw_h as usize).clamp(1, GRID_ROWS);
-        let mut placed = false;
-        for (p_idx, grid) in grids.iter_mut().enumerate() {
-            if let Some((gx, gy)) = find_fit(grid, w, h) {
-                mark_fit(grid, gx, gy, w, h);
-                pages[p_idx].push(ShopGridPlacement { index, gx, gy, w, h });
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            let mut grid = [[false; GRID_COLS]; GRID_ROWS];
-            mark_fit(&mut grid, 0, 0, w, h);
-            grids.push(grid);
-            pages.push(vec![ShopGridPlacement { index, gx: 0, gy: 0, w, h }]);
-        }
+        let pos = if let Some(p) = find_fit(&grid, w, h) {
+            p
+        } else {
+            grid = [[false; GRID_COLS]; GRID_ROWS];
+            pages.push(Vec::new());
+            find_fit(&grid, w, h).unwrap_or((0, 0))
+        };
+        mark_fit(&mut grid, pos.0, pos.1, w, h);
+        pages.last_mut().expect("pages non-empty").push(ShopGridPlacement {
+            index,
+            gx: pos.0,
+            gy: pos.1,
+            w,
+            h,
+        });
     }
     pages
 }
 
+/// Column-major first-fit matching `KInventory::FindRoom` (`i` over X, `j` over Y).
 fn find_fit(grid: &[[bool; GRID_COLS]; GRID_ROWS], w: usize, h: usize) -> Option<(usize, usize)> {
-    for gy in 0..=GRID_ROWS - h {
-        for gx in 0..=GRID_COLS - w {
+    for gx in 0..=GRID_COLS - w {
+        for gy in 0..=GRID_ROWS - h {
             let mut free = true;
-            'check: for dy in 0..h {
-                for dx in 0..w {
+            'check: for dx in 0..w {
+                for dy in 0..h {
                     if grid[gy + dy][gx + dx] {
                         free = false;
                         break 'check;

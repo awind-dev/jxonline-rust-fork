@@ -1296,15 +1296,6 @@ pub struct ShopState {
 pub struct ShopOverlay;
 
 #[derive(Component)]
-pub struct ShopTitleText;
-
-#[derive(Component)]
-pub struct ShopCashText;
-
-#[derive(Component)]
-pub struct ShopPageText;
-
-#[derive(Component)]
 pub struct ShopHoverText;
 
 #[derive(Component)]
@@ -1372,20 +1363,6 @@ fn bag_signature(bag: &[crate::inv_ui::ClientItem]) -> u64 {
         h = h.wrapping_mul(31).wrapping_add(it.count as u64);
     }
     h
-}
-
-fn shop_heading_for_id(shop_id: i32) -> String {
-    match shop_id {
-        0 => "Kỳ Trân Các".to_string(),
-        12 => "Hiệu Thuốc Phượng Tường".to_string(),
-        20 => "Tiệm Tạp Hóa Phượng Tường".to_string(),
-        id if id > 0 => format!("Cửa Hàng (Sale {id})"),
-        _ => "Cửa Hàng".to_string(),
-    }
-}
-
-fn shop_rgb((r, g, b): (u8, u8, u8)) -> Color {
-    Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
 fn spawn_shop_spr_btn<M: Component>(
@@ -1525,9 +1502,7 @@ pub fn spawn_shop_ui(
     images: &mut Assets<Image>,
 ) {
     use crate::shop_layout::{
-        ShopBtn, CASH_FONT, CASH_RECT, CASH_RGB, ITEM_BOX_H, ITEM_BOX_LEFT, ITEM_BOX_TOP,
-        ITEM_BOX_W, PAGE_FONT, PAGE_RECT, PAGE_RGB, SHOP_H, SHOP_IMG, SHOP_W, TITLE_FONT,
-        TITLE_RECT, TITLE_RGB,
+        ShopBtn, ITEM_BOX_H, ITEM_BOX_LEFT, ITEM_BOX_TOP, ITEM_BOX_W, SHOP_H, SHOP_IMG, SHOP_W,
     };
     let sc = crate::bag_layout::SCALE;
     let bg = crate::ui::load_spr_frame(files, images, SHOP_IMG, 0);
@@ -1550,25 +1525,6 @@ pub fn spawn_shop_ui(
             ShopOverlay,
         ))
         .with_children(|panel| {
-            panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(TITLE_RECT.0 * sc),
-                    top: Val::Px(TITLE_RECT.1 * sc),
-                    width: Val::Px(TITLE_RECT.2 * sc),
-                    height: Val::Px(TITLE_RECT.3 * sc),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|t| {
-                t.spawn((
-                    BitmapText::label("Cửa Hàng", TITLE_FONT * sc, shop_rgb(TITLE_RGB)),
-                    ShopTitleText,
-                ));
-            });
-
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1600,44 +1556,6 @@ pub fn spawn_shop_ui(
                 ShopItemsContainer,
             ));
 
-            panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(PAGE_RECT.0 * sc),
-                    top: Val::Px(PAGE_RECT.1 * sc),
-                    width: Val::Px(PAGE_RECT.2 * sc),
-                    height: Val::Px(PAGE_RECT.3 * sc),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|t| {
-                t.spawn((
-                    BitmapText::label("1 / 1", PAGE_FONT * sc, shop_rgb(PAGE_RGB)),
-                    ShopPageText,
-                ));
-            });
-
-            panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(CASH_RECT.0 * sc),
-                    top: Val::Px(CASH_RECT.1 * sc),
-                    width: Val::Px(CASH_RECT.2 * sc),
-                    height: Val::Px(CASH_RECT.3 * sc),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|t| {
-                t.spawn((
-                    BitmapText::label("0 lượng", CASH_FONT * sc, shop_rgb(CASH_RGB)),
-                    ShopCashText,
-                ));
-            });
-
             spawn_shop_spr_btn(panel, files, images, ShopBtn::Buy, ShopModeBtn(false));
             spawn_shop_spr_btn(panel, files, images, ShopBtn::Sell, ShopModeBtn(true));
             spawn_shop_spr_btn(panel, files, images, ShopBtn::Repair, ShopRepairAllBtn);
@@ -1651,10 +1569,7 @@ pub fn spawn_shop_ui(
 pub struct ShopUiQueries<'w, 's> {
     overlay_q: Query<'w, 's, &'static mut Node, (With<ShopOverlay>, Without<ShopItemsContainer>)>,
     container_q: Query<'w, 's, Entity, With<ShopItemsContainer>>,
-    title_q: Query<'w, 's, &'static mut Text, (With<ShopTitleText>, Without<ShopCashText>, Without<ShopPageText>, Without<ShopHoverText>)>,
-    cash_q: Query<'w, 's, &'static mut Text, (With<ShopCashText>, Without<ShopTitleText>, Without<ShopPageText>, Without<ShopHoverText>)>,
-    page_text_q: Query<'w, 's, &'static mut Text, (With<ShopPageText>, Without<ShopTitleText>, Without<ShopCashText>, Without<ShopHoverText>)>,
-    hover_text_q: Query<'w, 's, &'static mut Text, (With<ShopHoverText>, Without<ShopTitleText>, Without<ShopCashText>, Without<ShopPageText>)>,
+    hover_text_q: Query<'w, 's, &'static mut Text, With<ShopHoverText>>,
     btn_art_q: Query<'w, 's, (&'static ShopBtnArt, &'static mut ImageNode)>,
     close_q: Query<
         'w,
@@ -1771,16 +1686,6 @@ pub fn update_shop_ui(
         inp.shop.page = 0;
         inp.shop.sell_mode = false;
         inp.shop.repair_mode = false;
-    }
-
-    let shop_heading = shop_heading_for_id(inp.shop.shop_id);
-    for mut t in &mut q.title_q {
-        if t.0 != shop_heading {
-            t.0 = shop_heading.clone();
-        }
-    }
-    for mut t in &mut q.cash_q {
-        t.0 = format!("{} lượng", stats.cash);
     }
 
     let allow_ptr = ui_pointer.allows(UiSurfaceKind::ShopModal);
@@ -1912,9 +1817,6 @@ pub fn update_shop_ui(
             inp.shop.loaded_qty = inp.shop.qty;
             inp.shop.loaded_page = cp;
             rebuilt = true;
-            for mut t in &mut q.page_text_q {
-                t.0 = format!("{} / {}", cp + 1, tp);
-            }
         }
     }
 
