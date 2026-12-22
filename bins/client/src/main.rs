@@ -1412,17 +1412,18 @@ fn network(
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             let sid = n(1) as u16;
-            let sstyle = skill_catalog
+            let (sstyle, is_aura) = skill_catalog
                 .0
                 .get(&sid)
-                .map(|m| m.skill_style)
-                .unwrap_or(0);
+                .map(|m| (m.skill_style, m.is_aura))
+                .unwrap_or((0, false));
             sync.incoming_skills.push(hud_ui::SkillEntry {
                 id: sid,
                 level: n(2),
                 max_level: n(3),
                 req_level: n(4),
                 skill_style: sstyle,
+                is_aura,
             });
             continue;
         }
@@ -2037,16 +2038,16 @@ fn enter_game(
                 ));
             }
             parent.spawn((
-                Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                Sprite::from_color(LIFE_EMPTY_COLOR, Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                 bevy::sprite::Anchor::CENTER,
                 Transform::from_xyz(0.0, 71.0, 148.0),
                 PlayerHpBg,
             ));
             parent.spawn((
-                Sprite::from_color(Color::srgb(0.22, 0.84, 0.34), Vec2::new(42.0, 3.0)),
+                Sprite::from_color(Color::srgb(0.0, 1.0, 0.0), Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                 bevy::sprite::Anchor::CENTER_LEFT,
-                Transform::from_xyz(-21.0, 71.0, 149.0),
-                PlayerHpFill { max_w: 42.0 },
+                Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 149.0),
+                PlayerHpFill { max_w: SHOW_LIFE_WIDTH },
             ));
             parent.spawn((
                 WorldText::new(f.role.clone(), 12, hud_ui::camp_name_color(0)),
@@ -4207,37 +4208,23 @@ fn show_npcs(
                         ));
                     }
                     if n.kind == 0 {
-                        let hp_vis = if n.action != NpcAction::Dead {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        };
-                        let (bar_w, bar_color) = if elite > 0 {
-                            (62.0, Color::srgb(1.0, 0.74, 0.12))
-                        } else {
-                            (42.0, Color::srgb(0.88, 0.16, 0.16))
-                        };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
-                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(bar_w + 2.0, 5.0)),
+                            Sprite::from_color(LIFE_EMPTY_COLOR, Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, label_y - 11.0, 148.0),
-                            hp_vis,
+                            Visibility::Hidden,
                             NpcHpBg(n.id),
                         ));
                         parent.spawn((
                             Sprite::from_color(
-                                bar_color,
-                                Vec2::new((bar_w * init_ratio).max(1.0), 3.0),
+                                paint_life_color(init_ratio),
+                                Vec2::new((SHOW_LIFE_WIDTH * init_ratio).max(1.0), SHOW_LIFE_HEIGHT),
                             ),
                             bevy::sprite::Anchor::CENTER_LEFT,
-                            Transform::from_xyz(-bar_w * 0.5, label_y - 11.0, 149.0),
-                            if n.action != NpcAction::Dead && n.hp > 0 {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            },
-                            NpcHpFill { id: n.id, max_w: bar_w },
+                            Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, label_y - 11.0, 149.0),
+                            Visibility::Hidden,
+                            NpcHpFill { id: n.id, max_w: SHOW_LIFE_WIDTH },
                         ));
                     }
                     parent.spawn((
@@ -4290,18 +4277,20 @@ fn show_npcs(
         recolor(&mut label, color);
     }
 
+    let selected_id = targeted_id.or(hovered_id);
     for (bg, mut vis) in &mut hp_bg_q {
         if let Some(&(_, _, action, _, _, _, _, _)) = state_by_id.get(&bg.0) {
-            let show = action != NpcAction::Dead;
+            let show = action != NpcAction::Dead && selected_id == Some(bg.0);
             *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
         }
     }
     for (fill, mut sp, mut vis) in &mut hp_fill_q {
         if let Some(&(hp, hp_max, action, _, _, _, _, _)) = state_by_id.get(&fill.id) {
-            let show = action != NpcAction::Dead;
-            *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+            let show = action != NpcAction::Dead && selected_id == Some(fill.id);
             let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
-            sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+            *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+            sp.color = paint_life_color(ratio);
+            sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         }
     }
 
@@ -4633,6 +4622,22 @@ fn sync_ground_drops(
     }
 }
 
+/// `KNpc::PaintLife` (KNpc.cpp:57-58, 3758-3813):
+/// kích thước 38x3, màu xanh >= 50%, vàng >= 25%, đỏ < 25%, phần trống xám rgb(128, 128, 128).
+const SHOW_LIFE_WIDTH: f32 = 38.0;
+const SHOW_LIFE_HEIGHT: f32 = 3.0;
+const LIFE_EMPTY_COLOR: Color = Color::srgb(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0);
+
+fn paint_life_color(ratio: f32) -> Color {
+    if ratio >= 0.5 {
+        Color::srgb(0.0, 1.0, 0.0)
+    } else if ratio >= 0.25 {
+        Color::srgb(1.0, 1.0, 0.0)
+    } else {
+        Color::srgb(1.0, 0.0, 0.0)
+    }
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
@@ -4669,19 +4674,11 @@ fn sync_player_hp_bar(
         recolor(&mut tc, name_color);
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
-    let color = if stats.pk_mode == 2 {
-        Color::srgb(1.0, 0.42, 0.72)
-    } else if ratio > 0.5 {
-        Color::srgb(0.22, 0.84, 0.34)
-    } else if ratio > 0.25 {
-        Color::srgb(0.92, 0.68, 0.18)
-    } else {
-        Color::srgb(0.90, 0.20, 0.20)
-    };
+    let color = paint_life_color(ratio);
     for (fill, mut sp, mut tf, mut vis) in &mut fill_q {
         tf.translation.y = hp_y;
         *vis = if stats.hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
-        sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+        sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         sp.color = color;
     }
 }
@@ -5120,8 +5117,8 @@ fn sync_remote_players(
                 }
                 parent.spawn((
                     Sprite {
-                        color: Color::srgba(0.05, 0.05, 0.05, 0.85),
-                        custom_size: Some(Vec2::new(46.0, 5.0)),
+                        color: LIFE_EMPTY_COLOR,
+                        custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
                     Transform::from_xyz(0.0, 71.0, 149.0),
@@ -5130,12 +5127,12 @@ fn sync_remote_players(
                 ));
                 parent.spawn((
                     Sprite {
-                        color: Color::srgb(0.18, 0.85, 0.22),
-                        custom_size: Some(Vec2::new(44.0, 3.0)),
+                        color: Color::srgb(0.0, 1.0, 0.0),
+                        custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
                     bevy::sprite::Anchor::CENTER_LEFT,
-                    Transform::from_xyz(-22.0, 71.0, 150.0),
+                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 150.0),
                     Visibility::Hidden,
                     RemotePlayerHpFill(rp.id),
                 ));
@@ -5237,16 +5234,8 @@ fn sync_remote_player_name_colors(
         if !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
-            sp.custom_size = Some(Vec2::new(44.0 * ratio, 3.0));
-            sp.color = if other_pk == 2 {
-                Color::srgb(1.0, 0.42, 0.72)
-            } else if ratio > 0.5 {
-                Color::srgb(0.18, 0.85, 0.22)
-            } else if ratio > 0.25 {
-                Color::srgb(0.95, 0.78, 0.16)
-            } else {
-                Color::srgb(0.95, 0.20, 0.18)
-            };
+            sp.custom_size = Some(Vec2::new(SHOW_LIFE_WIDTH * ratio, SHOW_LIFE_HEIGHT));
+            sp.color = paint_life_color(ratio);
             *vis = if ratio > 0.0 { Visibility::Visible } else { Visibility::Hidden };
         } else {
             *vis = Visibility::Hidden;

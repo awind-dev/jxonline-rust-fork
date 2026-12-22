@@ -687,6 +687,7 @@ pub struct SkillEntry {
     pub max_level: i32,
     pub req_level: i32,
     pub skill_style: i32,
+    pub is_aura: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1216,7 +1217,7 @@ impl PlayerStats {
             } else if let Some(sk) = self
                 .skills
                 .iter()
-                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1 && s.skill_style != 3)
+                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1 && s.skill_style != 3 && !s.is_aura)
             {
                 self.right_skill = Some(sk.id);
             }
@@ -2828,12 +2829,12 @@ mod tests {
     fn skill_slots_collapse_basic_attacks_and_bind_f2_f8() {
         let mut st = PlayerStats::default();
         st.skills = vec![
-            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10, skill_style: 0 },
-            SkillEntry { id: 62, level: 17, max_level: 20, req_level: 10, skill_style: 3 },
-            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0, skill_style: 10 },
+            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10, skill_style: 0, is_aura: false },
+            SkillEntry { id: 62, level: 17, max_level: 20, req_level: 10, skill_style: 3, is_aura: false },
+            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0, skill_style: 10, is_aura: false },
         ];
         st.on_skills_synced();
         let vis: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
@@ -2977,6 +2978,7 @@ mod tests {
                 max_level: 1,
                 req_level: 1,
                 skill_style: 0,
+                is_aura: false,
             },
             SkillEntry {
                 id: 69, // Vô Hình Độc (IsAura = 1, LRSkill = 2)
@@ -2984,6 +2986,7 @@ mod tests {
                 max_level: 20,
                 req_level: 10,
                 skill_style: 2,
+                is_aura: true,
             },
         ];
         let left_ids: Vec<u16> = st
@@ -3057,5 +3060,17 @@ mod tests {
             assert!(r.x + r.w <= skill.x, "slot {i} runs under the left skill");
             assert!(BOTTOM_SOLID.iter().any(|s| s.contains(Vec2::new(r.x, r.y))), "slot {i} lets clicks through");
         }
+    }
+
+    #[test]
+    fn on_skills_synced_does_not_auto_assign_aura_to_right_slot() {
+        let mut st = PlayerStats::default();
+        st.right_skill = None;
+        st.skills = vec![
+            SkillEntry { id: 53, level: 1, max_level: 1, req_level: 1, skill_style: 0, is_aura: false },
+            SkillEntry { id: 69, level: 5, max_level: 20, req_level: 10, skill_style: 2, is_aura: true },
+        ];
+        st.on_skills_synced();
+        assert_eq!(st.right_skill, None, "aura skill must not be auto-assigned to right slot");
     }
 }

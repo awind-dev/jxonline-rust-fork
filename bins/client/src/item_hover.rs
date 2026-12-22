@@ -611,6 +611,14 @@ impl HoverSources<'_, '_> {
     }
 }
 
+fn tooltip_border_tint(tip: &ItemTip) -> Color {
+    if tip.lines.first().is_some_and(|l| l.color == YELLOW) {
+        YELLOW
+    } else {
+        Color::WHITE
+    }
+}
+
 pub fn sync_item_hover(
     mut commands: Commands,
     sources: HoverSources,
@@ -659,6 +667,7 @@ pub fn sync_item_hover(
         height: Val::Px(r.height()),
         ..default()
     };
+    let border_tint = tooltip_border_tint(&tip);
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
         if let Some(border) = border {
             for y in [0.0, parts.size.y - BORDER.y] {
@@ -666,6 +675,7 @@ pub fn sync_item_hover(
                     place(Rect::new(0.0, y, parts.size.x, y + BORDER.y)),
                     ImageNode {
                         image: border.clone(),
+                        color: border_tint,
                         image_mode: NodeImageMode::Tiled { tile_x: true, tile_y: false, stretch_value: 1.0 },
                         ..default()
                     },
@@ -962,5 +972,21 @@ mod tests {
             schedule.run(&mut world);
             assert!(!is_carrying(&world) && world.resource::<InventoryState>().held.is_none(), "{name}");
         }
+    }
+
+    #[test]
+    fn tooltip_border_tint_matches_gold_items() {
+        let gold_tip = ItemTip {
+            lines: vec![line("Hoang Kim Kiem", YELLOW)],
+            icon: String::new(),
+            cells: (1, 1),
+        };
+        let white_tip = ItemTip {
+            lines: vec![line("Thuong Kiem", WHITE)],
+            icon: String::new(),
+            cells: (1, 1),
+        };
+        assert_eq!(tooltip_border_tint(&gold_tip), YELLOW);
+        assert_eq!(tooltip_border_tint(&white_tip), Color::WHITE);
     }
 }
