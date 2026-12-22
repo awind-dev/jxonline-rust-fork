@@ -2009,8 +2009,7 @@ impl CharacterStats {
         eval.fatally_strike_pct += eb.fatally_strike.max(0);
         let fire_enh: i32 =
             eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
-        let cold_enh: i32 = eb.cold_enhance;
-        let light_enh: i32 = eb.light_enhance;
+        let cold_enh: i32 = eb.cold_enhance.max(0);
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2023,15 +2022,15 @@ impl CharacterStats {
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
-                let elem_enh = match eval.elem {
-                    Some(SkillElement::Fire) => fire_enh,
-                    Some(SkillElement::Cold) => cold_enh,
-                    Some(SkillElement::Light) => light_enh,
-                    _ => 0,
-                };
-                if elem_enh > 0 {
-                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + elem_enh as i64) / 100) as i32;
+                // `CalcFireAttribDamage` (`0x08092c10`): `fire_enhance` boosts fire damage %.
+                // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
+                // `CalcLightAttribDamage` (`0x08092960`): `light_enhance` pulls min toward max (`apply_light_enhance`), NOT flat %.
+                if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
+                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
                 }
+            }
+            if cold_enh > 0 && eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
+                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
             }
             let eq_in_poison = eb.in_poison_dmg.max(0);
             if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
@@ -2054,23 +2053,15 @@ impl CharacterStats {
             }
         }
         eval.eq_cold = eb.cold_dmg.max(0);
+        // `CalcColdAttribDamage` (`0x08092810`): `m_CurrentColdEnhance` adds to freeze/slow frames (`nValue[1]`).
         if cold_enh > 0 {
-            if eval.eq_cold > 0 {
-                eval.eq_cold = (eval.eq_cold as i64 * (100 + cold_enh as i64) / 100) as i32;
-            }
-            if eval.elem == Some(SkillElement::Cold) && eval.elem_dmg > 0 {
-                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + cold_enh as i64) / 100) as i32;
+            if eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
+                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
+            } else if eval.eq_cold > 0 {
+                eval.slow_frames = eval.slow_frames.max(cold_enh as u64);
             }
         }
         eval.eq_light = eb.light_dmg.max(0);
-        if light_enh > 0 {
-            if eval.eq_light > 0 {
-                eval.eq_light = (eval.eq_light as i64 * (100 + light_enh as i64) / 100) as i32;
-            }
-            if eval.elem == Some(SkillElement::Light) && eval.elem_dmg > 0 {
-                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + light_enh as i64) / 100) as i32;
-            }
-        }
         let eq_poison = eb.poison_dmg.max(0);
         // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
         // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
@@ -5583,12 +5574,16 @@ mod tests {
             is_outer: true,
             elem: Some(SkillElement::Cold),
             elem_dmg: 50,
+            slow_frames: 15,
             ..Default::default()
         };
         st.snapshot_equip_elem_damage(&mut eval);
-        assert_eq!(eval.eq_cold, 120);
-        assert_eq!(eval.elem_dmg, 60);
-        assert_eq!(eval.eq_light, 130);
+        // `CalcColdAttribDamage` (0x08092810): cold_enhance adds to slow_frames, does NOT multiply damage.
+        assert_eq!(eval.eq_cold, 100);
+        assert_eq!(eval.elem_dmg, 50);
+        assert_eq!(eval.slow_frames, 35);
+        // `CalcLightAttribDamage` (0x08092960): light_enhance pulls min toward max (not flat %).
+        assert_eq!(eval.eq_light, 100);
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);

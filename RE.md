@@ -610,10 +610,14 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpcAttribModify::KnockBackP` | `0x080ae4d0` | `0x45`/`0x91` (69/145): `m_CurrentKnockBack += nValue[0]`; roll tại `KNpc::ReceiveDamage` (`0xc4`) |
 | `KNpcAttribModify::ColdEnhanceP` | `0x080adbc0` | `0xa1` (161): `m_CurrentColdEnhance += nValue[0]` |
 | `KNpcAttribModify::LightingEnhanceP` | `0x080adb60` | `0xa3` (163): `m_CurrentLightingEnhance += nValue[0]` |
-| `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
-| `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | Hấp thụ sát thương theo hệ tương ứng: `armor -= dmg; if armor < 0 { dmg = -armor; armor = 0; } else { dmg = 0; }` |
+| `KNpc::CalcColdAttribDamage` | `0x08092810` | `m_CurrentColdEnhance` cộng thẳng vào **thời gian làm chậm** (`nValue[1]`), **không** nhân `%` sát thương băng (`bIsPhysical != 0` dùng `max(nValue[1], eq_cold.nValue[1] + enh)`) |
+| `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
+| `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
+| `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
+| `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
-> Đã nối đầy đủ vào bản Rust ở issue #96: `apply_mana_shield`, `apply_elemental_armor`, `apply_fatally_strike`, `roll_knockback`, `roll_stun_frames`, `CombatStatus::apply_poison_damage_reduce`, `cold_enhance`/`light_enhance` trong `snapshot_equip_elem_damage`, cùng parse `129..=133` trong `compute_equip_bonuses`.
+> Đã nối đầy đủ theo đúng `jx_linux_y` 6.0 Bạch Kim ở issue #96 (PR #98): `apply_mana_shield`, `apply_elemental_armor`, `apply_fatally_strike`, `roll_knockback`, `roll_stun_frames`, `CombatStatus::apply_poison_damage_reduce`, `cold_enhance` cộng vào `slow_frames` (`0x08092810`), và parse `129..=133` trong `compute_equip_bonuses`.
 
 ---
 
