@@ -192,6 +192,9 @@ def main() -> int:
                 rel_raw = os.path.relpath(src, jx60_dir)
                 rel_low = decode_rel(rel_raw).replace("\\", "/").lower()
 
+                if "\ufffd" in rel_low:
+                    skipped_excluded += 1
+                    continue
                 if rel_low in GROUP_A_FILES or rel_low.startswith(GROUP_A_PREFIXES) or rel_low in CLIENT_VISUAL_ONLY:
                     skipped_group_a += 1
                     continue
