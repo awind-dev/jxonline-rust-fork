@@ -22,7 +22,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - **`🟡 Một phần`**: Đã có phiên bản rút gọn/chưa đủ hết logic gốc (hoặc đang nằm trên nhánh PR chưa merge).
 - **`❌ Chưa có`**: Chưa triển khai trong `jxonline-rust`.
 
-**Thống kê nhanh (81 hàm chủ chốt / 12 lớp):** `✅ Có`: **35** · `🟡 Một phần`: **26** · `❌ Chưa có`: **20**.
+**Thống kê nhanh (81 hàm chủ chốt / 12 lớp):** `✅ Có`: **54** · `🟡 Một phần`: **18** · `❌ Chưa có`: **9**.
 
 ### 1.1 `KNpcSet` (6 hàm) — Quản lý NPC & ma trận quan hệ PK
 
@@ -39,9 +39,9 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KPlayerPK::CloseAll()` | `0x080da7a0` | 31 | ❌ Chưa có | Đóng mọi trạng thái PK/cừu sát khi thoát/đổi map |
-| `KPlayerPK::SetPKValue(int)` | `0x080dac80` | 105 | ❌ Chưa có | Điểm PK `0..10` chưa có trên `main` (đang làm ở PR #80) |
-| `KPlayerPK::AddPKValue(int)` | `0x080dacf0` | 105 | ❌ Chưa có | Cộng/trừ điểm PK chưa có trên `main` (đang làm ở PR #80) |
+| `KPlayerPK::CloseAll()` | `0x080da7a0` | 31 | ✅ Có | `pk::close_revenge` khi chết/đổi `fight_state`/thoát (PR #80) |
+| `KPlayerPK::SetPKValue(int)` | `0x080dac80` | 105 | ✅ Có | Điểm PK `0..10` (`pk.rs`, Lua `SetPK`, PR #80) |
+| `KPlayerPK::AddPKValue(int)` | `0x080dacf0` | 105 | ✅ Có | `killer_gain` / `settle_death` (`pk.rs`, PR #80) |
 | `KPlayerPK::SetNormalPKState(KE_NORMALPKSTATUS, int)` | `0x080dad60` | 376 | ✅ Có | Đổi chế độ `pk_mode` `0/1/2` (`player.rs`, `listen.rs`) |
 
 ### 1.3 `KNpc` (16 hàm) — Hành vi, kỹ năng, sát thương & di chuyển NPC/người chơi
@@ -51,7 +51,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KNpc::RestoreLiveData()` | `0x08090710` | 5 | 🟡 Một phần | Hồi sinh/khôi phục chỉ số (`player.rs`, `combat.rs`) |
 | `KNpc::ModifyAttrib(int, KMagicAttrib*, int)` | `0x080930f0` | 80 | ✅ Có | Áp dụng thuộc tính kỹ năng/trang bị (`player.rs`) |
 | `KNpc::SetImmediatelySkillEffect(...)` | `0x080932e0` | 80 | 🟡 Một phần | Hiệu ứng tức thời (hồi máu/MP, giải độc…) (`listen.rs`, `player.rs`) |
-| `KNpc::DeathCalcPKValue(int, int, int&)` | `0x080948c0` | 891 | ❌ Chưa có | Tính phạt chết & rơi đồ theo `PKPunish.txt` (chỉ mới có hằng trong `boot.rs`, logic ở PR #80) |
+| `KNpc::DeathCalcPKValue(int, int, int&)` | `0x080948c0` | 891 | ✅ Có | Tính phạt chết & rơi đồ theo `PKPunish.txt` (`pk.rs`, PR #80) |
 | `KNpc::DoAttack()` | `0x08096ba0` | 198 | ✅ Có | Tấn công cận chiến/vũ khí (`listen.rs`, `combat.rs`) |
 | `KNpc::DoJump()` | `0x08096d80` | 243 | ❌ Chưa có | Khinh công nhảy (chưa có handler server; mới nhắc `khinh_cong` trong `lua_vm.rs`) |
 | `KNpc::DoMagic()` | `0x08096e80` | 182 | ✅ Có | Thi triển kỹ năng phép (`listen.rs`) |
@@ -89,32 +89,32 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KMissle::Init(5 int)` | `0x0808b910` | 10 | 🟡 Một phần | `ActiveMissile` cho đạn vòng (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::DoVanish(int)` | `0x0808c540` | 295 | 🟡 Một phần | Kết thúc đạn (`listen.rs`); `VanishedEvent` ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::DoCollision()` | `0x0808c670` | 163 | 🟡 Một phần | Va chạm (`listen.rs`); `CollideEvent` ở nhánh `feat/server-kmissle-simulation` |
+| `KMissle::Init(5 int)` | `0x0808b910` | 10 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`, issue #59) |
+| `KMissle::DoVanish(int)` | `0x0808c540` | 295 | ✅ Có | Đã merge qua PR #79 (`VanishedEvent`) |
+| `KMissle::DoCollision()` | `0x0808c670` | 163 | ✅ Có | Đã merge qua PR #79 (`CollideEvent`) |
 | `KMissle::ProcessDamage(int)` | `0x0808c720` | 552 | ✅ Có | Tính sát thương khi đạn trúng & push `hit`/`miss` (`listen.rs`) |
-| `KMissle::ProcessCollision(6 int)` | `0x0808c950` | 183 | 🟡 Một phần | Quét đoạn thẳng cho đạn vòng (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::ProcessCollision()` | `0x0808ca10` | 77 | 🟡 Một phần | Kiểm tra `m_byClientSend == 0` có trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::CheckCollision()` | `0x0808ca60` | 365 | 🟡 Một phần | Có `swept-segment`; `TestBarrier` trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::OnFly()` | `0x0808d8e0` | 1349 | 🟡 Một phần | Quỹ đạo bay thẳng/vòng (`listen.rs`); đủ `MoveKind` trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::Activate()` | `0x0808de30` | 643 | 🟡 Một phần | `tick_missiles` (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
+| `KMissle::ProcessCollision(6 int)` | `0x0808c950` | 183 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KMissle::ProcessCollision()` | `0x0808ca10` | 77 | ✅ Có | Kiểm tra `m_byClientSend == 0` (đã merge qua PR #79) |
+| `KMissle::CheckCollision()` | `0x0808ca60` | 365 | ✅ Có | `swept-segment` + `TestBarrier` (đã merge qua PR #79) |
+| `KMissle::OnFly()` | `0x0808d8e0` | 1349 | ✅ Có | Đủ `MoveKind` (đã merge qua PR #79) |
+| `KMissle::Activate()` | `0x0808de30` | 643 | ✅ Có | `tick_missiles` (đã merge qua PR #79) |
 
 ### 1.6 `KSkill` & `ISkill` (15 hàm) — Sinh đạn, kiểm tra & sự kiện kỹ năng con
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
 | `KSkill::CanCastSkill(int, int&, int&)` | `0x08101010` | 1358 | 🟡 Một phần | Kiểm tra MP/tầm/vũ khí/cưỡi ngựa cơ bản (`listen.rs`, `player.rs`) |
-| `KSkill::CastMissles(...)` | `0x081039e0` | 7667 | 🟡 Một phần | Mới có `spawn_ring_missiles` (`listen.rs`); `spawn_skill_missiles` ở nhánh `feat/server-kmissle-simulation` |
-| `KSkill::OnMissleEvent(ushort, KMissle*)` | `0x081057e0` | 760 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::CastMissles(...)` | `0x081039e0` | 7667 | ✅ Có | `spawn_skill_missiles` (đã merge qua PR #79) |
+| `KSkill::OnMissleEvent(ushort, KMissle*)` | `0x081057e0` | 760 | ✅ Có | Đã merge qua PR #79 (`EventSkillLevel=-1`, bỏ `StartEvent`) |
 | `KSkill::Cast(...)` | `0x08105b70` | 576 | ✅ Có | Dispatch thi triển kỹ năng (`listen.rs`) |
-| `KSkill::CastChildSkill(...)` | `0x08105db0` | 335 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastSpread(...)` | `0x08105f00` | 1411 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastCircle(...)` | `0x08106490` | 956 | 🟡 Một phần | `spawn_ring_missiles` (`listen.rs`); đủ dạng trên nhánh `feat/server-kmissle-simulation` |
-| `KSkill::CastWall(...)` | `0x08106850` | 992 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | 959 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastLine(...)` | `0x08106ff0` | 839 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastZone(...)` | `0x08107340` | 1088 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::CastChildSkill(...)` | `0x08105db0` | 335 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastSpread(...)` | `0x08105f00` | 1411 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastCircle(...)` | `0x08106490` | 956 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastWall(...)` | `0x08106850` | 992 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | 959 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastLine(...)` | `0x08106ff0` | 839 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastZone(...)` | `0x08107340` | 1088 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
 | `KSkill::GetSkillCost(void*)` | `0x08107e70` | 14 | ✅ Có | Trừ MP/thể lực/HP theo cấp skill (`player.rs`, `listen.rs`) |
 | `KSkill::GetDelayPerCast(int)` | `0x08107e90` | 29 | 🟡 Một phần | Cooldown / tốc độ xuất chiêu (`listen.rs`, `player.rs`) |
 | `ISkill::DoSkill(KNpc*, int, int)` | `0x08107da0` | 5 | ✅ Có | Interface chung gọi thi triển skill (`listen.rs`) |
