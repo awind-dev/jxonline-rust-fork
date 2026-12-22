@@ -20,6 +20,59 @@ pub const ITEM_BOX_W: f32 = GRID_COLS as f32 * CELL; // 168.0
 pub const ITEM_BOX_H: f32 = GRID_ROWS as f32 * CELL; // 280.0
 pub const PAGE_CAP: usize = GRID_COLS * GRID_ROWS; // 60 items per page (1x1)
 
+/// `[Main]` and child widgets from SHXT 2006 `Ui/ui3/买卖确认.ini` (Trade Confirm popup).
+pub const CONFIRM_IMG: &str = r"\Spr\Ui3\特殊对话条\输入文字条.spr";
+pub const CONFIRM_BUY_IMG: &str = r"\Spr\Ui3\特殊对话条\输入文字条－买进.spr";
+pub const CONFIRM_W: f32 = 122.0;
+pub const CONFIRM_H: f32 = 115.0;
+pub const CONFIRM_BUY_POS: (f32, f32) = (4.0, 4.0);
+pub const CONFIRM_NAME_RECT: Rect4 = (5.0, 31.0, 112.0, 14.0);
+pub const CONFIRM_NAME_RGB: (u8, u8, u8) = (255, 253, 122);
+pub const CONFIRM_QTY_RECT: Rect4 = (29.0, 50.0, 51.0, 15.0);
+pub const CONFIRM_QTY_RGB: (u8, u8, u8) = (255, 246, 108);
+pub const CONFIRM_PRICE_RECT: Rect4 = (29.0, 69.0, 64.0, 15.0);
+pub const CONFIRM_PRICE_RGB: (u8, u8, u8) = (255, 246, 108);
+pub const CONFIRM_CANT_BUY_RGB: (u8, u8, u8) = (0, 135, 133);
+pub const CONFIRM_CURRENCY_RECT: Rect4 = (85.0, 70.0, 40.0, 14.0);
+pub const CONFIRM_CURRENCY_RGB: (u8, u8, u8) = (255, 255, 181);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmBtn {
+    Inc,
+    Dec,
+    Ok,
+    Cancel,
+}
+
+impl ConfirmBtn {
+    pub const ALL: [ConfirmBtn; 4] = [
+        ConfirmBtn::Inc,
+        ConfirmBtn::Dec,
+        ConfirmBtn::Ok,
+        ConfirmBtn::Cancel,
+    ];
+
+    pub fn spec(self) -> BtnSpec {
+        let b = |path, (left, top, w, h): Rect4| BtnSpec {
+            path,
+            left,
+            top,
+            w,
+            h,
+            up: 0,
+            down: 1,
+            over: Some(2),
+            disable: None,
+        };
+        match self {
+            ConfirmBtn::Inc => b(r"\Spr\Ui3\特殊对话条\输入文字条－加数量.spr", (83.0, 49.0, 17.0, 17.0)),
+            ConfirmBtn::Dec => b(r"\Spr\Ui3\特殊对话条\输入文字条－减数量.spr", (101.0, 49.0, 17.0, 17.0)),
+            ConfirmBtn::Ok => b(r"\Spr\Ui3\特殊对话条\输入文字条－确定.spr", (5.0, 92.0, 56.0, 18.0)),
+            ConfirmBtn::Cancel => b(r"\Spr\Ui3\特殊对话条\输入文字条－取消.spr", (61.0, 92.0, 56.0, 18.0)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShopBtn {
     Buy,
@@ -148,6 +201,16 @@ mod tests {
         assert_eq!((bg.width as f32, bg.height as f32), (SHOP_W, SHOP_H));
 
         for btn in ShopBtn::ALL {
+            let spec = btn.spec();
+            let spr = files.spr(spec.path).unwrap_or_else(|| panic!("missing {}", spec.path));
+            assert!(spr.width > 0 && spr.height > 0, "{} has empty dims", spec.path);
+        }
+
+        let confirm_bg = files.spr(CONFIRM_IMG).expect("输入文字条.spr missing");
+        assert_eq!((confirm_bg.width as f32, confirm_bg.height as f32), (CONFIRM_W, CONFIRM_H));
+        let confirm_hdr = files.spr(CONFIRM_BUY_IMG).expect("输入文字条－买进.spr missing");
+        assert!(confirm_hdr.width > 0 && confirm_hdr.height > 0);
+        for btn in ConfirmBtn::ALL {
             let spec = btn.spec();
             let spr = files.spr(spec.path).unwrap_or_else(|| panic!("missing {}", spec.path));
             assert!(spr.width > 0 && spr.height > 0, "{} has empty dims", spec.path);
