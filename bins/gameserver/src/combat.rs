@@ -7,7 +7,7 @@ use jx_data::{is_blocked, locate, DataRoot, Obstacles, TabFile};
 
 use crate::item::{GroundItem, GroundKind};
 use crate::listen::Account;
-use crate::lua_vm::{NpcComputedStats, NpcFormulaParams, NpcLevelScriptEvaluator};
+use crate::lua_vm::{NpcComputedStats, NpcFormulaParams, NpcLevelDataParams, NpcLevelScriptEvaluator};
 use crate::region::LoadedMap;
 
 /// Authentic Minh Phụng `defNPC_GOLD_RATE` (`KNpcGold.cpp:16`): 20% chance on revive for `bSpecialNpc` spots.
@@ -27,6 +27,8 @@ pub struct NpcGoldTemplate {
     pub light_res: i32,
     pub poison_res: i32,
     pub phys_res: i32,
+    /// `NpcGoldTemplate.txt` `Treasure` bonus added when NPC rolls elite/gold (`KNpcGold.cpp:168`).
+    pub treasure: i32,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -59,6 +61,7 @@ impl NpcGoldTemplateTable {
                 light_res: tab.get_int(row, "LightingResist", 0),
                 poison_res: tab.get_int(row, "PoisonResist", 0),
                 phys_res: tab.get_int(row, "PhycicsResist", 0),
+                treasure: tab.get_int(row, "Treasure", 0),
             });
         }
         Self { rows }
@@ -79,15 +82,27 @@ pub struct NpcTemplate {
     pub series: i32,
     pub level_script: String,
     pub params: NpcFormulaParams,
+    pub level_data: NpcLevelDataParams,
     pub walk_speed: i32,
     /// `NpcS.txt` `AttackSpeed` (frames per attack at 18 FPS; default 20 per `KNpcTemplate.cpp:90`).
     pub attack_frame: u64,
+    /// `NpcS.txt` `HurtFrame` (default 10 per `jx_linux_y::KNpcTemplate::InitNpcBaseData`).
+    pub hurt_frame: i32,
+    /// `NpcS.txt` `HitRecover` (default 0 per `jx_linux_y::KNpcTemplate::InitNpcBaseData`).
+    pub hit_recover: i32,
+    pub phys_res_max: i32,
+    pub fire_res_max: i32,
+    pub cold_res_max: i32,
+    pub light_res_max: i32,
+    pub poison_res_max: i32,
     pub vision_radius: i32,
     pub active_radius: i32,
     pub ai_mode: i32,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
+    /// `NpcS.txt` `Treasure` column: number of drop rolls per death (`jx_linux_y::KNpc::DeathPunish`).
+    pub treasure: i32,
 }
 
 #[derive(Default)]
@@ -124,7 +139,8 @@ impl NpcTemplateTable {
             let ai_mode = tab.get_int(row, "AIMode", 4);
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
             let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
-            let has_drops = !drop_rate_file.is_empty();
+            let treasure = tab.get_int(row, "Treasure", 0);
+            let has_drops = !drop_rate_file.is_empty() && treasure > 0;
             let revive_ticks = if revive_frame > 0 {
                 (revive_frame as u64).max(180)
             } else if walk_speed == 0 {
@@ -159,19 +175,48 @@ impl NpcTemplateTable {
                 max_dmg_p2: col_f64(&tab, row, "MaxDamageParam2", 0.0),
                 max_dmg_p3: col_f64(&tab, row, "MaxDamageParam3", 0.0),
             };
+            let col_param = |col: &str| -> String {
+                let s = tab.get(row, col).unwrap_or("").trim();
+                if s.is_empty() { "0|0".to_string() } else { s.to_string() }
+            };
+            let level_data = NpcLevelDataParams {
+                life_replenish: col_param("LifeReplenish"),
+                fire_resist: col_param("FireResist"),
+                cold_resist: col_param("ColdResist"),
+                light_resist: col_param("LightResist"),
+                poison_resist: col_param("PoisonResist"),
+                physics_resist: col_param("PhysicsResist"),
+            };
+            let raw_hurt_frame = tab.get_int(row, "HurtFrame", 10);
+            let hurt_frame = if raw_hurt_frame > 0 { raw_hurt_frame } else { 10 };
+            let hit_recover = tab.get_int(row, "HitRecover", 0);
+            let phys_res_max = tab.get_int(row, "PhysicsResistMax", 0);
+            let fire_res_max = tab.get_int(row, "FireResistMax", 0);
+            let cold_res_max = tab.get_int(row, "ColdResistMax", 0);
+            let light_res_max = tab.get_int(row, "LightResistMax", 0);
+            let poison_res_max = tab.get_int(row, "PoisonResistMax", 0);
             rows.push(NpcTemplate {
                 kind,
                 series,
                 level_script,
                 params,
+                level_data,
                 walk_speed,
                 attack_frame,
+                hurt_frame,
+                hit_recover,
+                phys_res_max,
+                fire_res_max,
+                cold_res_max,
+                light_res_max,
+                poison_res_max,
                 vision_radius,
                 active_radius,
                 ai_mode,
                 revive_ticks,
                 has_drops,
                 drop_rate_file,
+                treasure,
             });
         }
         Self { rows }
@@ -372,6 +417,108 @@ impl CombatStatus {
         };
         self.poison_caster = Some(caster_acct.to_string());
     }
+
+    /// Mirrors `KNpcAttribModify::PoisonDamageReduceV` (`0x080ae070`, attr `109`):
+    /// directly subtracts `reduce_v` from `m_PoisonState.nValue[0]`; clears poison if `< 1`.
+    pub fn apply_poison_damage_reduce(&mut self, reduce_v: i32) {
+        if reduce_v <= 0 || self.poison_ticks == 0 {
+            return;
+        }
+        let next = self.poison_dmg - reduce_v;
+        self.poison_dmg = next;
+        if next < 1 {
+            self.poison_dmg = 0;
+            self.poison_ticks = 0;
+            self.poison_interval = 0;
+            self.poison_caster = None;
+        }
+    }
+}
+
+/// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
+pub const MAX_CALC_EXP_NUM: usize = 3;
+
+/// `defMAX_CALC_EXP_TIME` in `KNpcDeathCalcExp.h:14` (`0x4b0 = 1200` frames in `jx_linux_y`).
+pub const MAX_CALC_EXP_TIME: u32 = 1200;
+
+/// One damage-tracking slot in `KNpcDeathCalcExp`.
+/// When the attacker belongs to a party, `attack_acct` stores the party leader's account
+/// (matching `g_Team[teamId].m_nCaptain` in `KNpcDeathCalcExp::AddDamage` / `0x080b2770`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalcExpSlot {
+    pub attack_acct: String,
+    pub total_damage: i64,
+    pub time_left: u32,
+}
+
+/// Tracks up to 3 attacking parties (solo players or teams keyed by leader account)
+/// with a 1200-frame decay timer (`KNpcDeathCalcExp`, `jx_linux_y` `0x080b2710..0x080b2b80`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NpcDeathCalcExp {
+    pub slots: [CalcExpSlot; MAX_CALC_EXP_NUM],
+}
+
+impl NpcDeathCalcExp {
+    pub fn clear(&mut self) {
+        for slot in &mut self.slots {
+            slot.attack_acct.clear();
+            slot.total_damage = 0;
+            slot.time_left = 0;
+        }
+    }
+
+    /// Mirrors `KNpcDeathCalcExp::Active()` (`0x080b2710`): decrements each occupied slot's
+    /// timer and clears the slot once it reaches 0.
+    pub fn active(&mut self) {
+        for slot in &mut self.slots {
+            if slot.attack_acct.is_empty() {
+                continue;
+            }
+            slot.time_left = slot.time_left.saturating_sub(1);
+            if slot.time_left == 0 {
+                slot.attack_acct.clear();
+                slot.total_damage = 0;
+            }
+        }
+    }
+
+    /// Mirrors `KNpcDeathCalcExp::AddDamage` (`0x080b2770`).
+    /// `party_key_acct` must already be resolved to the team leader if the attacker is in a team.
+    pub fn add_damage(&mut self, party_key_acct: &str, damage: i32) {
+        if party_key_acct.is_empty() || damage <= 0 {
+            return;
+        }
+        for slot in &mut self.slots {
+            if slot.attack_acct == party_key_acct {
+                slot.total_damage = slot.total_damage.saturating_add(damage as i64);
+                slot.time_left = MAX_CALC_EXP_TIME;
+                return;
+            }
+        }
+        for slot in &mut self.slots {
+            if slot.attack_acct.is_empty() {
+                slot.attack_acct = party_key_acct.to_string();
+                slot.total_damage = damage as i64;
+                slot.time_left = MAX_CALC_EXP_TIME;
+                return;
+            }
+        }
+    }
+
+    /// Returns all non-empty `(party_key_acct, total_damage)` slots and clears the tracker.
+    pub fn take_entries(&mut self) -> Vec<(String, i64)> {
+        let mut out = Vec::with_capacity(MAX_CALC_EXP_NUM);
+        for slot in &mut self.slots {
+            if !slot.attack_acct.is_empty() && slot.total_damage > 0 {
+                out.push((std::mem::take(&mut slot.attack_acct), slot.total_damage));
+            } else {
+                slot.attack_acct.clear();
+            }
+            slot.total_damage = 0;
+            slot.time_left = 0;
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -410,11 +557,18 @@ pub struct NpcInstance {
     pub vision_radius: i32,
     pub active_radius: i32,
     pub phys_res: i32,
-    pub series: i32,
     pub fire_res: i32,
     pub cold_res: i32,
     pub light_res: i32,
     pub poison_res: i32,
+    pub phys_res_max: i32,
+    pub fire_res_max: i32,
+    pub cold_res_max: i32,
+    pub light_res_max: i32,
+    pub poison_res_max: i32,
+    pub life_replenish: i32,
+    pub hit_recover: i32,
+    pub hurt_frame: i32,
     pub base_hp_max: i32,
     pub base_exp: i32,
     pub base_ar: i32,
@@ -423,6 +577,20 @@ pub struct NpcInstance {
     pub base_max_dmg: i32,
     pub base_walk_speed: i32,
     pub base_has_drops: bool,
+    pub base_treasure: i32,
+    pub base_phys_res: i32,
+    pub base_fire_res: i32,
+    pub base_cold_res: i32,
+    pub base_light_res: i32,
+    pub base_poison_res: i32,
+    pub base_phys_res_max: i32,
+    pub base_fire_res_max: i32,
+    pub base_cold_res_max: i32,
+    pub base_light_res_max: i32,
+    pub base_poison_res_max: i32,
+    pub base_life_replenish: i32,
+    pub series: u8,
+    pub treasure: i32,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
@@ -439,6 +607,9 @@ pub struct NpcInstance {
     pub poison_interval: u64,
     pub poison_caster: Option<String>,
     pub curses: Vec<NpcCurseState>,
+    pub death_calc_exp: NpcDeathCalcExp,
+    /// Per-instance camp override set by Lua `SetNpcCurCamp`.
+    pub cur_camp: Option<i32>,
 }
 
 /// Active curse/debuff applied to an NPC (e.g. Vạn Độc Thực Tâm, Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên).
@@ -461,6 +632,16 @@ pub struct NpcCurseState {
 }
 
 impl NpcInstance {
+    /// Records player/team damage against this NPC (`KNpc.cpp:2340` + `KNpcDeathCalcExp::AddDamage`),
+    /// clamped to remaining HP. Call this **before** subtracting `raw_dmg` from `self.hp`.
+    pub fn record_damage(&mut self, party_key_acct: &str, raw_dmg: i32) {
+        if self.kind != 0 {
+            return;
+        }
+        let clamped = raw_dmg.max(0).min(self.hp.max(0));
+        self.death_calc_exp.add_damage(party_key_acct, clamped);
+    }
+
     /// Mirrors `KNpcAI::ProcessAIType01..03` (`AIMode 1..=3` actively scan for enemies within `VisionRadius`).
     #[inline]
     pub fn is_aggressive(&self) -> bool {
@@ -577,29 +758,7 @@ impl NpcInstance {
     /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1),
     /// plus any active curse resistance modifiers (e.g. Xuyên Tâm Độc Thích, Xích Diệm Thực Thiên, Đoạn Cân Hủ Cốt).
     pub fn apply_resist(&self, raw_dmg: i32, elem: Option<crate::player::SkillElement>) -> i32 {
-        let curse_delta: i32 = self
-            .curses
-            .iter()
-            .map(|c| {
-                c.all_res_p
-                    + match elem {
-                        Some(crate::player::SkillElement::Fire) => c.fire_res_p,
-                        Some(crate::player::SkillElement::Cold) => c.cold_res_p,
-                        Some(crate::player::SkillElement::Light) => c.light_res_p,
-                        Some(crate::player::SkillElement::Poison) => c.poison_res_p,
-                        None => c.phys_res_p,
-                    }
-            })
-            .sum();
-        let base_res = match elem {
-            Some(crate::player::SkillElement::Fire) => self.fire_res,
-            Some(crate::player::SkillElement::Cold) => self.cold_res,
-            Some(crate::player::SkillElement::Light) => self.light_res,
-            Some(crate::player::SkillElement::Poison) => self.poison_res,
-            None => self.phys_res,
-        };
-        let res = (base_res + curse_delta).clamp(-150, 90);
-        ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+        self.apply_resist_with_delta(raw_dmg, elem, 0)
     }
 
     /// Applies resistance with an extra delta (e.g. `seriesdamage_p` five-element counter reduction).
@@ -623,14 +782,15 @@ impl NpcInstance {
                     }
             })
             .sum();
-        let base_res = match elem {
-            Some(crate::player::SkillElement::Fire) => self.fire_res,
-            Some(crate::player::SkillElement::Cold) => self.cold_res,
-            Some(crate::player::SkillElement::Light) => self.light_res,
-            Some(crate::player::SkillElement::Poison) => self.poison_res,
-            None => self.phys_res,
+        let (base_res, res_max) = match elem {
+            Some(crate::player::SkillElement::Fire) => (self.fire_res, self.fire_res_max),
+            Some(crate::player::SkillElement::Cold) => (self.cold_res, self.cold_res_max),
+            Some(crate::player::SkillElement::Light) => (self.light_res, self.light_res_max),
+            Some(crate::player::SkillElement::Poison) => (self.poison_res, self.poison_res_max),
+            None => (self.phys_res, self.phys_res_max),
         };
-        let res = (base_res + curse_delta + extra_res_delta).clamp(-150, 90);
+        let cap = if res_max > 0 { res_max.min(95) } else { 95 };
+        let res = (base_res + curse_delta + extra_res_delta).clamp(-150, cap);
         ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
     }
 
@@ -645,7 +805,7 @@ impl NpcInstance {
         series_damage_p: i32,
     ) -> (i32, i32) {
         let series_delta = if series_damage_p > 0
-            && crate::player::series_counters(atk_series, self.series)
+            && crate::player::series_counters(atk_series, self.series as i32)
         {
             -series_damage_p
         } else {
@@ -665,6 +825,26 @@ impl NpcInstance {
             0
         };
         (m_phys, m_elem)
+    }
+
+    /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope: strips post-SHXT
+    /// `m_cAntiHitRecover` and `m_CurrentIgnoreNegativeStatePercent`):
+    /// - ignored if already `Hurt` or `Dead`, or if `hit_recover >= 100`
+    /// - triggers with 50% chance (`g_Random(100) > 49`)
+    /// - duration is `(hurt_frame * (100 - hit_recover) / 100).max(1)` frames
+    pub fn try_do_hurt(&mut self, now: u64, seed: u64) -> bool {
+        if matches!(self.state, NpcState::Hurt { .. } | NpcState::Dead { .. }) {
+            return false;
+        }
+        if self.hit_recover >= 100 {
+            return false;
+        }
+        if rng_percent(seed) < 50 {
+            return false;
+        }
+        let frames = (self.hurt_frame * (100 - self.hit_recover) / 100).max(1) as u64;
+        self.state = NpcState::Hurt { until: now + frames };
+        true
     }
 
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel: evaluates physical
@@ -695,11 +875,18 @@ impl NpcInstance {
         self.max_dmg = self.base_max_dmg;
         self.walk_speed = self.base_walk_speed;
         self.has_drops = self.base_has_drops;
-        self.phys_res = 0;
-        self.fire_res = 0;
-        self.cold_res = 0;
-        self.light_res = 0;
-        self.poison_res = 0;
+        self.treasure = self.base_treasure;
+        self.phys_res = self.base_phys_res;
+        self.fire_res = self.base_fire_res;
+        self.cold_res = self.base_cold_res;
+        self.light_res = self.base_light_res;
+        self.poison_res = self.base_poison_res;
+        self.phys_res_max = self.base_phys_res_max;
+        self.fire_res_max = self.base_fire_res_max;
+        self.cold_res_max = self.base_cold_res_max;
+        self.light_res_max = self.base_light_res_max;
+        self.poison_res_max = self.base_poison_res_max;
+        self.life_replenish = self.base_life_replenish;
     }
 
     /// Apply a specific `NpcGoldTemplate` row to this NPC (`KNpcGold::RandChangeGold`).
@@ -720,7 +907,8 @@ impl NpcInstance {
         self.light_res = tpl.light_res;
         self.poison_res = tpl.poison_res;
         self.phys_res = tpl.phys_res;
-        self.has_drops = true;
+        self.treasure = self.base_treasure.saturating_add(tpl.treasure);
+        self.has_drops = self.treasure > 0;
     }
 
     /// Mirrors `KNpcGold::RandChangeGold()` (`KNpc.cpp:5059`): 20% chance on revive for `bSpecialNpc` spawns.
@@ -794,7 +982,13 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             let stats = if kind == 0 {
                 *cache.entry((s.template, lv)).or_insert_with(|| {
                     if let Some(t) = tpl {
-                        eval.eval_with_series(&t.level_script, t.series, lv as i32, &t.params)
+                        eval.eval_with_series_and_level_data(
+                            &t.level_script,
+                            t.series,
+                            lv as i32,
+                            &t.params,
+                            &t.level_data,
+                        )
                     } else {
                         NpcComputedStats {
                             hp_max: 50,
@@ -803,6 +997,12 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                             def: 10,
                             min_dmg: 2,
                             max_dmg: 3,
+                            life_replenish: 0,
+                            phys_res: 0,
+                            fire_res: 0,
+                            cold_res: 0,
+                            light_res: 0,
+                            poison_res: 0,
                         }
                     }
                 })
@@ -814,15 +1014,30 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                     def: 0,
                     min_dmg: 0,
                     max_dmg: 0,
+                    life_replenish: 0,
+                    phys_res: 0,
+                    fire_res: 0,
+                    cold_res: 0,
+                    light_res: 0,
+                    poison_res: 0,
                 }
             };
             let resolved_name = vi_names.get(&s.name).cloned().unwrap_or_else(|| s.name.clone());
             let walk_speed = tpl.map(|t| t.walk_speed).unwrap_or(4);
             let attack_frame = tpl.map(|t| t.attack_frame).unwrap_or(20);
+            let hurt_frame = tpl.map(|t| t.hurt_frame).unwrap_or(10);
+            let hit_recover = tpl.map(|t| t.hit_recover).unwrap_or(0);
+            let phys_res_max = tpl.map(|t| t.phys_res_max).unwrap_or(0);
+            let fire_res_max = tpl.map(|t| t.fire_res_max).unwrap_or(0);
+            let cold_res_max = tpl.map(|t| t.cold_res_max).unwrap_or(0);
+            let light_res_max = tpl.map(|t| t.light_res_max).unwrap_or(0);
+            let poison_res_max = tpl.map(|t| t.poison_res_max).unwrap_or(0);
             let ai_mode = tpl.map(|t| t.ai_mode).unwrap_or(4);
             let vision_radius = tpl.map(|t| t.vision_radius).unwrap_or(400);
             let active_radius = tpl.map(|t| t.active_radius).unwrap_or(700);
             let has_drops = tpl.is_some_and(|t| t.has_drops);
+            let treasure = tpl.map(|t| t.treasure).unwrap_or(0);
+            let series = tpl.map(|t| t.series.clamp(0, 4) as u8).unwrap_or(0);
             let drop_rate_file = tpl.map(|t| t.drop_rate_file.clone()).unwrap_or_default();
             // Mirrors KNpcSet::Add (`KNpcSet.cpp:324`): only `bSpecialNpc` spawns get `m_cGold.SetGoldTypeAndBackData()`
             let can_be_gold = s.special && kind == 0 && walk_speed > 0 && s.script.is_empty();
@@ -855,12 +1070,19 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 ai_mode,
                 vision_radius,
                 active_radius,
-                phys_res: 0,
-                series: tpl.map(|t| t.series).unwrap_or(-1),
-                fire_res: 0,
-                cold_res: 0,
-                light_res: 0,
-                poison_res: 0,
+                phys_res: stats.phys_res,
+                fire_res: stats.fire_res,
+                cold_res: stats.cold_res,
+                light_res: stats.light_res,
+                poison_res: stats.poison_res,
+                phys_res_max,
+                fire_res_max,
+                cold_res_max,
+                light_res_max,
+                poison_res_max,
+                life_replenish: stats.life_replenish,
+                hit_recover,
+                hurt_frame,
                 base_hp_max: stats.hp_max,
                 base_exp: stats.exp,
                 base_ar: stats.ar,
@@ -869,6 +1091,20 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 base_max_dmg: stats.max_dmg,
                 base_walk_speed: walk_speed,
                 base_has_drops: has_drops,
+                base_treasure: treasure,
+                base_phys_res: stats.phys_res,
+                base_fire_res: stats.fire_res,
+                base_cold_res: stats.cold_res,
+                base_light_res: stats.light_res,
+                base_poison_res: stats.poison_res,
+                base_phys_res_max: phys_res_max,
+                base_fire_res_max: fire_res_max,
+                base_cold_res_max: cold_res_max,
+                base_light_res_max: light_res_max,
+                base_poison_res_max: poison_res_max,
+                base_life_replenish: stats.life_replenish,
+                series,
+                treasure,
                 revive_ticks: tpl.map(|t| t.revive_ticks).unwrap_or(960),
                 has_drops,
                 drop_rate_file,
@@ -885,6 +1121,8 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 poison_interval: 0,
                 poison_caster: None,
                 curses: Vec::new(),
+                death_calc_exp: NpcDeathCalcExp::default(),
+                cur_camp: None,
             });
             next_id += 1;
         }
@@ -915,6 +1153,61 @@ pub fn apply_deadly_strike(dmg: i32, pct: i32, seed: u64) -> i32 {
         dmg.saturating_mul(2)
     } else {
         dmg
+    }
+}
+
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`, `m_CurrentManaShield`):
+/// `nManaDamage = pct * dmg / 100`. If current mana covers it, deduct from both mana and HP dmg.
+/// Otherwise mana becomes `0` and HP damage is **not** reduced.
+pub fn apply_mana_shield(dmg: i32, mana: i32, mana_shield_pct: i32) -> (i32, i32) {
+    if dmg <= 0 || mana_shield_pct <= 0 {
+        return (dmg, mana);
+    }
+    let mana_dmg = (mana_shield_pct as i64 * dmg as i64 / 100) as i32;
+    let new_mana = mana - mana_dmg;
+    if new_mana < 0 {
+        (dmg, 0)
+    } else {
+        ((dmg - mana_dmg).max(0), new_mana)
+    }
+}
+
+/// Mirrors elemental armor absorption (`KNpc.cpp:2156-2225`, attrs `129..=133`):
+/// returns `(remaining_damage, remaining_armor)`.
+pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
+    if dmg <= 0 || armor_pool <= 0 {
+        return (dmg, armor_pool.max(0));
+    }
+    let next = armor_pool - dmg;
+    if next < 0 {
+        (-next, 0)
+    } else {
+        (0, next)
+    }
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `FatallyStrike` at `0xe4`):
+/// returns extra HP damage equal to `(max(0, 100 - res_pct) * (target_life / 4)) / 100` on hit.
+pub fn apply_fatally_strike(target_life: i32, pct: i32, res_pct: i32, seed: u64) -> i32 {
+    if target_life > 0 && pct > 0 && rng_percent(seed) < pct.min(100) {
+        let eff = (100 - res_pct).max(0) as i64;
+        (eff * (target_life / 4) as i64 / 100) as i32
+    } else {
+        0
+    }
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `KnockBack` at `0xc4`).
+pub fn roll_knockback(pct: i32, seed: u64) -> bool {
+    pct > 0 && rng_percent(seed) < pct.min(100)
+}
+
+/// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `Stun` at `0xf4`).
+pub fn roll_stun_frames(pct: i32, base_frames: u64, seed: u64) -> u64 {
+    if pct > 0 && base_frames > 0 && rng_percent(seed) < pct.min(100) {
+        base_frames
+    } else {
+        0
     }
 }
 
@@ -984,6 +1277,7 @@ pub struct NpcDeathEvent {
     pub acct: String,
     pub npc_id: u32,
     pub exp: i32,
+    pub hp_max: i32,
     pub npc_level: i16,
     pub npc_elite: u8,
     pub npc_name: String,
@@ -992,8 +1286,19 @@ pub struct NpcDeathEvent {
     pub npc_y: i32,
     pub has_drops: bool,
     pub drop_rate_file: String,
+    pub treasure: i32,
+    pub series: u8,
     pub script: String,
     pub prev_temps: [i32; 3],
+    /// Accumulated per-party damage records from `KNpcDeathCalcExp::CalcExp`
+    /// (`(leader_or_solo_acct, total_damage)`).
+    pub damage_records: Vec<(String, i64)>,
+}
+
+/// Resolves `acct` to its `KNpcDeathCalcExp` slot key using a precomputed `team_leaders` map.
+#[inline]
+pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a str) -> &'a str {
+    team_leaders.get(acct).map(String::as_str).unwrap_or(acct)
 }
 
 /// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` -> `npcs` -> `ground_items`.
@@ -1008,6 +1313,7 @@ pub fn tick_npcs(
     next_uid: &AtomicU32,
     obstacles: &HashMap<(i32, i32, i32), Obstacles>,
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     let mut poison_deaths = Vec::new();
     // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
@@ -1050,6 +1356,7 @@ pub fn tick_npcs(
                     npc.poison_interval = 0;
                     npc.poison_caster = None;
                     npc.curses.clear();
+                    npc.death_calc_exp.clear();
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                     npc.rand_change_gold(seed, gold_templates);
@@ -1072,6 +1379,12 @@ pub fn tick_npcs(
         }
 
         npc.prune_curses(now);
+        npc.death_calc_exp.active();
+
+        // Mirrors `KNpc::ProcessState` (`jx_linux_y` `0x0809f6f0`): natural life replenish every 10 frames.
+        if now % 10 == 0 && npc.life_replenish != 0 && npc.hp > 0 {
+            npc.hp = (npc.hp + npc.life_replenish).clamp(0, npc.hp_max);
+        }
 
         // Five-Elements Poison DoT (Độc sát) — runs every tick regardless of Hurt/Attack animation
         // so continuous hits or mob swings never pause poison damage.
@@ -1085,6 +1398,10 @@ pub fn tick_npcs(
                 npc.poison_dmg = 0;
                 npc.poison_interval = 0;
                 npc.poison_caster = None;
+            }
+            if let Some(ref acct) = credit_acct {
+                let key = party_key_from(team_leaders, acct);
+                npc.record_damage(key, pdmg);
             }
             npc.hp = (npc.hp - pdmg).max(0);
             if let Some(ref acct) = credit_acct {
@@ -1100,6 +1417,7 @@ pub fn tick_npcs(
                 };
                 npc.aggro = None;
                 npc.poison_caster = None;
+                let damage_records = npc.death_calc_exp.take_entries();
                 if let Some(acct) = credit_acct {
                     let prev_temps = accounts
                         .get(&acct)
@@ -1116,6 +1434,7 @@ pub fn tick_npcs(
                         acct,
                         npc_id: npc.id,
                         exp: npc.exp,
+                        hp_max: npc.hp_max,
                         npc_level: npc.level,
                         npc_elite: npc.elite,
                         npc_name: npc.name.clone(),
@@ -1124,8 +1443,11 @@ pub fn tick_npcs(
                         npc_y: npc.y,
                         has_drops: npc.has_drops,
                         drop_rate_file: npc.drop_rate_file.clone(),
+                        treasure: npc.treasure,
+                        series: npc.series,
                         script: npc.script.clone(),
                         prev_temps,
+                        damage_records,
                     });
                 }
                 npc.recover_gold_data();
@@ -1202,17 +1524,21 @@ pub fn tick_npcs(
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
                     if check_hit_target(npc.ar, role.stats.defense(), 0, seed) {
+                        let eb = role.stats.compute_equip_bonuses();
                         let (rphy, _, _, _, _) = role.stats.resistances(player_tables);
                         let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
                         // Mirrors KNpc::CalcDamage: nDamage = nDamage * (100 - nRes) / 100.
-                        let dmg = (raw * (100 - rphy) / 100).max(1);
+                        let mitigated = (raw * (100 - rphy) / 100).max(1);
+                        let (after_armor, _) = apply_elemental_armor(mitigated, eb.physics_armor_v);
+                        let (dmg, new_mana) =
+                            apply_mana_shield(after_armor, role.stats.mana, eb.mana_shield_pct);
+                        role.stats.mana = new_mana;
                         role.stats.life = (role.stats.life - dmg).max(0);
                         if role.stats.move_state == crate::player::MoveState::Sit {
                             role.stats.move_state = crate::player::MoveState::Stand;
                         }
                         role.pending_events.push(format!("phit {} {dmg}", npc.id));
                         if dmg > 0 {
-                            let eb = role.stats.compute_equip_bonuses();
                             // `magic_damagetomana_p` (`KNpc::CalcDamage`): mana += pct * damage taken / 100.
                             if eb.dmg_to_mana > 0 {
                                 role.stats.mana =
@@ -1222,6 +1548,10 @@ pub fn tick_npcs(
                             // `flat + damage * pct / 100` (NPC hits are melee).
                             let reflect = eb.melee_ret.max(0) + dmg * eb.melee_ret_pct.max(0) / 100;
                             if reflect > 0 && npc.hp > 0 {
+                                if let Some(ref acct) = npc.aggro.clone() {
+                                    let key = party_key_from(team_leaders, acct);
+                                    npc.record_damage(key, reflect);
+                                }
                                 npc.hp = (npc.hp - reflect).max(0);
                                 role.pending_events
                                     .push(format!("hit {} {} {} {}", npc.id, reflect, npc.hp, npc.hp_max));
@@ -1230,6 +1560,7 @@ pub fn tick_npcs(
                                         death_tick: now,
                                         revive_at: now + npc.revive_ticks,
                                     };
+                                    let damage_records = npc.death_calc_exp.take_entries();
                                     if let Some(acct) = npc.aggro.take() {
                                         let prev_temps = [
                                             role.stats.task_temps.get(&28).copied().unwrap_or(0),
@@ -1240,6 +1571,7 @@ pub fn tick_npcs(
                                             acct,
                                             npc_id: npc.id,
                                             exp: npc.exp,
+                                            hp_max: npc.hp_max,
                                             npc_level: npc.level,
                                             npc_elite: npc.elite,
                                             npc_name: npc.name.clone(),
@@ -1248,8 +1580,11 @@ pub fn tick_npcs(
                                             npc_y: npc.y,
                                             has_drops: npc.has_drops,
                                             drop_rate_file: npc.drop_rate_file.clone(),
+                                            treasure: npc.treasure,
+                                            series: npc.series,
                                             script: npc.script.clone(),
                                             prev_temps,
+                                            damage_records,
                                         });
                                     }
                                     npc.recover_gold_data();
@@ -1275,6 +1610,9 @@ pub fn tick_npcs(
                                     x: role.x,
                                     y: role.y,
                                     spawned_tick: now,
+                                    owner: None,
+                                    belong_until: 0,
+                                    life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
                                     kind: GroundKind::Money(dropped_money),
                                 });
                             }
@@ -1437,7 +1775,9 @@ mod tests {
         let base_def = npcs[idx].def;
         let base_hp = npcs[idx].hp_max;
         let base_name = npcs[idx].name.clone();
-        assert_eq!(npcs[idx].apply_resist(100, None), 100);
+        let base_phys_res = npcs[idx].phys_res;
+        let base_phys_dmg = npcs[idx].apply_resist(100, None);
+        assert_eq!(base_phys_dmg, 100 - base_phys_res);
 
         npcs[idx].apply_gold_template(0, &gold_templates.rows[0]);
         assert_eq!(npcs[idx].elite, 1);
@@ -1447,14 +1787,15 @@ mod tests {
         assert_eq!(npcs[idx].apply_resist(100, None), 50);
         assert_eq!(npcs[idx].apply_resist(100, Some(crate::player::SkillElement::Fire)), 50);
 
-        // On death, RecoverBackData() reverts to normal stats
+        // On death, RecoverBackData() reverts to normal stats (including base resists from NpcS.txt)
         npcs[idx].recover_gold_data();
         assert_eq!(npcs[idx].elite, 0);
         assert_eq!(npcs[idx].gold_type, None);
         assert_eq!(npcs[idx].name, base_name);
         assert_eq!(npcs[idx].def, base_def);
         assert_eq!(npcs[idx].hp_max, base_hp);
-        assert_eq!(npcs[idx].apply_resist(100, None), 100);
+        assert_eq!(npcs[idx].phys_res, base_phys_res);
+        assert_eq!(npcs[idx].apply_resist(100, None), base_phys_dmg);
 
         // Across 200 revives, a bSpecialNpc spawn rolls ~20% elite (never 100% continuous)
         let mut gold_hits = 0usize;
@@ -1521,11 +1862,18 @@ mod tests {
             elite: 0,
             gold_type: None,
             phys_res: 0,
-            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
             poison_res: 0,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
             base_hp_max: 500,
             base_exp: 100,
             base_ar: 100,
@@ -1534,6 +1882,20 @@ mod tests {
             base_max_dmg: 20,
             base_walk_speed: 6,
             base_has_drops: false,
+            base_treasure: 0,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 0,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 360,
             has_drops: false,
             drop_rate_file: String::new(),
@@ -1550,6 +1912,8 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         let mut stats = crate::player::CharacterStats::new_wood(&tables);
@@ -1577,6 +1941,7 @@ mod tests {
             last_move_at: None,
             last_attack_at: None,
             pk_switch_at: None,
+            revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
@@ -1614,6 +1979,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs[0].aggro.as_deref(), Some("tester"), "AIMode=3 must auto-aggro player in VisionRadius");
         assert_eq!(npcs[1].aggro, None, "AIMode=4 (passive) must not auto-aggro");
@@ -1635,6 +2001,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs_safe[0].aggro, None, "must not aggro player inside safe_zones");
 
@@ -1650,6 +2017,7 @@ mod tests {
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert_eq!(npcs_safe[0].aggro, None, "must not aggro player with fight_state == 0");
     }
@@ -1687,11 +2055,18 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             elite: 0,
             gold_type: None,
             phys_res: 0,
-            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
             poison_res: 0,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
             base_hp_max: 500,
             base_exp: 350,
             base_ar: 100,
@@ -1700,6 +2075,20 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             base_max_dmg: 20,
             base_walk_speed: 6,
             base_has_drops: true,
+            base_treasure: 1,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 0,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
+            series: 0,
+            treasure: 1,
             revive_ticks: 960,
             has_drops: true,
             drop_rate_file: String::new(),
@@ -1716,6 +2105,8 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             poison_interval: 18,
             poison_caster: Some("matansat".into()),
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
@@ -1735,6 +2126,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.state.is_dead());
         assert_eq!(deaths.len(), 1);
@@ -1804,11 +2196,18 @@ pc\战斗_wul20_罗宵七鬼.lua"
             vision_radius: 400,
             active_radius: 700,
             phys_res: 0,
-            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
             poison_res: 20,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
             base_hp_max: 1000,
             base_exp: 100,
             base_ar: 100,
@@ -1817,6 +2216,20 @@ pc\战斗_wul20_罗宵七鬼.lua"
             base_max_dmg: 20,
             base_walk_speed: 4,
             base_has_drops: false,
+            base_treasure: 0,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 20,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 360,
             has_drops: false,
             drop_rate_file: String::new(),
@@ -1833,6 +2246,8 @@ pc\战斗_wul20_罗宵七鬼.lua"
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         // Baseline: 60 frames poison stays 60 frames; 100 poison dmg against 20% res -> 80
@@ -1888,6 +2303,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.hp < 500, "poison DoT must deal damage during Hurt state");
         assert_eq!(npc.poison_ticks, 11);
@@ -1904,8 +2320,289 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &next_uid,
             &obstacles,
             &safe_zones,
+            &HashMap::new(),
         );
         assert!(npc.hp < hp_after_hurt, "poison DoT must deal damage during Attack state");
         assert_eq!(npc.poison_ticks, 10);
+    }
+
+    #[test]
+    fn death_calc_exp_tracks_three_parties_clamps_and_expires() {
+        let mut tracker = NpcDeathCalcExp::default();
+        tracker.add_damage("p1", 300);
+        tracker.add_damage("p2", 200);
+        tracker.add_damage("p3", 100);
+        // 4th party is ignored when all 3 slots are occupied.
+        tracker.add_damage("p4", 500);
+        assert_eq!(tracker.slots[0].attack_acct, "p1");
+        assert_eq!(tracker.slots[1].attack_acct, "p2");
+        assert_eq!(tracker.slots[2].attack_acct, "p3");
+
+        // Advance 1199 frames; refresh p1 only.
+        for _ in 0..(MAX_CALC_EXP_TIME - 1) {
+            tracker.active();
+        }
+        tracker.add_damage("p1", 50);
+        assert_eq!(tracker.slots[0].total_damage, 350);
+        assert_eq!(tracker.slots[0].time_left, MAX_CALC_EXP_TIME);
+        assert_eq!(tracker.slots[1].time_left, 1);
+
+        // One more tick expires p2 and p3, keeping p1.
+        tracker.active();
+        assert_eq!(tracker.slots[0].attack_acct, "p1");
+        assert!(tracker.slots[1].attack_acct.is_empty());
+        assert!(tracker.slots[2].attack_acct.is_empty());
+
+        // Freed slot accepts p4.
+        tracker.add_damage("p4", 250);
+        let entries = tracker.take_entries();
+        assert_eq!(entries, vec![("p1".to_string(), 350), ("p4".to_string(), 250)]);
+        assert!(tracker.slots.iter().all(|s| s.attack_acct.is_empty() && s.total_damage == 0 && s.time_left == 0));
+    }
+
+    #[test]
+    fn record_damage_clamps_to_remaining_hp() {
+        let mut tracker = NpcDeathCalcExp::default();
+        let mut npc_hp = 80;
+        let clamp = |hp: i32, raw: i32| raw.max(0).min(hp.max(0));
+        tracker.add_damage("a", clamp(npc_hp, 50));
+        npc_hp -= 50;
+        tracker.add_damage("b", clamp(npc_hp, 9999));
+        let entries = tracker.take_entries();
+        assert_eq!(entries, vec![("a".to_string(), 50), ("b".to_string(), 30)]);
+    }
+
+    fn test_npc() -> NpcInstance {
+        NpcInstance {
+            id: 1,
+            world: 53,
+            template: 0,
+            name: "Test".into(),
+            base_name: "Test".into(),
+            script: String::new(),
+            kind: 0,
+            level: 10,
+            elite: 0,
+            can_be_gold: false,
+            gold_type: None,
+            cur_frame: 0,
+            spawn_x: 0,
+            spawn_y: 0,
+            x: 0,
+            y: 0,
+            hp: 1000,
+            hp_max: 1000,
+            exp: 100,
+            ar: 100,
+            def: 100,
+            min_dmg: 10,
+            max_dmg: 20,
+            walk_speed: 4,
+            attack_frame: 20,
+            ai_mode: 4,
+            vision_radius: 400,
+            active_radius: 700,
+            phys_res: 0,
+            fire_res: 0,
+            cold_res: 0,
+            light_res: 0,
+            poison_res: 0,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
+            base_hp_max: 1000,
+            base_exp: 100,
+            base_ar: 100,
+            base_def: 100,
+            base_min_dmg: 10,
+            base_max_dmg: 20,
+            base_walk_speed: 4,
+            base_has_drops: false,
+            base_treasure: 0,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 0,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
+            series: 0,
+            treasure: 0,
+            revive_ticks: 360,
+            has_drops: false,
+            drop_rate_file: String::new(),
+            state: NpcState::Stand,
+            aggro: None,
+            next_attack_tick: 0,
+            patrol_target: None,
+            next_patrol_tick: 0,
+            slow_until: 0,
+            stun_until: 0,
+            poison_ticks: 0,
+            poison_dmg: 0,
+            next_poison_tick: 0,
+            poison_interval: 0,
+            poison_caster: None,
+            curses: Vec::new(),
+            death_calc_exp: NpcDeathCalcExp::default(),
+            cur_camp: None,
+        }
+    }
+
+    #[test]
+    fn do_hurt_follows_jx_linux_y_hit_recover_and_chance() {
+        let mut npc = test_npc();
+        npc.hurt_frame = 12;
+        npc.hit_recover = 100;
+        for seed in 0..50u64 {
+            assert!(!npc.try_do_hurt(100, seed), "HitRecover >= 100 must never hurt");
+        }
+        assert_eq!(npc.state, NpcState::Stand);
+
+        npc.hit_recover = 50;
+        let hurt_seed = (0..1000u64).find(|&s| rng_percent(s) >= 50).unwrap();
+        let no_hurt_seed = (0..1000u64).find(|&s| rng_percent(s) < 50).unwrap();
+        assert!(!npc.try_do_hurt(100, no_hurt_seed));
+        assert!(npc.try_do_hurt(100, hurt_seed));
+        // (12 * (100 - 50) / 100).max(1) = 6 frames
+        assert_eq!(npc.state, NpcState::Hurt { until: 106 });
+        // Already Hurt -> ignored
+        assert!(!npc.try_do_hurt(102, hurt_seed));
+    }
+
+    #[test]
+    fn apply_resist_respects_resist_max_and_95_cap() {
+        let mut npc = test_npc();
+        npc.fire_res = 80;
+        npc.fire_res_max = 60;
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Fire)), 40);
+
+        npc.fire_res = 99;
+        npc.fire_res_max = 0; // fallback cap 95
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Fire)), 5);
+
+        npc.fire_res = 99;
+        npc.fire_res_max = 120; // still capped at 95
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Fire)), 5);
+    }
+
+    #[test]
+    fn recover_gold_data_restores_base_resists_and_regen() {
+        let mut npc = test_npc();
+        npc.can_be_gold = true;
+        npc.gold_type = Some(0);
+        npc.base_fire_res = 35;
+        npc.base_cold_res = 20;
+        npc.base_light_res = 15;
+        npc.base_poison_res = 10;
+        npc.base_phys_res = 25;
+        npc.base_fire_res_max = 75;
+        npc.base_life_replenish = 12;
+        npc.fire_res = 85;
+        npc.fire_res_max = 90;
+        npc.life_replenish = 50;
+
+        npc.recover_gold_data();
+        assert_eq!(npc.fire_res, 35);
+        assert_eq!(npc.cold_res, 20);
+        assert_eq!(npc.light_res, 15);
+        assert_eq!(npc.poison_res, 10);
+        assert_eq!(npc.phys_res, 25);
+        assert_eq!(npc.fire_res_max, 75);
+        assert_eq!(npc.life_replenish, 12);
+    }
+
+    #[test]
+    fn npc_template_and_level_data_load_from_npcs_txt() {
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let tpls = NpcTemplateTable::load(&root);
+        let mut eval = NpcLevelScriptEvaluator::new(&root);
+        let mut saw_resist = false;
+        let mut saw_regen = false;
+        let mut saw_hit_recover_100 = false;
+        for row in &tpls.rows {
+            if row.hit_recover >= 100 {
+                saw_hit_recover_100 = true;
+            }
+            if row.kind != 0 || row.level_script.is_empty() {
+                continue;
+            }
+            if !saw_resist || !saw_regen {
+                let s = eval.eval_with_series_and_level_data(
+                    &row.level_script,
+                    row.series,
+                    50,
+                    &row.params,
+                    &row.level_data,
+                );
+                if s.fire_res != 0 || s.cold_res != 0 || s.light_res != 0 || s.poison_res != 0 || s.phys_res != 0 {
+                    saw_resist = true;
+                }
+                if s.life_replenish != 0 {
+                    saw_regen = true;
+                }
+            }
+            if saw_resist && saw_regen && saw_hit_recover_100 {
+                break;
+            }
+        }
+        assert!(saw_resist, "expected at least one NpcS.txt monster with non-zero resist via GetNpcLevelData");
+        assert!(saw_regen, "expected at least one NpcS.txt monster with non-zero LifeReplenish via GetNpcLevelData");
+        assert!(saw_hit_recover_100, "expected at least one NpcS.txt monster with HitRecover >= 100");
+    }
+
+    #[test]
+    fn mana_shield_matches_calc_damage_0x0809e790() {
+        // Enough mana: deducts from both mana and HP damage.
+        assert_eq!(apply_mana_shield(100, 80, 30), (70, 50));
+        // Insufficient mana: mana becomes 0, HP damage is NOT reduced.
+        assert_eq!(apply_mana_shield(100, 20, 30), (100, 0));
+        // Zero/disabled shield: unchanged.
+        assert_eq!(apply_mana_shield(100, 80, 0), (100, 80));
+    }
+
+    #[test]
+    fn elemental_armor_absorbs_and_breaks_cleanly() {
+        assert_eq!(apply_elemental_armor(40, 100), (0, 60));
+        assert_eq!(apply_elemental_armor(120, 100), (20, 0));
+        assert_eq!(apply_elemental_armor(50, 0), (50, 0));
+    }
+
+    #[test]
+    fn fatally_strike_knockback_and_stun_roll_match_receive_damage() {
+        // 100% fatally strike on 400 HP with 0 res -> 100 extra dmg; with 40% res -> 60 extra dmg.
+        assert_eq!(apply_fatally_strike(400, 100, 0, 1), 100);
+        assert_eq!(apply_fatally_strike(400, 100, 40, 1), 60);
+        assert_eq!(apply_fatally_strike(400, 100, 120, 1), 0);
+        assert_eq!(apply_fatally_strike(400, 0, 0, 1), 0);
+        // Knockback & stun at 0% / 100%.
+        assert!(!roll_knockback(0, 1));
+        assert!(roll_knockback(100, 1));
+        assert_eq!(roll_stun_frames(0, 18, 1), 0);
+        assert_eq!(roll_stun_frames(100, 18, 1), 18);
+    }
+
+    #[test]
+    fn poison_damage_reduce_v_matches_0x080ae070() {
+        let mut st = CombatStatus::default();
+        st.apply_poison_mix(0, "p1", 50, 5, 10, 0);
+        st.apply_poison_damage_reduce(20);
+        assert_eq!(st.poison_dmg, 30);
+        assert!(st.poison_ticks > 0);
+        st.apply_poison_damage_reduce(30);
+        assert_eq!(st.poison_dmg, 0);
+        assert_eq!(st.poison_ticks, 0);
+        assert!(st.poison_caster.is_none());
     }
 }

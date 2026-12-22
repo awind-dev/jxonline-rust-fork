@@ -149,6 +149,19 @@ impl TeamManager {
         self.teams.iter().find(|t| t.id == id)
     }
 
+    /// Maps every online team member (including leader) to their party leader's account.
+    /// Used as the `KNpcDeathCalcExp::AddDamage` slot key without holding the `teams` lock.
+    pub fn leader_map(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for t in &self.teams {
+            out.insert(t.leader.clone(), t.leader.clone());
+            for m in &t.members {
+                out.insert(m.clone(), t.leader.clone());
+            }
+        }
+        out
+    }
+
     fn index_of(&self, acct: &str) -> Option<usize> {
         self.teams.iter().position(|t| t.leader == acct || t.members.iter().any(|m| m == acct))
     }

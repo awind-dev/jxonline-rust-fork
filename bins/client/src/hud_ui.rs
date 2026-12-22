@@ -480,26 +480,9 @@ impl PotionCatalog {
     }
 }
 
-fn load_skill_names_vi(files: &Files) -> HashMap<u16, (String, String)> {
-    let mut out = HashMap::new();
-    let Some(txt) = files.text("settings/skill_names_vi.txt") else {
-        return out;
-    };
-    for line in txt.lines().skip(1) {
-        let mut parts = line.trim_end_matches('\r').splitn(3, '\t');
-        let Some(id_s) = parts.next() else { continue };
-        let Ok(id) = id_s.trim().parse::<u16>() else { continue };
-        let name = parts.next().unwrap_or("").trim().to_string();
-        let desc = parts.next().unwrap_or("").trim().to_string();
-        out.insert(id, (name, desc));
-    }
-    out
-}
-
 impl SkillCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
-        let vi_map = load_skill_names_vi(files);
         let Some(txt) = files.text("settings/Skills.txt") else {
             warn!("missing settings/Skills.txt");
             return Self(map);
@@ -585,17 +568,10 @@ impl SkillCatalog {
                 continue;
             };
             let raw_name = cells.get(c_name).map(|s| s.trim()).unwrap_or("");
-            let fallback_name = crate::vi::skill_name(id, raw_name);
+            let name = crate::vi::skill_name(id, raw_name);
             let icon = cells.get(c_icon).map(|s| s.trim()).unwrap_or("").to_string();
             let raw_desc = cell_str(&cells, c_desc);
-            let (name, desc) = if let Some((vi_name, vi_desc)) = vi_map.get(&id) {
-                (
-                    if vi_name.is_empty() { fallback_name } else { vi_name.clone() },
-                    if vi_desc.is_empty() { raw_desc } else { vi_desc.clone() },
-                )
-            } else {
-                (fallback_name, raw_desc)
-            };
+            let desc = crate::vi::skill_desc(id).unwrap_or(raw_desc);
 
             let mut lvl_settings = Vec::new();
             for &(cs, cd) in &lvl_cols {
@@ -687,6 +663,7 @@ pub struct SkillEntry {
     pub max_level: i32,
     pub req_level: i32,
     pub skill_style: i32,
+    pub is_aura: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -737,6 +714,8 @@ pub struct PlayerStats {
     pub fight_state: i32,
     /// `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
+    /// PK value, 0 to 10.
+    pub pk_value: i32,
     pub sex: i32,
     pub synced: bool,
     pub faction: String,
@@ -802,6 +781,7 @@ impl Default for PlayerStats {
             server_sit: false,
             fight_state: 0,
             pk_mode: 0,
+            pk_value: 0,
             sex: 0,
             synced: false,
             faction: String::new(),
@@ -962,6 +942,7 @@ impl PlayerStats {
                 "sit" => self.server_sit = val != 0,
                 "fight" => self.fight_state = val,
                 "pk" => self.pk_mode = val.clamp(0, 2) as u8,
+                "pkv" => self.pk_value = val.max(0),
                 "sex" => self.sex = val,
                 "cash" => self.cash = val.max(0),
                 "camp" => self.camp = val,
@@ -1212,7 +1193,7 @@ impl PlayerStats {
             } else if let Some(sk) = self
                 .skills
                 .iter()
-                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1 && s.skill_style != 3)
+                .find(|s| !matches!(s.id, 1 | 2 | 53 | 210) && s.level >= 1 && s.skill_style != 3 && !s.is_aura)
             {
                 self.right_skill = Some(sk.id);
             }
@@ -1468,6 +1449,7 @@ pub enum StatusField {
     RLight,
     RFire,
     RPois,
+    PkValue,
 }
 
 #[derive(Component)]
@@ -2634,6 +2616,7 @@ pub fn sync_status_panel(
             StatusField::RPhy => t.text = format!("{}%", stats.rphy),
             StatusField::RCold => t.text = format!("{}%", stats.rcold),
             StatusField::RLight => t.text = format!("{}%", stats.rlight),
+            StatusField::PkValue => t.text = stats.pk_value.to_string(),
             StatusField::RFire => t.text = format!("{}%", stats.rfire),
             StatusField::RPois => t.text = format!("{}%", stats.rpois),
         }
@@ -2822,12 +2805,12 @@ mod tests {
     fn skill_slots_collapse_basic_attacks_and_bind_f2_f8() {
         let mut st = PlayerStats::default();
         st.skills = vec![
-            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0, skill_style: 0 },
-            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10, skill_style: 0 },
-            SkillEntry { id: 62, level: 17, max_level: 20, req_level: 10, skill_style: 3 },
-            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0, skill_style: 10 },
+            SkillEntry { id: 53, level: 1, max_level: 20, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 1, level: 1, max_level: 1, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 2, level: 1, max_level: 1, req_level: 0, skill_style: 0, is_aura: false },
+            SkillEntry { id: 45, level: 1, max_level: 20, req_level: 10, skill_style: 0, is_aura: false },
+            SkillEntry { id: 62, level: 17, max_level: 20, req_level: 10, skill_style: 3, is_aura: false },
+            SkillEntry { id: 210, level: 1, max_level: 1, req_level: 0, skill_style: 10, is_aura: false },
         ];
         st.on_skills_synced();
         let vis: Vec<u16> = st.visible_skills().iter().map(|s| s.id).collect();
@@ -2971,6 +2954,7 @@ mod tests {
                 max_level: 1,
                 req_level: 1,
                 skill_style: 0,
+                is_aura: false,
             },
             SkillEntry {
                 id: 69, // Vô Hình Độc (IsAura = 1, LRSkill = 2)
@@ -2978,6 +2962,7 @@ mod tests {
                 max_level: 20,
                 req_level: 10,
                 skill_style: 2,
+                is_aura: true,
             },
         ];
         let left_ids: Vec<u16> = st
@@ -3051,5 +3036,17 @@ mod tests {
             assert!(r.x + r.w <= skill.x, "slot {i} runs under the left skill");
             assert!(BOTTOM_SOLID.iter().any(|s| s.contains(Vec2::new(r.x, r.y))), "slot {i} lets clicks through");
         }
+    }
+
+    #[test]
+    fn on_skills_synced_does_not_auto_assign_aura_to_right_slot() {
+        let mut st = PlayerStats::default();
+        st.right_skill = None;
+        st.skills = vec![
+            SkillEntry { id: 53, level: 1, max_level: 1, req_level: 1, skill_style: 0, is_aura: false },
+            SkillEntry { id: 69, level: 5, max_level: 20, req_level: 10, skill_style: 2, is_aura: true },
+        ];
+        st.on_skills_synced();
+        assert_eq!(st.right_skill, None, "aura skill must not be auto-assigned to right slot");
     }
 }

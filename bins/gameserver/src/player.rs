@@ -173,6 +173,12 @@ pub struct EvaluatedSkillDamage {
     pub series: i32,
     /// `seriesdamage_p` from skill Lua script (five-element counter resistance reduction).
     pub series_damage_p: i32,
+    /// Equipment `72`/`147` (`magic_stun*_p`) snapshotted at cast time.
+    pub stun_pct: i32,
+    /// Equipment `69`/`145` (`magic_knockback*_p`) snapshotted at cast time.
+    pub knockback_pct: i32,
+    /// Equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
+    pub fatally_strike_pct: i32,
 }
 
 /// Authentic JX1 five-element counter check (`0x0808b420`):
@@ -910,8 +916,8 @@ pub struct PlayerTables {
     pub lead_levels: Vec<(i64, i32)>,
     /// `level_add.txt` `LeadExpShare` per series (KLevelAdd::GetLeadExpShare).
     pub lead_exp_share: [i32; 5],
-    /// `PKRate.ini` `[PK] rate` (`m_nPKDamageRate`, default 20%).
-    pub pk_damage_rate: i32,
+    /// `PKRate.ini` and `PKPunish.txt`.
+    pub pk: crate::pk::PkConfig,
 }
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
@@ -1190,10 +1196,6 @@ impl PlayerTables {
             }
         }
 
-        let pk_damage_rate = match root.read_text(r"\settings\npc\PKRate.ini") {
-            Ok(txt) => IniFile::parse(&txt).get_int("PK", "rate", 20).clamp(1, 200),
-            Err(_) => 20,
-        };
         Self {
             walk_speed,
             run_speed,
@@ -1205,7 +1207,7 @@ impl PlayerTables {
             skill_by_name,
             lead_levels,
             lead_exp_share,
-            pk_damage_rate,
+            pk: crate::pk::PkConfig::load(root),
         }
     }
 
@@ -1408,31 +1410,6 @@ pub fn skill_exp_to_next(level: i32) -> i64 {
 
 pub const GAME_UPDATE_TIME: i32 = 10;
 
-/// Checks Minh Phụng-accurate PK attack rules (`KNpcSet.cpp:136-154`, `1168-1186`):
-/// - `pk_mode == 0` (Luyện công): cannot attack other players.
-/// - `cur_camp == 0` (chữ trắng / tân thủ): cannot attack or be attacked by players.
-/// - `pk_mode == 2` (Đồ sát / `camp_free`): can attack BOTH different-color AND same-color non-white
-///   players, even if the target is in Luyện công.
-/// - `pk_mode == 1` (Chiến đấu): can attack different-color players only; same-color cannot fight.
-pub fn can_pk_attack(attacker: &CharacterStats, target: &CharacterStats) -> Result<(), &'static str> {
-    if attacker.pk_mode == 0 {
-        return Err("Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!");
-    }
-    if attacker.cur_camp == 0 || target.cur_camp == 0 {
-        return Err("Không thể tấn công người chơi chữ trắng (tân thủ)!");
-    }
-    if attacker.pk_mode == 2 || target.pk_mode == 2 {
-        return Ok(());
-    }
-    if target.pk_mode == 0 {
-        return Err("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!");
-    }
-    if attacker.cur_camp == target.cur_camp {
-        return Err("Hai người cùng màu không thể tấn công nhau ở chế độ Chiến đấu!");
-    }
-    Ok(())
-}
-
 /// Active potion HoT state matching `KState` (`m_LifeState` / `m_ManaState` in `KNpc.cpp` & `KNpcAttribModify.cpp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PotionState {
@@ -1514,6 +1491,17 @@ pub struct AuraStateBonus {
     pub fire_enhance_p: i32,
 }
 
+/// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
+pub const TOWN_PORTAL_TIME_FRAMES: i32 = 0x708;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortalPos {
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+    pub remaining_frames: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1548,6 +1536,10 @@ pub struct CharacterStats {
     pub fight_state: i32,
     /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
+    /// PK value (`KPlayerPK::m_nPKValue`), 0 to 10.
+    pub pk_value: i32,
+    /// `KNpc::SetFightMode` ran since the last tick; it closes the revenge (`pk::tick`). Not saved.
+    pub fight_mode_set: bool,
     pub tasks: HashMap<i32, i32>,
     pub task_temps: HashMap<i32, i32>,
     pub event_items: HashMap<String, i32>,
@@ -1556,11 +1548,12 @@ pub struct CharacterStats {
     pub bag: Vec<ItemInstance>,
     pub store_box: Vec<ItemInstance>,
     pub store_cash: i32,
-    pub portals: i32,
     /// Visited coach stations (`AddStation` / `GetStation`).
     pub stations: Vec<i32>,
     /// Visited cave waypoints (`AddTermini` / `GetWayPoint`).
     pub waypoints: Vec<i32>,
+    /// Saved return point from Town Portal (`KPlayer::m_sPortalPos`).
+    pub portal_pos: Option<PortalPos>,
     /// Leadership level (统率等级); see `PlayerTables::lead_member_count`.
     pub lead_level: i32,
     /// Cumulative leadership EXP.
@@ -1581,6 +1574,14 @@ pub struct CharacterStats {
     pub aura_bonuses: Vec<(u16, AuraStateBonus)>,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
     pub disabled_use_town_p: bool,
+    /// Active player `KTimerTaskFun` id (0 = none).
+    pub timer_task_id: u32,
+    /// Remaining frames (18 FPS) for the active player timer task.
+    pub timer_rest_frames: u64,
+    /// `SetLogoutRV(flag)`: whether disconnecting should send player back to revive point.
+    pub logout_rv: bool,
+    /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
+    pub death_script: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1602,8 +1603,14 @@ pub struct EquipBonuses {
     pub base_max_dmg: i32,
     pub base_defense: i32,
     pub hp: i32,
+    /// `86` (`magic_lifemax_p`): max life `+%`.
+    pub hp_pct: i32,
     pub mp: i32,
+    /// `90` (`magic_manamax_p`): max mana `+%`.
+    pub mp_pct: i32,
     pub sp: i32,
+    /// `94` (`magic_staminamax_p`): max stamina `+%`.
+    pub sp_pct: i32,
     pub hp_regen: i32,
     pub mp_regen: i32,
     pub sp_regen: i32,
@@ -1629,25 +1636,59 @@ pub struct EquipBonuses {
     pub in_light_dmg: i32,
     pub in_poison_dmg: i32,
     pub def_flat: i32,
+    /// `151` (`magic_adddefense_p`): defense `+%`.
+    pub def_pct: i32,
     pub rphy: i32,
     pub rcold: i32,
     pub rlight: i32,
     pub rfire: i32,
     pub rpois: i32,
+    /// `155..=160` (`magic_*resmax_p` / `magic_allresmax_p`): raise resist caps above 75%.
+    pub rphy_max: i32,
+    pub rcold_max: i32,
+    pub rlight_max: i32,
+    pub rfire_max: i32,
+    pub rpois_max: i32,
     pub steal_life_pct: i32,
     pub steal_mana_pct: i32,
+    /// `68` / `138` (`magic_stealstamina*_p`): steal stamina `+%`.
+    pub steal_stamina_pct: i32,
     pub freeze_reduce: i32,
+    /// `107` (`magic_burntimereduce_p`): burn duration reduction `+%`.
+    pub burn_reduce: i32,
     pub poison_reduce: i32,
+    /// `109` (`magic_poisondamagereduce_v`): flat poison tick damage reduction.
+    pub poison_dmg_reduce: i32,
     pub stun_reduce: i32,
+    /// `148` (`magic_badstatustimereduce_v`): general bad status time reduction.
+    pub bad_status_reduce: i32,
     pub hit_recover: i32,
     pub dmg_to_mana: i32,
+    /// `149` (`magic_manashield_p`): mana shield `%`.
+    pub mana_shield_pct: i32,
+    /// `129..=133` (`magic_*armor_v`): flat elemental damage absorption shields.
+    pub physics_armor_v: i32,
+    pub cold_armor_v: i32,
+    pub fire_armor_v: i32,
+    pub poison_armor_v: i32,
+    pub light_armor_v: i32,
     pub melee_ret: i32,
     pub melee_ret_pct: i32,
     pub range_ret_pct: i32,
+    /// `161..=163`: cold/fire/light enhance `+%`.
+    pub cold_enhance: i32,
+    pub fire_enhance: i32,
+    pub light_enhance: i32,
     pub poison_enhance: i32,
     pub exp_pct: i32,
     pub range_ret: i32,
+    /// `69` / `145` (`magic_knockback*_p`): knockback chance `+%`.
+    pub knockback_pct: i32,
     pub deadly_strike: i32,
+    /// `152` (`magic_fatallystrikeenhance_p`): fatal strike chance `+%`.
+    pub fatally_strike: i32,
+    /// `72` / `147` (`magic_stun*_p`): stun chance `+%`.
+    pub stun_pct: i32,
     /// `58` (`magic_ignoredefense_p`): ignore target defense `+%`.
     pub ignore_def: i32,
     /// `135` (`magic_lucky_v`): flat lucky points (`m_CurrentLucky`, capped at 100).
@@ -1693,6 +1734,8 @@ impl CharacterStats {
             run_speed: tables.run_speed,
             move_state: MoveState::Stand,
             pk_mode: 0,
+            pk_value: 0,
+            fight_mode_set: false,
             skills: vec![
                 PlayerSkill { id: 53, level: 1, exp: 0 }, // 短兵物理攻击
                 PlayerSkill { id: 1, level: 1, exp: 0 },  // 长兵物理攻击
@@ -1715,9 +1758,9 @@ impl CharacterStats {
             bag: Vec::new(),
             store_box: Vec::new(),
             store_cash: 0,
-            portals: 5,
             stations: Vec::new(),
             waypoints: Vec::new(),
+            portal_pos: None,
             lead_level: 1,
             lead_exp: 0,
             equip_hp_bonus: 0,
@@ -1733,6 +1776,10 @@ impl CharacterStats {
             skill_states: Vec::new(),
             aura_bonuses: Vec::new(),
             disabled_use_town_p: false,
+            timer_task_id: 0,
+            timer_rest_frames: 0,
+            logout_rv: false,
+            death_script: String::new(),
         }
     }
 
@@ -1788,6 +1835,17 @@ impl CharacterStats {
             let drop_n = self.notes.len() - 30;
             self.notes.drain(0..drop_n);
         }
+    }
+
+    /// `KNpc::SetFightMode`: also closes the revenge, even when the value stays the same.
+    pub fn set_fight_state(&mut self, state: i32) {
+        self.fight_state = state;
+        self.fight_mode_set = true;
+    }
+
+    /// `KPlayerPK::SetPKValue`.
+    pub fn set_pk_value(&mut self, value: i32) {
+        self.pk_value = value.clamp(0, crate::pk::MAX_PK_VALUE);
     }
 
     /// Original `KNpc::DeathPunish(enumDEATH_MODE_NPC_KILL)`:
@@ -1867,7 +1925,7 @@ impl CharacterStats {
             .collect()
     }
 
-    /// Equipment steal (`136`/`137`) plus any skill steal on this hit.
+    /// Equipment steal (`136`/`137`/`138` and aliases `66`/`67`/`68`) plus any skill steal on this hit.
     pub fn apply_steal(&mut self, dmg: i32, skill_life_pct: i32, skill_mana_pct: i32) {
         if dmg <= 0 {
             return;
@@ -1875,6 +1933,7 @@ impl CharacterStats {
         let eb = self.compute_equip_bonuses();
         let life_pct = eb.steal_life_pct + skill_life_pct.max(0);
         let mana_pct = eb.steal_mana_pct + skill_mana_pct.max(0);
+        let stamina_pct = eb.steal_stamina_pct;
         if life_pct > 0 && self.life > 0 {
             let leech = (dmg * life_pct / 100).max(1);
             self.life = (self.life + leech).min(self.life_max);
@@ -1882,6 +1941,10 @@ impl CharacterStats {
         if mana_pct > 0 {
             let leech = (dmg * mana_pct / 100).max(1);
             self.mana = (self.mana + leech).min(self.mana_max);
+        }
+        if stamina_pct > 0 {
+            let leech = (dmg * stamina_pct / 100).max(1);
+            self.stamina = (self.stamina + leech).min(self.stamina_max);
         }
     }
 
@@ -1922,7 +1985,11 @@ impl CharacterStats {
 
     pub fn compute_equip_bonuses(&self) -> EquipBonuses {
         let mut b = EquipBonuses::default();
+        let equipped_weapon = self.equipped[2].as_ref().filter(|w| !w.is_broken());
         for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if slot == 10 && !self.horse {
+                continue;
+            }
             let Some(item) = item_opt else { continue };
             if item.is_broken() {
                 continue;
@@ -1934,15 +2001,28 @@ impl CharacterStats {
             b.ar_pct += item.attack_rating_pct;
             for (idx, line) in item.magic.iter().enumerate() {
                 // Even indices (0,2,4) = dòng hiện; odd indices (1,3,5) = dòng ẩn unlocked by Five Elements.
-                if (idx & 1) == 1 && (idx >> 1) >= active {
+                // Horses (`detail == 10`) store their always-active SHXT base attributes in `magic`.
+                if item.detail != 10 && (idx & 1) == 1 && (idx >> 1) >= active {
                     continue;
                 }
                 match line.attr_id {
+                    56 | 166 => b.ar += line.val,
+                    57 | 167 => b.ar_pct += line.val,
+                    58 => b.ignore_def += line.val,
+                    66 | 136 => b.steal_life_pct += line.val,
+                    67 | 137 => b.steal_mana_pct += line.val,
+                    68 | 138 => b.steal_stamina_pct += line.val,
+                    69 | 145 => b.knockback_pct += line.val,
+                    70 | 146 => b.deadly_strike += line.val,
+                    72 | 147 => b.stun_pct += line.val,
                     85 => b.hp += line.val,
+                    86 => b.hp_pct += line.val,
                     88 => b.hp_regen += line.val,
                     89 => b.mp += line.val,
+                    90 => b.mp_pct += line.val,
                     92 => b.mp_regen += line.val,
                     93 => b.sp += line.val,
+                    94 => b.sp_pct += line.val,
                     96 => b.sp_regen += line.val,
                     97 => b.str_b += line.val,
                     98 => b.dex_b += line.val,
@@ -1953,17 +2033,13 @@ impl CharacterStats {
                     103 => b.rlight += line.val,
                     104 => b.rphy += line.val,
                     105 => b.rcold += line.val,
-                    111 => b.speed_pct += line.val,
                     106 => b.freeze_reduce += line.val,
+                    107 => b.burn_reduce += line.val,
                     108 => b.poison_reduce += line.val,
+                    109 => b.poison_dmg_reduce += line.val,
                     110 => b.stun_reduce += line.val,
+                    111 => b.speed_pct += line.val,
                     113 => b.hit_recover += line.val,
-                    117 => b.melee_ret += line.val,
-                    118 => b.melee_ret_pct += line.val,
-                    120 => b.range_ret_pct += line.val,
-                    134 => b.dmg_to_mana += line.val,
-                    164 => b.poison_enhance += line.val,
-                    176 => b.exp_pct += line.val,
                     114 => {
                         b.rphy += line.val;
                         b.rcold += line.val;
@@ -1973,20 +2049,38 @@ impl CharacterStats {
                     }
                     115 => b.attack_speed += line.val,
                     116 => b.cast_speed += line.val,
+                    117 => b.melee_ret += line.val,
+                    118 => b.melee_ret_pct += line.val,
+                    119 => b.range_ret += line.val,
+                    120 => b.range_ret_pct += line.val,
                     121 => b.flat_dmg += line.val,
                     122 => b.fire_dmg += line.val,
                     123 => b.cold_dmg += line.val,
                     124 => b.light_dmg += line.val,
                     125 => b.poison_dmg += line.val,
-                    168 => b.in_phys_dmg += line.val,
-                    169 => b.in_cold_dmg += line.val,
-                    170 => b.in_fire_dmg += line.val,
-                    171 => b.in_light_dmg += line.val,
-                    172 => b.in_poison_dmg += line.val,
-                    126 => b.dmg_pct += line.val,
-                    119 => b.range_ret += line.val,
-                    136 => b.steal_life_pct += line.val,
-                    137 => b.steal_mana_pct += line.val,
+                    126 => {
+                        // Mirrors `KNpcAttribModify::AddPhysicsDamageP` (`jx_linux_y` `0x080b18a0` / `minhphung:153`):
+                        // `param3.abs()`: 6=all, 7=range, 8=melee, 9=unarmed, 0..=5=specific melee particular.
+                        let wt = line.param3.abs();
+                        let matches = match wt {
+                            6 => true,
+                            7 => equipped_weapon.is_some_and(|w| w.detail == 1),
+                            8 => equipped_weapon.is_some_and(|w| w.detail == 0),
+                            9 => equipped_weapon.is_none(),
+                            0..=5 => equipped_weapon.is_some_and(|w| w.detail == 0 && w.particular == wt as u16),
+                            _ => false,
+                        };
+                        if matches {
+                            b.dmg_pct += line.val;
+                        }
+                    }
+                    129 => b.physics_armor_v += line.val,
+                    130 => b.cold_armor_v += line.val,
+                    131 => b.fire_armor_v += line.val,
+                    132 => b.poison_armor_v += line.val,
+                    133 => b.light_armor_v += line.val,
+                    134 => b.dmg_to_mana += line.val,
+                    135 => b.lucky += line.val,
                     139 => {
                         if line.param3 > 0 {
                             b.specific_skills.push((line.param3 as u16, line.val));
@@ -1999,11 +2093,33 @@ impl CharacterStats {
                     142 => b.series_skill[2] += line.val,
                     143 => b.series_skill[3] += line.val,
                     144 => b.series_skill[4] += line.val,
-                    58 => b.ignore_def += line.val,
-                    135 => b.lucky += line.val,
-                    146 => b.deadly_strike += line.val,
+                    148 => b.bad_status_reduce += line.val,
+                    149 => b.mana_shield_pct += line.val,
                     150 => b.def_flat += line.val,
-                    166 => b.ar += line.val,
+                    151 => b.def_pct += line.val,
+                    152 => b.fatally_strike += line.val,
+                    155 => b.rphy_max += line.val,
+                    156 => b.rcold_max += line.val,
+                    157 => b.rfire_max += line.val,
+                    158 => b.rlight_max += line.val,
+                    159 => b.rpois_max += line.val,
+                    160 => {
+                        b.rphy_max += line.val;
+                        b.rcold_max += line.val;
+                        b.rfire_max += line.val;
+                        b.rlight_max += line.val;
+                        b.rpois_max += line.val;
+                    }
+                    161 => b.cold_enhance += line.val,
+                    162 => b.fire_enhance += line.val,
+                    163 => b.light_enhance += line.val,
+                    164 => b.poison_enhance += line.val,
+                    168 => b.in_phys_dmg += line.val,
+                    169 => b.in_cold_dmg += line.val,
+                    170 => b.in_fire_dmg += line.val,
+                    171 => b.in_light_dmg += line.val,
+                    172 => b.in_poison_dmg += line.val,
+                    176 => b.exp_pct += line.val,
                     _ => {}
                 }
             }
@@ -2024,34 +2140,6 @@ impl CharacterStats {
             b.cast_speed += ab.cast_speed;
             b.fire_dmg += ab.add_fire_dmg;
             b.in_fire_dmg += ab.add_fire_magic;
-        }
-        for s in &self.skills {
-            if s.level <= 0 {
-                continue;
-            }
-            let lv = s.level;
-            match s.id {
-                // Weapon masteries across all 10 sects
-                3..=12 | 21 | 29 | 34 | 36 | 43 | 44 | 77 | 79 | 95 | 97 | 114 | 132 | 151 | 167 | 168 => {
-                    b.dmg_pct += lv * 3;
-                    b.ar += lv * 10;
-                }
-                // Heart / Defense / 120x Passive skills (Tâm Nhãn, Kim Chung Tráo, Dịch Cân, Băng Tâm, 120x)
-                20 | 42 | 48 | 51 | 55 | 87 | 92 | 252..=254 | 708 | 709 | 711 | 714 | 717 => {
-                    b.hp += lv * 15;
-                    b.mp += lv * 10;
-                    b.rphy += lv / 2;
-                    b.rcold += lv / 2;
-                    b.rfire += lv / 2;
-                    b.rlight += lv / 2;
-                    b.rpois += lv / 2;
-                }
-                // Movement passives / auras (Lưu Thủy, Thê Vân Tung, Thanh Phong Phù, Mê Ảnh Tung)
-                86 | 160 | 172 | 710 => {
-                    b.speed_pct += lv * 2;
-                }
-                _ => {}
-            }
         }
         b
     }
@@ -2103,7 +2191,12 @@ impl CharacterStats {
             eval.poison_interval = c_new;
             eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
         }
-        let fire_enh: i32 = self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum();
+        eval.stun_pct += eb.stun_pct.max(0);
+        eval.knockback_pct += eb.knockback_pct.max(0);
+        eval.fatally_strike_pct += eb.fatally_strike.max(0);
+        let fire_enh: i32 =
+            eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
+        let cold_enh: i32 = eb.cold_enhance.max(0);
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2116,9 +2209,15 @@ impl CharacterStats {
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
+                // `CalcFireAttribDamage` (`0x08092c10`): `fire_enhance` boosts fire damage %.
+                // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
+                // `CalcLightAttribDamage` (`0x08092960`): `light_enhance` pulls min toward max (`apply_light_enhance`), NOT flat %.
                 if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
                     eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
                 }
+            }
+            if cold_enh > 0 && eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
+                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
             }
             let eq_in_poison = eb.in_poison_dmg.max(0);
             if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
@@ -2131,7 +2230,6 @@ impl CharacterStats {
             }
             return;
         }
-        let eb = self.compute_equip_bonuses();
         eval.eq_fire = eb.fire_dmg.max(0);
         if fire_enh > 0 {
             if eval.eq_fire > 0 {
@@ -2142,6 +2240,14 @@ impl CharacterStats {
             }
         }
         eval.eq_cold = eb.cold_dmg.max(0);
+        // `CalcColdAttribDamage` (`0x08092810`): `m_CurrentColdEnhance` adds to freeze/slow frames (`nValue[1]`).
+        if cold_enh > 0 {
+            if eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
+                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
+            } else if eval.eq_cold > 0 {
+                eval.slow_frames = eval.slow_frames.max(cold_enh as u64);
+            }
+        }
         eval.eq_light = eb.light_dmg.max(0);
         let eq_poison = eb.poison_dmg.max(0);
         // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
@@ -2206,7 +2312,12 @@ impl CharacterStats {
         let eff_dex = self.dexterity + eb.dex_b;
         let eq_def = eb.base_defense + eb.def_flat;
         let baiguolu = if self.has_skill_state(442) { 15 } else { 0 };
-        eff_dex / 4 + eq_def + baiguolu
+        let base = eff_dex / 4 + eq_def + baiguolu;
+        if eb.def_pct != 0 {
+            (base * (100 + eb.def_pct).max(0) / 100).max(0)
+        } else {
+            base
+        }
     }
 
     /// Authentic `KNpc::SetStateSkillEffect` semantics:
@@ -2248,6 +2359,12 @@ impl CharacterStats {
     /// Tick all active timed skill states by 1 server frame (18 FPS).
     /// Returns `true` if any state expired on this tick.
     pub fn tick_skill_states(&mut self) -> bool {
+        if let Some(ref mut p) = self.portal_pos {
+            p.remaining_frames -= 1;
+            if p.remaining_frames <= 0 {
+                self.portal_pos = None;
+            }
+        }
         if self.skill_states.is_empty() {
             if !self.aura_bonuses.is_empty() {
                 self.aura_bonuses.clear();
@@ -2297,11 +2414,11 @@ impl CharacterStats {
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();
         (
-            (g.physics_res + eb.rphy).clamp(-100, 75),
-            (g.cold_res + eb.rcold).clamp(-100, 75),
-            (g.light_res + eb.rlight).clamp(-100, 75),
-            (g.fire_res + eb.rfire).clamp(-100, 75),
-            (g.poison_res + eb.rpois).clamp(-100, 75),
+            (g.physics_res + eb.rphy).clamp(-100, (75 + eb.rphy_max).clamp(0, 100)),
+            (g.cold_res + eb.rcold).clamp(-100, (75 + eb.rcold_max).clamp(0, 100)),
+            (g.light_res + eb.rlight).clamp(-100, (75 + eb.rlight_max).clamp(0, 100)),
+            (g.fire_res + eb.rfire).clamp(-100, (75 + eb.rfire_max).clamp(0, 100)),
+            (g.poison_res + eb.rpois).clamp(-100, (75 + eb.rpois_max).clamp(0, 100)),
         )
     }
 
@@ -2314,11 +2431,17 @@ impl CharacterStats {
             aura_speed_pct += ab.speed_pct;
             aura_life_max_pct += ab.life_max_pct;
         }
+        // Khớp `jx_linux_y` 6.0 Bạch Kim: nhân % trên chỉ số gốc `m_LifeMax`/`m_ManaMax`/`m_StaminaMax`
+        // (LifeMaxP `0x080ae440`, ManaMaxP `0x080ae2a0`, StaminaMaxP `0x080adeb0`).
         let base_life_no_eq = (self.life_max - self.equip_hp_bonus).max(1);
         let eq_hp = eb.hp + eb.vit_b * g.life_per_vitality;
-        let new_hp = eq_hp + (base_life_no_eq + eq_hp) * aura_life_max_pct / 100;
-        let new_mp = eb.mp + eb.eng_b * g.mana_per_energy;
-        let new_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
+        let new_hp = eq_hp + base_life_no_eq * (eb.hp_pct + aura_life_max_pct) / 100;
+        let base_mana_no_eq = (self.mana_max - self.equip_mp_bonus).max(1);
+        let eq_mp = eb.mp + eb.eng_b * g.mana_per_energy;
+        let new_mp = eq_mp + base_mana_no_eq * eb.mp_pct / 100;
+        let base_sp_no_eq = (self.stamina_max - self.equip_sp_bonus).max(1);
+        let eq_sp = eb.sp + eb.vit_b * g.stamina_per_vitality;
+        let new_sp = eq_sp + base_sp_no_eq * eb.sp_pct / 100;
         let total_speed_pct = eb.speed_pct + aura_speed_pct;
         let new_ws = if total_speed_pct > 0 {
             (tables.walk_speed * total_speed_pct / 100).max(1)
@@ -3617,7 +3740,7 @@ impl CharacterStats {
             .map(|(i, q)| format!(" pot{n}={} qpot{n}={}", self.quick_potion_count(i), qpot(*q), n = i + 1))
             .collect();
         format!(
-            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} pk={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
+            "stat series={} level={} exp={} next={} hp={} hpmax={} mp={} mpmax={} sp={} spmax={} str={} dex={} vit={} eng={} attr={} spoint={} ws={} rs={} af={} cf={} as={} cs={} dmg={} dmgmax={} ar={} def={} rphy={} rcold={} rlight={} rfire={} rpois={} run={} sit={} fight={} pk={} pkv={} sex={} faction={} cash={} camp={} curcamp={} horse={}{} hpot={} mpot={} portals={} lucky={} repute={} wrank={} sstates={}\n",
             self.series,
             self.level,
             self.exp,
@@ -3635,7 +3758,7 @@ impl CharacterStats {
             self.attr_points,
             self.skill_points,
             self.walk_speed,
-            self.run_speed + if self.horse { 6 } else { 0 },
+            self.run_speed,
             tables.attack_frame,
             tables.cast_frame,
             eb.attack_speed,
@@ -3653,6 +3776,7 @@ impl CharacterStats {
             sit,
             self.fight_state,
             self.pk_mode,
+            self.pk_value,
             self.sex,
             faction,
             self.cash,
@@ -3662,7 +3786,7 @@ impl CharacterStats {
             slots,
             self.life_potion.remaining_frames.max(0),
             self.mana_potion.remaining_frames.max(0),
-            self.portals.max(0),
+            self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
             self.lucky(),
             self.repute(),
             self.world_stat,
@@ -3977,6 +4101,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 85, val: 15, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -4012,6 +4138,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 111, val: 15, param3: 0 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
         });
@@ -4081,6 +4209,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![
                 MagicLine { attr_id: 85, val: 20, param3: 0 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
                 MagicLine { attr_id: 101, val: 15, param3: 0 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
@@ -4122,6 +4252,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4158,6 +4290,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4193,6 +4327,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4259,6 +4395,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4294,6 +4432,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![],
             magic_times: Vec::new(),
         });
@@ -4347,6 +4487,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 85, val: 50, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -4508,6 +4650,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             magic: vec![MagicLine { attr_id: 100, val: 10, param3: 0 }],
             magic_times: Vec::new(),
         });
@@ -4591,11 +4735,18 @@ mod tests {
             vision_radius: 400,
             active_radius: 700,
             phys_res: 80,
-            series: 0,
             fire_res: 0,
             cold_res: 0,
             light_res: 0,
             poison_res: 0,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
             base_hp_max: 1000,
             base_exp: 0,
             base_ar: 0,
@@ -4604,6 +4755,20 @@ mod tests {
             base_max_dmg: 0,
             base_walk_speed: 0,
             base_has_drops: false,
+            base_treasure: 0,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 0,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
+            series: 0,
+            treasure: 0,
             revive_ticks: 960,
             has_drops: false,
             drop_rate_file: String::new(),
@@ -4620,6 +4785,8 @@ mod tests {
             poison_interval: 0,
             poison_caster: None,
             curses: Vec::new(),
+            death_calc_exp: Default::default(),
+            cur_camp: None,
         };
 
         // High physical resistance (80%) penalizes outer physical skill while inner poison skill keeps full poison channel
@@ -4693,6 +4860,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             price: 0,
             obj_idx: 0,
             icon: String::new(),
@@ -4777,6 +4946,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4901,6 +5072,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -4952,6 +5125,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5015,6 +5190,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5075,6 +5252,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5124,6 +5303,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5186,6 +5367,8 @@ mod tests {
             gold_id: 0,
             gold_set_id: 0,
             gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
             grid_x: 0,
             grid_y: 0,
             obj_idx: 0,
@@ -5375,5 +5558,246 @@ mod tests {
         assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 18)));
         s.event_skill_level = 0;
         assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), None);
+    }
+
+    #[test]
+    fn active_skills_do_not_grant_hardcoded_bonuses_in_compute_equip_bonuses() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        for id in [10u16, 20, 29, 172, 42, 86, 710] {
+            st.skills.push(PlayerSkill { id, level: 20, exp: 0 });
+        }
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(eb.dmg_pct, 0);
+        assert_eq!(eb.ar, 0);
+        assert_eq!(eb.hp, 0);
+        assert_eq!(eb.mp, 0);
+        assert_eq!(eb.rphy, 0);
+        assert_eq!(eb.speed_pct, 0);
+    }
+
+    #[test]
+    fn new_magic_attrib_codes_parse_and_apply() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let base_life = st.life_max;
+        let base_mana = st.mana_max;
+        let base_sp = st.stamina_max;
+        let base_def = st.defense();
+        let line = |attr_id: u16, val: i32| crate::item::MagicLine { attr_id, val, param3: 0 };
+        let make_eq = |uid: u32, defense: i32, magic: Vec<crate::item::MagicLine>| ItemInstance {
+            uid,
+            name: "Test".into(),
+            genre: ITEM_GENRE_EQUIP,
+            detail: 7,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 2,
+            price: 100,
+            base_price: 100,
+            magic_level_sum: 0,
+            icon: String::new(),
+            obj_idx: 0,
+            width: 1,
+            height: 1,
+            count: 1,
+            durability: 100,
+            max_durability: 100,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense,
+            attack_rating_pct: 0,
+            magic,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: uid as u16,
+            gold_set_id: 1,
+            gold_set_total: 1,
+            magic_times: Vec::new(),
+        };
+        st.equipped[0] = Some(make_eq(999, 100, vec![
+            line(86, 20),  // lifemax_p +20%
+            line(90, 25),  // manamax_p +25%
+            line(94, 50),  // staminamax_p +50%
+            line(107, 30), // burntimereduce_p
+            line(109, 12), // poisondamagereduce_v
+            line(138, 10), // stealstaminaenhance_p
+        ]));
+        st.equipped[1] = Some(make_eq(1000, 0, vec![
+            line(145, 15), // knockbackenhance_p
+            line(147, 20), // stunenhance_p
+            line(148, 8),  // badstatustimereduce_v
+            line(149, 18), // manashield_p
+            line(151, 50), // adddefense_p +50%
+            line(152, 5),  // fatallystrikeenhance_p
+        ]));
+        st.equipped[3] = Some(make_eq(1001, 0, vec![
+            line(160, 10),  // allresmax_p +10 -> cap 85%
+            line(104, 100), // physicsres_p +100 -> clamped to 85%
+            line(161, 11),  // coldenhance_p
+            line(162, 12),  // fireenhance_p
+            line(163, 13),  // lightingenhance_p
+            line(56, 40),   // magic_attackrating_v alias
+        ]));
+        st.equipped[4] = Some(make_eq(1002, 0, vec![
+            line(57, 10),   // magic_attackrating_p alias
+        ]));
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(eb.hp_pct, 20);
+        assert_eq!(eb.mp_pct, 25);
+        assert_eq!(eb.sp_pct, 50);
+        assert_eq!(eb.burn_reduce, 30);
+        assert_eq!(eb.poison_dmg_reduce, 12);
+        assert_eq!(eb.steal_stamina_pct, 10);
+        assert_eq!(eb.knockback_pct, 15);
+        assert_eq!(eb.stun_pct, 20);
+        assert_eq!(eb.bad_status_reduce, 8);
+        assert_eq!(eb.mana_shield_pct, 18);
+        assert_eq!(eb.def_pct, 50);
+        assert_eq!(eb.fatally_strike, 5);
+        assert_eq!(eb.rphy_max, 10);
+        assert_eq!(eb.cold_enhance, 11);
+        assert_eq!(eb.fire_enhance, 12);
+        assert_eq!(eb.light_enhance, 13);
+        assert_eq!(eb.ar, 40);
+        assert_eq!(eb.ar_pct, 10);
+
+        st.recalc_equip_bonuses(&tables);
+        assert_eq!(st.life_max, base_life + base_life * 20 / 100);
+        assert_eq!(st.mana_max, base_mana + base_mana * 25 / 100);
+        assert_eq!(st.stamina_max, base_sp + base_sp * 50 / 100);
+        assert_eq!(st.defense(), (base_def + 100) * 150 / 100);
+        let (rphy, _, _, _, _) = st.resistances(&tables);
+        assert_eq!(rphy, 85);
+
+        st.stamina = 0;
+        st.apply_steal(100, 0, 0);
+        assert_eq!(st.stamina, 10);
+    }
+
+    #[test]
+    fn issue96_elemental_armor_and_enhance_snapshot() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let make_line = |attr_id, val| crate::item::MagicLine {
+            attr_id,
+            val,
+            param3: 0,
+        };
+        let make_eq = |uid: u32, magic: Vec<crate::item::MagicLine>| {
+            Some(crate::item::ItemInstance {
+                uid,
+                genre: 0,
+                detail: 0,
+                particular: 0,
+                series: 0,
+                level: 1,
+                name: "Trang bị test".into(),
+                icon: String::new(),
+                width: 1,
+                height: 1,
+                grid_x: 0,
+                grid_y: 0,
+                grid_tab: 0,
+                count: 1,
+                price: 100,
+                base_price: 100,
+                durability: 10,
+                max_durability: 10,
+                quality: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
+                min_dmg: 10,
+                max_dmg: 20,
+                defense: 0,
+                attack_rating_pct: 0,
+                gold_id: 0,
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                magic_times: Vec::new(),
+                obj_idx: 0,
+                magic,
+            })
+        };
+        // Even indices (0, 2, 4) are always active without needing five-element activation.
+        st.equipped[0] = make_eq(
+            1,
+            vec![
+                make_line(123, 100), // cold_dmg (active)
+                make_line(0, 0),
+                make_line(124, 100), // light_dmg (active)
+                make_line(0, 0),
+                make_line(161, 20),  // cold_enhance +20% (active)
+            ],
+        );
+        st.equipped[1] = make_eq(
+            2,
+            vec![
+                make_line(163, 30),  // light_enhance +30% (active)
+                make_line(0, 0),
+                make_line(129, 50),  // physics_armor_v (active)
+                make_line(0, 0),
+                make_line(130, 60),  // cold_armor_v (active)
+            ],
+        );
+        st.equipped[2] = make_eq(
+            3,
+            vec![
+                make_line(131, 70),  // fire_armor_v (active)
+                make_line(0, 0),
+                make_line(132, 80),  // poison_armor_v (active)
+                make_line(0, 0),
+                make_line(133, 90),  // light_armor_v (active)
+            ],
+        );
+        st.equipped[3] = make_eq(
+            4,
+            vec![
+                make_line(72, 15),   // stun_pct (active)
+                make_line(0, 0),
+                make_line(69, 10),   // knockback_pct (active)
+                make_line(0, 0),
+                make_line(152, 8),   // fatally_strike (active)
+            ],
+        );
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(
+            (
+                eb.physics_armor_v,
+                eb.cold_armor_v,
+                eb.fire_armor_v,
+                eb.poison_armor_v,
+                eb.light_armor_v,
+            ),
+            (50, 60, 70, 80, 90)
+        );
+        let mut eval = EvaluatedSkillDamage {
+            is_outer: true,
+            elem: Some(SkillElement::Cold),
+            elem_dmg: 50,
+            slow_frames: 15,
+            ..Default::default()
+        };
+        st.snapshot_equip_elem_damage(&mut eval);
+        // `CalcColdAttribDamage` (0x08092810): cold_enhance adds to slow_frames, does NOT multiply damage.
+        assert_eq!(eval.eq_cold, 100);
+        assert_eq!(eval.elem_dmg, 50);
+        assert_eq!(eval.slow_frames, 35);
+        // `CalcLightAttribDamage` (0x08092960): light_enhance pulls min toward max (not flat %).
+        assert_eq!(eval.eq_light, 100);
+        assert_eq!(eval.stun_pct, 15);
+        assert_eq!(eval.knockback_pct, 10);
+        assert_eq!(eval.fatally_strike_pct, 8);
     }
 }

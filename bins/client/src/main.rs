@@ -32,6 +32,7 @@ mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
 mod status_ui;
+mod shop_layout;
 mod store_box_layout;
 mod store_box_ui;
 mod ui;
@@ -397,6 +398,8 @@ pub(crate) struct RemotePlayers {
     pub(crate) camps: HashMap<u32, i32>,
     pub(crate) pk_modes: HashMap<u32, u8>,
     pub(crate) status_flags: HashMap<u32, u8>,
+    /// The person of my active revenge (cừu sát).
+    pub(crate) revenge: Option<u32>,
     pub(crate) hps: HashMap<u32, (i32, i32)>,
     pub(crate) curses: HashMap<u32, Vec<u16>>,
     pub(crate) dead: std::collections::HashSet<u32>,
@@ -716,6 +719,7 @@ fn main() {
                         pathfind::sync_path_grid,
                         dialog_ui::update_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                         jx_features::update_shop_ui,
+                        jx_features::update_shop_confirm_ui,
                         jx_features::update_world_map,
                         p0_ui::handle_p0_buttons_and_keys,
                         store_box_ui::update_store_box,
@@ -828,10 +832,10 @@ fn setup(
     audio.play_title_music();
     audio.play_ui(audio::UiSound::PopupOutgameWnd);
     commands.insert_resource(audio);
-    let cjk_font = match files.read("fonts/NotoSansSC-Regular.otf").map(Font::from_bytes) {
+    let cjk_font = match files.read("font/NotoSansSC-Regular.otf").map(Font::from_bytes) {
         Some(f) => fonts.add(f),
         None => {
-            warn!("no CJK font in data/client/fonts; Vietnamese/CJK text may not render");
+            warn!("no CJK font in data/client/font; Vietnamese/CJK text may not render");
             Handle::default()
         }
     };
@@ -921,6 +925,7 @@ fn spawn_net_reader(
                         || l.starts_with("mhit ")
                         || l.starts_with("ppk ")
                         || l.starts_with("pstatus ")
+                        || l.starts_with("pk_revenge ")
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
@@ -1159,7 +1164,12 @@ fn network(
         }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
+            let (synced, pk_value) = (stats.synced, stats.pk_value);
             let leveled = stats.apply_stat_line(&msg);
+            // `KPlayerPK::SetPKValue` (`MSG_PK_VALUE`).
+            if synced && stats.pk_value != pk_value {
+                chat.push_sys(&format!("Điểm PK hiện tại của bạn là {}!", stats.pk_value));
+            }
             if stats.hp <= 0 {
                 dialog.dead = true;
                 dialog.open = false;
@@ -1250,6 +1260,11 @@ fn network(
             let id = parts[1].parse::<u32>().unwrap_or(0);
             let mode = parts[2].parse::<i32>().unwrap_or(0).clamp(0, 2) as u8;
             remote_players.pk_modes.insert(id, mode);
+            continue;
+        }
+        // `pk_revenge <state> <player_id> <name>`: 0 closed, 1 countdown, 2 active.
+        if parts.first() == Some(&"pk_revenge") && parts.len() >= 3 {
+            remote_players.revenge = if parts[1] == "2" { parts[2].parse().ok() } else { None };
             continue;
         }
         if parts.first() == Some(&"pmove") && parts.len() >= 7 {
@@ -1399,17 +1414,18 @@ fn network(
         if parts.first() == Some(&"skill") && parts.len() >= 5 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             let sid = n(1) as u16;
-            let sstyle = skill_catalog
+            let (sstyle, is_aura) = skill_catalog
                 .0
                 .get(&sid)
-                .map(|m| m.skill_style)
-                .unwrap_or(0);
+                .map(|m| (m.skill_style, m.is_aura))
+                .unwrap_or((0, false));
             sync.incoming_skills.push(hud_ui::SkillEntry {
                 id: sid,
                 level: n(2),
                 max_level: n(3),
                 req_level: n(4),
                 skill_style: sstyle,
+                is_aura,
             });
             continue;
         }
@@ -1574,7 +1590,6 @@ fn network(
             && !msg.starts_with("ok box_")
             && !msg.starts_with("ok datau_")
             && !msg.starts_with("ok use_portal")
-            && !msg.starts_with("ok buy_portal")
             && !msg.starts_with("ok cast ")
             && !msg.starts_with("ok aura ")
             && !msg.starts_with("pmove ")
@@ -1686,7 +1701,6 @@ fn network(
                     | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
-                    | ["ok", "buy_portal"]
                     | ["ok", "datau_open"]
                     | ["ok", "datau_accept"]
                     | ["ok", "datau_complete"]
@@ -2026,16 +2040,16 @@ fn enter_game(
                 ));
             }
             parent.spawn((
-                Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(44.0, 5.0)),
+                Sprite::from_color(LIFE_EMPTY_COLOR, Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                 bevy::sprite::Anchor::CENTER,
                 Transform::from_xyz(0.0, 71.0, 148.0),
                 PlayerHpBg,
             ));
             parent.spawn((
-                Sprite::from_color(Color::srgb(0.22, 0.84, 0.34), Vec2::new(42.0, 3.0)),
+                Sprite::from_color(Color::srgb(0.0, 1.0, 0.0), Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                 bevy::sprite::Anchor::CENTER_LEFT,
-                Transform::from_xyz(-21.0, 71.0, 149.0),
-                PlayerHpFill { max_w: 42.0 },
+                Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 149.0),
+                PlayerHpFill { max_w: SHOW_LIFE_WIDTH },
             ));
             parent.spawn((
                 WorldText::new(f.role.clone(), 12, hud_ui::camp_name_color(0)),
@@ -2246,6 +2260,9 @@ fn send_actions(
     }
     if let Some(uid) = inv.pending_sell.take() {
         let _ = net.tx.send(format!("sell {uid}"));
+    }
+    if let Some(uid) = inv.pending_repair.take() {
+        let _ = net.tx.send(format!("repair {uid}"));
     }
     if let Some(uid) = inv.pending_use_item.take() {
         let _ = net.tx.send(format!("useitem {uid}"));
@@ -2700,9 +2717,9 @@ fn walk(
         // Ctrl+right-click on another player opens the player menu instead of casting.
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
         let people_click = right_click && ctrl && hovered_remote.is_some();
-        if people_click && nav.team.can_invite(&f.role) {
+        if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
-                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos });
+                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos, invite: nav.team.can_invite(&f.role) });
             }
         }
         let right_click = right_click && !people_click;
@@ -3574,22 +3591,10 @@ fn walk(
                     }
                     p.pvp_target = None;
                 } else if p.attack_cd <= 0.0 {
-                    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
                     let target_camp = nav.remote.camps.get(&pid).copied().unwrap_or(0);
                     let target_pk = nav.remote.pk_modes.get(&pid).copied().unwrap_or(0);
-                    let pk_err = if my_camp == 0 || target_camp == 0 {
-                        Some("Người chơi chữ trắng không thể PK!")
-                    } else if stats.pk_mode == 0 {
-                        Some("Đang ở chế độ Luyện công, không thể tấn công người chơi khác!")
-                    } else if stats.pk_mode == 2 || target_pk == 2 {
-                        None
-                    } else if target_pk == 0 {
-                        Some("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
-                    } else if stats.pk_mode == 1 && my_camp == target_camp {
-                        Some("Cùng màu không thể tấn công ở chế độ Chiến đấu!")
-                    } else {
-                        None
-                    };
+                    let revenge = nav.remote.revenge == Some(pid);
+                    let pk_err = pvp_block(&stats, target_camp, target_pk, revenge, nav.team.has_member(pid));
                     if let Some(msg) = pk_err {
                         p.attack_cd = 0.6;
                         nav.chat.push_sys(msg);
@@ -4205,37 +4210,23 @@ fn show_npcs(
                         ));
                     }
                     if n.kind == 0 {
-                        let hp_vis = if n.action != NpcAction::Dead {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        };
-                        let (bar_w, bar_color) = if elite > 0 {
-                            (62.0, Color::srgb(1.0, 0.74, 0.12))
-                        } else {
-                            (42.0, Color::srgb(0.88, 0.16, 0.16))
-                        };
                         let init_ratio = (n.hp as f32 / n.hp_max.max(1) as f32).clamp(0.0, 1.0);
                         parent.spawn((
-                            Sprite::from_color(Color::srgba(0.05, 0.05, 0.05, 0.85), Vec2::new(bar_w + 2.0, 5.0)),
+                            Sprite::from_color(LIFE_EMPTY_COLOR, Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, label_y - 11.0, 148.0),
-                            hp_vis,
+                            Visibility::Hidden,
                             NpcHpBg(n.id),
                         ));
                         parent.spawn((
                             Sprite::from_color(
-                                bar_color,
-                                Vec2::new((bar_w * init_ratio).max(1.0), 3.0),
+                                paint_life_color(init_ratio),
+                                Vec2::new((SHOW_LIFE_WIDTH * init_ratio).max(1.0), SHOW_LIFE_HEIGHT),
                             ),
                             bevy::sprite::Anchor::CENTER_LEFT,
-                            Transform::from_xyz(-bar_w * 0.5, label_y - 11.0, 149.0),
-                            if n.action != NpcAction::Dead && n.hp > 0 {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            },
-                            NpcHpFill { id: n.id, max_w: bar_w },
+                            Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, label_y - 11.0, 149.0),
+                            Visibility::Hidden,
+                            NpcHpFill { id: n.id, max_w: SHOW_LIFE_WIDTH },
                         ));
                     }
                     parent.spawn((
@@ -4288,18 +4279,20 @@ fn show_npcs(
         recolor(&mut label, color);
     }
 
+    let selected_id = targeted_id.or(hovered_id);
     for (bg, mut vis) in &mut hp_bg_q {
         if let Some(&(_, _, action, _, _, _, _, _)) = state_by_id.get(&bg.0) {
-            let show = action != NpcAction::Dead;
+            let show = action != NpcAction::Dead && selected_id == Some(bg.0);
             *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
         }
     }
     for (fill, mut sp, mut vis) in &mut hp_fill_q {
         if let Some(&(hp, hp_max, action, _, _, _, _, _)) = state_by_id.get(&fill.id) {
-            let show = action != NpcAction::Dead;
-            *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+            let show = action != NpcAction::Dead && selected_id == Some(fill.id);
             let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
-            sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+            *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+            sp.color = paint_life_color(ratio);
+            sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         }
     }
 
@@ -4631,6 +4624,22 @@ fn sync_ground_drops(
     }
 }
 
+/// `KNpc::PaintLife` (KNpc.cpp:57-58, 3758-3813):
+/// kích thước 38x3, màu xanh >= 50%, vàng >= 25%, đỏ < 25%, phần trống xám rgb(128, 128, 128).
+const SHOW_LIFE_WIDTH: f32 = 38.0;
+const SHOW_LIFE_HEIGHT: f32 = 3.0;
+const LIFE_EMPTY_COLOR: Color = Color::srgb(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0);
+
+fn paint_life_color(ratio: f32) -> Color {
+    if ratio >= 0.5 {
+        Color::srgb(0.0, 1.0, 0.0)
+    } else if ratio >= 0.25 {
+        Color::srgb(1.0, 1.0, 0.0)
+    } else {
+        Color::srgb(1.0, 0.0, 0.0)
+    }
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
@@ -4667,19 +4676,11 @@ fn sync_player_hp_bar(
         recolor(&mut tc, name_color);
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
-    let color = if stats.pk_mode == 2 {
-        Color::srgb(1.0, 0.42, 0.72)
-    } else if ratio > 0.5 {
-        Color::srgb(0.22, 0.84, 0.34)
-    } else if ratio > 0.25 {
-        Color::srgb(0.92, 0.68, 0.18)
-    } else {
-        Color::srgb(0.90, 0.20, 0.20)
-    };
+    let color = paint_life_color(ratio);
     for (fill, mut sp, mut tf, mut vis) in &mut fill_q {
         tf.translation.y = hp_y;
         *vis = if stats.hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
-        sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), 3.0));
+        sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         sp.color = color;
     }
 }
@@ -4805,6 +4806,9 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
+        remote.revenge = None;
+    }
     world.insert_resource(char_ui::CharSelectState::default());
 
     {
@@ -5115,8 +5119,8 @@ fn sync_remote_players(
                 }
                 parent.spawn((
                     Sprite {
-                        color: Color::srgba(0.05, 0.05, 0.05, 0.85),
-                        custom_size: Some(Vec2::new(46.0, 5.0)),
+                        color: LIFE_EMPTY_COLOR,
+                        custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
                     Transform::from_xyz(0.0, 71.0, 149.0),
@@ -5125,12 +5129,12 @@ fn sync_remote_players(
                 ));
                 parent.spawn((
                     Sprite {
-                        color: Color::srgb(0.18, 0.85, 0.22),
-                        custom_size: Some(Vec2::new(44.0, 3.0)),
+                        color: Color::srgb(0.0, 1.0, 0.0),
+                        custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
                     bevy::sprite::Anchor::CENTER_LEFT,
-                    Transform::from_xyz(-22.0, 71.0, 150.0),
+                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 150.0),
                     Visibility::Hidden,
                     RemotePlayerHpFill(rp.id),
                 ));
@@ -5166,22 +5170,50 @@ fn sync_remote_players(
     }
 }
 
+/// Why I cannot attack another player, `None` when I can: the rules of `pk::relation` on the server.
+fn pvp_block(
+    stats: &hud_ui::PlayerStats,
+    camp: i32,
+    pk_mode: u8,
+    revenge: bool,
+    same_party: bool,
+) -> Option<&'static str> {
+    const FREE: i32 = 4;
+    const EVENT: i32 = 6;
+    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
+    if revenge {
+        None
+    } else if my_camp == 0 || camp == 0 {
+        Some("Người chơi chữ trắng không thể PK!")
+    } else if stats.pk_mode == 2 && my_camp != camp {
+        // Đồ sát: every other camp, also people in Luyện công.
+        None
+    } else if stats.pk_mode == 0 {
+        Some("Đang ở chế độ Luyện công, không thể tấn công người chơi khác!")
+    } else if same_party {
+        Some("Không thể tấn công đồng đội!")
+    } else if my_camp == EVENT || camp == EVENT {
+        Some("Không thể tấn công người chơi này!")
+    } else if my_camp == camp && camp != FREE {
+        Some("Hai người cùng màu không thể tấn công nhau!")
+    } else if pk_mode == 0 {
+        Some("Đối phương đang ở chế độ Luyện công, không thể tấn công ở chế độ Chiến đấu!")
+    } else {
+        None
+    }
+}
+
 fn sync_remote_player_name_colors(
     stats: Res<hud_ui::PlayerStats>,
     remote: Res<RemotePlayers>,
+    team: Res<team_ui::TeamState>,
     mut labels: Query<(&RemotePlayerName, &mut WorldText)>,
     mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), Without<RemotePlayerHpFill>>,
     mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), Without<RemotePlayerHpBg>>,
 ) {
-    let my_camp = if stats.cur_camp != 0 { stats.cur_camp } else { stats.camp };
-    let can_fight = |camp: i32, other_pk: u8| -> bool {
-        if stats.fight_state == 0 || my_camp == 0 || camp == 0 || stats.pk_mode == 0 {
-            return false;
-        }
-        if stats.pk_mode == 2 {
-            return true;
-        }
-        stats.pk_mode == 1 && (other_pk == 2 || (other_pk == 1 && my_camp != camp))
+    let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
+        stats.fight_state != 0
+            && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
     for (name, mut label) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
@@ -5191,7 +5223,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
-        *vis = if !dead && !can_fight(camp, other_pk) {
+        *vis = if !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
@@ -5201,19 +5233,11 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
-        if !dead && !can_fight(camp, other_pk) {
+        if !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
-            sp.custom_size = Some(Vec2::new(44.0 * ratio, 3.0));
-            sp.color = if other_pk == 2 {
-                Color::srgb(1.0, 0.42, 0.72)
-            } else if ratio > 0.5 {
-                Color::srgb(0.18, 0.85, 0.22)
-            } else if ratio > 0.25 {
-                Color::srgb(0.95, 0.78, 0.16)
-            } else {
-                Color::srgb(0.95, 0.20, 0.18)
-            };
+            sp.custom_size = Some(Vec2::new(SHOW_LIFE_WIDTH * ratio, SHOW_LIFE_HEIGHT));
+            sp.color = paint_life_color(ratio);
             *vis = if ratio > 0.0 { Visibility::Visible } else { Visibility::Hidden };
         } else {
             *vis = Visibility::Hidden;
@@ -5418,6 +5442,25 @@ fn animate_remote_players(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pvp_block_follows_the_server_relation() {
+        let can = |my_camp, my_mode, camp, mode, revenge, party| {
+            let mut s = hud_ui::PlayerStats::default();
+            (s.cur_camp, s.pk_mode) = (my_camp, my_mode);
+            pvp_block(&s, camp, mode, revenge, party).is_none()
+        };
+        for a in 0..=2 {
+            for b in 0..=2 {
+                assert_eq!(can(1, a, 2, b, false, false), a == 2 || (a == 1 && b != 0), "mode {a} on {b}");
+                assert!(!can(1, a, 1, b, false, false), "own camp, mode {a} on {b}");
+                assert!(!can(1, a, 0, b, false, false) && !can(0, a, 1, b, false, false), "newbie");
+            }
+        }
+        assert!(can(4, 1, 4, 1, false, false) && !can(4, 2, 4, 0, false, false));
+        assert!(!can(1, 2, 1, 2, false, true) && !can(4, 1, 4, 1, false, true), "party");
+        assert!(can(1, 0, 1, 0, true, true), "revenge ignores camp, mode and party");
+    }
 
     #[test]
     fn leaving_the_game_removes_the_scene_but_no_resource() {

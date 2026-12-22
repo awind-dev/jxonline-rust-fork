@@ -66,12 +66,26 @@ pub fn map_dir(files: &Files, world: i32) -> Option<PathBuf> {
     let want = format!("{world}=");
     let line = text.lines().find(|l| l.trim().starts_with(&want))?;
     let rel = line.trim()[want.len()..].trim().replace('\\', "/");
-    let dir = files.root.join("maps").join(rel);
-    (dir.is_dir() || files.pak_count() > 0).then_some(dir)
+    let rel_low = rel.to_ascii_lowercase();
+    let dir_low = files.root.join("maps").join(&rel_low);
+    if dir_low.is_dir() {
+        return Some(dir_low);
+    }
+    let dir = files.root.join("maps").join(&rel);
+    if dir.is_dir() {
+        return Some(dir);
+    }
+    (files.pak_count() > 0).then_some(dir_low)
 }
 
 fn region_file(dir: &Path, rx: i32, ry: i32) -> PathBuf {
-    dir.join(format!("v_{ry:03}")).join(format!("{rx:03}_Region_C.dat"))
+    let vdir = dir.join(format!("v_{ry:03}"));
+    let low = vdir.join(format!("{rx:03}_region_c.dat"));
+    if low.exists() {
+        low
+    } else {
+        vdir.join(format!("{rx:03}_Region_C.dat"))
+    }
 }
 
 fn u32_at(d: &[u8], p: usize) -> Option<usize> {

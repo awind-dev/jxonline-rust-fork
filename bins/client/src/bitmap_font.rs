@@ -693,7 +693,7 @@ mod tests {
         ["gbk_fs12.fnt", "gbk_fs14.fnt", "gbk_fs16.fnt", "vt_readable17.fnt", "vt_readable18.fnt"];
 
     fn bytes(name: &str) -> Vec<u8> {
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/Font").join(name)).unwrap()
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/font").join(name)).unwrap()
     }
 
     fn client_files() -> Files {
@@ -764,7 +764,6 @@ mod tests {
         let files = client_files();
         let mut names: Vec<String> = Vec::new();
         for (path, columns) in [
-            ("settings/skill_names_vi.txt", &[][..]),
             ("settings/vi_dict.tsv", &[][..]),
             ("settings/item/meleeweapon.txt", &["名称", "说明文字"][..]),
             ("settings/item/rangeweapon.txt", &["名称", "说明文字"]),

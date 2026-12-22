@@ -253,6 +253,8 @@ pub struct ClientItem {
     pub grid_tab: u8,
     pub gold_set_id: u16,
     pub gold_set_total: u8,
+    pub magic_level_sum: i32,
+    pub base_price: i32,
     pub magic: Vec<(u16, i32)>,
     pub magic_times: Vec<i32>,
     pub icon: String,
@@ -266,6 +268,33 @@ impl ClientItem {
 
     pub fn is_broken(&self) -> bool {
         self.genre == 0 && self.max_durability > 0 && self.durability == 0
+    }
+
+    /// Mirrors `KItem::CanBeRepaired()` in `jx_linux_y` (`0x0806e9e0`).
+    pub fn can_be_repaired(&self) -> bool {
+        self.genre == 0
+            && self.detail != 11
+            && self.durability != -1
+            && self.max_durability > 0
+            && self.durability < self.max_durability
+    }
+
+    /// Mirrors `KItem::GetRepairPrice()` in `jx_linux_y` (`0x0806f0a0`) with `ItemPriceScale=50`, `MagicPriceScale=16`.
+    pub fn repair_price(&self) -> i32 {
+        const PRICE_SCALE: i64 = 50;
+        const MAGIC_SCALE: i64 = 16;
+        if !self.can_be_repaired() {
+            return 0;
+        }
+        let price = if self.base_price > 0 {
+            self.base_price
+        } else {
+            self.price
+        } as i64;
+        let base_part = (price * PRICE_SCALE) / 100;
+        let missing = (self.max_durability - self.durability) as i64;
+        let dur_part = (base_part * missing) / self.max_durability as i64;
+        ((dur_part * (MAGIC_SCALE + self.magic_level_sum as i64)) / MAGIC_SCALE).max(0) as i32
     }
 
     pub(crate) fn has_border_glow(&self) -> bool {
@@ -343,6 +372,8 @@ impl ClientItem {
             attack_rating_pct,
             gold_set_id,
             gold_set_total,
+            magic_level_sum,
+            base_price,
             name_start,
         ) = if let Some(rest) = p[15].strip_prefix('g') {
             let segs: Vec<&str> = rest.split(':').collect();
@@ -372,6 +403,8 @@ impl ClientItem {
                     let ar_pct = segs.get(12).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
                     let gset = segs.get(13).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
                     let gtot = segs.get(14).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                    let m_lv_sum = segs.get(15).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                    let b_price = segs.get(16).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
                     (
                         g,
                         c.max(1),
@@ -388,16 +421,18 @@ impl ClientItem {
                         ar_pct,
                         gset,
                         gtot,
+                        m_lv_sum,
+                        b_price,
                         16usize,
                     )
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
             }
         } else {
-            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 15usize)
+            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
         };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -433,6 +468,8 @@ impl ClientItem {
             grid_tab,
             gold_set_id,
             gold_set_total,
+            magic_level_sum,
+            base_price,
             magic,
             magic_times,
             icon,
@@ -613,6 +650,7 @@ pub struct InventoryState {
     pub pending_unequip: Option<(usize, Option<(u8, u8, u8)>)>,
     pub pending_drop: Option<u32>,
     pub pending_sell: Option<u32>,
+    pub pending_repair: Option<u32>,
     pub pending_use_item: Option<u32>,
     pub pending_bag_move: Option<(u32, u8, u8, u8)>,
     pub pending_box_put: Option<(u32, Option<(u8, u8, u8)>)>,
@@ -1119,22 +1157,60 @@ pub fn update_inventory_ui(
         } else {
             match inv.hovered {
                 Some(InvSlotRef::Equip(slot)) => {
-                    if let Some(uid) = inv.equipped_in_slot(slot).map(|it| it.uid) {
-                        inv.held = Some(HeldItem { origin: HeldOrigin::Worn, uid });
-                        inv.click_consumed = true;
-                        ui_pointer.consume_left();
-                        p0.ui_dirty = true;
-                        audio.play_ui(UiSound::PickPutItem);
+                    if let Some((uid, repairable)) = inv
+                        .equipped_in_slot(slot)
+                        .map(|it| (it.uid, it.can_be_repaired()))
+                    {
+                        if shop.open && shop.repair_mode {
+                            if repairable {
+                                inv.pending_repair = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else {
+                            inv.held = Some(HeldItem { origin: HeldOrigin::Worn, uid });
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                            p0.ui_dirty = true;
+                            audio.play_ui(UiSound::PickPutItem);
+                        }
                     }
                 }
                 Some(InvSlotRef::Bag(idx)) => {
-                    if let Some((uid, genre, count, item_name)) = inv
+                    if let Some((uid, genre, count, item_name, quality, sellable, repairable)) = inv
                         .bag
                         .get(idx)
-                        .map(|item| (item.uid, item.genre, item.count, item.name.clone()))
+                        .map(|item| {
+                            (
+                                item.uid,
+                                item.genre,
+                                item.count,
+                                item.name.clone(),
+                                item.quality,
+                                item.is_sellable(),
+                                item.can_be_repaired(),
+                            )
+                        })
                     {
                         let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-                        if shift && (genre == 1 || genre == 5) && count > 1 {
+                        if shop.open && shop.sell_mode {
+                            if sellable && quality < 2 {
+                                inv.pending_sell = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.selected_bag_uid = Some(uid);
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else if shop.open && shop.repair_mode {
+                            if repairable {
+                                inv.pending_repair = Some(uid);
+                                audio.play_ui(UiSound::PickPutItem);
+                            }
+                            inv.selected_bag_uid = Some(uid);
+                            inv.click_consumed = true;
+                            ui_pointer.consume_left();
+                        } else if shift && (genre == 1 || genre == 5) && count > 1 {
                             let max_qty = count - 1;
                             p0.split = Some(crate::p0_ui::SplitPrompt {
                                 origin: HeldOrigin::Bag,
@@ -1165,7 +1241,10 @@ pub fn update_inventory_ui(
             }
         }
     } else if right_click {
-        if inv.held.is_some() {
+        if shop.open && (shop.sell_mode || shop.repair_mode) {
+            // While Sell/Repair cursor is active, lock right-click (left-click only).
+            ui_pointer.consume_right();
+        } else if inv.held.is_some() {
             inv.held = None;
             inv.click_consumed = true;
             ui_pointer.consume_right();

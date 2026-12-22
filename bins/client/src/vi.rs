@@ -9,6 +9,7 @@ use crate::dialog_ui::strip_jx_tags;
 #[derive(Default)]
 struct ViDict {
     skills: HashMap<String, String>,
+    skill_descs: HashMap<String, String>,
     npcs: HashMap<String, String>,
     items: HashMap<String, String>,
     maps: HashMap<String, String>,
@@ -38,6 +39,7 @@ pub fn load_dict(files: &crate::files::Files) {
         }
         match kind {
             "skill" => { dict.skills.insert(cn.to_string(), vn.to_string()); }
+            "skill_desc" => { dict.skill_descs.insert(cn.to_string(), vn.to_string()); }
             "npc" => { dict.npcs.insert(cn.to_string(), vn.to_string()); }
             "item" => { dict.items.insert(cn.to_string(), vn.to_string()); }
             "map" => { dict.maps.insert(cn.to_string(), vn.to_string()); }
@@ -45,13 +47,19 @@ pub fn load_dict(files: &crate::files::Files) {
         }
     }
     bevy::log::info!(
-        "vi_dict loaded: {} skills, {} npcs, {} items, {} maps",
+        "vi_dict loaded: {} skills, {} skill_descs, {} npcs, {} items, {} maps",
         dict.skills.len(),
+        dict.skill_descs.len(),
         dict.npcs.len(),
         dict.items.len(),
         dict.maps.len()
     );
     let _ = VI_DICT.set(dict);
+}
+
+pub fn skill_desc(id: u16) -> Option<String> {
+    let key = format!("id:{id}");
+    dict()?.skill_descs.get(&key).cloned()
 }
 
 fn dict() -> Option<&'static ViDict> {

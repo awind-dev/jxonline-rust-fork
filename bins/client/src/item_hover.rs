@@ -18,7 +18,7 @@ use crate::inv_ui::{
     item_grid_pos, accrued_by, series_name, ClientItem, InvSlotRef, InventoryState, BAG_GRID_H,
     BAG_GRID_W, BAG_TABS, EQUIP_SLOT_LABELS,
 };
-use crate::jx_features::ShopState;
+use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
@@ -204,6 +204,12 @@ pub fn item_lines(
     let mut out = vec![line(item.name.clone(), name_color)];
     if trading && item.is_sellable() {
         out.push(line(format!("Giá: {}", item.sell_price()), WHITE));
+    }
+    if item.can_be_repaired() {
+        let cost = item.repair_price();
+        if cost > 0 {
+            out.push(line(format!("Giá sửa: {cost} lượng"), YELLOW));
+        }
     }
     let story = story.map(|s| line(s, WHITE));
     if item.genre != 0 {
@@ -512,6 +518,7 @@ pub enum HoverTarget {
     Worn(usize),
     Item(u32),
     QuickSlot(u8),
+    Shop(i32, usize),
 }
 
 #[derive(Default)]
@@ -536,6 +543,7 @@ pub struct HoverSources<'w, 's> {
     inv: Res<'w, InventoryState>,
     p0: Res<'w, P0State>,
     shop: Res<'w, ShopState>,
+    catalog: Res<'w, ShopCatalog>,
     pointer: Res<'w, UiPointerState>,
     potions: Res<'w, PotionCatalog>,
     stories: Res<'w, ItemStories>,
@@ -562,6 +570,23 @@ impl HoverSources<'_, '_> {
                 }
                 Some(InvSlotRef::Bag(i)) => return of_item(self.inv.bag.get(i)?),
                 None => {}
+            }
+        }
+        if self.shop.open && self.pointer.allows(UiSurfaceKind::ShopModal) {
+            if let Some((shop_id, idx)) = self.shop.hovered_entry {
+                if let Some(entry) = self.catalog.shops.get(&shop_id).and_then(|v| v.get(idx)) {
+                    let item = &entry.preview;
+                    let mut lines = item_lines(item, self.stories.of(item), None, &self.stats, false);
+                    let unit = if shop_id == 0 { "Xu" } else { "lượng" };
+                    let insert_at = usize::from(!lines.is_empty());
+                    lines.insert(insert_at, line(format!("Giá: {} {unit}", entry.price), YELLOW));
+                    let tip = ItemTip {
+                        icon: item.icon.clone(),
+                        cells: item.dims(),
+                        lines: wrap_lines(lines),
+                    };
+                    return Some((HoverTarget::Shop(shop_id, idx), tip));
+                }
             }
         }
         if self.p0.box_open && self.pointer.allows(UiSurfaceKind::StoreBoxPanel) {
@@ -602,6 +627,14 @@ impl HoverSources<'_, '_> {
             HudBtnAction::UsePotion(slot) => Some(slot),
             _ => None,
         })
+    }
+}
+
+fn tooltip_border_tint(tip: &ItemTip) -> Color {
+    if tip.lines.first().is_some_and(|l| l.color == YELLOW) {
+        YELLOW
+    } else {
+        Color::WHITE
     }
 }
 
@@ -653,6 +686,7 @@ pub fn sync_item_hover(
         height: Val::Px(r.height()),
         ..default()
     };
+    let border_tint = tooltip_border_tint(&tip);
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
         if let Some(border) = border {
             for y in [0.0, parts.size.y - BORDER.y] {
@@ -660,6 +694,7 @@ pub fn sync_item_hover(
                     place(Rect::new(0.0, y, parts.size.x, y + BORDER.y)),
                     ImageNode {
                         image: border.clone(),
+                        color: border_tint,
                         image_mode: NodeImageMode::Tiled { tile_x: true, tile_y: false, stretch_value: 1.0 },
                         ..default()
                     },
@@ -956,5 +991,21 @@ mod tests {
             schedule.run(&mut world);
             assert!(!is_carrying(&world) && world.resource::<InventoryState>().held.is_none(), "{name}");
         }
+    }
+
+    #[test]
+    fn tooltip_border_tint_matches_gold_items() {
+        let gold_tip = ItemTip {
+            lines: vec![line("Hoang Kim Kiem", YELLOW)],
+            icon: String::new(),
+            cells: (1, 1),
+        };
+        let white_tip = ItemTip {
+            lines: vec![line("Thuong Kiem", WHITE)],
+            icon: String::new(),
+            cells: (1, 1),
+        };
+        assert_eq!(tooltip_border_tint(&gold_tip), YELLOW);
+        assert_eq!(tooltip_border_tint(&white_tip), Color::WHITE);
     }
 }

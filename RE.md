@@ -1,6 +1,6 @@
 # RE.md — Tài liệu Reverse Engineering `jx_linux_y` (6.0 Bạch Kim)
 
-Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_linux_y`** (bản **6.0 Bạch Kim**, **không bị pack, không bị strip, đầy đủ `debug_info` DWARF & 8.054 hàm gốc C++**), dùng để đối chiếu với mã nguồn cổ `original-jxonline-minhphung/` khi phát triển `jxonline-rust`.
+Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_linux_y`** (bản **6.0 Bạch Kim**, **không bị pack, không bị strip, đầy đủ `debug_info` DWARF & 8.054 hàm gốc C++**), dùng làm nguồn đối chiếu RE duy nhất khi phát triển `jxonline-rust`.
 
 ---
 
@@ -9,6 +9,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
 - [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
+- [re/dump/src/INDEX.md](re/dump/src/INDEX.md) — các file pseudocode C đã decompile sẵn bằng REA/Ghidra 12.2 (`KNpcSet.c`, `KPlayerPK.c`, `KNpcDeathCalcExp.c`, `KNpc_combat.c`...), ưu tiên đọc trước khi mở lại Ghidra.
 - Nguồn gốc trích xuất: `~/jxser_6_bachkim` (copy từ `/home/jxser_6_bachkim` trong VM `1ClickVMFull QLSV2.0.1`).
 - Mở bằng **REA / Ghidra 12.2**: mở trực tiếp file ELF `/home/serenity/jxonline-rust/re/dump/jx_linux_y` (Ghidra tự đọc full DWARF struct/field/prototype).
 
@@ -21,7 +22,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 - **`🟡 Một phần`**: Đã có phiên bản rút gọn/chưa đủ hết logic gốc (hoặc đang nằm trên nhánh PR chưa merge).
 - **`❌ Chưa có`**: Chưa triển khai trong `jxonline-rust`.
 
-**Thống kê nhanh (81 hàm chủ chốt / 12 lớp):** `✅ Có`: **35** · `🟡 Một phần`: **26** · `❌ Chưa có`: **20**.
+**Thống kê nhanh (81 hàm chủ chốt / 12 lớp):** `✅ Có`: **54** · `🟡 Một phần`: **18** · `❌ Chưa có`: **9**.
 
 ### 1.1 `KNpcSet` (6 hàm) — Quản lý NPC & ma trận quan hệ PK
 
@@ -38,9 +39,9 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KPlayerPK::CloseAll()` | `0x080da7a0` | 31 | ❌ Chưa có | Đóng mọi trạng thái PK/cừu sát khi thoát/đổi map |
-| `KPlayerPK::SetPKValue(int)` | `0x080dac80` | 105 | ❌ Chưa có | Điểm PK `0..10` chưa có trên `main` (đang làm ở PR #80) |
-| `KPlayerPK::AddPKValue(int)` | `0x080dacf0` | 105 | ❌ Chưa có | Cộng/trừ điểm PK chưa có trên `main` (đang làm ở PR #80) |
+| `KPlayerPK::CloseAll()` | `0x080da7a0` | 31 | ✅ Có | `pk::close_revenge` khi chết/đổi `fight_state`/thoát (PR #80) |
+| `KPlayerPK::SetPKValue(int)` | `0x080dac80` | 105 | ✅ Có | Điểm PK `0..10` (`pk.rs`, Lua `SetPK`, PR #80) |
+| `KPlayerPK::AddPKValue(int)` | `0x080dacf0` | 105 | ✅ Có | `killer_gain` / `settle_death` (`pk.rs`, PR #80) |
 | `KPlayerPK::SetNormalPKState(KE_NORMALPKSTATUS, int)` | `0x080dad60` | 376 | ✅ Có | Đổi chế độ `pk_mode` `0/1/2` (`player.rs`, `listen.rs`) |
 
 ### 1.3 `KNpc` (16 hàm) — Hành vi, kỹ năng, sát thương & di chuyển NPC/người chơi
@@ -50,7 +51,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KNpc::RestoreLiveData()` | `0x08090710` | 5 | 🟡 Một phần | Hồi sinh/khôi phục chỉ số (`player.rs`, `combat.rs`) |
 | `KNpc::ModifyAttrib(int, KMagicAttrib*, int)` | `0x080930f0` | 80 | ✅ Có | Áp dụng thuộc tính kỹ năng/trang bị (`player.rs`) |
 | `KNpc::SetImmediatelySkillEffect(...)` | `0x080932e0` | 80 | 🟡 Một phần | Hiệu ứng tức thời (hồi máu/MP, giải độc…) (`listen.rs`, `player.rs`) |
-| `KNpc::DeathCalcPKValue(int, int, int&)` | `0x080948c0` | 891 | ❌ Chưa có | Tính phạt chết & rơi đồ theo `PKPunish.txt` (chỉ mới có hằng trong `boot.rs`, logic ở PR #80) |
+| `KNpc::DeathCalcPKValue(int, int, int&)` | `0x080948c0` | 891 | ✅ Có | Tính phạt chết & rơi đồ theo `PKPunish.txt` (`pk.rs`, PR #80) |
 | `KNpc::DoAttack()` | `0x08096ba0` | 198 | ✅ Có | Tấn công cận chiến/vũ khí (`listen.rs`, `combat.rs`) |
 | `KNpc::DoJump()` | `0x08096d80` | 243 | ❌ Chưa có | Khinh công nhảy (chưa có handler server; mới nhắc `khinh_cong` trong `lua_vm.rs`) |
 | `KNpc::DoMagic()` | `0x08096e80` | 182 | ✅ Có | Thi triển kỹ năng phép (`listen.rs`) |
@@ -88,32 +89,32 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KMissle::Init(5 int)` | `0x0808b910` | 10 | 🟡 Một phần | `ActiveMissile` cho đạn vòng (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::DoVanish(int)` | `0x0808c540` | 295 | 🟡 Một phần | Kết thúc đạn (`listen.rs`); `VanishedEvent` ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::DoCollision()` | `0x0808c670` | 163 | 🟡 Một phần | Va chạm (`listen.rs`); `CollideEvent` ở nhánh `feat/server-kmissle-simulation` |
+| `KMissle::Init(5 int)` | `0x0808b910` | 10 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`, issue #59) |
+| `KMissle::DoVanish(int)` | `0x0808c540` | 295 | ✅ Có | Đã merge qua PR #79 (`VanishedEvent`) |
+| `KMissle::DoCollision()` | `0x0808c670` | 163 | ✅ Có | Đã merge qua PR #79 (`CollideEvent`) |
 | `KMissle::ProcessDamage(int)` | `0x0808c720` | 552 | ✅ Có | Tính sát thương khi đạn trúng & push `hit`/`miss` (`listen.rs`) |
-| `KMissle::ProcessCollision(6 int)` | `0x0808c950` | 183 | 🟡 Một phần | Quét đoạn thẳng cho đạn vòng (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
-| `KMissle::ProcessCollision()` | `0x0808ca10` | 77 | 🟡 Một phần | Kiểm tra `m_byClientSend == 0` có trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::CheckCollision()` | `0x0808ca60` | 365 | 🟡 Một phần | Có `swept-segment`; `TestBarrier` trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::OnFly()` | `0x0808d8e0` | 1349 | 🟡 Một phần | Quỹ đạo bay thẳng/vòng (`listen.rs`); đủ `MoveKind` trên nhánh `feat/server-kmissle-simulation` |
-| `KMissle::Activate()` | `0x0808de30` | 643 | 🟡 Một phần | `tick_missiles` (`listen.rs`); bản đầy đủ ở nhánh `feat/server-kmissle-simulation` |
+| `KMissle::ProcessCollision(6 int)` | `0x0808c950` | 183 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KMissle::ProcessCollision()` | `0x0808ca10` | 77 | ✅ Có | Kiểm tra `m_byClientSend == 0` (đã merge qua PR #79) |
+| `KMissle::CheckCollision()` | `0x0808ca60` | 365 | ✅ Có | `swept-segment` + `TestBarrier` (đã merge qua PR #79) |
+| `KMissle::OnFly()` | `0x0808d8e0` | 1349 | ✅ Có | Đủ `MoveKind` (đã merge qua PR #79) |
+| `KMissle::Activate()` | `0x0808de30` | 643 | ✅ Có | `tick_missiles` (đã merge qua PR #79) |
 
 ### 1.6 `KSkill` & `ISkill` (15 hàm) — Sinh đạn, kiểm tra & sự kiện kỹ năng con
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
-| `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
 | `KSkill::CanCastSkill(int, int&, int&)` | `0x08101010` | 1358 | 🟡 Một phần | Kiểm tra MP/tầm/vũ khí/cưỡi ngựa cơ bản (`listen.rs`, `player.rs`) |
-| `KSkill::CastMissles(...)` | `0x081039e0` | 7667 | 🟡 Một phần | Mới có `spawn_ring_missiles` (`listen.rs`); `spawn_skill_missiles` ở nhánh `feat/server-kmissle-simulation` |
-| `KSkill::OnMissleEvent(ushort, KMissle*)` | `0x081057e0` | 760 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::CastMissles(...)` | `0x081039e0` | 7667 | ✅ Có | `spawn_skill_missiles` (đã merge qua PR #79) |
+| `KSkill::OnMissleEvent(ushort, KMissle*)` | `0x081057e0` | 760 | ✅ Có | Đã merge qua PR #79 (`EventSkillLevel=-1`, bỏ `StartEvent`) |
 | `KSkill::Cast(...)` | `0x08105b70` | 576 | ✅ Có | Dispatch thi triển kỹ năng (`listen.rs`) |
-| `KSkill::CastChildSkill(...)` | `0x08105db0` | 335 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastSpread(...)` | `0x08105f00` | 1411 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastCircle(...)` | `0x08106490` | 956 | 🟡 Một phần | `spawn_ring_missiles` (`listen.rs`); đủ dạng trên nhánh `feat/server-kmissle-simulation` |
-| `KSkill::CastWall(...)` | `0x08106850` | 992 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | 959 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastLine(...)` | `0x08106ff0` | 839 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
-| `KSkill::CastZone(...)` | `0x08107340` | 1088 | ❌ Chưa có | Chưa có trên `main` (đã làm ở `feat/server-kmissle-simulation`) |
+| `KSkill::CastChildSkill(...)` | `0x08105db0` | 335 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastSpread(...)` | `0x08105f00` | 1411 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastCircle(...)` | `0x08106490` | 956 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastWall(...)` | `0x08106850` | 992 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | 959 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastLine(...)` | `0x08106ff0` | 839 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
+| `KSkill::CastZone(...)` | `0x08107340` | 1088 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |
 | `KSkill::GetSkillCost(void*)` | `0x08107e70` | 14 | ✅ Có | Trừ MP/thể lực/HP theo cấp skill (`player.rs`, `listen.rs`) |
 | `KSkill::GetDelayPerCast(int)` | `0x08107e90` | 29 | 🟡 Một phần | Cooldown / tốc độ xuất chiêu (`listen.rs`, `player.rs`) |
 | `ISkill::DoSkill(KNpc*, int, int)` | `0x08107da0` | 5 | ✅ Có | Interface chung gọi thi triển skill (`listen.rs`) |
@@ -209,7 +210,7 @@ table_check:
 - **`Đồ sát (2)` (`LAB_080b665f`):** **Đánh được `0`, `1`, `2` khác màu**, **KHÔNG** đánh được người **cùng màu phe (`1..=3`)**, **cùng tổ đội (`team1 >= 0 && team1 == team2`)**, hoặc **cùng bang hội (`m_cTong.m_nFlag != 0 && dwTong1 == dwTong2`)** — trừ khi đang **Cừu sát**, **Bang chiến (`KTongWar`)**, hoặc **phe tự do (`camp == 4`)**. *(Khớp với PR #80 commit `21a3443`.)*
 - **`Luyện công (0)`:** **Không chủ động đánh được ai**, nhưng có thể **tự vệ đánh trả `Đồ sát (2)` khác màu/đội/bang**.
 - **Cừu sát (`GetEnmityPKState() == 2`):** luôn đánh được nhau ở mọi chế độ.
-- **So với `original-jxonline-minhphung/`:** bản Minh Phụng cổ (`KNpcSet.cpp:1182`) chỉ kiểm tra cờ PK của **người đánh** (`nId1`), nên `Chiến đấu` đánh được `Luyện công`. Bản **6.0 Bạch Kim (`jx_linux_y`)** kiểm tra **cả hai** (`pk1` và `pk2`) và bổ sung `KTongWar` (bang chiến).
+- **Lưu ý PK:** bản **6.0 Bạch Kim (`jx_linux_y`)** kiểm tra **cả hai** cờ PK (`pk1` và `pk2`) và bổ sung `KTongWar` (bang chiến).
 
 **Cấu hình `~/jxser_6_bachkim/server1/settings/npc/pkrate.ini`:**
 `rate=20`, `FactionPKFaction=1`, `KillerPKFaction=1`, `EnmityPK=2`, `KillPartnerPK=1`, `BeKilled=-1`, `ButcherPKExercise=1`, `NotSubPKExpPercent=-50`, `NotEnmityExpPercent=-50`, `NotFightExpPercent=-80`.
@@ -279,8 +280,65 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 
 ---
 
-### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `CHỜ RE`
-- Mục tiêu: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`, `DropRate`.
+### Feature 6: Trang bị, Ngũ hành, Độ bền & Rơi đồ — `ĐÃ RE` (phần rơi đồ)
+- Mục tiêu còn lại: kích dòng ẩn ngũ hành, bộ hoàng kim, `AbradeEquipments`.
+
+**Hàm rơi đồ & nhặt đồ đã RE (`jx_linux_y` 6.0 Bạch Kim):**
+- `KObj::SetItemBelong` (`0x080bbb50`): `m_nBelong = nPlayerIdx; m_nBelongTime = ~(nPlayerIdx >> 31) & 600;` (600 khung bảo vệ).
+- `KObj::Activate` (`0x080bc960`): với tiền (`m_nKind == 3`) và vật phẩm (`m_nKind == 4`), giảm `m_nBelongTime` (về `-1` khi `< 1`) và giảm `m_nLifeTime` (xóa object khi `< 1`).
+- `KNpc::DeathPunish` (`0x08098140`): lặp `m_CurrentTreasure` lần; mỗi lần `g_Random(100) < pDropRate->nMoneyRate` thì gọi `LoseMoney`, ngược lại gọi `LoseSingleItem`. Nếu `m_CurrentTreasure <= 0` thì không rơi gì.
+- `KNpc::LoseMoney` (`0x08097780`): `nMoney = (((pDropRate->nMoneyScale * m_CurrentExperience) / 100) * g_GlobalSetting.nMoneyRate) / 100`.
+- `gGenRandomItem` (`0x08094c40`):
+  - **Khoảng cấp vật phẩm ở 6.0 là bao gồm cả `max`** (`g_Random((max + 1) - min) + min`), khác mã `minhphung` cổ (`g_Random(max - min) + min`).
+  - **Hệ vật phẩm**: lấy `entry.nSeries` → `drop_rate.nSeries` → `npc.m_Series` (nếu `0..=4`) → `g_Random(5)`.
+- `KPlayer::ServerPickUpItem` (`0x080d1110`):
+  - Khoảng cách nhặt tối đa: `dx*dx + dy*dy <= 40000` (bán kính `200`).
+  - Trong 600 khung bảo vệ, chỉ chủ sở hữu và người cùng tổ đội nhặt được (riêng vật phẩm nhiệm vụ `nItemGenre == 4` chỉ chủ sở hữu).
+  - Tiền cộng thẳng qua `Earn`, không chia tổ đội.
+
+---
+
+### Feature 7: Giao dịch (`Trade`) & chống tràn ngân lượng — `ĐÃ RE`
+
+**Hàm liên quan:**
+- `KItemList::TradeCheckCanPlace` (`0x08076930`)
+- `KPlayer::TradeMoveMoney` (`0x080c28d0`)
+- `KPlayer::CancelTrade` (`0x080c2740`)
+- `KProtocolProcess::IsPermitedInTrade` (`0x080f0550`)
+- `KInventory::AddMoney` (`0x08203a70`)
+- `KItemList::AddMoney` (`0x08076f00`)
+
+**Ghi nhận thực tế từ bản 6.0 Bạch Kim (`jx_linux_y`):**
+- **`KInventory::AddMoney` (`0x08203a70`):** kiểm tra `iVar1 = nMoney + m_nMoney; if (-1 < iVar1) { m_nMoney = iVar1; return 1; } return 0;` — từ chối mọi giao dịch làm tổng tiền âm hoặc tràn `i32`. `KItemList::AddMoney` (`0x08076f00`) gọi thẳng xuống hàm này.
+- **`KPlayer::TradeMoveMoney` (`0x080c28d0`):** thoát ngay nếu `m_cTrade.m_nTradeLock != 0`; đặt lại tiền giao dịch về `0` nếu số tiền `< 0` hoặc `> GetEquipmentMoney()`.
+- **`KPlayer::CancelTrade` (`0x080c2740`):** gọi `RecoverTrade`, dọn ô giao dịch, giải phóng trạng thái giao dịch và khôi phục trạng thái menu.
+- **`KProtocolProcess::IsPermitedInTrade` (`0x080f0550`):** danh sách trắng các gói tin được phép gửi trong lúc đang giao dịch (chặn dùng vật phẩm, nhặt đồ, mua/bán, vứt đồ).
+- **`KItemList::TradeCheckCanPlace` (`0x08076930`):** kiểm tra túi đồ có đủ chỗ trống trước khi commit; nếu không đủ chỗ thì giữ phiên giao dịch mở và hủy trạng thái xác nhận để hai bên sắp xếp lại túi.
+
+---
+
+### Feature 8: `KNpcDeathCalcExp` — Chia EXP & chủ sở hữu đồ rơi theo sát thương (Issue #77) — `ĐÃ RE`
+
+**Hàm đã RE (`jx_linux_y`, 6.0 Bạch Kim, Ghidra 12.2 + DWARF):**
+| Hàm C++ gốc | Địa chỉ | Size | Ghi chú |
+|---|---|---|---|
+| `KNpcDeathCalcExp::Active()` | `0x080b2710` | 91 | Chỉ chạy khi `m_Kind == 0`; giảm `m_nTime` từng slot (3 slot, `0x24 / 0xc`), về `<= 0` thì xóa slot (`m_nTime = m_nAttackIdx = m_nTotalDamage = 0`) |
+| `KNpcDeathCalcExp::AddDamage(int, int)` | `0x080b2770` | 243 | Chỉ `m_Kind == 0`, player hợp lệ; nếu có tổ đội thì gộp vào `g_Team[nID].m_nCaptain`; tối đa **3 bên** (`defMAX_CALC_EXP_NUM = 3`), timer **`1200` khung** (`0x4b0`) |
+| `KNpcDeathCalcExp::Clear()` | `0x080b2870` | 23 | `memset(m_sCalcInfo, 0, sizeof(m_sCalcInfo))` |
+| `KNpcDeathCalcExp::Init(int)` | `0x080b2890` | 37 | Gán `m_nNpcIdx` và xóa `m_sCalcInfo` |
+| `KNpcDeathCalcExp::CalcExp(int)` | `0x080b28c0` | 693 | Tính theo `max(m_CurrentLifeMax_Yin, m_CurrentLifeMax_Yan)`, chia `ROUND((dmg / max_hp) * m_Experience)`, trả về `nMaxPlayer` (người/đại diện đội gây nhiều sát thương nhất trong tầm) |
+| `KNpcDeathCalcExp::GetDistributeInfo(...)` | `0x080b2b80` | 1072 | Trả về bảng phân bổ `TDistributeInfo` theo team/solo và `nBonusPlan` (dùng cho chia thưởng mở rộng ở bản 6.0) |
+| `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | 1538 | Bản 6.0 nhận thêm tham số `nAttacker`; ngưỡng khoảng cách **`0x100001`** (`dist^2 <= 1024^2`), thành viên không phải `nAttacker` dùng hệ số `sqrt(n)` (tối đa `60%`) |
+
+**Ghi chú đối chiếu `jx_linux_y` (6.0):**
+- **Ngưỡng khoảng cách chia EXP:** đã cập nhật `SHARE_EXP_DISTANCE = 1024` (`0x100000` / `0x100001`) theo đúng `jx_linux_y` (6.0 Bạch Kim) ở cả solo & tổ đội.
+- **Công thức `CalcExp` khi quái chết:** `jx_linux_y` có quirk `break;` ở nhánh team và khi `uVar3 > 0xfffff` (dừng sớm vòng lặp 3 slot); bản Rust duyệt đủ cả 3 slot (`continue;`).
+- **Sát thương kẹp máu còn lại:** bản Rust gọi `NpcInstance::record_damage` trước `npc.hp = (npc.hp - dmg).max(0)`.
+
+**Đã cài đặt trong Rust (nhánh `feat/npc-death-calc-exp`):**
+- `bins/gameserver/src/combat.rs`: `NpcDeathCalcExp`, `MAX_CALC_EXP_NUM = 3`, `MAX_CALC_EXP_TIME = 1200`, `NpcInstance::record_damage`, `NpcDeathEvent::{hp_max, damage_records}`, `active()` mỗi tick, `clear()` khi hồi sinh.
+- `bins/gameserver/src/team/{mod,share,glue}.rs`: `TeamManager::leader_map`, `in_share_range`, `nearest_in_range`, `share_team_exp`.
+- `bins/gameserver/src/aura.rs` & `listen.rs`: ghi sát thương trên mọi đường gây sát thương (đánh thường, splash, đạn bay, missile, aura độc, poison DoT, phản đòn), `distribute_npc_death_exp` trả về `DeathExpResult { killer_exp, drop_owner }`.
 
 ---
 
@@ -465,7 +523,131 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 
 ---
 
-## Phần 5 — Đối chiếu công thức sát thương & skill 90 Cái Bang (Issue #91)
+## Phần 5 — Đối chiếu Xa phu, Điểm dừng, Bến thuyền & Thổ Địa Phù (`jx_linux_y`, #49)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KPlayer::UseTownPortal` | `0x080c6c20` | Chỉ chạy khi `m_FightMode != 0`; lưu `m_sPortalPos` (`SubWorldID`, `MpsX`, `MpsY`, `m_nTime = 0x708` = 1800 frame / 100s), dịch chuyển về `m_sDeathRevivalPos`, đặt `m_FightMode = 0`. |
+| `KPlayer::BackToTownPortal` | `0x080c22d0` | Khi `m_sPortalPos.m_nTime > 0`, dịch chuyển về `m_sPortalPos`, xóa về `0`, đặt `m_FightMode = 1`. |
+| `LuaUseTownPortal` | `0x08128af0` | Gọi `KPlayer::UseTownPortal`. |
+| `LuaReturnFromTownPortal` | `0x08128ab0` | Gọi `KPlayer::BackToTownPortal`. |
+| `g_GetPriceToStation` | `0x08112dc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `StationPrice.txt`. |
+| `g_GetPriceToDock` | `0x08112bc0` | `cur == next` trả `0`; đọc ô `(next + 1, cur + 1)` của `WharfPrice.txt`. |
+| `g_GetPriceToWayPoint` | `0x08112ac0` | **Không** chặn `cur == next` (vì StationID và WayPointID khác không gian ID); đọc ô `(wp + 1, station + 1)` của `WayPointPrice.txt`. |
+
+---
+
+## Phần 6 — Đối chiếu mã thuộc tính `KNpcAttribModify` / `KMagicAttrib.h` (#43)
+
+Đối chiếu `KNpcAttribModify` trong `jx_linux_y` với `EquipBonuses` / `compute_equip_bonuses` trong `bins/gameserver/src/player.rs`:
+
+| Mã (`attr_id`) | Tên gốc (`KMagicAttrib.h`) | Trạng thái Rust | Ghi chú |
+|---|---|---|---|
+| `56` / `166` | `attackrating_v` / `attackratingenhance_v` | ✅ Có | Cộng `ar` |
+| `57` / `167` | `attackrating_p` / `attackratingenhance_p` | ✅ Có | Cộng `ar_pct` |
+| `58` | `ignoredefense_p` | ✅ Có | Cộng `ignore_def` |
+| `66` / `136` | `steallife_p` / `steallifeenhance_p` | ✅ Có | Hút sinh lực trong `apply_steal` |
+| `67` / `137` | `stealmana_p` / `stealmanaenhance_p` | ✅ Có | Hút nội lực trong `apply_steal` |
+| `68` / `138` | `stealstamina_p` / `stealstaminaenhance_p` | ✅ Có | Hút thể lực trong `apply_steal` |
+| `69` / `145` | `knockback_p` / `knockbackenhance_p` | 🟡 Parse | Đã lưu `knockback_pct`, chưa kích hoạt hiệu ứng đẩy lùi |
+| `70` / `146` | `deadlystrike_p` / `deadlystrikeenhance_p` | ✅ Có | Cộng `deadly_strike` (chí mạng) |
+| `72` / `147` | `stun_p` / `stunenhance_p` | 🟡 Parse | Đã lưu `stun_pct`, chưa kích hoạt choáng từ trang bị |
+| `85` / `86` | `lifemax_v` / `lifemax_p` | ✅ Có | Cộng sinh lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `88` | `lifereplenish_v` | ✅ Có | Hồi sinh lực |
+| `89` / `90` | `manamax_v` / `manamax_p` | ✅ Có | Cộng nội lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `92` | `manareplenish_v` | ✅ Có | Hồi nội lực |
+| `93` / `94` | `staminamax_v` / `staminamax_p` | ✅ Có | Cộng thể lực tối đa phẳng / `%` trong `recalc_equip_bonuses` |
+| `96` | `staminareplenish_v` | ✅ Có | Hồi thể lực |
+| `97..=100` | `strength_v` / `dexterity_v` / `vitality_v` / `energy_v` | ✅ Có | Cộng 4 chỉ số gốc |
+| `101..=105` | `poisonres_p` / `fireres_p` / `lightingres_p` / `physicsres_p` / `coldres_p` | ✅ Có | Cộng kháng từng hệ |
+| `106` / `108` / `110` | `freezetimereduce_p` / `poisontimereduce_p` / `stuntimereduce_p` | ✅ Có | Giảm thời gian đóng băng / trúng độc / choáng |
+| `107` / `109` | `burntimereduce_p` / `poisondamagereduce_v` | 🟡 Parse | Đã lưu `burn_reduce`, `poison_dmg_reduce`, chưa áp vào tick cháy/độc |
+| `111` | `fastwalkrun_p` | ✅ Có | Tốc độ di chuyển `%` |
+| `112` | `visionradius_p` | ❌ Chưa có | Chưa có tầm nhìn phía server |
+| `113` | `fasthitrecover_v` | ✅ Có | Thời gian phục hồi (`no_hurt_chance_pct` / `hurt_frames`) |
+| `114` | `allres_p` | ✅ Có | Kháng tất cả |
+| `115` / `116` | `attackspeed_v` / `castspeed_v` | ✅ Có | Tốc độ đánh / xuất chiêu |
+| `117..=120` | `meleedamagereturn_v/p`, `rangedamagereturn_v/p` | ✅ Có | Phản đòn cận chiến / tầm xa |
+| `121..=126` | `addphysicsdamage_v/p`, `add{fire,cold,lighting,poison}damage_v` | ✅ Có | Sát thương ngoại công |
+| `127` / `128` | `slowmissle_b` / `changecamp_b` | ❌ Chưa có | Dành cho skill/trạng thái đặc biệt |
+| `129..=133` | `{physics,cold,fire,poison,lighting}armor_v` | ❌ Chưa có | Khiên hấp thụ sát thương theo hệ |
+| `134` | `damagetomana_p` | ✅ Có | Chuyển hóa sát thương thành nội lực |
+| `135` | `lucky_v` | ✅ Có | May mắn |
+| `139..=144` | `allskill_v`, `{metal,wood,water,fire,earth}skill_v` | ✅ Có | Cộng cấp kỹ năng (hỗ trợ `param3`) |
+| `148` | `badstatustimereduce_v` | 🟡 Parse | Đã lưu `bad_status_reduce`, chưa gộp vào `reduce_frames` |
+| `149` | `manashield_p` | 🟡 Parse | Đã lưu `mana_shield_pct`, chưa trừ mana thay máu |
+| `150` / `151` | `adddefense_v` / `adddefense_p` | ✅ Có | Né tránh phẳng / `%` trong `defense()` |
+| `152` | `fatallystrikeenhance_p` | 🟡 Parse | Đã lưu `fatally_strike`, chưa kích hoạt trọng kích |
+| `153` / `154` | `lifepotion_v` / `manapotion_v` | ✅ Có | Thuốc hồi máu / mana (`apply_potion_template`) |
+| `155..=160` | `{physics,cold,fire,lighting,poison,all}resmax_p` | ✅ Có | Nâng trần kháng trên `75%` (clamp `0..=100`) trong `resistances()` |
+| `161` / `163` | `coldenhance_p` / `lightingenhance_p` | 🟡 Parse | Đã lưu `cold_enhance`, `light_enhance` |
+| `162` | `fireenhance_p` | ✅ Có | Áp vào `fire_enh` trong `snapshot_equip_elem_damage()` |
+| `164` | `poisonenhance_p` | ✅ Có | Rút ngắn chu kỳ độc trong `snapshot_equip_elem_damage()` |
+| `165` | `magicenhance_p` | ❌ Chưa có | Chưa có sát thương ma pháp |
+| `168..=172` | `add{physics,cold,fire,lighting,poison}magic_v` | ✅ Có | Sát thương nội công theo hệ |
+| `176` | `expenhance_p` | ✅ Có | Tăng `%` EXP (mở rộng SHXT) |
+
+*Đã bỏ khối cộng chỉ số viết cứng theo mã kỹ năng trong `compute_equip_bonuses` (tránh cộng nhầm kỹ năng chủ động `10`, `20`, `29`, `172` và tránh tính đúp kỹ năng bị động với `evaluate_skill_damage_with_passives`).*
+
+### 6.1 Kiểm chứng trực tiếp với `jx_linux_y` (6.0 Bạch Kim, REA + Ghidra 12.2)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Kết quả decompile |
+|---|---|---|
+| `KNpcAttribModify::LifeMaxP` | `0x080ae440` | `m_CurrentLifeMax_Yin += (nValue[0] * m_LifeMax) / 100` (tính trên gốc `m_LifeMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::ManaMaxP` | `0x080ae2a0` | `m_CurrentManaMax_Yin += (nValue[0] * m_ManaMax) / 100` (tính trên gốc `m_ManaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::StaminaMaxP` | `0x080adeb0` | `m_CurrentStaminaMax += (nValue[0] * m_StaminaMax) / 100` (tính trên gốc `m_StaminaMax`, đã sửa `recalc_equip_bonuses`) |
+| `KNpcAttribModify::AttackRatingP` | `0x080ae710` | `m_CurrentAttackRating += (nValue[0] * m_AttackRating) / 100` |
+| `KNpcAttribModify::AllresP` | `0x080ae790` | Cộng `nValue[0]` vào cả 5 `m_Current*Resist_Yin` |
+| `KNpcAttribModify::AllResMaxP` | `0x080ad8a0` | Cộng `nValue[0]` vào cả 5 `m_Current*ResistMax` |
+| `KNpcAttribModify::DeadlyStrikeP` | `0x080ae5c0` | `m_CurrentDeadlyStrike += nValue[0]` |
+| `KNpcAttribModify::FireEnhanceP` | `0x080adb90` | `m_CurrentFireEnhance += nValue[0]` |
+| `KNpcAttribModify::ManaShieldP` | `0x080ae1b0` | `m_CurrentManaShield += nValue[0]` |
+| `KNpcAttribModify::PoisonDamageReduceV` | `0x080ae070` | **Trừ trực tiếp** `m_PoisonState.nValue[0] -= nValue[0]`; nếu `< 1` thì đặt `m_PoisonState.nTime = 0` (không phải chỉ số bị động) |
+| `KNpcAttribModify::BurnTimeReduceP` | `0x080acac0` | **Stub rỗng** (`return;`, 5 byte) — không tự bịa công thức |
+| `KNpcAttribModify::BadStatusTimeReduceV` | `0x080acab0` | **Stub rỗng** (`return;`, 5 byte) — không tự bịa công thức |
+| `KNpcAttribModify::StunP` | `0x080ad810` | `0x48` (72): cộng vào `m_CurrentFatallyStrike` (lưu ý DWARF tráo tên với `FatallyStrikeP`) |
+| `KNpcAttribModify::FatallyStrikeP` | `0x080ad870` | `0x47`/`0x98` (71/152): cộng vào `m_CurrentStunStrike`; áp dụng tại `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`): trừ thêm `max(0, 100 - res) * (life / 4) / 100` |
+| `KNpcAttribModify::KnockBackP` | `0x080ae4d0` | `0x45`/`0x91` (69/145): `m_CurrentKnockBack += nValue[0]`; roll tại `KNpc::ReceiveDamage` (`0xc4`) |
+| `KNpcAttribModify::ColdEnhanceP` | `0x080adbc0` | `0xa1` (161): `m_CurrentColdEnhance += nValue[0]` |
+| `KNpcAttribModify::LightingEnhanceP` | `0x080adb60` | `0xa3` (163): `m_CurrentLightingEnhance += nValue[0]` |
+| `KNpc::CalcColdAttribDamage` | `0x08092810` | `m_CurrentColdEnhance` cộng thẳng vào **thời gian làm chậm** (`nValue[1]`), **không** nhân `%` sát thương băng (`bIsPhysical != 0` dùng `max(nValue[1], eq_cold.nValue[1] + enh)`) |
+| `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
+| `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
+| `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
+| `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
+
+> Đã nối đầy đủ theo đúng `jx_linux_y` 6.0 Bạch Kim ở issue #96 (PR #98): `apply_mana_shield`, `apply_elemental_armor`, `apply_fatally_strike`, `roll_knockback`, `roll_stun_frames`, `CombatStatus::apply_poison_damage_reduce`, `cold_enhance` cộng vào `slow_frames` (`0x08092810`), và parse `129..=133` trong `compute_equip_bonuses`.
+
+---
+
+## Phần 7 — Đối chiếu kháng, hồi máu và `DoHurt` của quái (`jx_linux_y`, #76)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KNpcTemplate::InitNpcBaseData` | `0x080bb000` | Đọc `HurtFrame` (mặc định `10`), `HitRecover` (mặc định `0`), `*ResistMax` (mặc định `0`). |
+| `KNpcTemplate::InitNpcLevelData` | `0x080b8fb0` | Gọi `GetNpcLevelDataFromScript` với tham số mặc định `"0|0"` cho `LifeReplenish`, `FireResist`, `ColdResist`, `LightResist`, `PoisonResist`, `PhysicsResist`. |
+| `KNpcTemplate::GetNpcLevelDataFromScript` | `0x080b8ec0` | Gọi Lua `GetNpcLevelData(nSeries, nLevel, szDataName, szParam)` rồi làm tròn `ROUND(lua_tonumber(...))` về `int`. |
+| `KNpc::LoadDataFromTemplate` | `0x0809ffe0` | Sao chép `*Resist`, `*ResistMax`, `LifeReplenish`, `HitRecover`, `HurtFrame` từ template vào `KNpc`. |
+| `KNpc::ProcessState` | `0x0809f6f0` | Hồi máu tự nhiên mỗi 10 khung (`m_LoopFrames % 10 == 0`): `m_CurrentLife = clamp(m_CurrentLife + m_CurrentLifeReplenish, 0, m_CurrentLifeMax)`. |
+| `KNpc::DoHurt` | `0x08099270` | Bỏ qua khi đang `do_hurt`/`do_death` hoặc `HitRecover >= 100`. Tỉ lệ khựng là 50% (`0x31 < g_Random(100)`, khác bản `minhphung` bị cộng ngược `50 + HitRecover * 50 / 100`). Thời gian khựng `max(1, HurtFrame * (100 - HitRecover) / 100)`. |
+| `KNpcGold::RecoverBackData` | `0x080b44e0` | Khôi phục đầy đủ cả 5 `*Resist`, 5 `*ResistMax` và `LifeReplenish` từ bản gốc (không đặt về `0`). |
+
+---
+
+## Phần 8 — Đối chiếu sinh vật phẩm & thuộc tính gốc (`jx_linux_y`, #65)
+
+| Hàm C++ (`jx_linux_y`) | Địa chỉ | Hành vi xác minh |
+|---|---|---|
+| `KItemGenerator::Gen_MagicAttrib` | `0x08072a10` | Với `nGameVersion < 2` (SHXT): `nDecide = g_Random(100) / (nLucky / 5 + 1)`. Duyệt 6 khe (`slot & 1 == 0` là tiền tố), lọc `m_DropRate[nType] > nDecide`, `req_level <= ma_lv`, cùng ngũ hành và không trùng `nPropKind`. Chọn **đều** trong tập đã lọc (không theo trọng số, không nới cấp `+1/+2`). Quay đủ 3 tham số `aryRange[0..2]` độc lập trong `[nMin, nMax]`. |
+| `KItemGenerator::Gen_Equipment` | `0x08072df0` | Giữ nguyên giá mẫu (`SetAttrib_CBR`), không nhân giá theo số dòng ma pháp. |
+| `KItemGenerator::Gen_Quest` | `0x080716d0` | Lấy trực tiếp thuộc tính từ bảng `questkey.txt` (giá mặc định `0`). |
+| `KNpcAttribModify::AddPhysicsDamageP` | `0x080b18a0` | Tham số 3 (`nValue[2].abs()`): `6` = mọi vũ khí, `7` = ám khí, `8` = cận chiến, `9` = tay không, `0..=5` = loại cận chiến cụ thể (`particular`). |
+| `_lua_NewItem` | `0x0812d650` | `AddItem` 6 tham số (`iVar1 == 9` sau khi chèn version/seed/quality) đặt `nMagicLevel[0..5] = 0`, nên chỉ `luck` thôi không tự sinh dòng ma pháp. |
+
+---
+
+## Phần 9 — Đối chiếu công thức sát thương & skill 90 Cái Bang (Issue #91)
 
 Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~/jxser_6_bachkim/server1/settings/skills.txt`, `script/skill/gaibang.lua`, `settings/npc/pkrate.ini`:
 
@@ -474,6 +656,6 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~
 | `KPlayer::GetEngergyDamage()` | `0x080bf2a0` | `return this->m_nCurEngergy;` — cộng điểm Nội công trực tiếp vào sát thương lửa nội công | `player.rs` (`evaluate_skill_damage_with_passives_and_energy`) |
 | `KNpc::CalcFireAttribDamage(...)` | `0x08092c10` | `synergy_pct` (`nAddDamagePercent`) chỉ nhân lên `firedamage_v` gốc của skill. Sau đó: nội công (`bIsPhysical == 0`) cộng `m_MagicFireDamage` (`addfiremagic_v`) + `GetEngergyDamage()`; ngoại công (`bIsPhysical != 0`) cộng `m_CurrentFireDamage` (`addfiredamage_v`), **không** cộng `addfiremagic_v` hay Nội công | `player.rs` |
 | `KNpc::CalcPhysicsAttribDamage(...)` | `0x080925f0` | `base = (weapon_phys + add_phys_v) * (100 + enh_pct) / 100`, nhân `synergy_pct`, **rồi mới** cộng `GetWeaponEnhance()` (`addphysicsdamage_p`, ví dụ Bổng pháp) — không bị nhân chồng `synergy_pct` | `player.rs` |
-| `KNpc::ReceiveDamage(...)` | `0x080a1dd0` | Không có hệ số +25% cho hệ Hỏa; áp giảm kháng ngũ hành tương khắc (`seriesdamage_p`, bảng `0x0808b420`: Kim→Mộc→Thổ→Thủy→Hỏa→Kim); chí mạng chỉ nhân đôi phần vật lý (bỏ cho nội công) | `combat.rs` (`apply_split_resist_channels`), `listen.rs` (`compute_npc_hit_damage`, `hit_deadly_pct`) |
-| `KNpc::CalcDamage(...)` | `0x0809e790` | Nhân `m_nPKDamageRate` (`pkrate.ini` `rate=20`) cho mọi đòn giữa người chơi | `player.rs` (`pk_damage_rate`), `listen.rs` (`attack_player_target`) |
+| `KNpc::ReceiveDamage(...)` | `0x080a1dd0` | Không có hệ số +25% cho hệ Hỏa; áp giảm kháng ngũ hành tương khắc (`seriesdamage_p`, bảng `0x0808b420`: Kim→Mộc→Thổ→Thủy→Hỏa→Kim); chí mạng chỉ nhân đôi phần vật lý (bỏ cho nội công) | `combat.rs` (`apply_split_resist_channels`), `listen.rs` (`compute_npc_hit_damage`, `hit_deadly_pct`), `pk.rs` (`strike`) |
+| `KNpc::CalcDamage(...)` | `0x0809e790` | Nhân `m_nPKDamageRate` (`pkrate.ini` `rate=20`) cho mọi đòn giữa người chơi | `pk.rs` (`PkConfig::scale`, `strike`) |
 | `skills.txt` (357, 359, 389) | — | `ReqLevel = 80` cho cả 357/359/389; `ChildSkillNum` gốc là 3 (357) và 16 (359); `MisslesForm` trống mặc định = `0` (`Wall`); `Param2 = 65537` là 2 cờ 16-bit chứ không phải khoảng cách px; `addskillexp1` = `1` điểm/lần trúng; sát thương 357/389 = 100% (không có hệ số 80% của VLOFFLINE) | `data/*/settings/Skills.txt`, `player.rs` (`1..=20`, `resolved_at_level`, `mana_cost_at_level`, `skill_exp_gain_at_level`, `skill_exp_to_next_at_level`), `listen.rs` (`spawn_skill_missiles`, `attack`) |

@@ -278,7 +278,7 @@ impl CharUiAssets {
             }
         }
 
-        if let Some(txt) = files.text("Ui/五行.ini") {
+        if let Some(txt) = files.text("ui/五行.ini") {
             let sections = crate::ui::parse_ini(&txt);
             for (i, sec_key) in SERIES_INI_KEYS.iter().enumerate() {
                 let Some(sec) = sections.iter().find(|s| s.name.eq_ignore_ascii_case(sec_key)) else {

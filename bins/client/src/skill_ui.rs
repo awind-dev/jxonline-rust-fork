@@ -382,7 +382,7 @@ mod tests {
     }
 
     fn skill(id: u16, level: i32) -> SkillEntry {
-        SkillEntry { id, level, max_level: 20, req_level: 10, skill_style: 0 }
+        SkillEntry { id, level, max_level: 20, req_level: 10, skill_style: 0, is_aura: false }
     }
 
     /// The skill window is open with the mouse over `hit`, and 3 points are left. The skills are
