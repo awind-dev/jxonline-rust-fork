@@ -8,7 +8,10 @@ use std::sync::atomic::Ordering;
 
 use jx_data::{DataRoot, IniFile, TabFile};
 
-use crate::combat::{apply_deadly_strike, check_hit_target, scene_dist};
+use crate::combat::{
+    apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
+    check_hit_target, roll_knockback, roll_stun_frames, scene_dist,
+};
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
 use crate::player::{faction_camp, AbradeKind, CharacterStats, EvaluatedSkillDamage, MoveState, PlayerTables, SkillElement};
@@ -335,19 +338,21 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         return None;
     }
     let (rphy, rcold, rlight, rfire, rpois) = target.stats.resistances(tables);
+    let tb = target.stats.compute_equip_bonuses();
     let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
         if amount <= 0 {
             return 0;
         }
-        let base = match elem {
-            None => rphy,
-            Some(SkillElement::Cold) => rcold,
-            Some(SkillElement::Light) => rlight,
-            Some(SkillElement::Fire) => rfire,
-            Some(SkillElement::Poison) => rpois,
+        let (base, armor) = match elem {
+            None => (rphy, tb.physics_armor_v),
+            Some(SkillElement::Cold) => (rcold, tb.cold_armor_v),
+            Some(SkillElement::Light) => (rlight, tb.light_armor_v),
+            Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
+            Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
         };
         let res = (base + target.status.curse_res_delta(now, elem)).clamp(-100, 90);
-        (amount * (100 - res) / 100).max(1)
+        let after_res = (amount * (100 - res) / 100).max(1);
+        apply_elemental_armor(after_res, armor).0
     };
     let sum = mitigate(eval.phys_dmg, None)
         + mitigate(eval.elem_dmg, eval.elem)
@@ -356,9 +361,8 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         + mitigate(eval.eq_light, Some(SkillElement::Light))
         + mitigate(eval.eq_poison, Some(SkillElement::Poison));
     let full = apply_deadly_strike(sum.max(1), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
-    let dmg = tables.pk.scale(full);
+    let scaled_dmg = tables.pk.scale(full);
 
-    let tb = target.stats.compute_equip_bonuses();
     for (poison, ticks, interval) in
         [(eval.poison_dmg, eval.poison_ticks.max(1) as u16, eval.poison_interval.max(1)), (eval.eq_poison, 6, 10)]
     {
@@ -366,16 +370,34 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             target.status.apply_poison_mix(now, a_acct, poison, ticks, interval, tb.poison_reduce);
         }
     }
+    if tb.poison_dmg_reduce > 0 {
+        target.status.apply_poison_damage_reduce(tb.poison_dmg_reduce);
+    }
     if eval.slow_frames > 0 {
         let t = target.stats.freeze_frames_after_reduce(target.status.scale_freeze_time(eval.slow_frames, now));
         target.status.slow_until = target.status.slow_until.max(now + t.max(1));
     }
-    if eval.stun_frames > 0 {
-        let t = target.stats.stun_frames_after_reduce(target.status.scale_stun_time(eval.stun_frames, now));
+    let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
+    let stun_frames = eval.stun_frames.max(eq_stun);
+    if stun_frames > 0 {
+        let t = target.stats.stun_frames_after_reduce(target.status.scale_stun_time(stun_frames, now));
         target.status.stun_until = target.status.stun_until.max(now + t.max(1));
     }
 
+    let (dmg, new_mana) = apply_mana_shield(scaled_dmg, target.stats.mana, tb.mana_shield_pct);
+    target.stats.mana = new_mana;
     target.stats.life = (target.stats.life - dmg).max(0);
+    let fatal_extra = apply_fatally_strike(target.stats.life, eval.fatally_strike_pct, 0, seed ^ 0xFA7A);
+    if fatal_extra > 0 {
+        target.stats.life = (target.stats.life - fatal_extra).max(0);
+    }
+    if roll_knockback(eval.knockback_pct, seed ^ 0x4B42) {
+        let dx = target.x - attacker.x;
+        let dy = target.y - attacker.y;
+        let len = ((dx as f64).hypot(dy as f64)).max(1.0);
+        target.x += (dx as f64 / len * 64.0) as i32;
+        target.y += (dy as f64 / len * 64.0) as i32;
+    }
     attacker.stats.apply_steal(dmg, eval.steal_life, eval.steal_mana);
     if tb.dmg_to_mana > 0 {
         target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);

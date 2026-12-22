@@ -169,6 +169,12 @@ pub struct EvaluatedSkillDamage {
     pub steal_life: i32,
     /// Skill `stealmana_p`. Equipment `137` is added at hit time.
     pub steal_mana: i32,
+    /// Equipment `72`/`147` (`magic_stun*_p`) snapshotted at cast time.
+    pub stun_pct: i32,
+    /// Equipment `69`/`145` (`magic_knockback*_p`) snapshotted at cast time.
+    pub knockback_pct: i32,
+    /// Equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
+    pub fatally_strike_pct: i32,
 }
 
 /// `KNpcAttribModify::MixPoisonDamage`: returns mixed `(damage, total_time, interval)`.
@@ -1473,6 +1479,12 @@ pub struct EquipBonuses {
     pub dmg_to_mana: i32,
     /// `149` (`magic_manashield_p`): mana shield `%`.
     pub mana_shield_pct: i32,
+    /// `129..=133` (`magic_*armor_v`): flat elemental damage absorption shields.
+    pub physics_armor_v: i32,
+    pub cold_armor_v: i32,
+    pub fire_armor_v: i32,
+    pub poison_armor_v: i32,
+    pub light_armor_v: i32,
     pub melee_ret: i32,
     pub melee_ret_pct: i32,
     pub range_ret_pct: i32,
@@ -1875,6 +1887,11 @@ impl CharacterStats {
                             b.dmg_pct += line.val;
                         }
                     }
+                    129 => b.physics_armor_v += line.val,
+                    130 => b.cold_armor_v += line.val,
+                    131 => b.fire_armor_v += line.val,
+                    132 => b.poison_armor_v += line.val,
+                    133 => b.light_armor_v += line.val,
                     134 => b.dmg_to_mana += line.val,
                     135 => b.lucky += line.val,
                     139 => {
@@ -1987,8 +2004,13 @@ impl CharacterStats {
             eval.poison_interval = c_new;
             eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
         }
+        eval.stun_pct += eb.stun_pct.max(0);
+        eval.knockback_pct += eb.knockback_pct.max(0);
+        eval.fatally_strike_pct += eb.fatally_strike.max(0);
         let fire_enh: i32 =
             eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
+        let cold_enh: i32 = eb.cold_enhance;
+        let light_enh: i32 = eb.light_enhance;
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2001,8 +2023,14 @@ impl CharacterStats {
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
-                if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
-                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
+                let elem_enh = match eval.elem {
+                    Some(SkillElement::Fire) => fire_enh,
+                    Some(SkillElement::Cold) => cold_enh,
+                    Some(SkillElement::Light) => light_enh,
+                    _ => 0,
+                };
+                if elem_enh > 0 {
+                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + elem_enh as i64) / 100) as i32;
                 }
             }
             let eq_in_poison = eb.in_poison_dmg.max(0);
@@ -2016,7 +2044,6 @@ impl CharacterStats {
             }
             return;
         }
-        let eb = self.compute_equip_bonuses();
         eval.eq_fire = eb.fire_dmg.max(0);
         if fire_enh > 0 {
             if eval.eq_fire > 0 {
@@ -2027,7 +2054,23 @@ impl CharacterStats {
             }
         }
         eval.eq_cold = eb.cold_dmg.max(0);
+        if cold_enh > 0 {
+            if eval.eq_cold > 0 {
+                eval.eq_cold = (eval.eq_cold as i64 * (100 + cold_enh as i64) / 100) as i32;
+            }
+            if eval.elem == Some(SkillElement::Cold) && eval.elem_dmg > 0 {
+                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + cold_enh as i64) / 100) as i32;
+            }
+        }
         eval.eq_light = eb.light_dmg.max(0);
+        if light_enh > 0 {
+            if eval.eq_light > 0 {
+                eval.eq_light = (eval.eq_light as i64 * (100 + light_enh as i64) / 100) as i32;
+            }
+            if eval.elem == Some(SkillElement::Light) && eval.elem_dmg > 0 {
+                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + light_enh as i64) / 100) as i32;
+            }
+        }
         let eq_poison = eb.poison_dmg.max(0);
         // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
         // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
@@ -5434,5 +5477,120 @@ mod tests {
         st.stamina = 0;
         st.apply_steal(100, 0, 0);
         assert_eq!(st.stamina, 10);
+    }
+
+    #[test]
+    fn issue96_elemental_armor_and_enhance_snapshot() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let make_line = |attr_id, val| crate::item::MagicLine {
+            attr_id,
+            val,
+            param3: 0,
+        };
+        let make_eq = |uid: u32, magic: Vec<crate::item::MagicLine>| {
+            Some(crate::item::ItemInstance {
+                uid,
+                genre: 0,
+                detail: 0,
+                particular: 0,
+                series: 0,
+                level: 1,
+                name: "Trang bị test".into(),
+                icon: String::new(),
+                width: 1,
+                height: 1,
+                grid_x: 0,
+                grid_y: 0,
+                grid_tab: 0,
+                count: 1,
+                price: 100,
+                base_price: 100,
+                durability: 10,
+                max_durability: 10,
+                quality: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
+                min_dmg: 10,
+                max_dmg: 20,
+                defense: 0,
+                attack_rating_pct: 0,
+                gold_id: 0,
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                magic_times: Vec::new(),
+                obj_idx: 0,
+                magic,
+            })
+        };
+        // Even indices (0, 2, 4) are always active without needing five-element activation.
+        st.equipped[0] = make_eq(
+            1,
+            vec![
+                make_line(123, 100), // cold_dmg (active)
+                make_line(0, 0),
+                make_line(124, 100), // light_dmg (active)
+                make_line(0, 0),
+                make_line(161, 20),  // cold_enhance +20% (active)
+            ],
+        );
+        st.equipped[1] = make_eq(
+            2,
+            vec![
+                make_line(163, 30),  // light_enhance +30% (active)
+                make_line(0, 0),
+                make_line(129, 50),  // physics_armor_v (active)
+                make_line(0, 0),
+                make_line(130, 60),  // cold_armor_v (active)
+            ],
+        );
+        st.equipped[2] = make_eq(
+            3,
+            vec![
+                make_line(131, 70),  // fire_armor_v (active)
+                make_line(0, 0),
+                make_line(132, 80),  // poison_armor_v (active)
+                make_line(0, 0),
+                make_line(133, 90),  // light_armor_v (active)
+            ],
+        );
+        st.equipped[3] = make_eq(
+            4,
+            vec![
+                make_line(72, 15),   // stun_pct (active)
+                make_line(0, 0),
+                make_line(69, 10),   // knockback_pct (active)
+                make_line(0, 0),
+                make_line(152, 8),   // fatally_strike (active)
+            ],
+        );
+        let eb = st.compute_equip_bonuses();
+        assert_eq!(
+            (
+                eb.physics_armor_v,
+                eb.cold_armor_v,
+                eb.fire_armor_v,
+                eb.poison_armor_v,
+                eb.light_armor_v,
+            ),
+            (50, 60, 70, 80, 90)
+        );
+        let mut eval = EvaluatedSkillDamage {
+            is_outer: true,
+            elem: Some(SkillElement::Cold),
+            elem_dmg: 50,
+            ..Default::default()
+        };
+        st.snapshot_equip_elem_damage(&mut eval);
+        assert_eq!(eval.eq_cold, 120);
+        assert_eq!(eval.elem_dmg, 60);
+        assert_eq!(eval.eq_light, 130);
+        assert_eq!(eval.stun_pct, 15);
+        assert_eq!(eval.knockback_pct, 10);
+        assert_eq!(eval.fatally_strike_pct, 8);
     }
 }

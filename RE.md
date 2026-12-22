@@ -603,8 +603,17 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpcAttribModify::FireEnhanceP` | `0x080adb90` | `m_CurrentFireEnhance += nValue[0]` |
 | `KNpcAttribModify::ManaShieldP` | `0x080ae1b0` | `m_CurrentManaShield += nValue[0]` |
 | `KNpcAttribModify::PoisonDamageReduceV` | `0x080ae070` | **Trừ trực tiếp** `m_PoisonState.nValue[0] -= nValue[0]`; nếu `< 1` thì đặt `m_PoisonState.nTime = 0` (không phải chỉ số bị động) |
-| `KNpcAttribModify::BurnTimeReduceP` | `0x080acac0` | **Stub rỗng** (`return;`, 5 byte) |
-| `KNpcAttribModify::BadStatusTimeReduceV` | `0x080acab0` | **Stub rỗng** (`return;`, 5 byte) |
+| `KNpcAttribModify::BurnTimeReduceP` | `0x080acac0` | **Stub rỗng** (`return;`, 5 byte) — không tự bịa công thức |
+| `KNpcAttribModify::BadStatusTimeReduceV` | `0x080acab0` | **Stub rỗng** (`return;`, 5 byte) — không tự bịa công thức |
+| `KNpcAttribModify::StunP` | `0x080ad810` | `0x48` (72): cộng vào `m_CurrentFatallyStrike` (lưu ý DWARF tráo tên với `FatallyStrikeP`) |
+| `KNpcAttribModify::FatallyStrikeP` | `0x080ad870` | `0x47`/`0x98` (71/152): cộng vào `m_CurrentStunStrike`; áp dụng tại `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`): trừ thêm `max(0, 100 - res) * (life / 4) / 100` |
+| `KNpcAttribModify::KnockBackP` | `0x080ae4d0` | `0x45`/`0x91` (69/145): `m_CurrentKnockBack += nValue[0]`; roll tại `KNpc::ReceiveDamage` (`0xc4`) |
+| `KNpcAttribModify::ColdEnhanceP` | `0x080adbc0` | `0xa1` (161): `m_CurrentColdEnhance += nValue[0]` |
+| `KNpcAttribModify::LightingEnhanceP` | `0x080adb60` | `0xa3` (163): `m_CurrentLightingEnhance += nValue[0]` |
+| `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
+| `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | Hấp thụ sát thương theo hệ tương ứng: `armor -= dmg; if armor < 0 { dmg = -armor; armor = 0; } else { dmg = 0; }` |
+
+> Đã nối đầy đủ vào bản Rust ở issue #96: `apply_mana_shield`, `apply_elemental_armor`, `apply_fatally_strike`, `roll_knockback`, `roll_stun_frames`, `CombatStatus::apply_poison_damage_reduce`, `cold_enhance`/`light_enhance` trong `snapshot_equip_elem_damage`, cùng parse `129..=133` trong `compute_equip_bonuses`.
 
 ---
 
