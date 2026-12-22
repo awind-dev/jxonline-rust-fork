@@ -2163,7 +2163,7 @@ fn tick_projectiles(world: &World, now: u64) {
                             .push(format!("hit {} {} 0 {}", proj.npc_id, dmg, hp_max));
                     } else {
                         if !matches!(npc.state, NpcState::Attack { .. }) {
-                            npc.state = NpcState::Hurt { until: now + 4 };
+                            npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                         }
                         if was_unaggroed {
                             npc.next_attack_tick = now + 8;
@@ -2255,7 +2255,7 @@ fn tick_projectiles(world: &World, now: u64) {
                             .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
                     } else {
                         if !matches!(other.state, NpcState::Attack { .. }) {
-                            other.state = NpcState::Hurt { until: now + 4 };
+                            other.try_do_hurt(now, now ^ ((other.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                         }
                         if other.aggro.is_none() {
                             other.next_attack_tick = now + 10;
@@ -2827,7 +2827,7 @@ fn tick_missiles(world: &World, now: u64) {
                             ));
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
-                                npc.state = NpcState::Hurt { until: now + 4 };
+                                npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if npc.aggro.is_none() {
                                 npc.next_attack_tick = now + 10;
@@ -2938,7 +2938,7 @@ fn tick_missiles(world: &World, now: u64) {
                                 .push(format!("hit {} {} 0 {}", npc.id, dmg, hp_max));
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
-                                npc.state = NpcState::Hurt { until: now + 4 };
+                                npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if npc.aggro.is_none() {
                                 npc.next_attack_tick = now + 10;
@@ -4015,6 +4015,14 @@ fn apply_mission_and_npc_ops_depth(
                         cold_res: 0,
                         light_res: 0,
                         poison_res: 0,
+                        phys_res_max: 0,
+                        fire_res_max: 0,
+                        cold_res_max: 0,
+                        light_res_max: 0,
+                        poison_res_max: 0,
+                        life_replenish: 0,
+                        hit_recover: 0,
+                        hurt_frame: 10,
                         base_hp_max: (lv as i32).saturating_mul(100).max(100),
                         base_exp: (lv as i32).saturating_mul(10),
                         base_ar: 100,
@@ -4023,6 +4031,17 @@ fn apply_mission_and_npc_ops_depth(
                         base_max_dmg: 20,
                         base_walk_speed: 6,
                         base_has_drops: false,
+                        base_phys_res: 0,
+                        base_fire_res: 0,
+                        base_cold_res: 0,
+                        base_light_res: 0,
+                        base_poison_res: 0,
+                        base_phys_res_max: 0,
+                        base_fire_res_max: 0,
+                        base_cold_res_max: 0,
+                        base_light_res_max: 0,
+                        base_poison_res_max: 0,
+                        base_life_replenish: 0,
                         revive_ticks: 0,
                         has_drops: false,
                         drop_rate_file: String::new(),
@@ -6543,7 +6562,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                             kill_step
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
-                                npc.state = NpcState::Hurt { until: now + 4 };
+                                npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if was_unaggroed {
                                 npc.next_attack_tick = now + 8;
@@ -6627,7 +6646,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                                 .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
                         } else {
                             if !matches!(other.state, NpcState::Attack { .. }) {
-                                other.state = NpcState::Hurt { until: now + 4 };
+                                other.try_do_hurt(now, now ^ ((other.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if other.aggro.is_none() {
                                 other.next_attack_tick = now + 10;
@@ -9953,6 +9972,14 @@ fail admin_card_denied
             cold_res: 0,
             light_res: 0,
             poison_res: 0,
+            phys_res_max: 0,
+            fire_res_max: 0,
+            cold_res_max: 0,
+            light_res_max: 0,
+            poison_res_max: 0,
+            life_replenish: 0,
+            hit_recover: 0,
+            hurt_frame: 10,
             base_hp_max: 100,
             base_exp: 10,
             base_ar: 10,
@@ -9961,6 +9988,17 @@ fail admin_card_denied
             base_max_dmg: 2,
             base_walk_speed: 4,
             base_has_drops: false,
+            base_phys_res: 0,
+            base_fire_res: 0,
+            base_cold_res: 0,
+            base_light_res: 0,
+            base_poison_res: 0,
+            base_phys_res_max: 0,
+            base_fire_res_max: 0,
+            base_cold_res_max: 0,
+            base_light_res_max: 0,
+            base_poison_res_max: 0,
+            base_life_replenish: 0,
             revive_ticks: 100,
             has_drops: false,
             drop_rate_file: String::new(),
