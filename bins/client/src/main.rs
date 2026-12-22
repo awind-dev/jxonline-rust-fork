@@ -32,6 +32,7 @@ mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
 mod status_ui;
+mod shop_layout;
 mod store_box_layout;
 mod store_box_ui;
 mod ui;
