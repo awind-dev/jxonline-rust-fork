@@ -798,8 +798,10 @@ pub(super) fn spawn_skill_missiles(
     } else {
         0.0
     };
-    let collid_radius = (sdef.missle_collid_range.max(1) as f64 * 0.5 * 32.0).max(24.0);
-    let dmg_radius = (sdef.missle_dmg_range.max(1) as f64 * 0.5 * 32.0).max(collid_radius);
+    let collid_radius =
+        crate::player::cell_range_to_scene_px(sdef.missle_collid_range.max(1)).max(24.0);
+    let dmg_radius =
+        crate::player::cell_range_to_scene_px(sdef.missle_dmg_range.max(1)).max(collid_radius);
     let dmg_interval = sdef.missle_dmg_interval;
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
@@ -1192,11 +1194,19 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 vanished = true;
             }
 
-            // `m_ulDamageInterval`: allow periodic DoT zones / fire walls to re-hit.
-            if m.dmg_interval > 0 && now >= m.next_dmg_tick {
-                m.hit_ids.clear();
-                m.next_dmg_tick = now + m.dmg_interval as u64;
-            }
+            // `KMissle::ProcessCollision` (`0x0808c950`): when `m_ulDamageInterval != 0`,
+            // skip damage for the entire tick until `now >= m_ulNextCalDamageTime`.
+            let can_damage = if m.dmg_interval > 0 {
+                if now >= m.next_dmg_tick {
+                    m.hit_ids.clear();
+                    m.next_dmg_tick = now + m.dmg_interval as u64;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
 
             // Periodic `FlyEvent` every `FlyEventTime` ticks after `start_life_time`.
             if !vanished
@@ -1217,9 +1227,10 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             let mut collided_npc: Option<u32> = None;
+            let mut collided_pos: Option<(i32, i32)> = None;
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
-            // when `m_byClientSend == 0`.
-            if !vanished && !m.client_send {
+            // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
+            if !vanished && !m.client_send && can_damage {
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;
@@ -1246,6 +1257,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     }
                     m.hit_ids.push(npc.id);
                     collided_npc = Some(npc.id);
+                    collided_pos = Some((npc.x, npc.y));
                     let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
                     if !m.uses_ar
                         || check_hit_target(m.player_ar, npc.def, m.eval_dmg.ignore_def, tseed)
@@ -1364,8 +1376,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 );
             }
 
-            // On vanish or expiry, optionally trigger range/explosion damage around `(mx, my)`.
+            // On vanish or expiry, optionally trigger range/explosion damage around `(ex_x, ex_y)`.
+            // `KMissle::CheckCollision` (`0x0808ca60`): when `m_nDamageRange == 1` (dmg_radius <= 32px),
+            // center the explosion on the collided NPC's cell rather than the missile's center.
             if (vanished && m.is_range_dmg) || (!vanished && m.life_left == 0 && m.auto_explode) {
+                let (ex_x, ex_y) = if m.dmg_radius <= 32.0 {
+                    collided_pos.unwrap_or((mx, my))
+                } else {
+                    (mx, my)
+                };
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;
@@ -1373,7 +1392,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     if m.hit_ids.contains(&npc.id) {
                         continue;
                     }
-                    if scene_dist(npc.x, npc.y, mx, my) > m.dmg_radius {
+                    if scene_dist(npc.x, npc.y, ex_x, ex_y) > m.dmg_radius {
                         continue;
                     }
                     m.hit_ids.push(npc.id);

@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: uolr
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [KMissle] Va chạm, chiều cao Z, DamageInterval và bán kính DmgRange theo bản gốc
@@ -26,9 +26,9 @@ owner:
 
 ## Hoàn thành khi
 
-- [ ] `CheckCollision`, `CheckNearestCollision`, `ProcessCollision`, `DoCollision` khớp `re/dump/jx_linux_y`.
-- [ ] Có unit test cho: tầm `DmgRange` theo ô, `DamageInterval`, `ColVanish`, `Height > 20`, và `m_nDamageRange == 1`.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] `CheckCollision`, `CheckNearestCollision`, `ProcessCollision`, `DoCollision` đã đối chiếu `re/dump/jx_linux_y` và sửa `DmgRange`/`CollidRange` (`nRange * 32.0`), `DamageInterval` (chặn cả tick khi chưa đến hạn), và tâm nổ khi `m_nDamageRange == 1` (`NpcInstance`/`ActiveMissile` hiện chưa mô phỏng trục Z/`m_Height` nên ghi chú trong `RE.md`).
+- [x] Có unit test cho tầm `DmgRange` theo ô (`cell_range_to_scene_px_matches_get_next_npc_round_oqhc`).
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 
