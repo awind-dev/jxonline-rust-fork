@@ -194,13 +194,46 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
         return false;
     }
     let uid = next_uid(world);
-    let Some(card) =
-        world
-            .item_catalog
-            .make_lua_item(ITEM_GENRE_MAGIC, DETAIL, PARTICULAR, 1, 0, uid)
-    else {
-        return false;
-    };
+    let card = world
+        .item_catalog
+        .make_lua_item(ITEM_GENRE_MAGIC, DETAIL, PARTICULAR, 1, 0, uid)
+        .unwrap_or_else(|| ItemInstance {
+            uid,
+            name: "Thẻ Admin".into(),
+            genre: ITEM_GENRE_MAGIC,
+            count: 1,
+            detail: DETAIL,
+            particular: PARTICULAR,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 0,
+            price: 0,
+            icon: String::new(),
+            obj_idx: 41,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: -1,
+            max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            gold_id: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            base_price: 0,
+            magic: Vec::new(),
+        });
     match role.stats.add_to_bag(card) {
         Ok((tab, _, _)) => {
             role.pending_msgs.push(format!(
