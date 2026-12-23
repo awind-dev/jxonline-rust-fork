@@ -332,6 +332,16 @@ impl NpcTemplateTable {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiDecision {
+    Idle,
+    CommonAction,
+    ReturnToOrigin,
+    FollowAttack { skill_slot: usize },
+    SelfHealSkill(usize),
+    Flee(i32, i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NpcState {
     Stand,
     Walk,
@@ -988,6 +998,119 @@ impl NpcInstance {
             self.y - y_heft
         };
         (tx, ty)
+    }
+
+    /// Decision emitted by `KNpcAI::ProcessAIType01..06` (`re/dump/jx_linux_y`).
+    pub fn process_ai_type(
+        &mut self,
+        has_target: bool,
+        enemy_dist_sq: i64,
+        attack_range_sq: i64,
+        threat_x: i32,
+        threat_y: i32,
+        ai_add_life_time: &mut i32,
+        rng: &mut impl FnMut(u32) -> u32,
+    ) -> AiDecision {
+        // Types 1..=3 scan for enemies in `KeepActiveRange`; 4..=6 stay idle until aggroed.
+        if !has_target {
+            if self.ai_mode >= 4 {
+                let p0 = self.ai_params[0];
+                if p0 > 0 && (rng(100) as i32) < p0 {
+                    return AiDecision::CommonAction;
+                }
+                return AiDecision::Idle;
+            }
+            if self.keep_active_range().is_some() {
+                return AiDecision::ReturnToOrigin;
+            }
+            let p0 = self.ai_params[0];
+            if p0 > 0 && (rng(100) as i32) < p0 {
+                return AiDecision::CommonAction;
+            }
+            return AiDecision::Idle;
+        }
+
+        if self.keep_active_range().is_some() {
+            return AiDecision::ReturnToOrigin;
+        }
+
+        let hp_max = self.hp_max.max(1) as i64;
+        let hp_pct = (self.hp as i64 * 100) / hp_max;
+        let p = &self.ai_params;
+
+        // Low-HP branch for Types 2/5 (self-heal or flee) and Types 3/6 (skill 1 or flee).
+        match self.ai_mode {
+            2 | 5 => {
+                if hp_pct < p[1] as i64 && (rng(100) as i32) < p[2] {
+                    // Note: `p[9]` is `AIParam10` in original C++ (default 0 when absent in 9-param npcs.txt).
+                    let max_heals = 0;
+                    if *ai_add_life_time < max_heals && (rng(100) as i32) < p[3] {
+                        *ai_add_life_time += 1;
+                        return AiDecision::SelfHealSkill(1);
+                    }
+                    let (fx, fy) = self.flee_target(threat_x, threat_y);
+                    return AiDecision::Flee(fx, fy);
+                }
+            }
+            3 | 6 => {
+                if hp_pct < p[1] as i64 && (rng(100) as i32) < p[2] {
+                    if (rng(100) as i32) < p[3] {
+                        return AiDecision::FollowAttack { skill_slot: 1 };
+                    }
+                    let (fx, fy) = self.flee_target(threat_x, threat_y);
+                    return AiDecision::Flee(fx, fy);
+                }
+            }
+            _ => {}
+        }
+
+        // Distance vs attack range (`m_AiParam[10]` in C++, passed as `attack_range_sq`).
+        let is_type_1_or_4 = matches!(self.ai_mode, 1 | 4);
+        if enemy_dist_sq > attack_range_sq {
+            let r = rng(100) as i32;
+            let (stand_p, roam_p) = if is_type_1_or_4 {
+                (p[5], p[6])
+            } else {
+                (p[7], p[8])
+            };
+            if r < stand_p {
+                return AiDecision::Idle;
+            }
+            if r < stand_p + roam_p {
+                return AiDecision::CommonAction;
+            }
+            return AiDecision::FollowAttack { skill_slot: 0 };
+        }
+
+        // In range: pick skill slot weighted by `AIParam`.
+        let r = rng(100) as i32;
+        let slot = if is_type_1_or_4 {
+            if r < p[1] {
+                1
+            } else if r < p[1] + p[2] {
+                2
+            } else if r < p[1] + p[2] + p[3] {
+                3
+            } else if r < p[1] + p[2] + p[3] + p[4] {
+                4
+            } else {
+                return AiDecision::Idle;
+            }
+        } else if r < p[4] {
+            2
+        } else if r < p[4] + p[5] {
+            3
+        } else if r < p[4] + p[5] + p[6] {
+            4
+        } else {
+            return AiDecision::Idle;
+        };
+
+        if self.skills[slot - 1].0 == 0 {
+            AiDecision::CommonAction
+        } else {
+            AiDecision::FollowAttack { skill_slot: slot }
+        }
     }
 
     pub fn visible_at(&self, now: u64) -> bool {
@@ -3169,5 +3292,85 @@ pc\战斗_wul20_罗宵七鬼.lua"
         // Shared damage return helper matches PvE and PvP.
         assert_eq!(calc_damage_return(10, 25, 200), 60);
         assert_eq!(calc_damage_return(-5, -10, 200), 0);
+    }
+
+    #[test]
+    fn process_ai_types_01_to_06_match_jx_linux_y_47l4() {
+        let base_npc = |ai_mode: i32| {
+            let mut npc = test_npc();
+            npc.ai_mode = ai_mode;
+            npc.spawn_x = 1000;
+            npc.spawn_y = 1000;
+            npc.x = 1000;
+            npc.y = 1000;
+            npc.hp = 200;
+            npc.hp_max = 1000;
+            npc.active_radius = 700;
+            npc.current_active_radius = 700;
+            npc.skills = [(153, 1), (154, 1), (0, 0), (0, 0)];
+            npc
+        };
+        let mut heals = 0;
+
+        // Type 1: aggressive, weighted skill 1..4 in range
+        let mut n1 = base_npc(1);
+        n1.ai_params = [50, 60, 40, 0, 0, 10, 20, 0, 0];
+        assert_eq!(
+            n1.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 10),
+            AiDecision::FollowAttack { skill_slot: 1 }
+        );
+        // Out of range: r=5 < p[5]=10 -> Idle; r=20 < 30 -> CommonAction; r=50 -> chase
+        assert_eq!(
+            n1.process_ai_type(true, 2000, 1000, 900, 900, &mut heals, &mut |_| 5),
+            AiDecision::Idle
+        );
+        assert_eq!(
+            n1.process_ai_type(true, 2000, 1000, 900, 900, &mut heals, &mut |_| 20),
+            AiDecision::CommonAction
+        );
+        assert_eq!(
+            n1.process_ai_type(true, 2000, 1000, 900, 900, &mut heals, &mut |_| 50),
+            AiDecision::FollowAttack { skill_slot: 0 }
+        );
+
+        // Type 2: low HP flees when hp_pct < p[1] and roll < p[2]
+        let mut n2 = base_npc(2);
+        n2.ai_params = [50, 50, 100, 0, 100, 0, 0, 0, 0];
+        assert!(matches!(
+            n2.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 0),
+            AiDecision::Flee(_, _)
+        ));
+
+        // Type 3: low HP attacks with skill 1 when roll < p[3]
+        let mut n3 = base_npc(3);
+        n3.ai_params = [50, 50, 100, 100, 100, 0, 0, 0, 0];
+        assert_eq!(
+            n3.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 0),
+            AiDecision::FollowAttack { skill_slot: 1 }
+        );
+
+        // Type 4: passive without target idles when roll >= p[0]
+        let mut n4 = base_npc(4);
+        n4.ai_params = [30, 100, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            n4.process_ai_type(false, 0, 1000, 900, 900, &mut heals, &mut |_| 80),
+            AiDecision::Idle
+        );
+
+        // Type 5: passive with low HP flees
+        let mut n5 = base_npc(5);
+        n5.ai_params = [0, 50, 100, 0, 100, 0, 0, 0, 0];
+        assert!(matches!(
+            n5.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 0),
+            AiDecision::Flee(_, _)
+        ));
+
+        // Type 6: passive with low HP attacks with skill 1 or flees
+        let mut n6 = base_npc(6);
+        n6.ai_params = [0, 50, 100, 100, 100, 0, 0, 0, 0];
+        assert_eq!(
+            n6.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 0),
+            AiDecision::FollowAttack { skill_slot: 1 }
+        );
     }
 }

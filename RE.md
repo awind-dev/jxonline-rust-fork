@@ -786,3 +786,18 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KNpc::CalcDamage(...)` | `0x0809e790` | Giới hạn trên của cả 5 kháng và `m_CurrentReturnResist` đều là `0x5f = 95` cho cả PvE lẫn PvP. | `combat.rs` (`MAX_RESIST_CAP = 95`, `MIN_RESIST_FLOOR = -150`, `mitigate_channel`), `pk.rs` (`strike`) |
 | `KNpc::CalcCurRes(nCurRes, nCurResMax)` | `0x08090320` | Nếu `nCurRes > nCurResMax` thì `nCurRes = (nCurRes - nCurResMax) * (95 - nCurResMax) / 400 + nCurResMax`. | (ghi nhận đối chiếu) |
 | `apply_equip_elem_effect` | `combat_tick.rs` | Kháng độc trang bị chỉ trừ 1 lần lúc áp vào `status.apply_poison_mix` (xóa bản trộn độc lặp thứ 4). | `listen/combat_tick.rs` |
+
+---
+
+## Phần 20 - 6 kiểu AI quái (`KNpcAI::ProcessAIType01..06`, `47l4`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Hành vi chính |
+|---|---|---|
+| `KNpcAI::ProcessAIType01` | `0x080a8e70` | Chủ động; chọn skill `1..=4` theo `AIParam[1..=4]`; ngoài tầm dùng `AIParam[5]` (đứng) / `AIParam[6]` (đi tuần). |
+| `KNpcAI::ProcessAIType02` | `0x080a8b40` | Chủ động; máu `< AIParam[1]%` và roll `< AIParam[2]`: hồi máu Skill 1 (nếu chưa quá `AIParam[9]`) hoặc `Flee`; đánh bằng skill `2..=4` theo `AIParam[4..=6]`. |
+| `KNpcAI::ProcessAIType03` | `0x080a88a0` | Chủ động; máu thấp: đánh liều Skill 1 (`AIParam[3]`) hoặc `Flee`; đánh bằng skill `2..=4` theo `AIParam[4..=6]`. |
+| `KNpcAI::ProcessAIType04` | `0x080a8170` | Bị động (không tự quét); trong chiến đấu giống Type 01. |
+| `KNpcAI::ProcessAIType05` | `0x080a7f00` | Bị động; trong chiến đấu giống Type 02 (hồi máu Skill 1 hoặc `Flee`). |
+| `KNpcAI::ProcessAIType06` | `0x080a7d10` | Bị động; trong chiến đấu giống Type 03 (Skill 1 liều hoặc `Flee`). |

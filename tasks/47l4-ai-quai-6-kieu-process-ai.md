@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: yztn
 deps: [hb2r]
-owner:
+owner: huynq55-v3
 ---
 
 # [AI quái] Cài đặt 6 kiểu AI ProcessAIType01..06 theo bản gốc
@@ -27,8 +27,8 @@ owner:
 
 ## Hoàn thành khi
 
-- [ ] Mỗi kiểu AI (`1..=6`) có unit test đối chiếu trực tiếp hành vi với hàm gốc.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] Mỗi kiểu AI (`1..=6`) có unit test đối chiếu trực tiếp hành vi với hàm gốc.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 
