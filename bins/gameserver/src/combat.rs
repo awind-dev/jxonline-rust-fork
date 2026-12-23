@@ -84,8 +84,12 @@ pub struct NpcTemplate {
     pub params: NpcFormulaParams,
     pub level_data: NpcLevelDataParams,
     pub walk_speed: i32,
+    /// `NpcS.txt` `RunSpeed` (default 10 per `jx_linux_y::KNpcTemplate::InitNpcBaseData` `0x080bb000`).
+    pub run_speed: i32,
     /// `NpcS.txt` `AttackSpeed` (frames per attack at 18 FPS; default 20 per `KNpcTemplate.cpp:90`).
     pub attack_frame: u64,
+    /// `NpcS.txt` `CastSpeed` (frames per cast at 18 FPS; default 20 per `0x080bb000`).
+    pub cast_frame: u64,
     /// `NpcS.txt` `HurtFrame` (default 10 per `jx_linux_y::KNpcTemplate::InitNpcBaseData`).
     pub hurt_frame: i32,
     /// `NpcS.txt` `HitRecover` (default 0 per `jx_linux_y::KNpcTemplate::InitNpcBaseData`).
@@ -98,6 +102,18 @@ pub struct NpcTemplate {
     pub vision_radius: i32,
     pub active_radius: i32,
     pub ai_mode: i32,
+    /// `NpcS.txt` `AIParam1..AIParam9` (`m_AiParam[0..9]` in `jx_linux_y::KNpcTemplate::InitNpcLevelData`).
+    pub ai_params: [i32; 9],
+    /// `NpcS.txt` `AIMaxTime` (default 25 per `0x080bb000`).
+    pub ai_max_time: u8,
+    /// `NpcS.txt` `Skill1/Level1 .. Skill4/Level4` (base level parsed from `base|slope` or integer).
+    pub skills: [(u16, i32); 4],
+    /// Raw `Level1..4` expressions from `NpcS.txt` (e.g. `"1|0.2"`), evaluated against NPC level on spawn.
+    pub skill_level_exprs: [String; 4],
+    /// `NpcS.txt` `AuraSkillId` / `AuraSkillLevel`.
+    pub aura_skill: (u16, i32),
+    /// `NpcS.txt` `PasstSkillId` / `PasstSkillLevel`.
+    pub passive_skill: (u16, i32),
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
@@ -116,6 +132,36 @@ fn col_f64(tab: &TabFile, row: usize, col: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// Parses an integer column that may contain a `base|slope` expression (e.g. `"1|0.2"` → `1`).
+pub fn parse_pipe_base_int(raw: &str, default: i32) -> i32 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return default;
+    }
+    let head = s.split('|').next().unwrap_or(s).trim();
+    head.parse::<i32>()
+        .or_else(|_| head.parse::<f64>().map(|v| v.round() as i32))
+        .unwrap_or(default)
+}
+
+/// Evaluates an `NpcS.txt` `base|slope` expression (e.g. `"1|0.2"`) at `npc_level`.
+pub fn eval_pipe_level_expr(raw: &str, npc_level: i32, default: i32) -> i32 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return default;
+    }
+    let mut parts = s.split('|');
+    let base = parts
+        .next()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(default as f64);
+    let slope = parts
+        .next()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    (base + slope * npc_level.max(0) as f64).round() as i32
+}
+
 impl NpcTemplateTable {
     pub fn load(root: &DataRoot) -> Self {
         let Ok(txt) = root.read_text(r"\settings\NpcS.txt") else {
@@ -128,15 +174,65 @@ impl NpcTemplateTable {
             let series = tab.get_int(row, "Series", 0);
             let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
             let walk_speed = tab.get_int(row, "WalkSpeed", 4);
+            let run_speed = tab.get_int(row, "RunSpeed", 10);
             let raw_attack_frame = tab.get_int(row, "AttackSpeed", 20);
             let attack_frame = if raw_attack_frame > 0 {
                 raw_attack_frame as u64
             } else {
                 20
             };
+            let raw_cast_frame = tab.get_int(row, "CastSpeed", 20);
+            let cast_frame = if raw_cast_frame > 0 {
+                raw_cast_frame as u64
+            } else {
+                20
+            };
             let vision_radius = tab.get_int(row, "VisionRadius", 400);
             let active_radius = tab.get_int(row, "ActiveRadius", 700);
-            let ai_mode = tab.get_int(row, "AIMode", 4);
+            let ai_mode = parse_pipe_base_int(tab.get(row, "AIMode").unwrap_or(""), 4);
+            let ai_params = [
+                parse_pipe_base_int(tab.get(row, "AIParam1").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam2").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam3").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam4").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam5").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam6").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam7").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam8").unwrap_or(""), 0),
+                parse_pipe_base_int(tab.get(row, "AIParam9").unwrap_or(""), 0),
+            ];
+            let ai_max_time = tab.get_int(row, "AIMaxTime", 25).clamp(0, 255) as u8;
+            let skill_cols = [
+                ("Skill1", "Level1"),
+                ("Skill2", "Level2"),
+                ("Skill3", "Level3"),
+                ("Skill4", "Level4"),
+            ];
+            let mut skills = [(0u16, 0i32); 4];
+            let mut skill_level_exprs = [String::new(), String::new(), String::new(), String::new()];
+            for (idx, (sk_col, lv_col)) in skill_cols.iter().enumerate() {
+                let id = parse_pipe_base_int(tab.get(row, sk_col).unwrap_or(""), 0);
+                let lv_expr = tab.get(row, lv_col).unwrap_or("").trim().to_string();
+                if (1..2000).contains(&id) {
+                    let base_lv = parse_pipe_base_int(&lv_expr, 1).max(0);
+                    skills[idx] = (id as u16, base_lv);
+                }
+                skill_level_exprs[idx] = lv_expr;
+            }
+            let aura_id = tab.get_int(row, "AuraSkillId", 0);
+            let aura_skill = if aura_id > 0 {
+                let lv = parse_pipe_base_int(tab.get(row, "AuraSkillLevel").unwrap_or(""), 0).max(0);
+                (aura_id as u16, lv)
+            } else {
+                (0, 0)
+            };
+            let passive_id = tab.get_int(row, "PasstSkillId", 0);
+            let passive_skill = if passive_id > 0 {
+                let lv = parse_pipe_base_int(tab.get(row, "PasstSkillLevel").unwrap_or(""), 0).max(0);
+                (passive_id as u16, lv)
+            } else {
+                (0, 0)
+            };
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
             let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
             let treasure = tab.get_int(row, "Treasure", 0);
@@ -202,7 +298,9 @@ impl NpcTemplateTable {
                 params,
                 level_data,
                 walk_speed,
+                run_speed,
                 attack_frame,
+                cast_frame,
                 hurt_frame,
                 hit_recover,
                 phys_res_max,
@@ -213,6 +311,12 @@ impl NpcTemplateTable {
                 vision_radius,
                 active_radius,
                 ai_mode,
+                ai_params,
+                ai_max_time,
+                skills,
+                skill_level_exprs,
+                aura_skill,
+                passive_skill,
                 revive_ticks,
                 has_drops,
                 drop_rate_file,
@@ -550,12 +654,25 @@ pub struct NpcInstance {
     pub min_dmg: i32,
     pub max_dmg: i32,
     pub walk_speed: i32,
+    pub run_speed: i32,
     /// `NpcS.txt` `AttackSpeed` (frames between attacks at 18 FPS).
     pub attack_frame: u64,
+    /// `NpcS.txt` `CastSpeed` (frames between casts at 18 FPS).
+    pub cast_frame: u64,
     /// Authentic `NpcS.txt` `AIMode`: `1..=3` = aggressive (auto-aggro in `vision_radius`), `4..=6` = passive.
     pub ai_mode: i32,
+    /// `NpcS.txt` `AIParam1..AIParam9`.
+    pub ai_params: [i32; 9],
+    /// `NpcS.txt` `AIMaxTime`.
+    pub ai_max_time: u8,
     pub vision_radius: i32,
     pub active_radius: i32,
+    /// Mirrors `KNpc::m_CurrentActiveRadius` used by `KNpcAI::CommonAction` / `KeepActiveRange`.
+    pub current_active_radius: i32,
+    /// Resolved `Skill1/Level1 .. Skill4/Level4` for this NPC instance's level.
+    pub skills: [(u16, i32); 4],
+    pub aura_skill: (u16, i32),
+    pub passive_skill: (u16, i32),
     pub phys_res: i32,
     pub fire_res: i32,
     pub cold_res: i32,
@@ -651,6 +768,71 @@ impl NpcInstance {
             && self.walk_speed > 0
             && self.vision_radius > 0
             && self.active_radius > 0
+    }
+
+    /// Mirrors `KNpcAI::CommonAction` (`jx_linux_y` `0x080a6210`).
+    /// Returns `None` for `do_stand` (`kind == 3`, dialog NPC), or `Some((tx, ty))` for `do_walk`.
+    pub fn common_action(&self, rng: &mut impl FnMut(u32) -> u32) -> Option<(i32, i32)> {
+        if self.kind == 3 {
+            return None;
+        }
+        let mut off_x = 0i32;
+        let mut off_y = 0i32;
+        if rng(100) > 79 {
+            let half = (self.current_active_radius / 2).max(1) as u32;
+            let mut rx = rng(half) as i32;
+            let mut ry = rng(half) as i32;
+            if (rx & 1) != 0 {
+                rx = -rx;
+            }
+            if (ry & 1) != 0 {
+                ry = -ry;
+            }
+            off_x = rx;
+            off_y = ry;
+        }
+        Some((self.spawn_x + off_x, self.spawn_y + off_y))
+    }
+
+    /// Mirrors `KNpcAI::KeepActiveRange` (`jx_linux_y` `0x080a64a0`).
+    /// Returns `Some((spawn_x, spawn_y))` when the NPC must walk back to origin (`TRUE`),
+    /// or `None` when inside active range (`FALSE`, resetting `current_active_radius = active_radius`).
+    pub fn keep_active_range(&mut self) -> Option<(i32, i32)> {
+        let dx = (self.spawn_x - self.x) as i64;
+        let dy = (self.spawn_y - self.y) as i64;
+        let dist_sq = dx * dx + dy * dy;
+        let act = self.active_radius as i64;
+        if dist_sq > act * act {
+            self.current_active_radius = self.active_radius >> 1;
+        }
+        let cur_act = self.current_active_radius as i64;
+        if dist_sq > cur_act * cur_act {
+            return Some((self.spawn_x, self.spawn_y));
+        }
+        self.current_active_radius = self.active_radius;
+        None
+    }
+
+    /// Mirrors `KNpcAI::Flee` (`jx_linux_y` `0x080a6330`).
+    /// Computes the exact flee walk destination `(tx, ty)` away from `(threat_x, threat_y)`.
+    pub fn flee_target(&self, threat_x: i32, threat_y: i32) -> (i32, i32) {
+        let x1 = self.x as i64;
+        let y1 = self.y as i64;
+        let denom = x1 + 1 + y1;
+        let ratio = if denom != 0 { (x1 << 10) / denom } else { 512 };
+        let x_heft = ((ratio * 100) >> 10) as i32;
+        let y_heft = (((0x400 - ratio) * 100) >> 10) as i32;
+        let tx = if threat_x < self.x {
+            self.x + x_heft
+        } else {
+            self.x - x_heft
+        };
+        let ty = if threat_y < self.y {
+            self.y + y_heft
+        } else {
+            self.y - y_heft
+        };
+        (tx, ty)
     }
 
     pub fn visible_at(&self, now: u64) -> bool {
@@ -1033,8 +1215,25 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             let light_res_max = tpl.map(|t| t.light_res_max).unwrap_or(0);
             let poison_res_max = tpl.map(|t| t.poison_res_max).unwrap_or(0);
             let ai_mode = tpl.map(|t| t.ai_mode).unwrap_or(4);
+            let run_speed = tpl.map(|t| t.run_speed).unwrap_or(10);
+            let cast_frame = tpl.map(|t| t.cast_frame).unwrap_or(20);
+            let ai_params = tpl.map(|t| t.ai_params).unwrap_or([0; 9]);
+            let ai_max_time = tpl.map(|t| t.ai_max_time).unwrap_or(25);
             let vision_radius = tpl.map(|t| t.vision_radius).unwrap_or(400);
             let active_radius = tpl.map(|t| t.active_radius).unwrap_or(700);
+            let skills = if let Some(t) = tpl {
+                let mut resolved = t.skills;
+                for (idx, (id, base_lv)) in resolved.iter_mut().enumerate() {
+                    if *id > 0 {
+                        *base_lv = eval_pipe_level_expr(&t.skill_level_exprs[idx], lv as i32, *base_lv).max(1);
+                    }
+                }
+                resolved
+            } else {
+                [(0, 0); 4]
+            };
+            let aura_skill = tpl.map(|t| t.aura_skill).unwrap_or((0, 0));
+            let passive_skill = tpl.map(|t| t.passive_skill).unwrap_or((0, 0));
             let has_drops = tpl.is_some_and(|t| t.has_drops);
             let treasure = tpl.map(|t| t.treasure).unwrap_or(0);
             let series = tpl.map(|t| t.series.clamp(0, 4) as u8).unwrap_or(0);
@@ -1066,10 +1265,18 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 min_dmg: stats.min_dmg,
                 max_dmg: stats.max_dmg,
                 walk_speed,
+                run_speed,
                 attack_frame,
+                cast_frame,
                 ai_mode,
+                ai_params,
+                ai_max_time,
                 vision_radius,
                 active_radius,
+                current_active_radius: active_radius,
+                skills,
+                aura_skill,
+                passive_skill,
                 phys_res: stats.phys_res,
                 fire_res: stats.fire_res,
                 cold_res: stats.cold_res,
@@ -1871,10 +2078,18 @@ mod tests {
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 6,
+            run_speed: 10,
             attack_frame: 20,
+            cast_frame: 20,
             ai_mode,
+            ai_params: [0; 9],
+            ai_max_time: 25,
             vision_radius: 400,
             active_radius: 700,
+            current_active_radius: 700,
+            skills: [(0, 0); 4],
+            aura_skill: (0, 0),
+            passive_skill: (0, 0),
             can_be_gold: false,
             elite: 0,
             gold_type: None,
@@ -2064,10 +2279,18 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 6,
+            run_speed: 10,
             attack_frame: 20,
+            cast_frame: 20,
             ai_mode: 3,
+            ai_params: [0; 9],
+            ai_max_time: 25,
             vision_radius: 400,
             active_radius: 700,
+            current_active_radius: 700,
+            skills: [(0, 0); 4],
+            aura_skill: (0, 0),
+            passive_skill: (0, 0),
             can_be_gold: false,
             elite: 0,
             gold_type: None,
@@ -2208,10 +2431,18 @@ pc\战斗_wul20_罗宵七鬼.lua"
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 4,
+            run_speed: 10,
             attack_frame: 20,
+            cast_frame: 20,
             ai_mode: 4,
+            ai_params: [0; 9],
+            ai_max_time: 25,
             vision_radius: 400,
             active_radius: 700,
+            current_active_radius: 700,
+            skills: [(0, 0); 4],
+            aura_skill: (0, 0),
+            passive_skill: (0, 0),
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,
@@ -2415,10 +2646,18 @@ pc\战斗_wul20_罗宵七鬼.lua"
             min_dmg: 10,
             max_dmg: 20,
             walk_speed: 4,
+            run_speed: 10,
             attack_frame: 20,
+            cast_frame: 20,
             ai_mode: 4,
+            ai_params: [0; 9],
+            ai_max_time: 25,
             vision_radius: 400,
             active_radius: 700,
+            current_active_radius: 700,
+            skills: [(0, 0); 4],
+            aura_skill: (0, 0),
+            passive_skill: (0, 0),
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,
@@ -2621,5 +2860,75 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert_eq!(st.poison_dmg, 0);
         assert_eq!(st.poison_ticks, 0);
         assert!(st.poison_caster.is_none());
+    }
+
+    #[test]
+    fn npcs_txt_loads_ai_params_skills_and_speeds_hb2r() {
+        let root_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        if !root_path.join("settings/NpcS.txt").exists() && !root_path.join("settings/npcs.txt").exists() {
+            return;
+        }
+        let root = DataRoot::open(&root_path).expect("open data/server");
+        let tbl = NpcTemplateTable::load(&root);
+        let sample = tbl
+            .rows
+            .iter()
+            .find(|r| r.skills[0].0 == 153 && r.walk_speed == 6 && r.attack_frame == 18)
+            .expect("expected monster row with Skill1=153, WalkSpeed=6, AttackSpeed=18");
+        assert_eq!(sample.run_speed, 6);
+        assert_eq!(sample.cast_frame, 18);
+        assert_eq!(sample.ai_mode, 1);
+        assert_eq!(sample.ai_params[0], 60);
+        assert_eq!(sample.ai_params[1], 100);
+        assert_eq!(sample.ai_max_time, 36);
+        assert!(sample.skill_level_exprs[0].starts_with('1'));
+        assert_eq!(eval_pipe_level_expr("1|0.2", 90, 1), 19);
+    }
+
+    #[test]
+    fn knpcai_base_helpers_match_jx_linux_y() {
+        let mut npc = test_npc();
+        npc.spawn_x = 1000;
+        npc.spawn_y = 2000;
+        npc.x = 1000;
+        npc.y = 2000;
+        npc.active_radius = 700;
+        npc.current_active_radius = 700;
+
+        // CommonAction: kind == 3 returns None (do_stand)
+        npc.kind = 3;
+        assert_eq!(npc.common_action(&mut |_| 99), None);
+
+        // CommonAction: roll <= 79 walks back to origin
+        npc.kind = 0;
+        assert_eq!(npc.common_action(&mut |_| 50), Some((1000, 2000)));
+
+        // CommonAction: roll > 79 picks offset within current_active_radius / 2 (odd negated)
+        let mut seq = [80u32, 3, 4].into_iter();
+        assert_eq!(
+            npc.common_action(&mut |_| seq.next().unwrap_or(0)),
+            Some((997, 2004))
+        );
+
+        // KeepActiveRange: inside range returns None
+        assert_eq!(npc.keep_active_range(), None);
+        assert_eq!(npc.current_active_radius, 700);
+
+        // KeepActiveRange: outside active_radius halves current_active_radius and returns origin
+        npc.x = 1800;
+        assert_eq!(npc.keep_active_range(), Some((1000, 2000)));
+        assert_eq!(npc.current_active_radius, 350);
+
+        // KeepActiveRange: returning within halved range resets current_active_radius
+        npc.x = 1200;
+        assert_eq!(npc.keep_active_range(), None);
+        assert_eq!(npc.current_active_radius, 700);
+
+        // Flee: moves away from threat using exact integer formula from 0x080a6330
+        npc.x = 1000;
+        npc.y = 1000;
+        let (fx, fy) = npc.flee_target(900, 1100);
+        assert!(fx > npc.x);
+        assert!(fy < npc.y);
     }
 }

@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: yztn
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [AI quái] Đọc tham số AI và kỹ năng Skill1..4 từ npcs.txt
@@ -22,9 +22,9 @@ Trong `bins/gameserver/src/combat.rs`, `NpcTemplate` hiện mới đọc `AIMode
 
 ## Hoàn thành khi
 
-- [ ] `NpcTemplate` nạp đủ `AIMode`, `AIParam*`, `Skill1..4`, `Level1..4`, `CastSpeed`, `RunSpeed`.
-- [ ] Có unit test kiểm tra nạp từ `npcs.txt` (vd. quái Trường Bạch Sơn có `Skill1 = 153`, `WalkSpeed = 6`, `AttackSpeed = 18`).
-- [ ] `cargo test -p gameserver` đạt.
+- [x] `NpcTemplate` nạp đủ `AIMode`, `AIParam*`, `Skill1..4`, `Level1..4`, `CastSpeed`, `RunSpeed`.
+- [x] Có unit test kiểm tra nạp từ `npcs.txt` (vd. quái Trường Bạch Sơn có `Skill1 = 153`, `WalkSpeed = 6`, `AttackSpeed = 18`).
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

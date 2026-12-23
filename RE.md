@@ -738,3 +738,17 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KMissle::OnFly()` | `0x0808d8e0` | Xử lý `m_nInteruptTypeWhenMove == 2` (dừng khi người bắn di chuyển), gia tốc trục Z, gating `m_ulDamageInterval`, gọi `StepFly` theo từng bước `MAX_MOVE_PERSTEP` cho `MISSLE_MMK_Line` và `DoCollision` / `DoVanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::StepFly(nMoveSpeed, bCheckColide)` | `0x0808cbd0` | Các `MoveKind` thực sự có nhánh riêng: `0` (`Stand`), `1` (`Line`), `3` (`Circle`), `4` (`Helix` — góc 64 hướng `0..=63`, bán kính mở rộng dần), `5` (`Follow`), `6` (`Parabola`), `7` (`RollBack`). `MoveKind=2` và `100` đi theo nhánh mặc định. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::CheckBeyondRegion(dx, dy)` | `0x0808c1d0` | Kiểm tra vùng mới khi đạn bước qua ranh giới `16×32` ô; trả `0` khi `nNewRegion < 0` (xóa đạn sạch, không kích hoạt sát thương va chạm). | `listen/combat_tick.rs` (`is_in_loaded_region`) |
+
+---
+
+## Phần 16 - Tham số AI, `Skill1..4` và hàm nền `KNpcAI` (`hb2r`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcTemplate::InitNpcBaseData` | `0x080bb000` | Đọc `WalkSpeed` (mặc định `5`), `AttackSpeed` (`20`), `CastSpeed` (`20`), `RunSpeed` (`10`), `AIMaxTime` (`25`), `ActiveRadius` (`30`), `VisionRadius` (`40`). | `combat.rs` (`NpcTemplateTable::load`) |
+| `KNpcTemplate::InitNpcLevelData` | `0x080b8fb0` | Đọc `Skill1..4` / `Level1..4`, `AIMode`, `AIParam1..9`, `AuraSkillId/Level`, `PasstSkillId/Level` (hỗ trợ chuỗi `"base\|slope"` qua `GetNpcLevelDataFromScript`). | `combat.rs` (`NpcTemplate`, `NpcInstance`, `parse_pipe_base_int`, `eval_pipe_level_expr`) |
+| `KNpcAI::CommonAction()` | `0x080a6210` | `m_Kind == 3` (`dialoger`) gửi `do_stand`; ngược lại 80% đi về gốc `(m_OriginX, m_OriginY)`, 20% (`g_Random(100) > 79`) đi lệch ngẫu nhiên trong `m_CurrentActiveRadius / 2` (số lẻ lấy âm). | `combat.rs` (`NpcInstance::common_action`) |
+| `KNpcAI::KeepActiveRange()` | `0x080a64a0` | Nếu khoảng cách bình phương tới gốc `> m_ActiveRadius²` thì thu `m_CurrentActiveRadius = m_ActiveRadius >> 1`; nếu `> m_CurrentActiveRadius²` trả `TRUE` (đi về gốc), ngược lại khôi phục `m_CurrentActiveRadius = m_ActiveRadius` và trả `FALSE`. | `combat.rs` (`NpcInstance::keep_active_range`) |
+| `KNpcAI::Flee(nIdx)` | `0x080a6330` | Tính `ratio = (x1 << 10) / (x1 + 1 + y1)`, `xHeft = (ratio * 100) >> 10`, `yHeft = ((0x400 - ratio) * 100) >> 10`, bước ra xa `(x2, y2)` theo dấu từng trục. | `combat.rs` (`NpcInstance::flee_target`) |
