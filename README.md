@@ -21,10 +21,9 @@ Bản viết lại **Võ Lâm Truyền Kỳ (JX Online)** bằng Rust (gồm `go
 JX_ADMIN_CARD_ACCOUNTS=ten_account_admin ./start.sh
 ```
 
-2. Khởi động client. Nếu build báo thiếu `data/client/cursors/*.cur`, chạy lệnh đầu một lần để lấy con trỏ từ client SHXT 2006:
+2. Khởi động client:
 
 ```bash
-JX_OUT_ROOT=$PWD/data JX_GAME_ROOT="$HOME/SHXT 2006" cargo run -p pak-export -- cursors
 cargo run -p client -- data/client
 ```
 
