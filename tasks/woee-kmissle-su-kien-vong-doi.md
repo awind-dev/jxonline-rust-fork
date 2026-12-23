@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: uolr
 deps: [oqhc]
-owner:
+owner: huynq55-v3
 ---
 
 # [KMissle] Chuẩn hóa StartEvent, FlyEvent, CollideEvent, VanishedEvent dùng chung
@@ -31,9 +31,9 @@ Cần một khung xử lý duy nhất khớp `re/dump/jx_linux_y` thay vì vá r
 
 ## Hoàn thành khi
 
-- [ ] Cả 4 sự kiện vòng đời hoạt động theo đúng 1 khung chung khớp `re/dump/jx_linux_y`.
-- [ ] Có unit test cho từng loại sự kiện (`StartEvent`, `FlyEvent`, `CollideEvent`, `VanishedEvent`).
-- [ ] `cargo test -p gameserver` đạt.
+- [x] Cả 4 sự kiện vòng đời hoạt động theo đúng 1 khung chung khớp `re/dump/jx_linux_y`.
+- [x] Có unit test cho từng loại sự kiện (`StartEvent`, `FlyEvent`, `CollideEvent`, `VanishedEvent`).
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

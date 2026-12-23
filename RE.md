@@ -713,3 +713,16 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KMissle::CheckNearestCollision()` | `0x0808bc00` | Quét bán kính 2 ô, kiểm tra khoảng cách offset trong từng ô (`cellWidth * 1024`). | (ghi nhận đối chiếu) |
 | `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `listen/combat_tick.rs` (`tick_missiles`) |
+
+---
+
+## Phần 14 - Sự kiện vòng đời `KMissle` (`woee`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KSkill::OnMissleEvent(usEvent, pMissle)` | `0x081057e0` | `usEvent=1` (`Start`) trả `0`; `2` (`Fly`), `3` (`Collide`), `4` (`Vanish`). Kiểm tra `pLauncher->m_SubWorldIndex == pMissle->m_nSubWorldId`, `EventSkillLevel` (`-1` → kế thừa `m_ulLevel`), `1 <= lv < 64`, gốc tọa độ theo `m_bByMissle`. | `player.rs` (`event_skill_for`), `listen/combat_tick.rs` (`tick_missiles`) |
+| `KSkill::Collidsion(pMissle)` | `0x08105ae0` | Gọi `OnMissleEvent(3, pMissle)`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::DoVanish(bCheckVanishEvent)` | `0x0808c540` | Chống gọi lặp bằng `m_eMissleStatus != MS_DoVanish`; nếu `bCheckVanishEvent != 0 && m_bVanishedEvent != 0` thì gọi `KSkill::Vanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KSkill::CastChildSkill(...)` | `0x08105db0` | `m_nChildSkillLevel == -1` → dùng `this->m_ulLevel`, kiểm tra `1 <= lv < 64`, giữ `nParent` và `eParentType` khi có. | (ghi nhận đối chiếu cho `8jtw` / `570r`) |

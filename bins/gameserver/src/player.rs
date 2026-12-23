@@ -396,7 +396,7 @@ impl SkillDef {
         } else {
             self.event_skill_level
         };
-        if lv < 1 {
+        if !(1..64).contains(&lv) {
             return None;
         }
         let sid = match kind {
@@ -5971,5 +5971,46 @@ mod tests {
         if let Some(s380) = tables.skill_def(380) {
             assert_eq!(s380.aoe_radius(), cell_range_to_scene_px(s380.missle_dmg_range));
         }
+    }
+
+    #[test]
+    fn missle_lifecycle_events_match_jx_linux_y_woee() {
+        // KSkill::OnMissleEvent (0x081057e0): Start returns None; Fly/Collide/Vanish check flag + id + 1..64 level.
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let tables = PlayerTables::load(&root);
+        let Some(base) = tables.skill_def(141) else {
+            return;
+        };
+        let mut s = base.clone();
+        s.event_skill_level = -1;
+        s.fly_event = true;
+        s.fly_skill_id = 192;
+        s.collide_event = true;
+        s.collide_skill_id = 329;
+        s.vanished_event = true;
+        s.vanished_skill_id = 363;
+
+        assert_eq!(s.event_skill_for(MissleEventKind::Start, 10), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 10), Some((192, 10)));
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 15), Some((329, 15)));
+        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 20), Some((363, 20)));
+
+        // Out-of-range levels (< 1 or >= 64) are rejected.
+        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 0), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 64), None);
+
+        // Explicit EventSkillLevel overrides parent level.
+        s.event_skill_level = 5;
+        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 20), Some((192, 5)));
+
+        // Disabled event flags return None even when skill IDs are non-zero.
+        s.fly_event = false;
+        s.collide_event = false;
+        s.vanished_event = false;
+        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 10), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 10), None);
+        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 10), None);
     }
 }

@@ -1080,6 +1080,10 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let Some(role) = accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()) else {
                 continue;
             };
+            // `KSkill::OnMissleEvent` (`0x081057e0`): skip missile events/collisions if launcher left the map.
+            if role.world != m.world_id {
+                continue;
+            }
             let (role_x, role_y) = (role.x, role.y);
 
             // `InteruptTypeWhenMove` / `StopWhenMove`: end missile life if caster moved.
@@ -1524,6 +1528,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
                 continue;
             };
+            if role.world != ev.world_id {
+                continue;
+            }
             let base_dmg = damage_roll(
                 role.stats.damage_min(),
                 role.stats.damage_max(),
