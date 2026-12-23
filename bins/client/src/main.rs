@@ -16,6 +16,7 @@ mod team_ui;
 mod files;
 mod hud_ui;
 mod inv_ui;
+mod item_face;
 mod item_hover;
 mod jx_features;
 mod minimap;
@@ -671,7 +672,7 @@ fn main() {
             Last,
             (cursor::apply, cursor::hide_behind_item).before(bevy::window::CursorSystems::Update),
         )
-        .add_systems(Last, inv_ui::animate_item_border_glows)
+        .add_systems(PostUpdate, item_face::draw_item_faces.before(bevy::ui::UiSystems::Content))
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))

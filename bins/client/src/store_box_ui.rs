@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use bevy::ui::BorderGradient;
 
 use crate::audio::{Audio, UiSound};
 use crate::bag_layout::{self, btn_frame, money_text, SCALE};
@@ -13,11 +12,12 @@ use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{
-    item_border, page_items, place_item_tile, rgb, spawn_ini_text, spawn_item_grid, stack_text, sync_item_border_glow,
+    page_items, place_item_tile, rgb, spawn_ini_text, spawn_item_grid, stack_text,
     sync_item_icon, HeldItem, HeldOrigin, InventoryState, BAG_TABS,
 };
+use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::{
-    is_not_useable, popup_position, put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_NOT_USEABLE,
+    popup_position, put_down_cell, DropPreview,
 };
 use crate::p0_ui::{P0State, SplitPrompt};
 use crate::store_box_layout::{
@@ -351,7 +351,7 @@ pub fn sync_store_box(
     mut roots: ParamSet<(
         Query<&mut Node, With<StoreBoxPanelRoot>>,
         Query<(&MoneyBoxRoot, &mut Node, &mut ImageNode)>,
-        Query<(&BoxTile, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient)>,
+        Query<(&BoxTile, &mut Node, &mut ItemFace)>,
         Query<(&BoxIcon, &mut Node, &mut ImageNode, &mut Visibility)>,
     )>,
     mut cells: Query<(&BoxCell, &mut BackgroundColor), Without<BoxTile>>,
@@ -396,23 +396,19 @@ pub fn sync_store_box(
 
     let shown = page_items(&p0.box_items, page);
     let item = |k: usize| shown.get(k).map(|&i| (i, &p0.box_items[i]));
-    for (tile, mut node, mut bg, mut border, glow) in &mut roots.p2() {
+    for (tile, mut node, mut face) in &mut roots.p2() {
         // The carried item is on the mouse, not in its cells.
         let carried = |uid| inv.held == Some(HeldItem { origin: HeldOrigin::StoreBox, uid });
         let Some((idx, it)) = item(tile.0).filter(|(_, it)| !carried(it.uid)) else {
             show(&mut node, false);
-            sync_item_border_glow(glow, false);
             continue;
         };
-        sync_item_border_glow(glow, it.has_border_glow());
         let (x, y, w, h) = place_item_tile(&mut node, it, idx);
-        bg.0 = match held_preview.and_then(|p| p.color_over(x, y, w, h)) {
-            Some(c) => c,
-            None if p0.hovered_box_uid == Some(it.uid) => CELL_MOUSE_OVER,
-            None if is_not_useable(it, &stats) => CELL_NOT_USEABLE,
-            None => Color::NONE,
-        };
-        *border = BorderColor::all(item_border(it));
+        let hot = p0.hovered_box_uid == Some(it.uid);
+        let back = held_preview
+            .and_then(|p| p.color_over(x, y, w, h))
+            .unwrap_or_else(|| item_back(it, &stats, hot));
+        face.set_if_neq(ItemFace { back, glow: item_glow(it) });
     }
     for (icon, mut node, mut img, mut vis) in &mut roots.p3() {
         let it = item(icon.0).map(|(_, it)| it);
@@ -670,7 +666,7 @@ mod tests {
             (p0.box_items[0].genre, p0.box_items[0].req_level) = (0, 5);
         }
         let red = |world: &mut World| {
-            world.query::<(&BoxTile, &BackgroundColor)>().iter(world).filter(|(_, bg)| bg.0 == CELL_NOT_USEABLE).count()
+            world.query::<(&BoxTile, &ItemFace)>().iter(world).filter(|(_, f)| f.back == crate::item_hover::CELL_NOT_USEABLE).count()
         };
         world.resource_mut::<PlayerStats>().level = 4;
         sync.run(&mut world);

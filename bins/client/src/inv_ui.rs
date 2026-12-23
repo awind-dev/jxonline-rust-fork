@@ -1,24 +1,21 @@
 //! Client equipment (10 worn slots) and personal bag (30 slots) window (`I`).
 
 use std::collections::HashMap;
-use std::f32::consts::TAU;
 
 use bevy::prelude::*;
-use bevy::ui::{AngularColorStop, BorderGradient, ConicGradient, Gradient, UiPosition};
 
 use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
-use crate::hud_ui::{load_icon, InGameUiState, PlayerStats, UiBlocker, BORDER_DIM, BORDER_GOLD_HI};
+use crate::hud_ui::{load_icon, InGameUiState, PlayerStats, UiBlocker};
 use crate::bag_layout::{
     cell_rect, item_rect, money_text, tab_colors, tab_rect, xu_text, BagBtn, BAG_IMG, CELL, GOLD_ICON, GOLD_RECT, GOLD_RGB,
     GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
     TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
-use crate::item_hover::{
-    is_not_useable, put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_NOT_USEABLE, CELL_PUT_DOWN, CELL_REFUSED,
-};
+use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
+use crate::item_hover::{put_down_cell, DropPreview, CELL_MOUSE_OVER, CELL_PUT_DOWN, CELL_REFUSED};
 use crate::p0_ui::P0State;
 use crate::ui_manager::{
     UiLayer, UiPointerState, UiSurface, UiSurfaceKind,
@@ -31,22 +28,6 @@ pub const BAG_GRID_H: usize = 10;
 pub const BAG_TABS: u8 = 5;
 pub const BAG_CAPACITY: usize = BAG_GRID_W * BAG_GRID_H;
 
-
-const BORDER_WHITE: Color = Color::srgb_u8(216, 216, 222);
-const BORDER_BLUE: Color = Color::srgb_u8(90, 180, 255);
-const BORDER_HOANG_KIM: Color = Color::srgb_u8(255, 212, 48);
-// [Settings] BGBorderColor and BGSpriteColor in the VLOFFLINE item panels.
-const HOANG_KIM_GLOW_BASE: Color = Color::srgb_u8(100, 80, 30);
-const HOANG_KIM_GLOW_LIGHT: Color = Color::srgb_u8(243, 194, 70);
-const ITEM_GLOW_PERIOD: f32 = 6.0;
-const ITEM_GLOW_GAP: f32 = 1.0 / 3.0;
-const BORDER_BROKEN: Color = Color::srgb_u8(235, 72, 72);
-const BG_WHITE: Color = Color::srgba(0.18, 0.18, 0.20, 0.94);
-const BG_WHITE_EQ: Color = Color::srgba(0.20, 0.20, 0.22, 0.56);
-const BG_MAGIC: Color = Color::srgba(0.11, 0.16, 0.25, 0.96);
-const BG_HOANG_KIM: Color = Color::srgba(0.30, 0.21, 0.03, 0.94);
-const BG_HOANG_KIM_EQ: Color = Color::srgba(0.38, 0.27, 0.04, 0.62);
-const BG_SELECTED_GREEN: Color = Color::srgba(0.14, 0.55, 0.24, 0.28);
 
 pub const EQUIP_SLOT_LABELS: [&str; EQUIP_SLOT_COUNT] = [
     "Mũ",
@@ -295,10 +276,6 @@ impl ClientItem {
         let missing = (self.max_durability - self.durability) as i64;
         let dur_part = (base_part * missing) / self.max_durability as i64;
         ((dur_part * (MAGIC_SCALE + self.magic_level_sum as i64)) / MAGIC_SCALE).max(0) as i32
-    }
-
-    pub(crate) fn has_border_glow(&self) -> bool {
-        self.genre == 0 && self.quality >= 2 && !self.is_broken()
     }
 
     pub fn is_indestructible(&self) -> bool {
@@ -641,7 +618,6 @@ pub struct InventoryState {
     pub incoming_bag: Vec<ClientItem>,
     pub hovered: Option<InvSlotRef>,
     pub hovered_bag_cell: Option<(u8, u8)>,
-    pub selected_bag_uid: Option<u32>,
     pub held: Option<HeldItem>,
     pub click_consumed: bool,
     pub pending_equip: Option<(u32, Option<usize>)>,
@@ -821,17 +797,15 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
                     height: Val::Px(CELL * SCALE),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.5)),
                     overflow: Overflow::clip(),
                     display: Display::None,
                     ..default()
                 },
-                BackgroundColor(Color::NONE),
-                BorderColor::all(BORDER_DIM),
-                BorderGradient::default(),
+                ItemFace::default(),
                 tile(idx),
             ))
             .with_children(|c| {
+                spawn_item_back(c, GRID_INSET);
                 c.spawn((
                     ImageNode::default(),
                     Node { width: Val::Px(CELL * SCALE), height: Val::Px(CELL * SCALE), ..default() },
@@ -843,6 +817,7 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
                     Node { position_type: PositionType::Absolute, right: Val::Px(1.0), bottom: Val::Px(0.0), ..default() },
                     count(idx),
                 ));
+                spawn_item_ring(c, GRID_INSET);
             });
         }
     });
@@ -859,18 +834,6 @@ pub(crate) fn place_item_tile(node: &mut Node, it: &ClientItem, idx: usize) -> (
     node.width = Val::Px(px_w * SCALE);
     node.height = Val::Px(px_h * SCALE);
     (gx, gy, w, h)
-}
-
-pub(crate) fn item_border(it: &ClientItem) -> Color {
-    if it.is_broken() {
-        BORDER_BROKEN
-    } else if it.quality >= 2 {
-        BORDER_HOANG_KIM
-    } else if it.quality > 0 {
-        BORDER_BLUE
-    } else {
-        BORDER_WHITE
-    }
 }
 
 /// Draws the item picture inside the 2 px grid lines (`UnitBorder=2`).
@@ -1024,7 +987,6 @@ pub fn update_inventory_ui(
         if let Some(uid) = world_click_drop(inv.held, pressed, ui_pointer.pointer_over_ui) {
             inv.pending_drop = Some(uid);
             inv.held = None;
-            inv.selected_bag_uid = None;
             // `walk` acts on an armed press only: the player does not move or attack.
             f.mouse_armed = false;
             audio.play_ui(UiSound::PickPutItem);
@@ -1199,7 +1161,6 @@ pub fn update_inventory_ui(
                                 inv.pending_sell = Some(uid);
                                 audio.play_ui(UiSound::PickPutItem);
                             }
-                            inv.selected_bag_uid = Some(uid);
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
                         } else if shop.open && shop.repair_mode {
@@ -1207,7 +1168,6 @@ pub fn update_inventory_ui(
                                 inv.pending_repair = Some(uid);
                                 audio.play_ui(UiSound::PickPutItem);
                             }
-                            inv.selected_bag_uid = Some(uid);
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
                         } else if shift && (genre == 1 || genre == 5) && count > 1 {
@@ -1219,13 +1179,11 @@ pub fn update_inventory_ui(
                                 max_qty,
                                 input: (count / 2).clamp(1, max_qty).to_string(),
                             });
-                            inv.selected_bag_uid = Some(uid);
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
                             p0.ui_dirty = true;
                             audio.play_ui(UiSound::WndOpenClose);
                         } else {
-                            inv.selected_bag_uid = Some(uid);
                             inv.held = Some(HeldItem {
                                 origin: HeldOrigin::Bag,
                                 uid,
@@ -1258,7 +1216,6 @@ pub fn update_inventory_ui(
                         .get(idx)
                         .map(|item| (item.uid, item.genre, item.quality, item.is_sellable()))
                     {
-                        inv.selected_bag_uid = Some(uid);
                         inv.click_consumed = true;
                         ui_pointer.consume_right();
                         if p0.box_open {
@@ -1324,9 +1281,9 @@ pub fn sync_inventory_ui(
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut panel_q: Query<&mut Node, (With<InventoryPanel>, Without<InvBagSlotBtn>, Without<InvBagIcon>, Without<InvEquipIcon>)>,
     mut tab_btns: Query<(&InvBagTabBtn, &mut BackgroundColor, &mut BorderColor), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvEquipSlotBtn>, Without<InventoryPanel>)>,
-    mut eq_btns: Query<(&InvEquipSlotBtn, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
+    mut eq_btns: Query<(&InvEquipSlotBtn, &mut ItemFace), (Without<InvBagSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
     mut bag_cells: Query<(&InvBagCell, &mut BackgroundColor, &mut BorderColor), (Without<InvEquipSlotBtn>, Without<InvBagSlotBtn>, Without<InvBagTabBtn>, Without<InventoryPanel>)>,
-    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>, Without<InvEquipIcon>)>,
+    mut bag_btns: Query<(&InvBagSlotBtn, &mut Node, &mut ItemFace), (Without<InvEquipSlotBtn>, Without<InvBagCell>, Without<InvBagTabBtn>, Without<InventoryPanel>, Without<InvBagIcon>, Without<InvEquipIcon>)>,
     mut eq_icons: Query<(&InvEquipIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvBagIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut bag_icons: Query<(&InvBagIcon, &mut Node, &mut ImageNode, &mut Visibility), (Without<InvEquipIcon>, Without<InvTextTag>, Without<InventoryPanel>, Without<InvBagSlotBtn>)>,
     mut texts: Query<(&InvTextTag, &mut BitmapText), (Without<InvEquipIcon>, Without<InvBagIcon>)>,
@@ -1360,7 +1317,7 @@ pub fn sync_inventory_ui(
         *border = BorderColor::all(rgb(line));
     }
 
-    for (btn, mut bg, mut border, glow) in &mut eq_btns {
+    for (btn, mut face) in &mut eq_btns {
         let hot = inv.hovered == Some(InvSlotRef::Equip(btn.0));
         let hot_fill = match inv.held {
             None => CELL_MOUSE_OVER,
@@ -1368,33 +1325,12 @@ pub fn sync_inventory_ui(
             Some(_) => CELL_PUT_DOWN,
         };
         let item = inv.equipped_in_slot(btn.0);
-        sync_item_border_glow(glow, !hot && item.is_some_and(ClientItem::has_border_glow));
-        bg.0 = if let Some(it) = item {
-            if hot {
-                hot_fill
-            } else if is_not_useable(it, stats) {
-                CELL_NOT_USEABLE
-            } else if it.is_broken() {
-                Color::srgba(0.32, 0.07, 0.07, 0.85)
-            } else if it.quality >= 2 {
-                BG_HOANG_KIM_EQ
-            } else if it.quality > 0 {
-                Color::srgba(0.10, 0.22, 0.45, 0.52)
-            } else {
-                BG_WHITE_EQ
-            }
-        } else if hot {
-            hot_fill
-        } else {
-            Color::srgba(0.0, 0.0, 0.0, 0.14)
+        let (back, glow) = match item {
+            _ if hot && inv.held.is_some() => (hot_fill, item.and_then(item_glow)),
+            Some(it) => (item_back(it, stats, hot), item_glow(it)),
+            None => (Color::NONE, None),
         };
-        *border = BorderColor::all(if hot {
-            BORDER_GOLD_HI
-        } else if let Some(it) = item {
-            item_border(it)
-        } else {
-            Color::srgba(0.45, 0.42, 0.35, 0.45)
-        });
+        face.set_if_neq(ItemFace { back, glow });
     }
 
     let held_preview = inv.find_held_item(&p0.box_items).zip(inv.hovered_bag_cell).map(|(it, cell)| {
@@ -1412,33 +1348,21 @@ pub fn sync_inventory_ui(
     }
 
     let page = page_items(&inv.bag, inv.active_tab);
-    for (btn, mut node, mut bg, mut border, glow) in &mut bag_btns {
+    for (btn, mut node, mut face) in &mut bag_btns {
         // The carried item is on the mouse, not in its cells.
         let carried = |it: &ClientItem| inv.held == Some(HeldItem { origin: HeldOrigin::Bag, uid: it.uid });
         let Some((idx, it)) = page.get(btn.0).map(|&i| (i, &inv.bag[i])).filter(|(_, it)| !carried(it)) else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
-            sync_item_border_glow(glow, false);
             continue;
         };
-        sync_item_border_glow(glow, it.has_border_glow());
         let (gx, gy, w, h) = place_item_tile(&mut node, it, idx);
-
         let hot = inv.hovered == Some(InvSlotRef::Bag(idx));
-        let selected = Some(it.uid) == inv.selected_bag_uid;
-        bg.0 = if let Some(c) = held_preview.and_then(|p| p.color_over(gx, gy, w, h)) {
-            c
-        } else if hot {
-            CELL_MOUSE_OVER
-        } else if is_not_useable(it, stats) {
-            CELL_NOT_USEABLE
-        } else if selected {
-            BG_SELECTED_GREEN
-        } else {
-            Color::NONE
-        };
-        *border = BorderColor::all(item_border(it));
+        let back = held_preview
+            .and_then(|p| p.color_over(gx, gy, w, h))
+            .unwrap_or_else(|| item_back(it, stats, hot));
+        face.set_if_neq(ItemFace { back, glow: item_glow(it) });
     }
 
     for (icon, mut node, mut img, mut vis) in &mut eq_icons {
@@ -1489,100 +1413,12 @@ pub(crate) fn equip_icon_size(slot: usize, img_size: Vec2) -> (f32, f32) {
     (want_w * fit, want_h * fit)
 }
 
-pub(crate) fn hoang_kim_border_glow() -> BorderGradient {
-    ConicGradient::new(
-        UiPosition::CENTER,
-        vec![
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, 0.0),
-            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * 0.065),
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * 0.105),
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.015)),
-            AngularColorStop::new(HOANG_KIM_GLOW_LIGHT, TAU * (ITEM_GLOW_GAP + 0.04)),
-            AngularColorStop::new(Color::srgb_u8(255, 244, 183), TAU * (ITEM_GLOW_GAP + 0.065)),
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU * (ITEM_GLOW_GAP + 0.105)),
-            AngularColorStop::new(HOANG_KIM_GLOW_BASE, TAU),
-        ],
-    )
-    .into()
-}
-
-pub(crate) fn sync_item_border_glow(mut glow: Mut<BorderGradient>, enabled: bool) {
-    if enabled && glow.0.is_empty() {
-        *glow = hoang_kim_border_glow();
-    } else if !enabled && !glow.0.is_empty() {
-        glow.0.clear();
-    }
-}
-
-pub(crate) fn animate_item_border_glows(
-    time: Res<Time>,
-    mut glows: Query<
-        (&InheritedVisibility, &mut BorderGradient),
-        Or<(With<InvBagSlotBtn>, With<InvEquipSlotBtn>, With<crate::store_box_ui::BoxTile>)>,
-    >,
-) {
-    let angle = (time.elapsed_secs() / ITEM_GLOW_PERIOD).fract() * TAU;
-    for (visible, mut glow) in &mut glows {
-        if visible.get() && !glow.0.is_empty() {
-            if let Gradient::Conic(sweep) = &mut glow.0[0] {
-                sweep.start = angle;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn tip_has(item: &ClientItem, text: &str) -> bool {
         crate::item_hover::item_lines(item, None, None, &PlayerStats::default(), false).iter().any(|l| l.text == text)
-    }
-
-    #[test]
-    fn hoang_kim_border_sweeps_only_on_eligible_equipment() {
-        let line = "77 0 1 0 1 1 -1 2 0 5 10 0 80 none sword.spr g0:1:18:25:1:3:2:4 Sword";
-        let mut item = ClientItem::parse_fields(&line.split_whitespace().collect::<Vec<_>>()).unwrap();
-        assert!(item.has_border_glow());
-        item.quality = 1;
-        assert!(!item.has_border_glow());
-        item.quality = 2;
-        item.durability = 0;
-        assert!(!item.has_border_glow());
-
-        let mut app = App::new();
-        let mut time: Time = Time::default();
-        time.advance_by(std::time::Duration::from_secs_f32(ITEM_GLOW_PERIOD / 4.0));
-        app.insert_resource(time).add_systems(Last, animate_item_border_glows);
-        let visible = app
-            .world_mut()
-            .spawn((InvBagSlotBtn(0), InheritedVisibility::VISIBLE, hoang_kim_border_glow()))
-            .id();
-        let hidden = app
-            .world_mut()
-            .spawn((InvEquipSlotBtn(0), InheritedVisibility::HIDDEN, hoang_kim_border_glow()))
-            .id();
-        app.update();
-
-        for (slot, expected) in [(visible, TAU / 4.0), (hidden, 0.0)] {
-            let glow = app.world().get::<BorderGradient>(slot).unwrap();
-            let [Gradient::Conic(sweep)] = glow.0.as_slice() else {
-                panic!("expected a single conic border gradient");
-            };
-            assert!((sweep.start - expected).abs() < 1e-5);
-            let bright_stops = sweep.stops.iter().filter(|stop| stop.color != HOANG_KIM_GLOW_BASE);
-            let [trailing, leading_tail, leading] = bright_stops.collect::<Vec<_>>()[..] else {
-                panic!("expected two highlights with a brighter leading tip");
-            };
-            let trailing_angle = trailing.angle.unwrap();
-            let leading_tail_angle = leading_tail.angle.unwrap();
-            assert!(sweep.stops.iter().any(|stop| {
-                let angle = stop.angle.unwrap();
-                stop.color == HOANG_KIM_GLOW_BASE
-                    && (trailing_angle..leading_tail_angle).contains(&angle)
-            }));
-            assert!((leading.angle.unwrap() - trailing_angle - TAU / 3.0).abs() < 1e-5);
-        }
     }
 
     #[test]
@@ -1893,19 +1729,40 @@ mod tests {
         world.insert_resource(Files::scan_with_pak(&root, None));
         world.init_resource::<Assets<Image>>();
         world.init_resource::<PlayerStats>();
-        let back = || (Node::default(), BackgroundColor::default(), BorderColor::default(), BorderGradient::default());
+        let back = || (Node::default(), ItemFace::default());
         let worn = world.spawn((InvEquipSlotBtn(2), back())).id();
         let in_bag = world.spawn((InvBagSlotBtn(0), back())).id();
         let mut red = |level, hovered| {
             world.resource_mut::<PlayerStats>().level = level;
             world.resource_mut::<InventoryState>().hovered = hovered;
             world.run_system_once(sync_inventory_ui).expect("draw the windows");
-            [worn, in_bag].map(|e| world.get::<BackgroundColor>(e).unwrap().0 == CELL_NOT_USEABLE)
+            [worn, in_bag].map(|e| world.get::<ItemFace>(e).unwrap().back == crate::item_hover::CELL_NOT_USEABLE)
         };
         assert_eq!(red(0, None), [true, true]);
         assert_eq!(red(0, Some(InvSlotRef::Equip(2))), [false, true], "the mouse comes first");
         assert_eq!(red(0, Some(InvSlotRef::Bag(0))), [true, false], "the mouse comes first");
         assert_eq!(red(1, None), [false, false]);
+
+        // The border is the same in the slot and in the bag, also under the mouse.
+        for quality in 0..=3 {
+            let expected = {
+                let mut inv = world.resource_mut::<InventoryState>();
+                inv.bag[0].quality = quality;
+                inv.equipped[2].as_mut().unwrap().quality = quality;
+                item_glow(&inv.bag[0])
+            };
+            assert_eq!(expected.is_some(), quality >= 2);
+            for hovered in [None, Some(InvSlotRef::Equip(2)), Some(InvSlotRef::Bag(0))] {
+                world.resource_mut::<InventoryState>().hovered = hovered;
+                world.run_system_once(sync_inventory_ui).expect("draw the windows");
+                assert_eq!([worn, in_bag].map(|e| world.get::<ItemFace>(e).unwrap().glow), [expected; 2]);
+            }
+        }
+
+        world.resource_mut::<InventoryState>().equipped[2] = None;
+        world.resource_mut::<InventoryState>().hovered = Some(InvSlotRef::Equip(2));
+        world.run_system_once(sync_inventory_ui).expect("draw the windows");
+        assert_eq!(*world.get::<ItemFace>(worn).unwrap(), ItemFace::default(), "an empty slot shows nothing");
     }
 
     #[test]

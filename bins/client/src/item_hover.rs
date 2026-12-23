@@ -42,6 +42,7 @@ const CURSOR_H: f32 = 32.0;
 /// `[ObjContColor]` of `UiPubLicSetting.ini`.
 pub const CELL_MOUSE_OVER: Color = Color::srgba(3.0 / 255.0, 0.0, 68.0 / 255.0, 120.0 / 255.0);
 pub const CELL_PUT_DOWN: Color = Color::srgba(138.0 / 255.0, 92.0 / 255.0, 25.0 / 255.0, 120.0 / 255.0);
+pub const CELL_NORMAL: Color = Color::srgba(0.0, 93.0 / 255.0, 57.0 / 255.0, 120.0 / 255.0);
 pub const CELL_NOT_USEABLE: Color = Color::srgba(97.0 / 255.0, 2.0 / 255.0, 0.0, 120.0 / 255.0);
 pub const CELL_REFUSED: Color = Color::srgba(0.48, 0.12, 0.12, 0.92);
 
@@ -50,6 +51,9 @@ const WHITE: Color = Color::WHITE;
 const YELLOW: Color = Color::srgb(1.0, 1.0, 0.0);
 const RED: Color = Color::srgb(1.0, 0.0, 0.0);
 const BLUE: Color = Color::srgb(100.0 / 255.0, 100.0 / 255.0, 1.0);
+/// Name colours of the VLOFFLINE `KItem::GetDesc` (`CoreClient.dll` `0x10055640`).
+const PURPLE: Color = Color::srgb(170.0 / 255.0, 30.0 / 255.0, 1.0);
+const BROKEN: Color = Color::srgb(1.0, 0.0, 66.0 / 255.0);
 const DARK_BLUE: Color = Color::srgb(120.0 / 255.0, 120.0 / 255.0, 120.0 / 255.0);
 
 fn series_text_color(series: u8) -> Color {
@@ -197,8 +201,10 @@ pub fn item_lines(
 ) -> Vec<TipLine> {
     let name_color = match item.quality {
         _ if item.genre != 0 => WHITE,
+        _ if item.is_broken() => BROKEN,
         0 => WHITE,
         1 => BLUE,
+        3 => PURPLE,
         _ => YELLOW,
     };
     let mut out = vec![line(item.name.clone(), name_color)];
@@ -802,12 +808,16 @@ mod tests {
     }
 
     #[test]
-    fn the_name_colour_tells_white_magic_and_golden_items() {
+    fn the_name_colour_tells_the_quality_and_broken_items() {
         let stats = PlayerStats::default();
         let name = |it: &ClientItem| item_lines(it, None, None, &stats, false)[0].color;
         assert_eq!(name(&sword(0, 0, 25, "none")), WHITE);
         assert_eq!(name(&sword(1, 0, 25, "85:10")), BLUE);
         assert_eq!(name(&sword(2, 0, 25, "85:10")), YELLOW);
+        assert_eq!(name(&sword(3, 0, 25, "85:10")), PURPLE);
+        for quality in 0..=3 {
+            assert_eq!(name(&sword(quality, 0, 0, "85:10")), BROKEN);
+        }
     }
 
     #[test]

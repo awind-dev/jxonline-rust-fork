@@ -3,8 +3,8 @@
 //! Spec: `docs/spec/vlo-bag-status-window-spec.md` (R5, R6).
 
 use bevy::prelude::*;
-use bevy::ui::BorderGradient;
 
+use crate::item_face::{spawn_item_back, spawn_item_ring, ItemFace};
 use crate::bitmap_font::BitmapText;
 use crate::bag_layout::{btn_frame, BtnSpec, SCALE};
 use crate::files::Files;
@@ -249,24 +249,25 @@ pub fn spawn_status_window(
             let r = slot_rect(slot);
             w.spawn((
                 Node {
-                    border: UiRect::all(Val::Px(1.0)),
                     overflow: Overflow::clip(),
+                    // The frame of the item is 1 px outside the slot.
+                    overflow_clip_margin: OverflowClipMargin::border_box().with_margin(2.0 * SCALE),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..abs_node(r)
                 },
-                BackgroundColor(Color::NONE),
-                BorderColor::all(Color::NONE),
-                BorderGradient::default(),
+                ItemFace::default(),
                 InvEquipSlotBtn(slot),
             ))
             .with_children(|cell| {
+                spawn_item_back(cell, 0.0);
                 cell.spawn((
                     ImageNode::default(),
                     Node::default(),
                     Visibility::Hidden,
                     InvEquipIcon(slot),
                 ));
+                spawn_item_ring(cell, 0.0);
             });
         }
         for b in StatusBtn::ALL {
