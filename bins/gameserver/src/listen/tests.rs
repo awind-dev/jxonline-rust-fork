@@ -727,12 +727,16 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
 fn world_with_role(acct: &str) -> Option<World> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).ok()?;
+    Some(world_with_role_from_root(acct, root))
+}
+
+fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     let player_tables = PlayerTables::load(&root);
     let item_catalog = ItemCatalog::load(&root);
     let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
     let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
-    Some(World {
+    World {
         accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
         admin_card_accounts: Default::default(),
         spawn_world: 53,
@@ -771,7 +775,7 @@ fn world_with_role(acct: &str) -> Option<World> {
         trap_scripts: HashMap::new(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
-    })
+    }
 }
 
 fn add_role(world: &World, acct: &str, faction: &str) {
@@ -1512,4 +1516,83 @@ fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
         !is_in_loaded_region(&world.obstacles, 53, px + 512 * 100, py + 1024 * 100),
         "far out-of-bounds position must fail CheckBeyondRegion"
     );
+}
+
+#[test]
+fn admin_card_tianren_stops_at_shxt_90_u33b() {
+    // Include 715 deliberately: rejecting it must not depend on the installed era's tables.
+    let path = std::env::temp_dir().join(format!("jx-u33b-{}", std::process::id()));
+    std::fs::create_dir_all(path.join("settings")).unwrap();
+    let expected = crate::player::sect_skill_list("tianren");
+    let mut table = String::from("SkillId\tMaxLevel\n");
+    for id in expected.iter().copied().chain([715, 339, 342, 302, 351, 710]) {
+        table.push_str(&format!("{id}\t20\n"));
+    }
+    std::fs::write(path.join("settings/skills.txt"), table).unwrap();
+    let mut world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
+    assert!(world.player_tables.skill_def(715).is_some());
+    world.admin_card_accounts.insert("u33b".into());
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
+        assert!(crate::admin_card::issue(role, &world, "u33b"));
+        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+    };
+    let run = |line: &str| command(line, &mut Some("u33b".into()), 1, &world);
+    let use_card = format!("useitem {card_uid}");
+    for faction in ["天忍教", "tianren", "thiennhan"] {
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
+            role.stats.faction = faction.into();
+            role.stats.skills.clear();
+        }
+        assert!(!run(&use_card).contains("120"));
+        let menu = run("choose 0");
+        assert!(menu.contains("Kỹ năng 90 — cấp 1"));
+        assert!(menu.contains("Kỹ năng 90 — cấp tối đa"));
+        assert!(!menu.contains("120"));
+        assert!(run("choose 0").contains("skill 361 1"));
+        run(&use_card);
+        run("choose 0");
+        assert!(run("choose 1").contains("skill 391 20"));
+        run(&use_card);
+        assert!(run("choose 8").contains("Đã mở khóa"));
+        let accounts = world.accounts.lock().unwrap();
+        let stats = &accounts["u33b"].role.as_ref().unwrap().stats;
+        assert_eq!(stats.have_magic(715), -1);
+        for &id in expected.iter().filter(|&&id| id != 210) {
+            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
+        }
+        assert_eq!(stats.skills.len(), expected.len() - 1);
+        // The normal addskill command cannot unlock a skill absent from the skillbook.
+        drop(accounts);
+        assert_eq!(run("addskill 715"), "fail not_learned\n");
+    }
+    // Keep another school's menu and grants intact; then replay its 120 dialog after
+    // switching to Tian Ren to exercise the server guard as well as the hidden options.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+    }
+    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
+    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert!(run("choose 2").contains("skill 710 1"));
+    for max_choice in [2, 3] {
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+        }
+        run(&use_card);
+        run("choose 0");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tianren".into();
+        }
+        assert!(run(&format!("choose {max_choice}")).contains("chỉ mở kỹ năng đến cấp 90"));
+        let accounts = world.accounts.lock().unwrap();
+        assert_eq!(accounts["u33b"].role.as_ref().unwrap().stats.have_magic(715), -1);
+    }
+    drop(world);
+    std::fs::remove_dir_all(path).unwrap();
 }

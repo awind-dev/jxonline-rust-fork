@@ -1384,9 +1384,9 @@ pub fn sect_skill_list(faction: &str) -> &'static [u16] {
         "丐帮" | "gaibang" | "caibang" => &[
             122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360, 357, 359, 714, 210,
         ],
-        // Thiên Nhẫn (19 skills: 10x–120x + Khinh Công)
+        // Thiên Nhẫn (18 skills: 10x–90x + Khinh Công)
         "天忍教" | "tianren" | "thiennhan" => &[
-            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148, 361, 362, 391, 715, 210,
+            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148, 361, 362, 391, 210,
         ],
         // Võ Đang (16 skills: 10x–120x + Khinh Công)
         "武当派" | "wudang" | "vodang" => &[
@@ -3872,6 +3872,17 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
+    }
+
+    #[test]
+    fn tianren_skill_list_stops_at_shxt_90_u33b() {
+        let expected = [
+            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148,
+            361, 362, 391, 210,
+        ];
+        for faction in ["天忍教", "tianren", "thiennhan"] {
+            assert_eq!(sect_skill_list(faction), expected, "{faction}");
+        }
     }
 
     #[test]
