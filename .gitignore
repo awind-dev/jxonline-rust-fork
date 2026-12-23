@@ -11,3 +11,4 @@ plans/
 __pycache__/
 data/client/skill_binds/
 data/
+data_bak/

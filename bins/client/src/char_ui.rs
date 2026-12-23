@@ -257,7 +257,7 @@ impl CharUiAssets {
             }
         }
         if out.places.is_empty() {
-            for id in [53, 20, 99, 100, 101] {
+            for id in [53, 20, 99, 100, 101, 121, 153, 174] {
                 let (name_vi, desc_vi) = translate_village(id, "");
                 out.places.push(NativePlaceEntry {
                     id,
@@ -761,7 +761,7 @@ fn spawn_char_screen(
                                     height: Val::Percent(100.0),
                                     padding: UiRect::all(Val::Px(10.0)),
                                     flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(10.0),
+                                    row_gap: Val::Px(4.0),
                                     border: UiRect::all(Val::Px(1.5)),
                                     border_radius: BorderRadius::all(Val::Px(8.0)),
                                     ..default()
@@ -780,8 +780,8 @@ fn spawn_char_screen(
                                         CharBtnKind::Village(v_idx),
                                         &place.name_vi,
                                         Val::Percent(100.0),
-                                        48.0,
-                                        15.0,
+                                        34.0,
+                                        14.0,
                                         BG_BTN,
                                     );
                                 }
