@@ -10,7 +10,7 @@ use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
     apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
-    check_hit_target, roll_knockback, roll_stun_frames, scene_dist,
+    check_hit_target, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -359,8 +359,8 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
             Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
         };
-        let res = (base + target.status.curse_res_delta(now, elem) + series_delta).clamp(-100, 90);
-        let after_res = (amount * (100 - res) / 100).max(1);
+        let res_delta = target.status.curse_res_delta(now, elem);
+        let after_res = crate::combat::mitigate_channel(amount, base, res_delta, series_delta, -100, 90);
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.
@@ -374,28 +374,23 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
-    for (poison, ticks, interval) in
-        [(eval.poison_dmg, eval.poison_ticks.max(1) as u16, eval.poison_interval.max(1)), (eval.eq_poison, 6, 10)]
-    {
-        if poison > 0 {
-            target.status.apply_poison_mix(now, a_acct, poison, ticks, interval, tb.poison_reduce);
-        }
-    }
-    if tb.poison_dmg_reduce > 0 {
-        target.status.apply_poison_damage_reduce(tb.poison_dmg_reduce);
-    }
-    if eval.slow_frames > 0 && now >= target.status.slow_until {
-        let t = target.stats.freeze_frames_after_reduce(target.status.scale_freeze_time(eval.slow_frames, now));
-        if t > 0 {
-            target.status.slow_until = now + t;
-        }
-    }
-    let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
-    let stun_frames = eval.stun_frames.max(eq_stun);
-    if stun_frames > 0 {
-        let t = target.stats.stun_frames_after_reduce(target.status.scale_stun_time(stun_frames, now));
-        target.status.stun_until = target.status.stun_until.max(now + t.max(1));
-    }
+    crate::combat::apply_hit_element_effects(
+        &mut target.status,
+        now,
+        a_acct,
+        eval,
+        eval.elem,
+        1,
+        tb.freeze_reduce,
+        tb.stun_reduce,
+        tb.poison_reduce,
+        tb.poison_dmg_reduce,
+        eval.eq_poison,
+        1,
+        1,
+        0,
+        seed,
+    );
 
     let (dmg, new_mana) = apply_mana_shield(scaled_dmg, target.stats.mana, tb.mana_shield_pct);
     target.stats.mana = new_mana;

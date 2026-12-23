@@ -244,34 +244,8 @@ fn apply_aura_poison(
     if dmg <= 0 || ticks == 0 {
         return;
     }
-    let iv = interval.max(1);
-    let t2 = (ticks as u64).saturating_mul(iv).max(iv);
-    // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
-    // THEN scale combined `nTime` by `(100 - m_CurrentPoisonTimeReducePercent) / 100`.
-    let (final_d, raw_t, final_c) = if npc.poison_ticks > 0 && npc.poison_dmg > 0 {
-        let d1 = npc.poison_dmg as u64;
-        let c1 = (if npc.poison_interval > 0 { npc.poison_interval } else { iv }).clamp(1, 120);
-        let t1 = (npc.poison_ticks as u64).saturating_mul(c1).max(c1);
-        let d2 = dmg as u64;
-        let c2 = iv;
-        let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
-        let denom = (d1 * c2 + d2 * c1).max(1);
-        let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / denom;
-        let mixed_c = ((c1 + c2) / 2).max(1);
-        (mixed_d, mixed_t, mixed_c)
-    } else {
-        (dmg as u64, t2, iv)
-    };
-    let scaled_t = npc.scale_poison_time(raw_t, now);
-    npc.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
-    npc.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
-    npc.poison_interval = final_c;
-    npc.next_poison_tick = if npc.next_poison_tick > now {
-        npc.next_poison_tick.min(now + final_c)
-    } else {
-        now + final_c
-    };
-    npc.poison_caster = Some(caster_acct.to_string());
+    npc.status
+        .apply_poison_mix(now, caster_acct, dmg, ticks as u16, interval, 0);
     if npc.aggro.is_none() {
         npc.aggro = Some(caster_acct.to_string());
     }
@@ -299,7 +273,7 @@ fn npc_missing_poison(
         return false;
     }
     npcs.iter().any(|n| {
-        n.world == world && n.kind == 0 && !n.state.is_dead() && n.poison_ticks == 0 && scene_dist(x, y, n.x, n.y) <= spec.radius
+        n.world == world && n.kind == 0 && !n.state.is_dead() && n.status.poison_ticks == 0 && scene_dist(x, y, n.x, n.y) <= spec.radius
     })
 }
 
@@ -395,9 +369,9 @@ pub fn tick_auras(
                             revive_at: now + npc.revive_ticks,
                         };
                         npc.aggro = None;
-                        npc.poison_ticks = 0;
-                        npc.poison_dmg = 0;
-                        npc.poison_interval = 0;
+                        npc.status.poison_ticks = 0;
+                        npc.status.poison_dmg = 0;
+                        npc.status.poison_interval = 0;
                         let damage_records = npc.death_calc_exp.take_entries();
                         let prev_temps = accounts
                             .get(&job.caster_acct)
@@ -733,14 +707,7 @@ mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 100,
-            slow_until: 0,
-            stun_until: 0,
-            poison_ticks: 0,
-            poison_dmg: 0,
-            next_poison_tick: 0,
-            poison_interval: 0,
-            poison_caster: None,
-            curses: Vec::new(),
+            status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
         }
@@ -820,9 +787,9 @@ mod tests {
         );
 
         assert!(npcs[0].hp < 500, "near NPC should take immediate aura poison hit");
-        assert!(npcs[0].poison_ticks > 0 && npcs[0].poison_dmg > 0, "near NPC should get poisoned");
+        assert!(npcs[0].status.poison_ticks > 0 && npcs[0].status.poison_dmg > 0, "near NPC should get poisoned");
         assert_eq!(npcs[0].aggro.as_deref(), Some("wudu_test"));
-        assert_eq!(npcs[1].poison_ticks, 0, "far NPC outside aura radius must not get poisoned");
+        assert_eq!(npcs[1].status.poison_ticks, 0, "far NPC outside aura radius must not get poisoned");
 
         // Moving into a safe zone pauses poison damage but preserves active_aura
         let cell = accounts
@@ -850,7 +817,7 @@ mod tests {
             .and_then(|a| a.role.as_ref())
             .and_then(|r| r.active_aura);
         assert_eq!(aura_in_safe, Some((69, 10)), "aura must stay armed while inside safe zone");
-        assert_eq!(npcs[0].poison_ticks, 0, "aura must not poison NPCs while caster is in safe zone");
+        assert_eq!(npcs[0].status.poison_ticks, 0, "aura must not poison NPCs while caster is in safe zone");
 
         // Stepping back out of safe zone resumes poison automatically without re-casting
         tick_auras(
@@ -863,7 +830,7 @@ mod tests {
             &mut Vec::new(),
             &HashMap::new(),
         );
-        assert!(npcs[0].hp < 500 && npcs[0].poison_ticks > 0, "aura must automatically resume after leaving safe zone");
+        assert!(npcs[0].hp < 500 && npcs[0].status.poison_ticks > 0, "aura must automatically resume after leaving safe zone");
 
         // Dying clears the active aura
         accounts.get_mut("wudu_test").unwrap().role.as_mut().unwrap().stats.life = 0;
@@ -889,17 +856,17 @@ mod tests {
         let mut npc = make_test_npc(1, 193, 1000, 1000, 5000);
         // Apply initial poison: dmg=15, ticks=20, interval=25 at tick 100
         apply_aura_poison(&mut npc, 100, "wudu", 15, 20, 25);
-        assert_eq!(npc.poison_dmg, 15);
-        assert_eq!(npc.poison_interval, 25);
-        assert_eq!(npc.next_poison_tick, 125);
+        assert_eq!(npc.status.poison_dmg, 15);
+        assert_eq!(npc.status.poison_interval, 25);
+        assert_eq!(npc.status.next_poison_tick, 125);
 
         // Re-apply right before the next tick fires (remaining = 1 tick: now=124, next_poison_tick=125).
         // With stored c1=25 (matching KNpc::ReceivePoisonDamage), same-interval mix must be d1+d2 = 30,
         // NOT spiked by 13x as if c1 were 1.
         apply_aura_poison(&mut npc, 124, "wudu", 15, 20, 25);
-        assert_eq!(npc.poison_dmg, 30);
-        assert_eq!(npc.poison_interval, 25);
-        assert_eq!(npc.next_poison_tick, 125);
+        assert_eq!(npc.status.poison_dmg, 30);
+        assert_eq!(npc.status.poison_interval, 25);
+        assert_eq!(npc.status.next_poison_tick, 125);
     }
 
     #[test]
@@ -918,17 +885,17 @@ mod tests {
         );
         // Hit 1: 20 dmg, 6 ticks × 10f = 60f -> 60 * 2 = 120f (12 ticks)
         apply_aura_poison(&mut npc, 100, "wudu", 20, 6, 10);
-        assert_eq!(npc.poison_dmg, 20);
-        assert_eq!(npc.poison_ticks, 12);
+        assert_eq!(npc.status.poison_dmg, 20);
+        assert_eq!(npc.status.poison_ticks, 12);
 
         // Hit 2: d=40, mix(120, 60)=90 -> 90 * 2 = 180f (18 ticks)
         apply_aura_poison(&mut npc, 101, "wudu", 20, 6, 10);
-        assert_eq!(npc.poison_dmg, 40);
-        assert_eq!(npc.poison_ticks, 18);
+        assert_eq!(npc.status.poison_dmg, 40);
+        assert_eq!(npc.status.poison_ticks, 18);
 
         // Hit 3: d=60, mix(180, 60)=140 -> 140 * 2 = 280f (28 ticks)
         apply_aura_poison(&mut npc, 102, "wudu", 20, 6, 10);
-        assert_eq!(npc.poison_dmg, 60);
-        assert_eq!(npc.poison_ticks, 28);
+        assert_eq!(npc.status.poison_dmg, 60);
+        assert_eq!(npc.status.poison_ticks, 28);
     }
 }

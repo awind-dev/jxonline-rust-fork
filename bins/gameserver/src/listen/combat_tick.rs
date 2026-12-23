@@ -407,10 +407,10 @@ pub(super) fn apply_equip_elem_effect(
     if eval_dmg.eq_cold > 0 {
         extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
     }
-    if eval_dmg.slow_frames > 0 && now >= target.slow_until {
+    if eval_dmg.slow_frames > 0 && now >= target.status.slow_until {
         let cold_dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
         if cold_dur > 0 {
-            target.slow_until = now + cold_dur;
+            target.status.slow_until = now + cold_dur;
         }
     }
     if eval_dmg.eq_poison > 0 {
@@ -420,10 +420,10 @@ pub(super) fn apply_equip_elem_effect(
         // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
         // THEN apply `(100 - m_CurrentPoisonTimeReducePercent) / 100` to the combined `nTime`
         // on every hit (authentic VLTK 1 Vạn Độc Thực Tâm exponential duration stacking).
-        let (final_d, raw_t, final_c) = if target.poison_ticks > 0 && target.poison_dmg > 0 {
-            let d1 = target.poison_dmg as u64;
-            let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
-            let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
+        let (final_d, raw_t, final_c) = if target.status.poison_ticks > 0 && target.status.poison_dmg > 0 {
+            let d1 = target.status.poison_dmg as u64;
+            let c1 = (if target.status.poison_interval > 0 { target.status.poison_interval } else { 18 }).clamp(1, 120);
+            let t1 = (target.status.poison_ticks as u64).saturating_mul(c1).max(c1);
             let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
             let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1).max(1);
             let mixed_c = ((c1 + c2) / 2).max(1);
@@ -432,15 +432,15 @@ pub(super) fn apply_equip_elem_effect(
             (d2.max(1), t2, c2)
         };
         let scaled_t = target.scale_poison_time(raw_t, now);
-        target.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
-        target.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
-        target.poison_interval = final_c;
-        target.next_poison_tick = if target.next_poison_tick > now {
-            target.next_poison_tick.min(now + final_c)
+        target.status.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
+        target.status.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
+        target.status.poison_interval = final_c;
+        target.status.next_poison_tick = if target.status.next_poison_tick > now {
+            target.status.next_poison_tick.min(now + final_c)
         } else {
             now + final_c
         };
-        target.poison_caster = Some(caster_acct.to_string());
+        target.status.poison_caster = Some(caster_acct.to_string());
     }
     extra
 }
@@ -488,62 +488,24 @@ pub(super) fn apply_skill_element_effect_inner(
     elem: Option<crate::player::SkillElement>,
     base: i32,
 ) -> i32 {
-    match elem {
-        Some(crate::player::SkillElement::Cold) => {
-            if eval_dmg.slow_frames > 0 && now >= target.slow_until {
-                let dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
-                if dur > 0 {
-                    target.slow_until = now + dur;
-                }
-            }
-            base
-        }
-        Some(crate::player::SkillElement::Poison) => {
-            let new_ticks = if eval_dmg.poison_ticks > 0 { eval_dmg.poison_ticks } else { 4 };
-            let d2 = if eval_dmg.poison_dmg > 0 {
-                eval_dmg.poison_dmg
-            } else {
-                (15 + skill_lv * 3).max(10)
-            };
-            let c2 = (if eval_dmg.poison_interval > 0 { eval_dmg.poison_interval } else { 18 }).max(1);
-            let t2 = (new_ticks as u64).saturating_mul(c2).max(c2);
-            // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
-            // THEN multiply the combined `nTime` by `(100 - m_CurrentPoisonTimeReducePercent) / 100`
-            // on every hit so Vạn Độc Thực Tâm stacks duration exponentially across consecutive hits.
-            let (final_d, raw_t, final_c) = if target.poison_ticks > 0 && target.poison_dmg > 0 {
-                let d1 = target.poison_dmg as u64;
-                let c1 = (if target.poison_interval > 0 { target.poison_interval } else { 18 }).clamp(1, 120);
-                let t1 = (target.poison_ticks as u64).saturating_mul(c1).max(c1);
-                let d2u = d2 as u64;
-                let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2u / c2)) / 2;
-                let denom = (d1 * c2 + d2u * c1).max(1);
-                let mixed_t = (t1 * d1 * c2 + t2 * d2u * c1) / denom;
-                let mixed_c = ((c1 + c2) / 2).max(1);
-                (mixed_d, mixed_t, mixed_c)
-            } else {
-                (d2.max(1) as u64, t2, c2)
-            };
-            let scaled_t = target.scale_poison_time(raw_t, now);
-            target.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
-            target.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
-            target.poison_interval = final_c;
-            target.next_poison_tick = if target.next_poison_tick > now {
-                target.next_poison_tick.min(now + final_c)
-            } else {
-                now + final_c
-            };
-            target.poison_caster = Some(caster_acct.to_string());
-            base
-        }
-        Some(crate::player::SkillElement::Light) => {
-            let raw_dur = if eval_dmg.stun_frames > 0 { eval_dmg.stun_frames } else { 22 };
-            let dur = target.scale_stun_time(raw_dur, now);
-            target.stun_until = target.stun_until.max(now + dur);
-            base
-        }
-        Some(crate::player::SkillElement::Fire) => base,
-        None => base,
-    }
+    crate::combat::apply_hit_element_effects(
+        &mut target.status,
+        now,
+        caster_acct,
+        eval_dmg,
+        elem,
+        skill_lv,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        18,
+        22,
+        now ^ target.id as u64,
+    );
+    base
 }
 
 /// Resolves in-flight ranged/thrown projectiles whose `impact_tick <= now`.

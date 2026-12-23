@@ -681,13 +681,7 @@ fn spawn_gold_boss(role: &Role, world: &World) -> (String, bool) {
     boss.state = crate::combat::NpcState::Stand;
     boss.aggro = None;
     boss.patrol_target = None;
-    boss.slow_until = 0;
-    boss.stun_until = 0;
-    boss.poison_ticks = 0;
-    boss.poison_dmg = 0;
-    boss.poison_interval = 0;
-    boss.poison_caster = None;
-    boss.curses.clear();
+    boss.status.clear();
     let tpl_idx = (now as usize + new_id as usize) % world.gold_templates.rows.len();
     boss.apply_gold_template(tpl_idx, &world.gold_templates.rows[tpl_idx]);
     boss.elite = 2;

@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: c3t3
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [Kiến trúc] Thống nhất đường xử lý skill (sát thương, hiệu ứng, bùa) giữa PvE và PvP
@@ -37,10 +37,10 @@ Sự phân mảnh này khiến mỗi lần sửa công thức ở epic `c3t3` (`
 
 ## Hoàn thành khi
 
-- [ ] `NpcInstance` và `Role` cùng dùng `status: CombatStatus` duy nhất, không còn field/method độc/bùa/làm chậm/choáng viết lặp giữa `combat.rs`, `combat_tick.rs` và `pk.rs`.
-- [ ] Pipeline tính sát thương và hiệu ứng skill dùng chung cho cả PvE và PvP.
-- [ ] Có unit test kiểm tra cùng một đòn đánh / độc / bùa áp vào `NpcInstance` và `Role` cho cùng kết quả lõi (khác duy nhất các hook biên như `PKDamageRate`).
-- [ ] `cargo test -p gameserver` đạt.
+- [x] `NpcInstance` và `Role` cùng dùng `status: CombatStatus` duy nhất, không còn field/method độc/bùa/làm chậm/choáng viết lặp giữa `combat.rs`, `combat_tick.rs` và `pk.rs`.
+- [x] Pipeline tính sát thương và hiệu ứng skill dùng chung cho cả PvE và PvP.
+- [x] Có unit test kiểm tra cùng một đòn đánh / độc / bùa áp vào `NpcInstance` và `Role` cho cùng kết quả lõi (khác duy nhất các hook biên như `PKDamageRate`).
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

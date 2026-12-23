@@ -539,6 +539,102 @@ impl CombatStatus {
     }
 }
 
+/// Shared per-channel resistance mitigation used by both PvE (`NpcInstance`) and PvP (`Role`).
+///
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`). `min_res` and `max_res` are passed explicitly
+/// so this refactor preserves current PvE (`-150..=cap`) and PvP (`-100..=90`) clamps until
+/// epic `c3t3` reconciles the exact bounds against `jx_linux_y`.
+#[inline]
+pub fn mitigate_channel(
+    raw_dmg: i32,
+    base_res: i32,
+    curse_delta: i32,
+    series_delta: i32,
+    min_res: i32,
+    max_res: i32,
+) -> i32 {
+    let res = (base_res + curse_delta + series_delta).clamp(min_res, max_res);
+    ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+}
+
+/// Shared element effect application (`slow`, `poison`, `stun`) used by both PvE and PvP.
+///
+/// Mirrors the status side-effects in `KNpc::ReceiveDamage` (`0x080a1dd0`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_hit_element_effects(
+    status: &mut CombatStatus,
+    now: u64,
+    caster_acct: &str,
+    eval: &crate::player::EvaluatedSkillDamage,
+    elem: Option<crate::player::SkillElement>,
+    skill_lv: i32,
+    freeze_reduce_pct: i32,
+    stun_reduce_pct: i32,
+    poison_reduce_pct: i32,
+    poison_dmg_reduce: i32,
+    eq_poison_dmg: i32,
+    default_poison_ticks: u16,
+    default_poison_interval: u64,
+    default_light_stun_frames: u64,
+    seed: u64,
+) {
+    // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
+    if eval.slow_frames > 0 && now >= status.slow_until {
+        let scaled = status.scale_freeze_time(eval.slow_frames, now);
+        let t = apply_time_reduce(scaled, freeze_reduce_pct);
+        if t > 0 {
+            status.slow_until = now + t;
+        }
+    }
+
+    // Skill poison (either when element is Poison or when `eval.poison_dmg > 0`).
+    if elem == Some(crate::player::SkillElement::Poison) || eval.poison_dmg > 0 {
+        let d2 = if eval.poison_dmg > 0 {
+            eval.poison_dmg
+        } else if elem == Some(crate::player::SkillElement::Poison) {
+            (15 + skill_lv * 3).max(10)
+        } else {
+            0
+        };
+        if d2 > 0 {
+            let ticks = if eval.poison_ticks > 0 {
+                eval.poison_ticks as u16
+            } else {
+                default_poison_ticks.max(1)
+            };
+            let interval = if eval.poison_interval > 0 {
+                eval.poison_interval
+            } else {
+                default_poison_interval.max(1)
+            };
+            status.apply_poison_mix(now, caster_acct, d2, ticks, interval, poison_reduce_pct);
+        }
+    }
+    if eq_poison_dmg > 0 {
+        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, 6, 10, poison_reduce_pct);
+    }
+    if poison_dmg_reduce > 0 {
+        status.apply_poison_damage_reduce(poison_dmg_reduce);
+    }
+
+    // Stun (skill stun, equipment stun roll, or PvE lightning default stun).
+    let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
+    let mut stun_frames = eval.stun_frames.max(eq_stun);
+    if stun_frames == 0 && elem == Some(crate::player::SkillElement::Light) {
+        stun_frames = default_light_stun_frames;
+    }
+    if stun_frames > 0 {
+        let scaled = status.scale_stun_time(stun_frames, now);
+        let t = apply_time_reduce(scaled, stun_reduce_pct);
+        status.stun_until = status.stun_until.max(now + t.max(1));
+    }
+}
+
+#[inline]
+fn apply_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
+    frames * (100 - reduce_pct.clamp(0, 100)) as u64 / 100
+}
+
 /// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
 pub const MAX_CALC_EXP_NUM: usize = 3;
 
@@ -716,14 +812,8 @@ pub struct NpcInstance {
     pub next_attack_tick: u64,
     pub patrol_target: Option<(i32, i32)>,
     pub next_patrol_tick: u64,
-    pub slow_until: u64,
-    pub stun_until: u64,
-    pub poison_ticks: u16,
-    pub poison_dmg: i32,
-    pub next_poison_tick: u64,
-    pub poison_interval: u64,
-    pub poison_caster: Option<String>,
-    pub curses: Vec<NpcCurseState>,
+    /// Shared combat status (slow, stun, poison DoT, curses) used identically for PvE and PvP (`q32w`).
+    pub status: CombatStatus,
     pub death_calc_exp: NpcDeathCalcExp,
     /// Per-instance camp override set by Lua `SetNpcCurCamp`.
     pub cur_camp: Option<i32>,
@@ -845,96 +935,25 @@ impl NpcInstance {
         }
     }
 
-    /// Apply or refresh a curse/debuff on this NPC (replaces any existing instance of the same `skill_id`).
-    /// When a curse strengthens poison duration (e.g. Vạn Độc Thực Tâm `poisontimereduce_p = -100..-200`),
-    /// any currently running `poison_ticks` is also extended proportionally so the player sees the effect
-    /// immediately regardless of whether they poisoned before or after casting the curse.
+    /// Apply or refresh a curse/debuff on this NPC (delegates to shared `CombatStatus`).
     pub fn apply_curse(&mut self, now: u64, curse: &crate::player::EvaluatedCurse) {
-        self.prune_curses(now);
-        let old_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-        self.curses.retain(|c| c.skill_id != curse.skill_id);
-        self.curses.push(NpcCurseState {
-            skill_id: curse.skill_id,
-            state_special_id: curse.state_special_id,
-            until_tick: now.saturating_add(curse.duration_frames.max(18)),
-            poison_time_reduce_p: curse.poison_time_reduce_p,
-            freeze_time_reduce_p: curse.freeze_time_reduce_p,
-            stun_time_reduce_p: curse.stun_time_reduce_p,
-            poison_res_p: curse.poison_res_p,
-            fire_res_p: curse.fire_res_p,
-            cold_res_p: curse.cold_res_p,
-            light_res_p: curse.light_res_p,
-            phys_res_p: curse.phys_res_p,
-            all_res_p: curse.all_res_p,
-            def_add: curse.def_add,
-            walk_speed_p: curse.walk_speed_p,
-        });
-        if self.poison_ticks > 0 {
-            let new_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-            if new_reduce < old_reduce {
-                let old_mult = (100 - old_reduce).max(1) as u64;
-                let new_mult = (100 - new_reduce).max(1) as u64;
-                let scaled = ((self.poison_ticks as u64).saturating_mul(new_mult) + old_mult - 1) / old_mult;
-                self.poison_ticks = scaled.clamp(self.poison_ticks as u64, 2000) as u16;
-            }
-        }
+        self.status.apply_curse(now, curse);
     }
 
     pub fn prune_curses(&mut self, now: u64) {
-        if !self.curses.is_empty() {
-            self.curses.retain(|c| now < c.until_tick);
-        }
+        self.status.prune_curses(now);
     }
 
-    pub fn poison_time_reduce_p(&self, now: u64) -> i32 {
-        self.curses
-            .iter()
-            .filter(|c| now < c.until_tick)
-            .map(|c| c.poison_time_reduce_p)
-            .sum()
-    }
-
-    pub fn freeze_time_reduce_p(&self, now: u64) -> i32 {
-        self.curses
-            .iter()
-            .filter(|c| now < c.until_tick)
-            .map(|c| c.freeze_time_reduce_p)
-            .sum()
-    }
-
-    pub fn stun_time_reduce_p(&self, now: u64) -> i32 {
-        self.curses
-            .iter()
-            .filter(|c| now < c.until_tick)
-            .map(|c| c.stun_time_reduce_p)
-            .sum()
-    }
-
-    /// Mirrors `KNpc.cpp:2435`: `m_PoisonState.nTime = m_PoisonState.nTime * (100 - m_CurrentPoisonTimeReducePercent) / 100`.
-    /// With Vạn Độc Thực Tâm (`poisontimereduce_p = -100..-200`), poison duration scales 2x..3x.
     pub fn scale_poison_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        self.status.scale_poison_time(base_frames, now)
     }
 
     pub fn scale_freeze_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.freeze_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
-    }
-
-    pub fn scale_stun_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.stun_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        self.status.scale_freeze_time(base_frames, now)
     }
 
     pub fn active_curse_state_ids(&self, now: u64) -> Vec<u16> {
-        let mut ids = Vec::new();
-        for c in &self.curses {
-            if now < c.until_tick && c.state_special_id > 0 && !ids.contains(&c.state_special_id) {
-                ids.push(c.state_special_id);
-            }
-        }
-        ids
+        self.status.active_curse_state_ids(now)
     }
 
     /// Apply elemental or physical resistance (`NpcGoldTemplate.txt`: 50% all-res, 100% single-element capped at 90% so mono-element skills still deal ≥1),
@@ -951,6 +970,7 @@ impl NpcInstance {
         extra_res_delta: i32,
     ) -> i32 {
         let curse_delta: i32 = self
+            .status
             .curses
             .iter()
             .map(|c| {
@@ -972,8 +992,7 @@ impl NpcInstance {
             None => (self.phys_res, self.phys_res_max),
         };
         let cap = if res_max > 0 { res_max.min(95) } else { 95 };
-        let res = (base_res + curse_delta + extra_res_delta).clamp(-150, cap);
-        ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
+        mitigate_channel(raw_dmg, base_res, curse_delta, extra_res_delta, -150, cap)
     }
 
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
@@ -1320,14 +1339,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_attack_tick: 0,
                 patrol_target: None,
                 next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
-                slow_until: 0,
-                stun_until: 0,
-                poison_ticks: 0,
-                poison_dmg: 0,
-                next_poison_tick: 0,
-                poison_interval: 0,
-                poison_caster: None,
-                curses: Vec::new(),
+                status: crate::combat::CombatStatus::default(),
                 death_calc_exp: NpcDeathCalcExp::default(),
                 cur_camp: None,
             });
@@ -1573,13 +1585,13 @@ pub fn tick_npcs(
                     npc.aggro = None;
                     npc.patrol_target = None;
                     npc.next_patrol_tick = now + 54;
-                    npc.slow_until = 0;
-                    npc.stun_until = 0;
-                    npc.poison_ticks = 0;
-                    npc.poison_dmg = 0;
-                    npc.poison_interval = 0;
-                    npc.poison_caster = None;
-                    npc.curses.clear();
+                    npc.status.slow_until = 0;
+                    npc.status.stun_until = 0;
+                    npc.status.poison_ticks = 0;
+                    npc.status.poison_dmg = 0;
+                    npc.status.poison_interval = 0;
+                    npc.status.poison_caster = None;
+                    npc.status.curses.clear();
                     npc.death_calc_exp.clear();
                     npc.state = NpcState::Stand;
                     let seed = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -1612,16 +1624,16 @@ pub fn tick_npcs(
 
         // Five-Elements Poison DoT (Độc sát) — runs every tick regardless of Hurt/Attack animation
         // so continuous hits or mob swings never pause poison damage.
-        if npc.poison_ticks > 0 && now >= npc.next_poison_tick {
-            let pdmg = npc.apply_resist(npc.poison_dmg, Some(crate::player::SkillElement::Poison));
-            npc.poison_ticks -= 1;
-            let iv = if npc.poison_interval > 0 { npc.poison_interval } else { 18 };
-            npc.next_poison_tick = now + iv;
-            let credit_acct = npc.aggro.clone().or_else(|| npc.poison_caster.clone());
-            if npc.poison_ticks == 0 {
-                npc.poison_dmg = 0;
-                npc.poison_interval = 0;
-                npc.poison_caster = None;
+        if npc.status.poison_ticks > 0 && now >= npc.status.next_poison_tick {
+            let pdmg = npc.apply_resist(npc.status.poison_dmg, Some(crate::player::SkillElement::Poison));
+            npc.status.poison_ticks -= 1;
+            let iv = if npc.status.poison_interval > 0 { npc.status.poison_interval } else { 18 };
+            npc.status.next_poison_tick = now + iv;
+            let credit_acct = npc.aggro.clone().or_else(|| npc.status.poison_caster.clone());
+            if npc.status.poison_ticks == 0 {
+                npc.status.poison_dmg = 0;
+                npc.status.poison_interval = 0;
+                npc.status.poison_caster = None;
             }
             if let Some(ref acct) = credit_acct {
                 let key = party_key_from(team_leaders, acct);
@@ -1640,7 +1652,7 @@ pub fn tick_npcs(
                     revive_at: now + npc.revive_ticks,
                 };
                 npc.aggro = None;
-                npc.poison_caster = None;
+                npc.status.poison_caster = None;
                 let damage_records = npc.death_calc_exp.take_entries();
                 if let Some(acct) = credit_acct {
                     let prev_temps = accounts
@@ -1682,7 +1694,7 @@ pub fn tick_npcs(
             continue;
         }
         // Five-Elements Lightning Stun (Lôi sát choáng)
-        if now < npc.stun_until {
+        if now < npc.status.stun_until {
             npc.state = NpcState::Stand;
             continue;
         }
@@ -1873,7 +1885,7 @@ pub fn tick_npcs(
                 npc.y,
                 role.x,
                 role.y,
-                if now < npc.slow_until {
+                if now < npc.status.slow_until {
                     (npc.walk_speed.max(5) / 2).max(2)
                 } else {
                     npc.walk_speed.max(5)
@@ -2136,14 +2148,7 @@ mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 999,
-            slow_until: 0,
-            stun_until: 0,
-            poison_ticks: 0,
-            poison_dmg: 0,
-            next_poison_tick: 0,
-            poison_interval: 0,
-            poison_caster: None,
-            curses: Vec::new(),
+            status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
         };
@@ -2337,14 +2342,16 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             next_attack_tick: 999,
             patrol_target: None,
             next_patrol_tick: 999,
-            slow_until: 0,
-            stun_until: 0,
-            poison_ticks: 2,
-            poison_dmg: 25,
-            next_poison_tick: 100,
-            poison_interval: 18,
-            poison_caster: Some("matansat".into()),
-            curses: Vec::new(),
+            status: CombatStatus {
+                slow_until: 0,
+                stun_until: 0,
+                poison_ticks: 2,
+                poison_dmg: 25,
+                next_poison_tick: 100,
+                poison_interval: 18,
+                poison_caster: Some("matansat".into()),
+                curses: Vec::new(),
+            },
             death_calc_exp: Default::default(),
             cur_camp: None,
         };
@@ -2486,14 +2493,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             next_attack_tick: 999,
             patrol_target: None,
             next_patrol_tick: 999,
-            slow_until: 0,
-            stun_until: 0,
-            poison_ticks: 0,
-            poison_dmg: 0,
-            next_poison_tick: 0,
-            poison_interval: 0,
-            poison_caster: None,
-            curses: Vec::new(),
+            status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
         };
@@ -2524,13 +2524,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
         // Casting Vạn Độc Thực Tâm on an ALREADY poisoned mob immediately extends remaining poison_ticks,
         // and Poison DoT must tick even while the NPC is in Hurt or Attack state.
         npc.hp = 500;
-        npc.poison_ticks = 6;
-        npc.poison_dmg = 40;
-        npc.poison_interval = 10;
-        npc.next_poison_tick = 200;
-        npc.poison_caster = Some("wudu".into());
+        npc.status.poison_ticks = 6;
+        npc.status.poison_dmg = 40;
+        npc.status.poison_interval = 10;
+        npc.status.next_poison_tick = 200;
+        npc.status.poison_caster = Some("wudu".into());
         npc.apply_curse(200, &c73_lv1); // -100% -> 2x remaining ticks (6 -> 12)
-        assert_eq!(npc.poison_ticks, 12, "apply_curse must extend active poison_ticks");
+        assert_eq!(npc.status.poison_ticks, 12, "apply_curse must extend active poison_ticks");
 
         npc.state = NpcState::Hurt { until: 220 };
         let mut accounts = HashMap::new();
@@ -2554,7 +2554,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &HashMap::new(),
         );
         assert!(npc.hp < 500, "poison DoT must deal damage during Hurt state");
-        assert_eq!(npc.poison_ticks, 11);
+        assert_eq!(npc.status.poison_ticks, 11);
 
         let hp_after_hurt = npc.hp;
         npc.state = NpcState::Attack { until: 230 };
@@ -2571,7 +2571,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &HashMap::new(),
         );
         assert!(npc.hp < hp_after_hurt, "poison DoT must deal damage during Attack state");
-        assert_eq!(npc.poison_ticks, 10);
+        assert_eq!(npc.status.poison_ticks, 10);
     }
 
     #[test]
@@ -2701,14 +2701,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 0,
-            slow_until: 0,
-            stun_until: 0,
-            poison_ticks: 0,
-            poison_dmg: 0,
-            next_poison_tick: 0,
-            poison_interval: 0,
-            poison_caster: None,
-            curses: Vec::new(),
+            status: crate::combat::CombatStatus::default(),
             death_calc_exp: NpcDeathCalcExp::default(),
             cur_camp: None,
         }
@@ -2930,5 +2923,88 @@ pc\战斗_wul20_罗宵七鬼.lua"
         let (fx, fy) = npc.flee_target(900, 1100);
         assert!(fx > npc.x);
         assert!(fy < npc.y);
+    }
+
+    #[test]
+    fn shared_pve_pvp_combat_status_and_mitigation_q32w() {
+        let mut npc = test_npc();
+        let mut role_status = CombatStatus::default();
+        let curse = crate::player::EvaluatedCurse {
+            skill_id: 73,
+            state_special_id: 73,
+            duration_frames: 180,
+            poison_time_reduce_p: -100,
+            freeze_time_reduce_p: 0,
+            stun_time_reduce_p: 0,
+            poison_res_p: -20,
+            fire_res_p: 0,
+            cold_res_p: 0,
+            light_res_p: 0,
+            phys_res_p: 0,
+            all_res_p: 0,
+            def_add: 0,
+            walk_speed_p: 0,
+        };
+        npc.apply_curse(100, &curse);
+        role_status.apply_curse(100, &curse);
+        assert_eq!(
+            npc.status.curse_res_delta(100, Some(crate::player::SkillElement::Poison)),
+            role_status.curse_res_delta(100, Some(crate::player::SkillElement::Poison)),
+        );
+        assert_eq!(
+            npc.apply_resist_with_delta(100, Some(crate::player::SkillElement::Poison), 0),
+            mitigate_channel(100, npc.poison_res, -20, 0, -100, 90),
+        );
+
+        let eval = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 0,
+            elem_dmg: 50,
+            elem: Some(crate::player::SkillElement::Poison),
+            poison_dmg: 20,
+            poison_ticks: 6,
+            poison_interval: 10,
+            slow_frames: 36,
+            stun_frames: 18,
+            ..Default::default()
+        };
+        apply_hit_element_effects(
+            &mut npc.status,
+            100,
+            "caster",
+            &eval,
+            eval.elem,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            42,
+        );
+        apply_hit_element_effects(
+            &mut role_status,
+            100,
+            "caster",
+            &eval,
+            eval.elem,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            42,
+        );
+        assert_eq!(npc.status.slow_until, role_status.slow_until);
+        assert_eq!(npc.status.stun_until, role_status.stun_until);
+        assert_eq!(npc.status.poison_dmg, role_status.poison_dmg);
+        assert_eq!(npc.status.poison_ticks, role_status.poison_ticks);
+        assert_eq!(npc.status.poison_interval, role_status.poison_interval);
     }
 }

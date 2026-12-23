@@ -1224,14 +1224,7 @@ fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
         next_attack_tick: 0,
         patrol_target: None,
         next_patrol_tick: 0,
-        slow_until: 0,
-        stun_until: 0,
-        poison_ticks: 0,
-        poison_dmg: 0,
-        next_poison_tick: 0,
-        poison_interval: 0,
-        poison_caster: None,
-        curses: Vec::new(),
+        status: crate::combat::CombatStatus::default(),
         death_calc_exp: Default::default(),
         cur_camp: None,
     };
@@ -1445,7 +1438,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
     // Monster slow: 0 slow_frames must NOT apply 54-frame fallback.
     let mut npc = world.npcs.lock().unwrap().first().cloned();
     if let Some(ref mut target) = npc {
-        target.slow_until = 0;
+        target.status.slow_until = 0;
         let eval_zero = crate::player::EvaluatedSkillDamage {
             elem: Some(crate::player::SkillElement::Cold),
             slow_frames: 0,
@@ -1453,7 +1446,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             ..Default::default()
         };
         apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 10);
-        assert_eq!(target.slow_until, 0, "0 slow_frames must not slow monster");
+        assert_eq!(target.status.slow_until, 0, "0 slow_frames must not slow monster");
 
         let eval_17 = crate::player::EvaluatedSkillDamage {
             elem: Some(crate::player::SkillElement::Cold),
@@ -1462,16 +1455,16 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             ..Default::default()
         };
         apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
-        let first_until = target.slow_until;
+        let first_until = target.status.slow_until;
         assert_eq!(first_until, 117);
 
         // Next hit while already slowed must NOT extend slow_until.
         apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
-        assert_eq!(target.slow_until, first_until, "monster slow must not refresh while active");
+        assert_eq!(target.status.slow_until, first_until, "monster slow must not refresh while active");
 
         // After slow expires, next hit applies slow again.
         apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
-        assert_eq!(target.slow_until, 134);
+        assert_eq!(target.status.slow_until, 134);
     }
 
     // PK slow: matches monster duration and must NOT refresh while already slowed.

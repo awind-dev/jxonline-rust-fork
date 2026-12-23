@@ -899,14 +899,10 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         next_attack_tick: 0,
                         patrol_target: None,
                         next_patrol_tick: now + 18,
-                        slow_until: 0,
-                        stun_until: 0,
-                        poison_ticks: 0,
-                        poison_dmg: 0,
-                        next_poison_tick: 0,
-                        poison_interval: 10,
-                        poison_caster: None,
-                        curses: Vec::new(),
+                        status: crate::combat::CombatStatus {
+                            poison_interval: 10,
+                            ..Default::default()
+                        },
                         cur_camp: None,
                         death_calc_exp: Default::default(),
                     });
@@ -3706,17 +3702,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         && in_sync_region(npc.x, npc.y, cx, cy)
                     {
                         let mut status_flags: u8 = 0;
-                        if npc.poison_ticks > 0 {
+                        if npc.status.poison_ticks > 0 {
                             status_flags |= 1;
                         }
-                        if now < npc.slow_until {
+                        if now < npc.status.slow_until {
                             status_flags |= 2;
                         }
-                        if now < npc.stun_until {
+                        if now < npc.status.stun_until {
                             status_flags |= 4;
                         }
                         let mut curse_ids = npc.active_curse_state_ids(now);
-                        if now < npc.stun_until && !curse_ids.contains(&50) {
+                        if now < npc.status.stun_until && !curse_ids.contains(&50) {
                             curse_ids.push(50);
                         }
                         let status_field = if curse_ids.is_empty() {
