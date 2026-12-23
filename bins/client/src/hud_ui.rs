@@ -105,6 +105,8 @@ pub struct SkillMeta {
     #[allow(dead_code)]
     pub is_melee: bool,
     pub is_aura: bool,
+    /// `Skills.txt` `LRSkill`: `0` both, `1` left only, `2` right only, `3` none/passive.
+    pub lr_skill: i32,
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
@@ -501,6 +503,7 @@ impl SkillCatalog {
         let c_phys = col("IsPhysical");
         let c_melee = col("IsMelee");
         let c_aura = col("IsAura");
+        let c_lr_skill = col("LRSkill");
         let c_target_self = col("TargetSelf");
         let c_target_ally = col("TargetAlly");
         let c_target_enemy = col("TargetEnemy");
@@ -594,6 +597,7 @@ impl SkillCatalog {
                     is_physical: cell_i32(&cells, c_phys) != 0,
                     is_melee: cell_i32(&cells, c_melee) != 0,
                     is_aura: cell_i32(&cells, c_aura) != 0,
+                    lr_skill: cell_i32(&cells, c_lr_skill),
                     target_self: cell_i32(&cells, c_target_self) != 0,
                     target_ally: cell_i32(&cells, c_target_ally) != 0,
                     target_enemy: cell_i32_or(&cells, c_target_enemy, 1) != 0,
@@ -1082,12 +1086,22 @@ impl PlayerStats {
             .collect()
     }
 
-    /// Skills allowed in the Left or Right hotbar picker, the basic attack first (`IsAura` skills are Right-slot only, matching `LRSkill = 2`).
+    /// Skills allowed in the Left or Right hotbar picker, enforcing `Skills.txt` `LRSkill`
+    /// (`0` = both, `1` = left only, `2` = right only, `3` = none/passive).
     pub fn usable_skills_for_side(&self, side: Option<SkillSlotSide>, catalog: &SkillCatalog) -> Vec<SkillEntry> {
         let mut list = self.usable_skills();
-        if side == Some(SkillSlotSide::Left) {
-            list.retain(|s| !catalog.0.get(&s.id).is_some_and(|m| m.is_aura));
-        }
+        list.retain(|s| {
+            let Some(m) = catalog.0.get(&s.id) else {
+                return true;
+            };
+            match (side, m.lr_skill) {
+                (_, 3) => false,
+                (Some(SkillSlotSide::Left), 2) => false,
+                (Some(SkillSlotSide::Left), _) => !m.is_aura,
+                (Some(SkillSlotSide::Right), 1) => false,
+                _ => true,
+            }
+        });
         list.sort_by_key(|s| !is_basic_attack(s.id));
         list
     }
@@ -3048,5 +3062,39 @@ mod tests {
         ];
         st.on_skills_synced();
         assert_eq!(st.right_skill, None, "aura skill must not be auto-assigned to right slot");
+    }
+
+    #[test]
+    fn lr_skill_filters_left_right_and_unslotable_skills() {
+        let files = Files::scan_with_pak(std::path::Path::new("../../data/client"), None);
+        let catalog = SkillCatalog::load(&files);
+        if catalog.0.is_empty() {
+            return;
+        }
+        let mk = |id: u16, style: i32, aura: bool| SkillEntry {
+            id,
+            level: 10,
+            max_level: 20,
+            req_level: 10,
+            skill_style: style,
+            is_aura: aura,
+        };
+        let mut st = PlayerStats::default();
+        st.skills = vec![
+            mk(135, 0, false), // LRSkill=0 (both)
+            mk(278, 1, false), // LRSkill=1 (left only)
+            mk(150, 2, false), // LRSkill=2 (right only, buff)
+            mk(136, 0, false), // LRSkill=2 (right only, curse)
+            mk(69, 2, true),   // LRSkill=2 (right only, aura)
+            mk(22, 0, false),  // LRSkill=3 (none)
+        ];
+        let left: Vec<u16> = st.usable_skills_for_side(Some(SkillSlotSide::Left), &catalog).into_iter().map(|s| s.id).collect();
+        let right: Vec<u16> = st.usable_skills_for_side(Some(SkillSlotSide::Right), &catalog).into_iter().map(|s| s.id).collect();
+        assert!(left.contains(&135) && right.contains(&135), "LRSkill=0 must be in both slots");
+        assert!(left.contains(&278) && !right.contains(&278), "LRSkill=1 must be left only");
+        assert!(!left.contains(&150) && right.contains(&150), "LRSkill=2 buff must be right only");
+        assert!(!left.contains(&136) && right.contains(&136), "LRSkill=2 curse must be right only");
+        assert!(!left.contains(&69) && right.contains(&69), "LRSkill=2 aura must be right only");
+        assert!(!left.contains(&22) && !right.contains(&22), "LRSkill=3 must be in neither slot");
     }
 }
