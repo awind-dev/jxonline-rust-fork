@@ -54,7 +54,10 @@ impl Catalog {
 
     fn read(&mut self, virtual_path: &str) -> Result<Option<Vec<u8>>, String> {
         let gbk = encode_virtual_path(virtual_path)?;
-        let id = file_name_to_id(&gbk);
+        self.read_id(file_name_to_id(&gbk))
+    }
+
+    fn read_id(&mut self, id: u32) -> Result<Option<Vec<u8>>, String> {
         for pak in &mut self.paks {
             if let Some(bytes) = pak.read_id(id)? {
                 return Ok(Some(bytes));
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
         "login" => export_login(),
         "map" => export_map(),
         "ui" => export_ui(),
+        "cursors" => export_cursors(),
         _ => run(),
     };
     match result {
@@ -1775,6 +1779,34 @@ fn export_ui() -> Result<(), String> {
 /// Export one or more maps by world ID from `MapList.ini`:
 /// writes `.wor` + `*_Region_C.dat` to both `data/client` and `data/server`,
 /// ensures `*24.jpg` exists in `data/client`, and unpacks missing terrain/building sprites.
+/// The client embeds these files at build time. The paks hold them by id only:
+/// their original path is not known.
+const CURSORS: [(&str, u32); 8] = [
+    ("normal", 0xf46aef98),
+    ("attack", 0x790faab2),
+    ("talk", 0x46f1b6c9),
+    ("pickup", 0x26379ca5),
+    ("use", 0x2560a9d7),
+    ("buy", 0x13bc8591),
+    ("sell", 0xee485ed1),
+    ("repair", 0xd9671d30),
+];
+
+fn export_cursors() -> Result<(), String> {
+    let mut catalog = Catalog::open()?;
+    let dir = out_root().join("client/cursors");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, id) in CURSORS {
+        let bytes = catalog
+            .read_id(id)?
+            .ok_or_else(|| format!("cursor {name} ({id:08x}) is not in the paks"))?;
+        let path = dir.join(format!("{name}.cur"));
+        fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    eprintln!("{} cursors -> {}", CURSORS.len(), dir.display());
+    Ok(())
+}
+
 fn export_map() -> Result<(), String> {
     let world_ids: Vec<String> = env::args().skip(2).collect();
     if world_ids.is_empty() {
