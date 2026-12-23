@@ -3402,6 +3402,11 @@ fn spawn_skill_visuals(
         // Only the primary missile emits chained fly/end sub-skills so multi-missile skills don't explode quadratically.
         let emit_fly = if idx == 0 { fly_skill_id } else { 0 };
         let emit_end = if idx == 0 { end_skill_id } else { 0 };
+        let wait_delay = if meta.wait_time > 0 {
+            meta.wait_time as f32 / GAME_FPS
+        } else {
+            0.0
+        };
         let init_h = def.height;
         commands.spawn((
             Sprite::default(),
@@ -3421,7 +3426,7 @@ fn spawn_skill_visuals(
                 z_acc: def.z_acc,
                 move_kind: def.move_kind,
                 motion,
-                delay: base_delay + delay,
+                delay: base_delay + wait_delay + delay,
                 t: 0.0,
                 duration,
                 loop_play: def.loop_play
