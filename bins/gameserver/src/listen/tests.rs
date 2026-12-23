@@ -1495,3 +1495,20 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow3);
     assert_eq!(defender.status.slow_until, 134, "PK slow should re-apply after expiry");
 }
+
+#[test]
+fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
+    let Some(world) = world_with_role("acc") else { return };
+    let Some(&(_, rx, ry)) = world.obstacles.keys().find(|(w, _, _)| *w == 53) else {
+        return;
+    };
+    let (px, py) = (rx * 512 + 256, ry * 1024 + 512);
+    assert!(
+        is_in_loaded_region(&world.obstacles, 53, px, py),
+        "center of loaded region ({rx}, {ry}) -> ({px}, {py}) must be in a loaded region"
+    );
+    assert!(
+        !is_in_loaded_region(&world.obstacles, 53, px + 512 * 100, py + 1024 * 100),
+        "far out-of-bounds position must fail CheckBeyondRegion"
+    );
+}

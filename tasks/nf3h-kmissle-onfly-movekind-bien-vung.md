@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: uolr
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [KMissle] Đối chiếu OnFly, các MoveKind còn thiếu và CheckBeyondRegion
@@ -22,9 +22,9 @@ owner:
 
 ## Hoàn thành khi
 
-- [ ] Mọi `MoveKind` thuộc phạm vi SHXT khớp `KMissle::OnFly` (`0x0808d8e0`).
-- [ ] Đạn vượt biên map / hết `LifeTime` được xử lý đúng như `CheckBeyondRegion`.
-- [ ] Có unit test, `cargo test -p gameserver` đạt.
+- [x] Mọi `MoveKind` thuộc phạm vi SHXT khớp `KMissle::OnFly` (`0x0808d8e0`) và `KMissle::StepFly` (`0x0808cbd0`) — đã bổ sung `MoveKind=4` (`Helix`).
+- [x] Đạn vượt biên map / hết `LifeTime` được xử lý đúng như `CheckBeyondRegion` (`0x0808c1d0`).
+- [x] Có unit test (`check_beyond_region_drops_out_of_bounds_missiles_nf3h`), `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

@@ -996,6 +996,18 @@ pub(super) fn spawn_ring_missiles(
     );
 }
 
+/// `KMissle::CheckBeyondRegion` (`0x0808c1d0`): returns `false` when `(x, y)` lies outside
+/// every loaded region of `world_id`.
+pub(super) fn is_in_loaded_region(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    world_id: i32,
+    x: i32,
+    y: i32,
+) -> bool {
+    let ((rx, ry), _, _, _) = jx_data::locate_with_offset(x, y);
+    obstacles.contains_key(&(world_id, rx, ry))
+}
+
 #[derive(Clone)]
 pub(super) struct PendingMissleEvent {
     acct: String,
@@ -1146,6 +1158,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.x = m.center_x + ca * m.orbit_radius;
                     m.y = m.center_y + sa * m.orbit_radius;
                 }
+                // 4: Helix — expanding spiral around `(center_x, center_y)` (`StepFly` `0x0808cbd0`).
+                4 => {
+                    let step = std::f64::consts::TAU / 64.0;
+                    m.angle += step;
+                    let r = m.orbit_radius + (m.age as f64) * (m.speed.max(1.0) * 0.25);
+                    let (sa, ca) = m.angle.sin_cos();
+                    m.x = m.center_x + ca * r;
+                    m.y = m.center_y + sa * r;
+                }
                 // 5: Follow / homing toward `target_npc_id`
                 5 => {
                     if let Some(tid) = m.target_npc_id {
@@ -1190,8 +1211,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let my = m.y.round() as i32;
             let mut vanished = false;
 
+            // `KMissle::CheckBeyondRegion` (`0x0808c1d0`): drop missile silently if it leaves loaded map regions.
+            if m.move_kind != 0 && !is_in_loaded_region(&world.obstacles, m.world_id, mx, my) {
+                continue;
+            }
+
             // `TestBarrier`: moving non-orbit missiles stop on map obstacles.
-            if matches!(m.move_kind, 1 | 5 | 7)
+            if matches!(m.move_kind, 1 | 4 | 5 | 7)
                 && m.speed > 0.0
                 && !is_walkable_pos(&world.obstacles, m.world_id, mx, my)
             {

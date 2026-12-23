@@ -726,3 +726,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KSkill::Collidsion(pMissle)` | `0x08105ae0` | Gọi `OnMissleEvent(3, pMissle)`. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::DoVanish(bCheckVanishEvent)` | `0x0808c540` | Chống gọi lặp bằng `m_eMissleStatus != MS_DoVanish`; nếu `bCheckVanishEvent != 0 && m_bVanishedEvent != 0` thì gọi `KSkill::Vanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KSkill::CastChildSkill(...)` | `0x08105db0` | `m_nChildSkillLevel == -1` → dùng `this->m_ulLevel`, kiểm tra `1 <= lv < 64`, giữ `nParent` và `eParentType` khi có. | (ghi nhận đối chiếu cho `8jtw` / `570r`) |
+
+---
+
+## Phần 15 - Di chuyển `KMissle::OnFly` / `StepFly` và biên vùng (`nf3h`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KMissle::OnFly()` | `0x0808d8e0` | Xử lý `m_nInteruptTypeWhenMove == 2` (dừng khi người bắn di chuyển), gia tốc trục Z, gating `m_ulDamageInterval`, gọi `StepFly` theo từng bước `MAX_MOVE_PERSTEP` cho `MISSLE_MMK_Line` và `DoCollision` / `DoVanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::StepFly(nMoveSpeed, bCheckColide)` | `0x0808cbd0` | Các `MoveKind` thực sự có nhánh riêng: `0` (`Stand`), `1` (`Line`), `3` (`Circle`), `4` (`Helix` — góc 64 hướng `0..=63`, bán kính mở rộng dần), `5` (`Follow`), `6` (`Parabola`), `7` (`RollBack`). `MoveKind=2` và `100` đi theo nhánh mặc định. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::CheckBeyondRegion(dx, dy)` | `0x0808c1d0` | Kiểm tra vùng mới khi đạn bước qua ranh giới `16×32` ô; trả `0` khi `nNewRegion < 0` (xóa đạn sạch, không kích hoạt sát thương va chạm). | `listen/combat_tick.rs` (`is_in_loaded_region`) |

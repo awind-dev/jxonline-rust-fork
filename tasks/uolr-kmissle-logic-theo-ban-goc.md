@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 type: epic
 priority: 1
 parent: 0uix
@@ -28,8 +28,8 @@ Các hàm gốc trong `re/dump/jx_linux_y`:
 
 ## Hoàn thành khi
 
-- [ ] Mọi task con (`oqhc`, `nf3h`, `woee`) đã `done`.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] Mọi task con (`oqhc`, `nf3h`, `woee`) đã `done`.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 
