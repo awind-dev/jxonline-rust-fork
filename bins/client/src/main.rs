@@ -4281,14 +4281,14 @@ fn show_npcs(
 
     let selected_id = targeted_id.or(hovered_id);
     for (bg, mut vis) in &mut hp_bg_q {
-        if let Some(&(_, _, action, _, _, _, _, _)) = state_by_id.get(&bg.0) {
-            let show = action != NpcAction::Dead && selected_id == Some(bg.0);
+        if let Some(&(_, _, action, kind, _, _, _, _)) = state_by_id.get(&bg.0) {
+            let show = action != NpcAction::Dead && (kind == 0 || selected_id == Some(bg.0));
             *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
         }
     }
     for (fill, mut sp, mut vis) in &mut hp_fill_q {
-        if let Some(&(hp, hp_max, action, _, _, _, _, _)) = state_by_id.get(&fill.id) {
-            let show = action != NpcAction::Dead && selected_id == Some(fill.id);
+        if let Some(&(hp, hp_max, action, kind, _, _, _, _)) = state_by_id.get(&fill.id) {
+            let show = action != NpcAction::Dead && (kind == 0 || selected_id == Some(fill.id));
             let ratio = (hp as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
             *vis = if show && hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
             sp.color = paint_life_color(ratio);
