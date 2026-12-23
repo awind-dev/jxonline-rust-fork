@@ -3432,7 +3432,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
-                    if !uses_ar || check_hit_target(player_ar, npc.def, eval_dmg.ignore_def, seed) {
+                    if !uses_ar
+                        || check_hit_target(
+                            player_ar,
+                            (npc.def + npc.status.curse_def_add(now)).max(0),
+                            eval_dmg.ignore_def,
+                            seed,
+                        )
+                    {
                         let dmg = compute_npc_hit_damage(
                             npc,
                             now,
@@ -3500,6 +3507,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+                            }
+                            if crate::combat::roll_knockback(eval_dmg.knockback_pct, seed ^ 0x4B42) {
+                                let dx = npc.x - ax;
+                                let dy = npc.y - ay;
+                                let len = ((dx as f64).hypot(dy as f64)).max(1.0);
+                                npc.x += (dx as f64 / len * 64.0) as i32;
+                                npc.y += (dy as f64 / len * 64.0) as i32;
                             }
                             if was_unaggroed {
                                 npc.next_attack_tick = now + 8;

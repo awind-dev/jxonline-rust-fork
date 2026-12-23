@@ -594,7 +594,7 @@ pub const MIN_RESIST_FLOOR: i32 = -150;
 
 /// Shared per-channel resistance mitigation used by both PvE (`NpcInstance`) and PvP (`Role`).
 ///
-/// Mirrors `KNpc::CalcDamage` (`0x0809e790`).
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`) + `KNpc::CalcCurRes` (`0x08090320`).
 #[inline]
 pub fn mitigate_channel(
     raw_dmg: i32,
@@ -604,7 +604,11 @@ pub fn mitigate_channel(
     min_res: i32,
     max_res: i32,
 ) -> i32 {
-    let res = (base_res + curse_delta + series_delta).clamp(min_res, max_res);
+    let mut res = base_res + curse_delta + series_delta;
+    if res > max_res {
+        res = ((res - max_res) * (MAX_RESIST_CAP - max_res)) / 400 + max_res;
+    }
+    let res = res.clamp(min_res, MAX_RESIST_CAP);
     ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
 }
 
@@ -662,7 +666,9 @@ pub fn apply_hit_element_effects(
         }
     }
     if eq_poison_dmg > 0 {
-        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, 6, 10, poison_reduce_pct);
+        let c2 = (10u64 * (100 - eval.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
+        let ticks = 60u64.div_ceil(c2).clamp(1, 2000) as u16;
+        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, ticks, c2, poison_reduce_pct);
     }
     if poison_dmg_reduce > 0 {
         status.apply_poison_damage_reduce(poison_dmg_reduce);
@@ -1811,7 +1817,8 @@ pub fn tick_npcs(
                     npc.state = NpcState::Attack { until: now + 10 };
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
-                    if check_hit_target(npc.ar, role.stats.defense(), 0, seed) {
+                    let eff_def = (role.stats.defense() + role.status.curse_def_add(now)).max(0);
+                    if check_hit_target(npc.ar, eff_def, 0, seed) {
                         let eb = role.stats.compute_equip_bonuses();
                         let (rphy, _, _, _, _) = role.stats.resistances(player_tables);
                         let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
@@ -2790,7 +2797,8 @@ pc\战斗_wul20_罗宵七鬼.lua"
         let mut npc = test_npc();
         npc.fire_res = 80;
         npc.fire_res_max = 60;
-        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Fire)), 40);
+        // KNpc::CalcCurRes (0x08090320): 60 + ((80 - 60) * (95 - 60)) / 400 = 61 -> dmg = 39.
+        assert_eq!(npc.apply_resist(100, Some(crate::player::SkillElement::Fire)), 39);
 
         npc.fire_res = 99;
         npc.fire_res_max = 0; // fallback cap 95
@@ -3132,5 +3140,23 @@ pc\战斗_wul20_罗宵七鬼.lua"
         st.apply_curse(130, &lv15);
         assert_eq!(st.curse_def_add(130), -80);
         assert_eq!(st.curse_walk_speed_p(130), -45);
+    }
+
+    #[test]
+    fn calc_cur_res_and_poison_enh_parity() {
+        // KNpc::CalcCurRes (0x08090320): res=115, max_res=75 -> 75 + (40 * 20) / 400 = 77 -> dmg = 23.
+        assert_eq!(mitigate_channel(100, 115, 0, 0, MIN_RESIST_FLOOR, 75), 23);
+        // When max_res == 95, cap stays at 95 -> dmg = 5.
+        assert_eq!(mitigate_channel(100, 120, 0, 0, MIN_RESIST_FLOOR, MAX_RESIST_CAP), 5);
+
+        // poison_enh=50 halves equipment poison interval from 10 to 5 frames, keeping 60 total frames (12 ticks).
+        let mut st = CombatStatus::default();
+        let eval = crate::player::EvaluatedSkillDamage {
+            poison_enh: 50,
+            ..Default::default()
+        };
+        apply_hit_element_effects(&mut st, 100, "p1", &eval, None, 1, 0, 0, 0, 0, 20, 1, 1, 0, 1);
+        assert_eq!(st.poison_interval, 5);
+        assert_eq!(st.poison_ticks, 12);
     }
 }

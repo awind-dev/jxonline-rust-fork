@@ -454,7 +454,13 @@ pub(super) fn compute_npc_hit_damage(
         eval_dmg.series_damage_p,
     );
     let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
-    let total = (crit_phys + m_elem).max(1);
+    let fatal_extra = crate::combat::apply_fatally_strike(
+        npc.hp,
+        eval_dmg.fatally_strike_pct,
+        npc.phys_res,
+        seed ^ 0xFA7A,
+    );
+    let total = (crit_phys + m_elem + fatal_extra).max(1);
     apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1)
 }
 
@@ -533,7 +539,14 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
             {
                 let npc = &mut npcs[primary_idx];
                 let was_unaggroed = npc.aggro.is_none();
-                if !proj.uses_ar || check_hit_target(proj.player_ar, npc.def, proj.eval_dmg.ignore_def, proj.seed) {
+                if !proj.uses_ar
+                    || check_hit_target(
+                        proj.player_ar,
+                        (npc.def + npc.status.curse_def_add(now)).max(0),
+                        proj.eval_dmg.ignore_def,
+                        proj.seed,
+                    )
+                {
                     let dmg = compute_npc_hit_damage(
                         npc,
                         now,
@@ -1231,7 +1244,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     collided_pos = Some((npc.x, npc.y));
                     let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
                     if !m.uses_ar
-                        || check_hit_target(m.player_ar, npc.def, m.eval_dmg.ignore_def, tseed)
+                        || check_hit_target(
+                            m.player_ar,
+                            (npc.def + npc.status.curse_def_add(now)).max(0),
+                            m.eval_dmg.ignore_def,
+                            tseed,
+                        )
                     {
                         let dmg = compute_npc_hit_damage(
                             npc,
@@ -1372,7 +1390,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.hit_ids.push(npc.id);
                     let tseed = m.seed ^ 0xD1B5 ^ (npc.id as u64);
                     if !m.uses_ar
-                        || check_hit_target(m.player_ar, npc.def, m.eval_dmg.ignore_def, tseed)
+                        || check_hit_target(
+                            m.player_ar,
+                            (npc.def + npc.status.curse_def_add(now)).max(0),
+                            m.eval_dmg.ignore_def,
+                            tseed,
+                        )
                     {
                         let dmg = compute_npc_hit_damage(
                             npc,
