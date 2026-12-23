@@ -930,6 +930,7 @@ fn spawn_net_reader(
                         || l.starts_with("pjump ")
                         || l.starts_with("pcurse ")
                         || l.starts_with("pcast ")
+                        || l.starts_with("ncast ")
                         || l.starts_with("mhit ")
                         || l.starts_with("ppk ")
                         || l.starts_with("pstatus ")
@@ -1356,6 +1357,27 @@ fn network(
                 Vec2::new(sx, sy),
                 Vec2::new(tx, ty),
             ));
+            continue;
+        }
+        if parts.first() == Some(&"ncast") && parts.len() >= 8 {
+            let skill_id = parts[2].parse::<u16>().unwrap_or(0);
+            let dir = parts[3].parse::<i32>().unwrap_or(0).clamp(0, 7) as usize;
+            let sx = parts[4].parse::<i32>().unwrap_or(0) as f32;
+            let sy = parts[5].parse::<i32>().unwrap_or(0) as f32;
+            let tx = parts[6].parse::<i32>().unwrap_or(0) as f32;
+            let ty = parts[7].parse::<i32>().unwrap_or(0) as f32;
+            if skill_id > 0 {
+                // `id = 0` skips player animation while reusing `spawn_skill_visuals` identically.
+                remote_players.pending_casts.push((
+                    0,
+                    "magic".to_string(),
+                    dir,
+                    skill_id,
+                    0.4,
+                    Vec2::new(sx, sy),
+                    Vec2::new(tx, ty),
+                ));
+            }
             continue;
         }
         if parts.first() == Some(&"pleave") && parts.len() >= 2 {

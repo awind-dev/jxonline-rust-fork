@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 type: epic
 priority: 2
 parent: 0uix

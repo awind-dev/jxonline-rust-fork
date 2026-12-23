@@ -2061,9 +2061,44 @@ pub fn tick_npcs(
                 continue;
             };
             let dist = scene_dist(npc.x, npc.y, role.x, role.y);
-            if dist <= 112.0 {
+            let skill_atk_radius = if npc.skills[0].0 > 0 {
+                player_tables
+                    .skill_def(npc.skills[0].0)
+                    .map(|d| d.attack_radius)
+                    .unwrap_or(112)
+                    .max(112)
+            } else {
+                112
+            };
+            let follow_action = npc.follow_attack(
+                role.x,
+                role.y,
+                1,
+                skill_atk_radius,
+                false,
+                false,
+                (now % 4) as u32,
+            );
+            let can_ranged_cast = matches!(follow_action, FollowAttackAction::CastSkill { .. }) && dist > 112.0;
+            if dist <= skill_atk_radius as f64 && (dist <= 112.0 || can_ranged_cast) {
                 if now >= npc.next_attack_tick {
-                    npc.next_attack_tick = now + npc.attack_frame.max(1);
+                    if let FollowAttackAction::CastSkill { skill_id, .. } = follow_action {
+                        if dist > 112.0 {
+                            let dx = (role.x - npc.x) as f32;
+                            let dy = (role.y - npc.y) as f32;
+                            let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+                            let dir = ((angle / (std::f32::consts::TAU / 8.0)).round() as i32).rem_euclid(8);
+                            role.pending_events.push(format!(
+                                "ncast {} {} {} {} {} {} {}",
+                                npc.id, skill_id, dir, npc.x, npc.y, role.x, role.y
+                            ));
+                            npc.next_attack_tick = now + npc.cast_frame.max(npc.attack_frame).max(1);
+                        } else {
+                            npc.next_attack_tick = now + npc.attack_frame.max(1);
+                        }
+                    } else {
+                        npc.next_attack_tick = now + npc.attack_frame.max(1);
+                    }
                     npc.state = NpcState::Attack { until: now + 10 };
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
