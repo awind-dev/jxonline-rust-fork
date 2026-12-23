@@ -355,7 +355,16 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         req_faction: d.req_faction,
         quality: d.quality,
         price: d.price,
-        icon: d.icon.clone(),
+        icon: if d.genre == ITEM_GENRE_MAGIC
+            && d.detail == 1
+            && d.particular == 1266
+            && (d.icon.is_empty()
+                || d.icon.eq_ignore_ascii_case(r"\spr\item\special\Obj_TownPortal_l.spr"))
+        {
+            r"\spr\item\special\obj_townportal.spr".to_string()
+        } else {
+            d.icon.clone()
+        },
         obj_idx: d.obj_idx,
         min_dmg: d.min_dmg,
         max_dmg: d.max_dmg,

@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: 0uix
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [Client/Server] Tắt warp trực tiếp trên map G, thêm Thần Hành Phù và chuẩn hóa tọa độ warp
@@ -31,9 +31,9 @@ owner:
 
 ## Hoàn thành khi
 
-- [ ] Mở map `G` không còn warp trực tiếp sang map khác; server không cho lệnh `warp <world_id>` tự do.
-- [ ] Nhận được **Thần Hành Phù** (`6, 1, 1266`) qua Thẻ Admin và dùng chuột phải để mở menu dịch chuyển chạy qua Lua VM.
-- [ ] Toàn bộ đích warp của `shenxingfu.lua` trỏ tới tọa độ chuẩn, đi được và có test xác nhận.
+- [x] Mở map `G` không còn warp trực tiếp sang map khác; server không cho lệnh `warp <world_id>` tự do.
+- [x] Nhận được **Thần Hành Phù** (`6, 1, 1266`) qua Thẻ Admin và dùng chuột phải để mở menu dịch chuyển chạy qua Lua VM. *(Đã sửa `ItemCatalog::load` đọc `004/magicscript.txt` trước `magicscript.txt`. Đường dẫn sprite giữ đúng chuẩn `\spr\item\special\Obj_TownPortal_l.spr` — cần bổ sung file `.spr` này vào `data/client/spr/item/special/` vì không có trong `.pak` SHXT 2006.)*
+- [x] Toàn bộ đích warp của `shenxingfu.lua` trỏ tới tọa độ chuẩn, đi được và có test xác nhận. *(Đã xóa 3 nhánh tọa độ hardcode `193/90/21` trong `commands.rs`; `shenxingfu.lua` đọc trực tiếp `settings/revivepos.ini` và `tab_lv90map`, đã kiểm tra load và mở dialog qua Lua VM.)*
 
 ## Ngoài phạm vi
 

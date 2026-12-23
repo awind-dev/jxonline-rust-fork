@@ -1248,38 +1248,45 @@ fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
 }
 
 #[test]
-fn warp_blocks_dead_combat_and_disabled_town_portal() {
+fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
 
-    {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
-        role.stats.life = 0;
-    }
-    let dead_res = run("warp 53");
-    assert!(dead_res.contains("fail player_dead") && dead_res.contains("msg "), "{dead_res}");
+    let res = run("warp 53");
+    assert!(res.contains("fail warp_disabled") && res.contains("msg "), "{res}");
 
-    {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
-        role.stats.life = role.stats.life_max;
-        role.stats.fight_state = 1;
-    }
-    let combat_res = run("warp 53");
-    assert!(combat_res.contains("fail in_combat") && combat_res.contains("msg "), "{combat_res}");
+    // Verify Thần Hành Phù (6, 1, 1266) exists in 004/magicscript.txt with authentic sprite path.
+    let item = world
+        .item_catalog
+        .make_lua_item(ITEM_GENRE_MAGIC, 1, 1266, 1, 0, 777)
+        .expect("Thần Hành Phù (6, 1, 1266) must exist in 004/magicscript.txt");
+    assert_eq!(item.genre, ITEM_GENRE_MAGIC);
+    assert_eq!((item.detail, item.particular), (1, 1266));
+    assert_eq!(item.icon.to_ascii_lowercase(), r"\spr\item\special\obj_townportal.spr");
 
-    {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
-        role.stats.fight_state = 0;
-        role.stats.disabled_use_town_p = true;
-    }
-    let disabled_res = run("warp 53");
-    assert!(
-        disabled_res.contains("fail town_portal_disabled") && disabled_res.contains("msg "),
-        "{disabled_res}"
-    );
+    // Verify shenxingfu.lua loads and opens main dialog in Lua VM for a level 10 player.
+    let mut pv = crate::lua_vm::ScriptPlayerView {
+        team: Default::default(),
+        world: 53,
+        x: 51200,
+        y: 102400,
+        stats: {
+            let mut s = CharacterStats::new_wood(&world.player_tables);
+            s.level = 10;
+            s
+        },
+    };
+    let root = world.root.lock().unwrap();
+    let out = crate::lua_vm::run_script(
+        &root,
+        &world.player_tables,
+        &world.loaded_worlds,
+        r"\script\item\ib\shenxingfu.lua",
+        "main",
+        &mut pv,
+    )
+    .expect("shenxingfu.lua main must execute cleanly in Lua VM");
+    assert!(out.dialog.is_some(), "shenxingfu.lua main must open a dialog");
 }
 
 #[test]

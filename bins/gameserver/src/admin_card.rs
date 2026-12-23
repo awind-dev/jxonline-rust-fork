@@ -157,6 +157,7 @@ enum Action {
     UnlockAllSkills,
     ResetSkills,
     AddCash(i32),
+    GiveShenXingFu,
     SpawnGoldBoss,
     Gold(u16),
     SectGold(u16),
@@ -339,6 +340,7 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 ("Mở khóa toàn bộ kỹ năng".into(), Action::UnlockAllSkills),
                 ("Reset kỹ năng".into(), Action::ResetSkills),
                 ("Tặng 10 vạn lượng".into(), Action::AddCash(100_000)),
+                ("Nhận Thần Hành Phù".into(), Action::GiveShenXingFu),
                 ("Triệu hồi Boss Hoàng Kim".into(), Action::SpawnGoldBoss),
             ],
         ),
@@ -512,6 +514,23 @@ pub(crate) fn choose(
                 ),
                 true,
             )
+        }
+        Action::GiveShenXingFu => {
+            let item_uid = next_uid(world);
+            let Some(item) = world.item_catalog.make_lua_item(ITEM_GENRE_MAGIC, 1, 1266, 1, 0, item_uid) else {
+                return ("dlg_close\nmsg Không tìm thấy Thần Hành Phù (6, 1, 1266) trong 004/magicscript.txt.\n".into(), false);
+            };
+            match role.stats.add_to_bag(item) {
+                Ok((tab, _, _)) => (
+                    format!(
+                        "dlg_close\nmsg Đã nhận Thần Hành Phù ở trang {} hành trang [I]. Nhấp chuột phải để sử dụng.\n{}",
+                        tab + 1,
+                        role.stats.inv_lines()
+                    ),
+                    true,
+                ),
+                Err(_) => ("dlg_close\nmsg Hành trang không đủ chỗ trống!\n".into(), false),
+            }
         }
         Action::SpawnGoldBoss => spawn_gold_boss(role, world),
         Action::SetLevel(level) => set_level(role, world, level),

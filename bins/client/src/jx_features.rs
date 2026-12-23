@@ -572,13 +572,9 @@ pub fn update_world_map(
         *border = BorderColor::all(tile_border);
         if hot {
             hovered = Some((btn.world_id, btn.name, is_cur));
-            if released {
-                let _ = net.tx.send(format!("warp {}", btn.world_id));
-                wm.open = false;
-                ui_pointer.consume_left();
-                audio.play_ui(UiSound::WndOpenClose);
-                return;
-            }
+            // Direct warp from world map (G) disabled (task `asdi`); use Thần Hành Phù instead.
+            let _ = released;
+            let _ = &net;
         }
     }
 
@@ -600,7 +596,7 @@ pub fn update_world_map(
             let (label, col) = if is_cur {
                 (format!("{name} (ID {wid}) · Vị trí hiện tại"), TEXT_JADE)
             } else {
-                (format!("{name} (ID {wid}) · Nhấp để dịch chuyển"), TEXT_GOLD)
+                (format!("{name} (ID {wid}) · Dùng Thần Hành Phù để dịch chuyển"), TEXT_GOLD)
             };
             if txt.text != label {
                 txt.text = label;

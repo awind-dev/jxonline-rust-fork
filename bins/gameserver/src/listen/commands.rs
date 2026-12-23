@@ -4260,76 +4260,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             out
         }
-        "warp" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let Some(wid) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
-                return "fail warp <world_id>\n".to_string();
-            };
-            {
-                let accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
-                    return "fail enter first\n".to_string();
-                };
-                if role.stats.is_dead() {
-                    return "msg Không thể dịch chuyển khi đã tử vong!\nfail player_dead\n".to_string();
-                }
-                if role.stats.fight_state != 0 {
-                    return "msg Không thể dịch chuyển khi đang ở trạng thái chiến đấu!\nfail in_combat\n".to_string();
-                }
-                if role.stats.disabled_use_town_p {
-                    return "msg Tại khu vực này không thể dịch chuyển!\nfail town_portal_disabled\n".to_string();
-                }
-            }
-            if !world.loaded_worlds.contains_key(&wid) {
-                return "fail map_not_loaded\n".to_string();
-            }
-            let (rw, sx, sy) = if wid == 193 {
-                let tx = 145 * 256 + 128;
-                let ty = 183 * 512 + 256;
-                find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
-                    .map(|(nx, ny)| (wid, nx, ny))
-                    .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
-            } else if wid == 90 {
-                let tx = 226 * 256 + 128;
-                let ty = 205 * 512 + 256;
-                find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
-                    .map(|(nx, ny)| (wid, nx, ny))
-                    .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
-            } else if wid == 21 {
-                let tx = 338 * 256 + 128;
-                let ty = 246 * 512 + 256;
-                find_nearest_open_walkable(&world.obstacles, wid, tx, ty, 1, 16)
-                    .map(|(nx, ny)| (wid, nx, ny))
-                    .unwrap_or_else(|| world.resolve_revive_pos(wid, -1, wid))
-            } else {
-                world.resolve_revive_pos(wid, -1, wid)
-            };
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                return "fail enter first\n".to_string();
-            };
-            let prev_world = role.world;
-            let prev_fight = role.stats.fight_state;
-            role.world = rw;
-            role.x = sx;
-            role.y = sy;
-            role.last_trap_id = 0;
-            role.open_box_at = None;
-            role.open_shop_at = None;
-                role.open_shop_id = 0;
-            role.open_ktc = false;
-            let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
-            role.stat_dirty = false;
-            let mut out = format!(
-                "warp {rw} {sx} {sy}\n{}",
-                role.stats.stat_line(&world.player_tables)
-            );
-            datau_on_enter_world(role, &mut out);
-            out.push_str(&format!("ok warp {rw}\n"));
-            out
-        }
+        // Direct free warp disabled (task `asdi`); teleport via Lua `NewWorld` (Thần Hành Phù / Xa Phu).
+        "warp" => "msg Hãy dùng Thần Hành Phù hoặc Xa Phu để di chuyển giữa các bản đồ!\nfail warp_disabled\n".to_string(),
         // StoreBox (Rương Chứa Đồ 6×10 = 60 ô + gửi/rút tiền) — bắt buộc gặp NPC/Rương trong thành
         "box_open" => {
             "msg Hãy đến gặp Rương Chứa Đồ trong thành để mở rương!\nfail need_npc\n".to_string()

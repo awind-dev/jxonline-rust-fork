@@ -1238,7 +1238,10 @@ impl ItemCatalog {
                 });
             }
         }
-        if let Ok(txt) = root.read_text(r"\settings\item\magicscript.txt") {
+        if let Ok(txt) = root
+            .read_text(r"\settings\item\004\magicscript.txt")
+            .or_else(|_| root.read_text(r"\settings\item\magicscript.txt"))
+        {
             let tab = TabFile::parse(&txt);
             for row in 2..=tab.height() {
                 let name = tab.get(row, "名称").unwrap_or("").trim().to_string();
