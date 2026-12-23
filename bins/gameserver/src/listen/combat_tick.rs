@@ -1406,10 +1406,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 );
             }
 
-            // On vanish or expiry, optionally trigger range/explosion damage around `(ex_x, ex_y)`.
-            // `KMissle::CheckCollision` (`0x0808ca60`): when `m_nDamageRange == 1` (dmg_radius <= 32px),
-            // center the explosion on the collided NPC's cell rather than the missile's center.
-            if (vanished && m.is_range_dmg) || (!vanished && m.life_left == 0 && m.auto_explode) {
+            // On vanish or expiry, trigger `ProcessCollision` around `(ex_x, ex_y)`.
+            // `KMissle::CheckCollision` (`0x0808ca60`): on any NPC collision (even when
+            // `ColVanish = 1` and `IsRangeDmg = 0`), still process damage across `m_nDamageRange`
+            // centered on the collided NPC's cell when `m_nDamageRange == 1`.
+            if (vanished && (m.is_range_dmg || collided_npc.is_some()))
+                || (!vanished && m.life_left == 0 && m.auto_explode)
+            {
                 let (ex_x, ex_y) = if m.dmg_radius <= 32.0 {
                     collided_pos.unwrap_or((mx, my))
                 } else {
