@@ -425,7 +425,7 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     }
     // The returned part comes from the damage before `rate`, and then `rate` applies to it too.
     let (flat, pct) = if blow.is_melee { (tb.melee_ret, tb.melee_ret_pct) } else { (tb.range_ret, tb.range_ret_pct) };
-    let returned = (flat.max(0) + full * pct.max(0) / 100) as i64 * tables.pk.rate as i64 / 100;
+    let returned = crate::combat::calc_damage_return(flat, pct, full) as i64 * tables.pk.rate as i64 / 100;
     if returned > 0 {
         attacker.stats.life = (attacker.stats.life - returned as i32).max(0);
         attacker.pending_events.push(format!("phit {} {returned}", fnv1a(t_acct)));

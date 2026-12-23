@@ -3757,6 +3757,10 @@ impl CharacterStats {
     }
 
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
+        self.stat_line_with_curse(tables, 0)
+    }
+
+    pub fn stat_line_with_curse(&self, tables: &PlayerTables, curse_walk_speed_p: i32) -> String {
         let eb = self.compute_equip_bonuses();
         let (rphy, rcold, rlight, rfire, rpois) = self.resistances(tables);
         let eff_str = self.strength + eb.str_b;
@@ -3812,8 +3816,8 @@ impl CharacterStats {
             eff_eng,
             self.attr_points,
             self.skill_points,
-            self.walk_speed,
-            self.run_speed,
+            (self.walk_speed * (100 + curse_walk_speed_p).clamp(10, 300) / 100).max(1),
+            (self.run_speed * (100 + curse_walk_speed_p).clamp(10, 300) / 100).max(1),
             tables.attack_frame,
             tables.cast_frame,
             eb.attack_speed,

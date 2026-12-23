@@ -586,7 +586,14 @@ impl CombatStatus {
     }
 }
 
-/// Authentic resistance cap (`0x5f = 95`) verified in `KNpc::CalcDamage` (`0x0809e790`)
+/// Shared damage return (`magic_meleedamagereturn_v/_p`, `magic_rangedamagereturn_v/_p`)
+/// used by both PvE (monster-vs-player) and PvP (`pk::strike`).
+#[inline]
+pub fn calc_damage_return(flat: i32, pct: i32, dmg: i32) -> i32 {
+    flat.max(0) + dmg.max(0) * pct.max(0) / 100
+}
+
+/// Shared resistance cap (`0x5f = 95`) verified in `KNpc::CalcDamage` (`0x0809e790`)
 /// and `KNpc::CalcCurRes` (`0x08090320`). Shared by both PvE and PvP (`5ufx`).
 pub const MAX_RESIST_CAP: i32 = 95;
 /// Shared lower bound for resistance after curses and five-element counter reduction.
@@ -1841,7 +1848,7 @@ pub fn tick_npcs(
                             }
                             // `magic_meleedamagereturn_v/_p`: attacker takes unresisted magic damage
                             // `flat + damage * pct / 100` (NPC hits are melee).
-                            let reflect = eb.melee_ret.max(0) + dmg * eb.melee_ret_pct.max(0) / 100;
+                            let reflect = calc_damage_return(eb.melee_ret, eb.melee_ret_pct, dmg);
                             if reflect > 0 && npc.hp > 0 {
                                 if let Some(ref acct) = npc.aggro.clone() {
                                     let key = party_key_from(team_leaders, acct);
@@ -3158,5 +3165,9 @@ pc\战斗_wul20_罗宵七鬼.lua"
         apply_hit_element_effects(&mut st, 100, "p1", &eval, None, 1, 0, 0, 0, 0, 20, 1, 1, 0, 1);
         assert_eq!(st.poison_interval, 5);
         assert_eq!(st.poison_ticks, 12);
+
+        // Shared damage return helper matches PvE and PvP.
+        assert_eq!(calc_damage_return(10, 25, 200), 60);
+        assert_eq!(calc_damage_return(-5, -10, 200), 0);
     }
 }

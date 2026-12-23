@@ -3027,7 +3027,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             );
             let out = format!(
                 "msg {msg}\n{}ok cast {skill_id}\n",
-                role.stats.stat_line(&world.player_tables)
+                role.stats.stat_line_with_curse(
+                    &world.player_tables,
+                    role.status.curse_walk_speed_p(world.frames.load(Ordering::Relaxed)),
+                )
             );
             let caster_hash = crate::team::fnv1a(&name);
             let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
@@ -3080,7 +3083,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         let stat_line = accounts
                             .get(&name)
                             .and_then(|a| a.role.as_ref())
-                            .map(|r| r.stats.stat_line(&world.player_tables))
+                            .map(|r| {
+                                r.stats.stat_line_with_curse(
+                                    &world.player_tables,
+                                    r.status.curse_walk_speed_p(now),
+                                )
+                            })
                             .unwrap_or_default();
                         (
                             format!("ok aura {skill_id}\n{stat_line}"),
@@ -3279,7 +3287,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         let root = world.root.lock().expect("root");
                         d.evaluate_curse(&root, skill_id, skill_lv)
                     };
-                    let curse_radius = aoe_radius.max(170.0);
+                    // Mirrors `KMissle::GetNpcSearcher` (0x0808bb00): use exact `DmgRange * 32.0`
+                    // from `missles.txt` (row 20: 3 cells = 96 px) with no 170px floor or 12-target cap.
+                    let curse_radius = aoe_radius;
                     {
                         let primary = &mut npcs[primary_idx];
                         primary.apply_curse(now, &curse);
@@ -3288,7 +3298,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             primary.aggro = Some(name.clone());
                         }
                     }
-                    let mut affected = 0usize;
                     for (idx, other) in npcs.iter_mut().enumerate() {
                         if idx == primary_idx
                             || other.world != tworld
@@ -3304,10 +3313,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if other.aggro.is_none() {
                             other.next_attack_tick = now + 10;
                             other.aggro = Some(name.clone());
-                        }
-                        affected += 1;
-                        if affected >= 12 {
-                            break;
                         }
                     }
                     drop(npcs);
