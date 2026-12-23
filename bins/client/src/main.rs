@@ -387,6 +387,9 @@ struct NetRemotePlayer {
     dir: usize,
     pk_mode: u8,
     status_flags: u8,
+    helm_gold: u16,
+    armor_gold: u16,
+    weapon_gold: u16,
 }
 
 #[derive(Resource, Default)]
@@ -437,6 +440,9 @@ struct RemotePlayerMark {
     helm: Option<(u8, i32)>,
     armor: Option<(u8, i32)>,
     weapon: Option<(u8, u8, i32)>,
+    helm_gold: u16,
+    armor_gold: u16,
+    weapon_gold: u16,
     sex: i32,
     gold: bool,
     dir: usize,
@@ -1245,6 +1251,9 @@ fn network(
                 dir: if parts.len() >= 23 { (n(22).clamp(0, 7)) as usize } else { 0 },
                 pk_mode: if parts.len() >= 24 { n(23).clamp(0, 2) as u8 } else { 0 },
                 status_flags: if parts.len() >= 25 { n(24).clamp(0, 255) as u8 } else { 0 },
+                helm_gold: if parts.len() >= 26 { n(25).max(0) as u16 } else { 0 },
+                armor_gold: if parts.len() >= 27 { n(26).max(0) as u16 } else { 0 },
+                weapon_gold: if parts.len() >= 28 { n(27).max(0) as u16 } else { 0 },
             });
             continue;
         }
@@ -3811,10 +3820,15 @@ fn animate_player(
     } else {
         None
     };
-    let appearance = player_res.appearance_from_equipped(
+    let appearance = player_res.appearance_from_equipped_with_gold(
         inv.equipped[0].as_ref().map(|i| (i.particular as u8, i.level)),
         inv.equipped[3].as_ref().map(|i| (i.particular as u8, i.level)),
         inv.equipped[2].as_ref().map(|i| (i.detail as u8, i.particular as u8, i.level)),
+        (
+            inv.equipped[0].as_ref().map(|i| i.gold_id).unwrap_or(0),
+            inv.equipped[3].as_ref().map(|i| i.gold_id).unwrap_or(0),
+            inv.equipped[2].as_ref().map(|i| i.gold_id).unwrap_or(0),
+        ),
         horse_idx,
         stats.sex,
     );
@@ -5041,6 +5055,9 @@ fn sync_remote_players(
                 m.helm = rp.helm;
                 m.armor = rp.armor;
                 m.weapon = rp.weapon;
+                m.helm_gold = rp.helm_gold;
+                m.armor_gold = rp.armor_gold;
+                m.weapon_gold = rp.weapon_gold;
                 m.sex = rp.sex;
                 m.gold = rp.gold;
             }
@@ -5061,6 +5078,9 @@ fn sync_remote_players(
                     helm: rp.helm,
                     armor: rp.armor,
                     weapon: rp.weapon,
+                    helm_gold: rp.helm_gold,
+                    armor_gold: rp.armor_gold,
+                    weapon_gold: rp.weapon_gold,
                     sex: rp.sex,
                     gold: rp.gold,
                     dir: rp.dir,
@@ -5342,7 +5362,14 @@ fn animate_remote_players(
             (m.anim_t / cycle).rem_euclid(1.0)
         };
         let horse_idx = if m.horse { Some(1) } else { None };
-        let appearance = player_res.appearance_from_equipped(m.helm, m.armor, m.weapon, horse_idx, m.sex);
+        let appearance = player_res.appearance_from_equipped_with_gold(
+            m.helm,
+            m.armor,
+            m.weapon,
+            (m.helm_gold, m.armor_gold, m.weapon_gold),
+            horse_idx,
+            m.sex,
+        );
         state_map.insert(m.id, (action, m.dir, frac, m.horse, m.gold, appearance));
     }
 

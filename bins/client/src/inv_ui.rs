@@ -234,6 +234,7 @@ pub struct ClientItem {
     pub grid_tab: u8,
     pub gold_set_id: u16,
     pub gold_set_total: u8,
+    pub gold_id: u16,
     pub magic_level_sum: i32,
     pub base_price: i32,
     pub magic: Vec<(u16, i32)>,
@@ -351,6 +352,7 @@ impl ClientItem {
             gold_set_total,
             magic_level_sum,
             base_price,
+            gold_id,
             name_start,
         ) = if let Some(rest) = p[15].strip_prefix('g') {
             let segs: Vec<&str> = rest.split(':').collect();
@@ -382,6 +384,7 @@ impl ClientItem {
                     let gtot = segs.get(14).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
                     let m_lv_sum = segs.get(15).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
                     let b_price = segs.get(16).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                    let g_id = segs.get(17).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
                     (
                         g,
                         c.max(1),
@@ -400,16 +403,17 @@ impl ClientItem {
                         gtot,
                         m_lv_sum,
                         b_price,
+                        g_id,
                         16usize,
                     )
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
             }
         } else {
-            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 15usize)
+            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
         };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -445,6 +449,7 @@ impl ClientItem {
             grid_tab,
             gold_set_id,
             gold_set_total,
+            gold_id,
             magic_level_sum,
             base_price,
             magic,

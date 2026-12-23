@@ -752,11 +752,31 @@ impl PlayerRes {
         horse: Option<usize>,
         sex: i32,
     ) -> PlayerAppearance {
+        self.appearance_from_equipped_with_gold(helm, armor, weapon, (0, 0, 0), horse, sex)
+    }
+
+    pub fn appearance_from_equipped_with_gold(
+        &self,
+        helm: Option<(u8, i32)>,
+        armor: Option<(u8, i32)>,
+        weapon: Option<(u8, u8, i32)>,
+        gold_ids: (u16, u16, u16),
+        horse: Option<usize>,
+        sex: i32,
+    ) -> PlayerAppearance {
+        let (helm_gold, armor_gold, weapon_gold) = gold_ids;
         PlayerAppearance {
-            helm: helm.map(|(p, lv)| self.helm_res(p, lv)).unwrap_or(self.default_helm),
-            armor: armor.map(|(p, lv)| self.armor_res(p, lv)).unwrap_or(self.default_armor),
-            weapon: weapon
-                .map(|(d, p, lv)| self.weapon_res(d, p, lv))
+            helm: self
+                .gold_equip_res(helm_gold, 0)
+                .or_else(|| helm.map(|(p, lv)| self.helm_res(p, lv)))
+                .unwrap_or(self.default_helm),
+            armor: self
+                .gold_equip_res(armor_gold, 0)
+                .or_else(|| armor.map(|(p, lv)| self.armor_res(p, lv)))
+                .unwrap_or(self.default_armor),
+            weapon: self
+                .gold_equip_res(weapon_gold, 0)
+                .or_else(|| weapon.map(|(d, p, lv)| self.weapon_res(d, p, lv)))
                 .unwrap_or(self.default_weapon),
             horse,
             sex,
@@ -1236,5 +1256,15 @@ mod shxt_tests {
         assert_eq!(res.gold_equip_res(6, 2), Some(29));
         assert_eq!(res.gold_equip_res(6, 1), Some(27));
         assert_eq!(res.gold_equip_res(999, 0), None);
+        // Equipped appearance uses GoldEquipRes.txt when gold_id has a row.
+        let app = res.appearance_from_equipped_with_gold(
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 0, 1)),
+            (1, 3, 6),
+            None,
+            0,
+        );
+        assert_eq!((app.helm, app.armor, app.weapon), (2, 0, 27));
     }
 }

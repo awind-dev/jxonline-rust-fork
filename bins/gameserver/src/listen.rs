@@ -7011,6 +7011,9 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     .as_ref()
                     .map(|i| (i.detail as i32, i.particular as i32, i.level))
                     .unwrap_or((-1, -1, 0));
+                let hp_gold = other.stats.equipped[0].as_ref().map(|i| i.gold_id).unwrap_or(0);
+                let ar_gold = other.stats.equipped[3].as_ref().map(|i| i.gold_id).unwrap_or(0);
+                let wp_gold = other.stats.equipped[2].as_ref().map(|i| i.gold_id).unwrap_or(0);
                 let eff_rs = other.stats.run_speed + if other.stats.horse { 6 } else { 0 };
                 let has_gold = other
                     .stats
@@ -7023,7 +7026,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let curses_field = format_curses_field(&curse_ids);
                 let sflags = role_status_flags(other, now);
                 out.push_str(&format!(
-                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    "player {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                     hash,
                     other.x,
                     other.y,
@@ -7047,7 +7050,10 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                     curses_field,
                     other.dir,
                     other.stats.pk_mode,
-                    sflags
+                    sflags,
+                    hp_gold,
+                    ar_gold,
+                    wp_gold
                 ));
             }
             out.push_str("players_end\n");
