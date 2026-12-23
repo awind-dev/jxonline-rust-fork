@@ -1391,3 +1391,35 @@ fn legacy_portals_counter_migrates_to_bag_items() {
     let resaved = role.to_role_data("acc");
     assert_eq!(resaved.portals, 0, "migrated counter must be zeroed on save");
 }
+
+#[test]
+fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
+    let Some(world) = world_with_role("acc") else { return };
+    let (x, y) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        let now = world.frames.load(Ordering::Relaxed);
+        role.status.stun_until = now + 180;
+        assert_eq!(role_status_flags(role, now) & 4, 4);
+        assert!(active_visual_state_ids(role, &world.player_tables, now).contains(&50));
+        (role.x, role.y)
+    };
+    let mut acct = Some("acc".to_string());
+    let mv = command(&format!("move {} {} run", x + 10, y), &mut acct, 1, &world);
+    assert!(mv.starts_with("fail stunned"), "move while stunned: {mv}");
+    let mv_same = command(&format!("move {x} {y} stand"), &mut acct, 1, &world);
+    assert!(mv_same.starts_with("ok move"), "stationary report while stunned: {mv_same}");
+    let cast = command("cast 53", &mut acct, 1, &world);
+    assert!(cast.starts_with("fail stunned"), "cast while stunned: {cast}");
+
+    // Attacking an NPC while stunned must also fail.
+    let npc_id = {
+        let npcs = world.npcs.lock().unwrap();
+        npcs.first().map(|n| n.id).unwrap_or(0)
+    };
+    if npc_id > 0 {
+        let atk = command(&format!("attack {npc_id} 53"), &mut acct, 1, &world);
+        assert!(atk.starts_with("fail stunned"), "attack while stunned: {atk}");
+    }
+}

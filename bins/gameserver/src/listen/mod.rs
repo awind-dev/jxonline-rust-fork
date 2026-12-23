@@ -104,6 +104,10 @@ pub(crate) fn role_status_flags(role: &Role, now: u64) -> u8 {
 
 pub(crate) fn active_visual_state_ids(role: &Role, tables: &PlayerTables, now: u64) -> Vec<u16> {
     let mut ids = role.status.active_curse_state_ids(now);
+    // `Status50` (`\spr\skill\补充\mag_spe_眩晕.spr`, Head, Loop) — authentic stun graphic.
+    if now < role.status.stun_until && !ids.contains(&50) {
+        ids.push(50);
+    }
     for s in &role.stats.skill_states {
         if s.remaining_frames <= 0 {
             continue;

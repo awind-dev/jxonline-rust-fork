@@ -1688,6 +1688,9 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     if attacker.stats.is_dead() {
         return "fail player_dead\n".to_string();
     }
+    if now < attacker.status.stun_until {
+        return "fail stunned\n".to_string();
+    }
     if attacker.stats.fight_state == 0 {
         return "fail safe_zone\n".to_string();
     }
@@ -2093,6 +2096,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
+                }
+                // Mirrors `KNpc::ProcessState` (`0x0809f6f0`): `m_StunState.nTime > 0` blocks all actions.
+                if world.frames.load(Ordering::Relaxed) < role.status.stun_until {
+                    role.stats.move_state = MoveState::Stand;
+                    let reply = if (x, y) == (role.x, role.y) { "ok move" } else { "fail stunned" };
+                    return format!("{reply} {} {}\n", role.x, role.y);
                 }
                 if role.is_movement_locked() {
                     // The client still reports its position while a window is open.
@@ -2810,6 +2819,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if role.stats.is_dead() {
                 return "fail player_dead\n".to_string();
             }
+            if world.frames.load(Ordering::Relaxed) < role.status.stun_until {
+                return "fail stunned\n".to_string();
+            }
             if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
@@ -3118,6 +3130,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
+                }
+                if now < role.status.stun_until {
+                    return "fail stunned\n".to_string();
                 }
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
@@ -3692,7 +3707,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if now < npc.stun_until {
                             status_flags |= 4;
                         }
-                        let curse_ids = npc.active_curse_state_ids(now);
+                        let mut curse_ids = npc.active_curse_state_ids(now);
+                        if now < npc.stun_until && !curse_ids.contains(&50) {
+                            curse_ids.push(50);
+                        }
                         let status_field = if curse_ids.is_empty() {
                             status_flags.to_string()
                         } else {

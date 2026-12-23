@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: c3t3
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [Client/Server] Hiệu ứng choáng (vòng trên đầu + đứng yên) và kiểm tra màu băng sát
@@ -49,10 +49,10 @@ Tuy nhiên phía client (`bins/client/src/main.rs`) hiện chỉ đổi màu cho
 
 ## Hoàn thành khi
 
-- [ ] NPC, nhân vật mình và người chơi khác khi bị choáng (bit `4`) hiện vòng `\spr\skill\补充\mag_spe_眩晕.spr` trên đầu và đứng yên cho tới khi hết choáng.
-- [ ] Bị choáng thì không thể di chuyển hoặc xuất chiêu (cả phía server lẫn client), có test phía server.
-- [ ] Băng sát (bit `2`) thống nhất màu tint và giảm đúng 1/2 tốc độ hành động theo `KNpc::ProcessState` (`0x0809f6f0`).
-- [ ] `RE.md` có ghi chú `KNpc::ProcessState` (`0x0809f6f0`).
+- [x] NPC, nhân vật mình và người chơi khác khi bị choáng (bit `4`) hiện vòng `\spr\skill\补充\mag_spe_眩晕.spr` trên đầu và đứng yên cho tới khi hết choáng.
+- [x] Bị choáng thì không thể di chuyển hoặc xuất chiêu (cả phía server lẫn client), có test phía server.
+- [x] Băng sát (bit `2`) thống nhất màu tint và giảm đúng 1/2 tốc độ hành động theo `KNpc::ProcessState` (`0x0809f6f0`). *(Hiện thống nhất xanh dương `0.65, 0.85, 1.0` ở cả NPC, nhân vật mình và người chơi khác.)*
+- [x] `RE.md` có ghi chú `KNpc::ProcessState` (`0x0809f6f0`).
 
 ## Ngoài phạm vi
 

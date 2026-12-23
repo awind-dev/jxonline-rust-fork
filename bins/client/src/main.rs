@@ -3773,6 +3773,12 @@ fn animate_player(
         audio.play_player_oneshot_for(sfx, stats.sex, stats.horse);
     }
     let my_sflags = remote.status_flags.get(&fnv1a_acct(&f.account)).copied().unwrap_or(0);
+    let my_stunned = (my_sflags & 4) != 0 && !dialog.dead && stats.hp > 0;
+    if my_stunned {
+        p.moving = false;
+        p.path_goal = None;
+        p.attack_anim_t = 0.0;
+    }
     let hurt_tint = if p.hurt_flash_t > 0.0 {
         Color::srgb(1.0, 0.42, 0.42)
     } else if p.stealth_t > 0.0 {
@@ -3787,6 +3793,8 @@ fn animate_player(
     let jump_h = p.jump.as_ref().map(JumpMotion::height).unwrap_or(0.0);
     let action = if dialog.dead || stats.hp <= 0 {
         PlayerAction::Dead
+    } else if my_stunned {
+        PlayerAction::Stand
     } else if let Some(ref jm) = p.jump {
         if jm.peak_height > 1.0 {
             PlayerAction::Jump
@@ -4686,7 +4694,17 @@ fn animate_npcs(
 ) {
     let dt = time.delta_secs();
     for (mut anim, mut sp, mut tf, mut vis) in &mut q {
-        anim.anim_t += dt;
+        // Mirrors `KNpc::ProcessState` (`0x0809f6f0`):
+        // - Stun (bit 4): stop all action/animation.
+        // - Cold/Freeze (bit 2): skip every odd frame -> 1/2 animation speed.
+        let eff_dt = if anim.action != NpcAction::Dead && (anim.status_flags & 4) != 0 {
+            0.0
+        } else if anim.action != NpcAction::Dead && (anim.status_flags & 2) != 0 {
+            dt * 0.5
+        } else {
+            dt
+        };
+        anim.anim_t += eff_dt;
         let Some(spr) = files.spr(&anim.path) else { continue };
         let dirs = anim.dirs.max(spr.directions as usize).max(1);
         let fpd = (spr.frames.len() / dirs).max(1);
@@ -5330,12 +5348,17 @@ fn animate_remote_players(
                 m.action_anim = Some((act, elapsed, dur));
             }
         }
+        let rp_sflags = remote.status_flags.get(&m.id).copied().unwrap_or(0);
+        let rp_stunned = !is_dead && (rp_sflags & 4) != 0;
         let moving_anim = !is_dead
+            && !rp_stunned
             && !is_jumping
             && active_cast.is_none()
             && (dist > 1.5 || m.move_grace > 0.0 || m.mstate == "run" || m.mstate == "walk");
         let action = if is_dead {
             PlayerAction::Dead
+        } else if rp_stunned {
+            PlayerAction::Stand
         } else if is_jumping {
             PlayerAction::Jump
         } else if let Some((act, _)) = active_cast {
