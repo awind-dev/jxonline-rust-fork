@@ -21,7 +21,7 @@
 - Although `re/dump/jx_linux_y` is **6.0 Bạch Kim**, use it only as the reference for **core logic** (combat, damage, PK, `KMissle`/`KSkill` up to 9x, poison, EXP/drop, items/HKMP, shop, trade, team, tasks).
 - **Do not** implement or leak later-era / "siêu nhân" systems found in 6.0 or newer builds, including:
   - Skill **120 / 150+** and later-era skills/passives.
-  - **Đồ Bạch Kim** (Platinum equipment) and later-era upgrade/enchanting systems.
+  - **Đồ Bạch Kim** (Platinum equipment) and later-era upgrade/enchanting systems. Exception approved by the project owner: **đồ tím** (purple equipment) and **khảm nạm** (its 6-slot enchasing), as specified in epic `sh4n`.
   - **Bạn đồng hành** / partner (`KPartnerSetting`, `KFightPartner`).
   - **Chuyển sinh / trùng sinh**, **kinh mạch**, **chân nguyên**, **ấn**, **phi phong**, **mặt nạ / trang sức đời sau**, or other post-SHXT stat bloat.
   - Later-era cross-server / league features (`NW_*`, etc.) unless explicitly requested by the user.

@@ -8,7 +8,7 @@ owner:
 github: 78
 ---
 
-# [Epic] Cửa sổ giao dịch và các cửa sổ vẽ tay theo client gốc
+# [Epic] Các cửa sổ vẽ tay theo client gốc
 
 ## Bối cảnh
 
@@ -20,7 +20,6 @@ Nguồn bố cục là client SHXT 2006. Các tên file và kích thước dư�
 
 | Cửa sổ | Bản Rust (`bins/client/src/`) | Bản client đời sau |
 |---|---|---|
-| Giao dịch | chỉ có lệnh chat `/dua`, `/tien`, `/khoa`, `/huy` (`chat_ui.rs:456`) | `UiTrade.ini`, 428x376 |
 | Bản đồ nhỏ | khung vẽ tay (`minimap.rs:391`) | `UiMiniMapSmall.ini`, 130x145 |
 | Bản đồ lớn | khung vẽ tay ở giữa màn hình | `UiMiniMapBig.ini`, 372x315, góc trên bên phải |
 | Bản đồ thế giới | ô chữ vẽ tay, 960x560 (`jx_features.rs:39`) | `UiWorldMap.ini`, 754x578, hình `剑侠大地图2.spr` |
@@ -31,14 +30,13 @@ Nguồn bố cục là client SHXT 2006. Các tên file và kích thước dư�
 
 ## Việc cần làm
 
-Tạo một task con cho mỗi cửa sổ. Cửa sổ giao dịch làm trước, gồm nút khóa, xác nhận và hủy; server đã có quy trình hai bước. Bản đồ thế giới giữ chức năng nhấp vào địa danh để dịch chuyển, và có mũi tên vị trí.
+Tạo một task con cho mỗi cửa sổ. Bản đồ thế giới giữ chức năng nhấp vào địa danh để dịch chuyển, và có mũi tên vị trí.
 
 ## Hoàn thành khi
 
-- [ ] Giao dịch dùng được bằng cửa sổ, không cần gõ lệnh.
 - [ ] Mỗi cửa sổ trong bảng dùng bố cục gốc, hoặc có ghi lý do giữ nguyên.
 - [ ] Mọi task con đã `done`.
 
 ## Ngoài phạm vi
 
-Luật giao dịch trên server.
+Cửa sổ giao dịch: chuyển sang task `yaia`.
