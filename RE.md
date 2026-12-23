@@ -774,3 +774,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
 | `KNpc::SetStateSkillEffect(...)` | `0x080a11b0` | Với cùng `nSkillID`: nếu `nLevel < existing.level` thì bỏ qua; bằng cấp thì làm mới thời gian; lớn hơn thì ghi đè. **Không** sửa ngược `m_PoisonState` đang chạy. | `combat.rs` (`CombatStatus::apply_curse`, `curse_def_add`, `curse_walk_speed_p`), `pk.rs`, `player.rs` |
+
+---
+
+## Phần 19 - Giới hạn kháng chung (`KNpc::CalcDamage`, `KNpc::CalcCurRes`, `5ufx`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::CalcDamage(...)` | `0x0809e790` | Giới hạn trên của cả 5 kháng và `m_CurrentReturnResist` đều là `0x5f = 95` cho cả PvE lẫn PvP. | `combat.rs` (`MAX_RESIST_CAP = 95`, `MIN_RESIST_FLOOR = -150`, `mitigate_channel`), `pk.rs` (`strike`) |
+| `KNpc::CalcCurRes(nCurRes, nCurResMax)` | `0x08090320` | Nếu `nCurRes > nCurResMax` thì `nCurRes = (nCurRes - nCurResMax) * (95 - nCurResMax) / 400 + nCurResMax`. | (ghi nhận đối chiếu) |
+| `apply_equip_elem_effect` | `combat_tick.rs` | Kháng độc trang bị chỉ trừ 1 lần lúc áp vào `status.apply_poison_mix` (xóa bản trộn độc lặp thứ 4). | `listen/combat_tick.rs` |

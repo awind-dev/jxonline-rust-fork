@@ -361,7 +361,14 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
         };
         let res_delta = target.status.curse_res_delta(now, elem);
-        let after_res = crate::combat::mitigate_channel(amount, base, res_delta, series_delta, -100, 90);
+        let after_res = crate::combat::mitigate_channel(
+            amount,
+            base,
+            res_delta,
+            series_delta,
+            crate::combat::MIN_RESIST_FLOOR,
+            crate::combat::MAX_RESIST_CAP,
+        );
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.

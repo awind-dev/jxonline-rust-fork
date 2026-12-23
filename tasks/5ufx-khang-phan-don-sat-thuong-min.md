@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: c3t3
 deps: [q32w]
-owner:
+owner: huynq55-v3
 ---
 
 # [Sát thương] Chuẩn hóa giới hạn kháng, phản đòn và sát thương tối thiểu
@@ -29,10 +29,10 @@ Sau `q32w`, phần giảm sát thương theo kháng và hiệu ứng hệ đã �
 
 ## Hoàn thành khi
 
-- [ ] Giới hạn kháng và fallback hiệu ứng thống nhất giữa PvE và PvP theo `re/dump/jx_linux_y`.
-- [ ] Kháng độc trang bị chỉ trừ 1 lần, có unit test.
-- [ ] Phản đòn quái đánh người và sát thương tối thiểu khớp bản gốc, có unit test.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] Giới hạn kháng và fallback hiệu ứng thống nhất giữa PvE và PvP theo `re/dump/jx_linux_y`.
+- [x] Kháng độc trang bị chỉ trừ 1 lần, có unit test.
+- [x] Phản đòn quái đánh người và sát thương tối thiểu khớp bản gốc, có unit test.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

@@ -414,33 +414,12 @@ pub(super) fn apply_equip_elem_effect(
         }
     }
     if eval_dmg.eq_poison > 0 {
-        let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison)) as u64;
+        let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison));
         let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
-        let t2 = POISON_TIME;
-        // Mirrors `KNpc::ReceiveDamage` (`KNpc.cpp:2413-2435`): mix raw incoming poison first,
-        // THEN apply `(100 - m_CurrentPoisonTimeReducePercent) / 100` to the combined `nTime`
-        // on every hit (authentic VLTK 1 Vạn Độc Thực Tâm exponential duration stacking).
-        let (final_d, raw_t, final_c) = if target.status.poison_ticks > 0 && target.status.poison_dmg > 0 {
-            let d1 = target.status.poison_dmg as u64;
-            let c1 = (if target.status.poison_interval > 0 { target.status.poison_interval } else { 18 }).clamp(1, 120);
-            let t1 = (target.status.poison_ticks as u64).saturating_mul(c1).max(c1);
-            let mixed_d = (((c1 + c2) * d1 / c1) + ((c1 + c2) * d2 / c2)) / 2;
-            let mixed_t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1).max(1);
-            let mixed_c = ((c1 + c2) / 2).max(1);
-            (mixed_d, mixed_t, mixed_c)
-        } else {
-            (d2.max(1), t2, c2)
-        };
-        let scaled_t = target.scale_poison_time(raw_t, now);
-        target.status.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
-        target.status.poison_ticks = scaled_t.div_ceil(final_c).clamp(1, 2000) as u16;
-        target.status.poison_interval = final_c;
-        target.status.next_poison_tick = if target.status.next_poison_tick > now {
-            target.status.next_poison_tick.min(now + final_c)
-        } else {
-            now + final_c
-        };
-        target.status.poison_caster = Some(caster_acct.to_string());
+        let ticks = POISON_TIME.div_ceil(c2).clamp(1, 2000) as u16;
+        target
+            .status
+            .apply_poison_mix(now, caster_acct, d2, ticks, c2, 0);
     }
     extra
 }

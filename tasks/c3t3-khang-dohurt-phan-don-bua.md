@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 type: epic
 priority: 2
 parent: 0uix
@@ -50,8 +50,8 @@ Hàm gốc: `KNpc::ReceiveDamage` `0x080a1dd0`, `KNpc::CalcDamage` `0x0809e790`,
 
 ## Hoàn thành khi
 
-- [ ] Mỗi điểm lệch được sửa kèm test, hoặc được ghi là đúng bản gốc trong `RE.md`.
-- [ ] Mọi task con đã `done`.
+- [x] Mỗi điểm lệch được sửa kèm test, hoặc được ghi là đúng bản gốc trong `RE.md`.
+- [x] Mọi task con đã `done`.
 
 ## Ngoài phạm vi
 

@@ -586,11 +586,15 @@ impl CombatStatus {
     }
 }
 
+/// Authentic resistance cap (`0x5f = 95`) verified in `KNpc::CalcDamage` (`0x0809e790`)
+/// and `KNpc::CalcCurRes` (`0x08090320`). Shared by both PvE and PvP (`5ufx`).
+pub const MAX_RESIST_CAP: i32 = 95;
+/// Shared lower bound for resistance after curses and five-element counter reduction.
+pub const MIN_RESIST_FLOOR: i32 = -150;
+
 /// Shared per-channel resistance mitigation used by both PvE (`NpcInstance`) and PvP (`Role`).
 ///
-/// Mirrors `KNpc::CalcDamage` (`0x0809e790`). `min_res` and `max_res` are passed explicitly
-/// so this refactor preserves current PvE (`-150..=cap`) and PvP (`-100..=90`) clamps until
-/// epic `c3t3` reconciles the exact bounds against `jx_linux_y`.
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`).
 #[inline]
 pub fn mitigate_channel(
     raw_dmg: i32,
@@ -1039,8 +1043,8 @@ impl NpcInstance {
             Some(crate::player::SkillElement::Poison) => (self.poison_res, self.poison_res_max),
             None => (self.phys_res, self.phys_res_max),
         };
-        let cap = if res_max > 0 { res_max.min(95) } else { 95 };
-        mitigate_channel(raw_dmg, base_res, curse_delta, extra_res_delta, -150, cap)
+        let cap = if res_max > 0 { res_max.min(MAX_RESIST_CAP) } else { MAX_RESIST_CAP };
+        mitigate_channel(raw_dmg, base_res, curse_delta, extra_res_delta, MIN_RESIST_FLOOR, cap)
     }
 
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
