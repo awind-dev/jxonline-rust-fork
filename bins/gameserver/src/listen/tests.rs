@@ -1,0 +1,1393 @@
+use super::*;
+use std::path::Path;
+
+#[test]
+fn admin_card_redeems_rewards_through_game_commands() {
+    use crate::item::{BAG_CAPACITY, BAG_TABS};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let root = DataRoot::open(path).expect("server data");
+    let mut world = World {
+        accounts: Default::default(),
+        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
+        account: "cardtest".into(),
+        role: "CardTest".into(),
+        expires_at: Instant::now() + Duration::from_secs(30),
+    });
+    let mut account = None;
+    assert!(command("token cardtest-ticket", &mut account, 1, &world).starts_with("ok CardTest"));
+    assert!(enter_role(&world, "unlisted", "NoAdminCard", 2).starts_with("ok "));
+    assert!(!command("inv", &mut Some("unlisted".into()), 2, &world).contains("Thẻ_Admin"));
+    let card = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.bag.iter().find(|it| crate::admin_card::is_card(it)).unwrap().clone()
+    };
+    let use_card = format!("useitem {}", card.uid);
+    let run = |cmd: &str| command(cmd, &mut account.clone(), 1, &world);
+
+    assert_eq!(command(&use_card, &mut account.clone(), 2, &world), "fail admin_card_denied
+");
+    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
+    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
+fail admin_card_denied
+");
+    // Skill 710 is a post-SHXT 120 skill absent from SHXT 2006 `skills.txt`.
+    let _ = run("choose 2");
+    assert!(run(&use_card).contains("Thẻ Admin"));
+    run("choose 0");
+    assert!(run("choose 1").contains("skill 339 20"));
+
+    for (choice, count) in [6, 5, 9, 4, 4].into_iter().enumerate() {
+        run(&use_card);
+        assert!(run("choose 2").contains("An Bang"));
+        let reply = run(&format!("choose {choice}"));
+        assert!(reply.contains(&format!("Đã nhận {count} trang bị")), "{reply}");
+    }
+    run(&use_card);
+    assert!(run("choose 1").contains("Băng Hàn"));
+    assert!(run("choose 0").contains("Đã nhận 5 trang bị"));
+    run(&use_card);
+    assert!(run("choose 3").contains("Ô Vân Đạp Tuyết"));
+    assert!(run("choose 4").contains("Chiếu Dạ Ngọc Sư Tử"));
+    assert!(run("choose 0").contains("Đã nhận 1 trang bị"));
+    run(&use_card);
+    run("choose 4");
+    assert!(run("choose 0").contains("Đã nhận 1 trang bị"));
+
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["cardtest"].role.as_ref().unwrap();
+        let saved = role.to_role_data("cardtest");
+        let restored = Role::from_role_data(
+            &saved, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 32, 32),
+        );
+        // Skill 710 is post-SHXT (120); verify 9x skill 339 and Admin Card persistence.
+        assert_eq!(restored.stats.have_magic(339), 20);
+        assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
+        assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
+    }
+
+    for detail in 0..10 {
+        let blue = world.item_catalog.make_card_blue(detail, 1, 100 + u32::from(detail)).unwrap();
+        assert_eq!(blue.quality, 1);
+        assert_eq!(blue.detail, u16::from(detail));
+    }
+    // Authentic SHXT 2006 horse.txt contains 10 level-80+ mounts (37 was post-SHXT).
+    assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 10);
+
+    let stats = || world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.clone();
+    let open_page = |page: usize| {
+        run(&use_card);
+        run(&format!("choose {page}"))
+    };
+    // Every page ends with a choice that closes the menu and gives nothing.
+    let leave = |page: String| {
+        let last = page.lines().filter(|l| l.starts_with("dlg_opt ")).last().unwrap().to_string();
+        let idx = last.strip_prefix("dlg_opt ").and_then(|l| l.strip_suffix(" Thoát")).expect(&last);
+        let before = run("inv");
+        assert_eq!(run(&format!("choose {idx}")), "dlg_close\nok choose\n");
+        assert!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().dialog.is_none());
+        assert_eq!(run("inv"), before);
+    };
+    leave(run(&use_card));
+    for page in 0..7 {
+        leave(open_page(page));
+    }
+    for option in [3, 4] {
+        open_page(6);
+        leave(run(&format!("choose {option}")));
+    }
+
+    assert!(open_page(5).contains("cấp hiện tại: 1)"));
+    assert!(run("choose 7").contains("stat series=1 level=200 "));
+    open_page(5);
+    assert!(run("choose 8").contains("đang ở cấp 200"), "+10 at the highest level");
+    assert_eq!((stats().level, stats().skill_points, stats().attr_points), (200, 199, 995));
+    open_page(5);
+    let down = run("choose 0");
+    // Skill 710 is post-SHXT (120); verify level-down resets 9x skill 339 instead.
+    assert!(down.contains("level=60 ") && down.contains("skill 339 0 20"), "{down}");
+    open_page(5);
+    run("choose 9");
+    assert_eq!(stats().level, 61);
+
+    // Points with a typed amount: only one good number from the right session counts.
+    let ask = |option: usize| {
+        assert!(open_page(6).contains("Điểm tiềm năng"));
+        run(&format!("choose {option}"))
+    };
+    assert!(ask(0).contains("num_input 100000\n"));
+    let before = stats().skill_points;
+    assert_eq!(command("dlg_number 5", &mut account.clone(), 2, &world), "fail dlg_number\n");
+    assert!(run("dlg_number 5").contains(&format!("spoint={} ", before + 5)));
+    assert_eq!(run("dlg_number 5"), "fail dlg_number\n");
+    assert_eq!(stats().skill_points, before + 5);
+    for bad in ["0", "-3", "100001", "99999999999", "x", ""] {
+        ask(1);
+        let before = stats().attr_points;
+        assert!(run(&format!("dlg_number {bad}")).ends_with("fail dlg_number\n"), "{bad:?}");
+        assert_eq!(run("dlg_number 1"), "fail dlg_number\n", "a bad number uses up the prompt");
+        assert_eq!(stats().attr_points, before);
+    }
+    ask(0);
+    run("dialog_close");
+    assert_eq!(run("dlg_number 5"), "fail dlg_number\n");
+
+    world.accounts.lock().unwrap().get_mut("cardtest").unwrap().role.as_mut().unwrap().stats.cash = 0;
+    ask(2);
+    assert!(run("dlg_number 100000").contains("cash=1000000000 "));
+    ask(2);
+    assert!(run("dlg_number 100000").contains("cash=2000000000 "));
+    ask(2);
+    assert!(run("dlg_number 1").contains("Vượt quá"));
+    assert_eq!(stats().cash, 2_000_000_000);
+
+    assert!(open_page(6).contains("Danh vọng"));
+    run("choose 3");
+    assert!(run("choose 4").contains("repute=500 "));
+    open_page(6);
+    run("choose 4");
+    assert!(run("choose 0").contains("lead 2 100 "));
+    open_page(6);
+    run("choose 4");
+    assert!(run("choose 1").contains("num_input 1000000000\n"));
+    assert!(run("dlg_number 1000000000").contains("kinh nghiệm lãnh đạo"));
+    assert_eq!(stats().lead_exp, 1_000_000_100);
+
+    {
+        let want = stats();
+        let accounts = world.accounts.lock().unwrap();
+        let saved = accounts["cardtest"].role.as_ref().unwrap().to_role_data("cardtest");
+        let back = Role::from_role_data(
+            &saved, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 32, 32),
+        ).stats;
+        let key = |s: &CharacterStats| (s.level, s.skill_points, s.attr_points, s.cash, s.repute(), s.lead_exp, s.life_max);
+        assert_eq!(key(&back), key(&want));
+    }
+
+    // Leave enough space for the first reward only. The entire transaction must fail.
+    let before = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        role.stats.bag = vec![card.clone()];
+        let mut filler = card.clone();
+        filler.genre = crate::item::ITEM_GENRE_QUEST;
+        for i in 0..(usize::from(BAG_TABS) * BAG_CAPACITY - 5) {
+            filler.uid = 1000 + i as u32;
+            filler.grid_x = u8::MAX;
+            filler.grid_y = u8::MAX;
+            role.stats.add_to_bag(filler.clone()).unwrap();
+        }
+        role.stats.inv_lines()
+    };
+    run(&use_card);
+    run("choose 2");
+    assert!(run("choose 4").contains("không đủ chỗ"));
+    assert_eq!(run("inv"), format!("{before}ok inv
+"));
+
+    assert!(run(&use_card).contains("Thẻ Admin"));
+    world.admin_card_accounts.clear();
+    assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
+
+    world.admin_card_accounts.insert("cardtest".into());
+    for cmd in [use_card.as_str(), "choose 6", "choose 0"] {
+        command(cmd, &mut account, 1, &world);
+    }
+    world.admin_card_accounts.clear();
+    assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
+}
+
+#[test]
+fn baling_safe_zone_is_watertight_at_all_gates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let slots = crate::world::load_worlds(&root);
+    let Some(slot) = slots.iter().find(|s| s.id == 53) else { return };
+    let Some(map) = crate::region::load_map(&root, slot) else { return };
+    let (reg, cell) = jx_data::locate(52100, 97700);
+    assert_eq!(reg, (101, 95));
+    let g = map.obstacles.get(&reg).expect("region (101, 95) obstacles");
+    assert!(!jx_data::is_blocked(g, cell), "(52100, 97700) must be walkable");
+
+    let scripts = index_trap_scripts(&root);
+    let (safe_zones, _) = build_safe_zones(&root, &[map], &scripts);
+    let safe = safe_zones.get(&53).expect("world 53 safe zone");
+
+    // Spawn + Tangmen guard + all 4 gate IN points are inside safe zone
+    assert!(safe.contains(&(50432 / 32, 100864 / 32)));
+    assert!(safe.contains(&(51623 / 32, 101582 / 32)));
+    for pt in [(1652, 3237), (1542, 3116), (1564, 3251), (1628, 3100)] {
+        assert!(safe.contains(&pt), "missing gate IN {pt:?}");
+    }
+
+    // Half-diagonal obstacle cells along walkable street edges in Ba Lăng Huyện (197, 196)
+    // must be included in safe_zones so brushing walls doesn't flip fight_state.
+    for pt in [
+        (1582, 3138), // LT1
+        (1581, 3139), // LT1
+        (1580, 3140), // LT1
+        (1578, 3144), // LT1
+        (1583, 3148), // RB1
+        (1583, 3151), // RT1
+    ] {
+        assert!(safe.contains(&pt), "missing half-diagonal walkway cell {pt:?}");
+    }
+
+    // Gate OUT points + East Gate edge gap + wild deer + north wilds (521, 977) are outside safe zone
+    for pt in [
+        (1654, 3242),
+        (1539, 3112),
+        (1562, 3256),
+        (1631, 3096),
+        (1657, 3236),
+        (54000 / 32, 100651 / 32),
+        (48414 / 32, 99947 / 32),
+        (52100 / 32, 97700 / 32),
+    ] {
+        assert!(!safe.contains(&pt), "leak at {pt:?}");
+    }
+}
+
+#[test]
+fn half_diagonal_wall_keeps_safe_zone_watertight() {
+    // Build a synthetic single-region map with a diagonal wall of LT cells
+    // separating bottom-right (safe interior) from top-left (outside).
+    // Wall cells: (x, y) where x + y == 6 for x in 0..=6, plus full walls
+    // sealing the rest of the 16x32 region border.
+    let mut grid = Box::new([0u8; 16 * 32]);
+    let full = (jx_data::OBSTACLE_TYPE_FULL << 4) | jx_data::OBSTACLE_NORMAL;
+    let lt = (jx_data::OBSTACLE_TYPE_LT << 4) | jx_data::OBSTACLE_NORMAL;
+    for x in 0..16 {
+        for y in 0..32 {
+            if x == 0 || x == 15 || y == 0 || y == 31 {
+                grid[x * 32 + y] = full;
+            }
+        }
+    }
+    // Diagonal LT barrier from (1, 5) to (5, 1): open on (+x, +y), blocked on (-x, -y)
+    for i in 1..=5 {
+        grid[i * 32 + (6 - i)] = lt;
+    }
+    // Place a dummy toggle gate trap far inside the interior border so BFS runs
+    let mut traps = HashMap::new();
+    traps.insert((14, 30), 999_999u32);
+    let mut trap_scripts = HashMap::new();
+    // Use a real toggle-gate script from data/server if available; otherwise skip
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let real_scripts = index_trap_scripts(&root);
+    let Some((_, toggle_vpath)) = real_scripts.iter().find(|(_, vp)| {
+        root.read_text(vp).is_ok_and(|t| {
+            let c: String = t.chars().filter(|ch| !ch.is_whitespace()).collect();
+            c.contains("SetFightState(0)") && c.contains("SetFightState(1)")
+        })
+    }) else {
+        return;
+    };
+    trap_scripts.insert(999_999u32, toggle_vpath.clone());
+
+    let mut obstacles = HashMap::new();
+    obstacles.insert((0, 0), grid);
+    let map = crate::region::LoadedMap {
+        id: 9999,
+        folder: "diag_test".into(),
+        indoor: false,
+        cells: 512,
+        spawn_x: 8 * 32 + 16,
+        spawn_y: 8 * 32 + 16,
+        obstacles,
+        real_regions: [(0, 0)].into_iter().collect(),
+        traps,
+        npcs: Vec::new(),
+        objs: Vec::new(),
+    };
+    let (safe_zones, _) = build_safe_zones(&root, &[map], &trap_scripts);
+    let safe = safe_zones.get(&9999).expect("synthetic safe zone");
+
+    // Interior and the open-facing LT diagonal wall cells must be safe
+    assert!(safe.contains(&(8, 8)));
+    for i in 1..=5 {
+        assert!(safe.contains(&(i as i32, (6 - i) as i32)), "missing LT cell ({i}, {})", 6 - i);
+    }
+    // Top-left side behind the LT diagonal wall must NOT leak into safe_zones
+    assert!(!safe.contains(&(1, 1)), "BFS leaked across LT diagonal wall to (1, 1)");
+    assert!(!safe.contains(&(2, 2)), "BFS leaked across LT diagonal wall to (2, 2)");
+    assert!(!safe.contains(&(2, 3)), "BFS leaked across LT diagonal wall to (2, 3)");
+}
+
+#[test]
+fn server_jump_raycast_leaps_jumpfly_and_stops_at_normal_wall() {
+    let mut obs = HashMap::new();
+    let mut g = Box::new([0u8; 16 * 32]);
+    // Place low fence (OBSTACLE_JUMP_FLY) at gx=5, and solid wall (OBSTACLE_NORMAL) at gx=9 along gy=5
+    g[5 * 32 + 5] = jx_data::OBSTACLE_JUMP_FLY;
+    g[9 * 32 + 5] = jx_data::OBSTACLE_NORMAL;
+    obs.insert((53, 0, 0), g);
+    let traps = HashMap::new();
+    let toggle = HashSet::new();
+
+    // Jump east across gx=5 from gx=3 -> lands past gx=5 at gx=7..8, stopped before wall gx=9
+    let land = compute_jump_pos(&obs, &traps, &toggle, 53, 3 * 32 + 16, 5 * 32 + 16, 12 * 32, 5 * 32 + 16)
+        .expect("should jump across OBSTACLE_JUMP_FLY fence");
+    let lx_cell = land.0.div_euclid(32);
+    assert!(lx_cell > 5 && lx_cell < 9, "landed at cell {lx_cell}, pos {land:?}");
+
+    // Right next to solid wall at gx=8 aiming into gx=9 -> rejected
+    let blocked = compute_jump_pos(&obs, &traps, &toggle, 53, 8 * 32 + 24, 5 * 32 + 16, 10 * 32, 5 * 32 + 16);
+    assert!(blocked.is_none(), "expected blocked against normal wall, got {blocked:?}");
+}
+
+#[test]
+fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let tables = PlayerTables::load(&root);
+    let catalog = ItemCatalog::load(&root);
+
+    let mut role = Role {
+        name: "Huy".into(),
+        world: 53,
+        x: 50432,
+        y: 100864,
+        stats: CharacterStats::new_wood(&tables),
+        stat_dirty: false,
+        inv_dirty: false,
+        last_combat_tick: 0,
+        last_trap_id: 0,
+        dialog: None,
+        pending_events: Vec::new(),
+        pending_msgs: Vec::new(),
+        pending_warp: None,
+        open_box_at: None,
+        open_shop_at: None,
+        open_shop_id: 0,
+        open_ktc: false,
+        active_aura: None,
+        status: crate::combat::CombatStatus::default(),
+        last_move_at: None,
+        last_attack_at: None,
+        pk_switch_at: None,
+        revenge: None,
+        dir: 0,
+        last_pushed_sflags: 0,
+        team_id: 0,
+    };
+    let base_hp = role.stats.life_max;
+    role.stats.add_to_bag(ItemInstance {
+        uid: 10,
+        name: "测试衣".into(),
+        genre: crate::item::ITEM_GENRE_EQUIP,
+        count: 1,
+        detail: 2,
+        particular: 0,
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_faction: None,
+        quality: 1,
+        price: 100,
+        icon: String::new(),
+        obj_idx: 22,
+        min_dmg: 0,
+        max_dmg: 0,
+        defense: 30,
+        attack_rating_pct: 0,
+        durability: 15,
+        max_durability: 15,
+        width: 2,
+        height: 3,
+        grid_x: 0,
+        grid_y: 0,
+        grid_tab: 0,
+        gold_id: 0,
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 0,
+        magic: vec![MagicLine { attr_id: 85, val: 25, param3: 0 }],
+        magic_times: Vec::new(),
+    }).unwrap();
+    role.stats.equip_from_bag(10, &tables).unwrap();
+    assert_eq!(role.stats.life_max, base_hp + 25);
+    role.stats.life = role.stats.life_max;
+
+    let mut obs = HashMap::new();
+    obs.insert((53, 50432 / 512, 100864 / 1024), Box::new([0u8; 16 * 32]));
+
+    let data = role.to_role_data("huy");
+    assert_eq!(data.life_max, base_hp);
+    let restored = Role::from_role_data(&data, &tables, &catalog, &obs, (53, 50432, 100864));
+    assert_eq!(restored.stats.life_max, base_hp + 25);
+    assert_eq!(restored.stats.life, base_hp + 25);
+    assert_eq!(restored.stats.defense(), role.stats.defense());
+}
+
+#[test]
+fn role_data_roundtrip_preserves_horse_slot_10() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let tables = PlayerTables::load(&root);
+    let catalog = ItemCatalog::load(&root);
+
+    let mut role = Role {
+        name: "Huy".into(),
+        world: 53,
+        x: 50432,
+        y: 100864,
+        stats: CharacterStats::new_wood(&tables),
+        stat_dirty: false,
+        inv_dirty: false,
+        last_combat_tick: 0,
+        last_trap_id: 0,
+        dialog: None,
+        pending_events: Vec::new(),
+        pending_msgs: Vec::new(),
+        pending_warp: None,
+        open_box_at: None,
+        open_shop_at: None,
+        open_shop_id: 0,
+        open_ktc: false,
+        active_aura: None,
+        status: crate::combat::CombatStatus::default(),
+        last_move_at: None,
+        last_attack_at: None,
+        pk_switch_at: None,
+        revenge: None,
+        dir: 0,
+        last_pushed_sflags: 0,
+        team_id: 0,
+    };
+    role.stats.level = 36;
+    (role.stats.pk_value, role.stats.exp) = (7, -50);
+    let horse = ItemInstance {
+        uid: 198,
+        name: "Hồng Mã".into(),
+        genre: crate::item::ITEM_GENRE_EQUIP,
+        count: 1,
+        detail: 10,
+        particular: 4,
+        series: 0,
+        level: 3,
+        req_level: 30,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_faction: None,
+        quality: 0,
+        price: 10000,
+        icon: r"\spr\item\equip\horse\horse002.spr".into(),
+        obj_idx: 40,
+        min_dmg: 0,
+        max_dmg: 0,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: -1,
+        max_durability: 0,
+        width: 2,
+        height: 3,
+        grid_x: 0,
+        grid_y: 0,
+        grid_tab: 0,
+        gold_id: 0,
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 0,
+        magic: vec![
+            MagicLine { attr_id: 111, val: 20, param3: 0 },
+            MagicLine { attr_id: 85, val: 20, param3: 0 },
+        ],
+        magic_times: Vec::new(),
+    };
+    role.stats.add_to_bag(horse).unwrap();
+    role.stats.equip_from_bag(198, &tables).unwrap();
+    assert!(role.stats.equipped[10].is_some());
+
+    let data = role.to_role_data("huy");
+    assert_eq!(data.equipped.len(), 11);
+    assert_eq!(data.equipped[10].as_ref().map(|i| i.uid), Some(198));
+
+    let json = serde_json::to_string(&data).unwrap();
+    let parsed: RoleData = serde_json::from_str(&json).unwrap();
+    let mut obs = HashMap::new();
+    obs.insert((53, 50432 / 512, 100864 / 1024), Box::new([0u8; 16 * 32]));
+    let restored = Role::from_role_data(&parsed, &tables, &catalog, &obs, (53, 50432, 100864));
+    assert_eq!((restored.stats.pk_value, restored.stats.exp), (7, -50));
+    let worn_horse = restored.stats.equipped[10].as_ref().expect("horse preserved in slot 10");
+    assert_eq!(worn_horse.uid, 198);
+    assert_eq!(worn_horse.name, "Hồng Mã");
+    assert_eq!(worn_horse.particular, 4);
+    assert_eq!(worn_horse.level, 3);
+}
+
+#[test]
+fn starter_spawns_for_baling_and_jiangjin_are_walkable() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let slots = crate::world::load_worlds(&root);
+    let mut loaded_worlds = HashMap::new();
+    let mut obstacles = HashMap::new();
+    for wid in [20i32, 53, 99, 100, 101] {
+        let Some(slot) = slots.iter().find(|s| s.id == wid) else { return };
+        let Some(map) = crate::region::load_map(&root, slot) else { return };
+        loaded_worlds.insert(wid, (map.spawn_x, map.spawn_y));
+        for (k, g) in map.obstacles {
+            obstacles.insert((wid, k.0, k.1), g);
+        }
+    }
+    let (revive_positions, default_revive) = load_revive_positions(&root);
+    let fallback = (53, loaded_worlds[&53].0, loaded_worlds[&53].1);
+
+    for wid in [53i32, 20, 99, 100, 101] {
+        let sp = resolve_starter_spawn(
+            &obstacles,
+            &loaded_worlds,
+            &revive_positions,
+            &default_revive,
+            fallback,
+            wid,
+        );
+        assert_eq!(sp.0, wid);
+        assert!(
+            is_walkable_pos(&obstacles, wid, sp.1, sp.2),
+            "world {wid} spawn {sp:?} not walkable"
+        );
+    }
+
+    // Unknown / unloaded world ID safely falls back to Ba Lăng Huyện (53)
+    let sp_unk = resolve_starter_spawn(
+        &obstacles,
+        &loaded_worlds,
+        &revive_positions,
+        &default_revive,
+        fallback,
+        999,
+    );
+    assert_eq!(sp_unk, fallback);
+}
+
+#[test]
+fn starter_villages_99_100_101_have_watertight_safe_zones() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let slots = crate::world::load_worlds(&root);
+    let cases = [
+        (20i32, (113472, 199232), (108000, 190000)),
+        (99i32, (52160, 102368), (48000, 95000)),
+        (100i32, (51616, 101920), (46000, 95000)),
+        (101i32, (54048, 100896), (47000, 94000)),
+    ];
+    let mut maps = Vec::new();
+    for &(wid, _, _) in &cases {
+        let slot = slots.iter().find(|s| s.id == wid).expect("starter slot");
+        maps.push(crate::region::load_map(&root, slot).expect("starter map"));
+    }
+    let scripts = index_trap_scripts(&root);
+    let (safe_zones, _) = build_safe_zones(&root, &maps, &scripts);
+    for (wid, in_pt, out_pt) in cases {
+        let safe = safe_zones
+            .get(&wid)
+            .unwrap_or_else(|| panic!("world {wid} missing safe zone"));
+        assert!(!safe.is_empty(), "world {wid} empty safe zone");
+        assert!(
+            safe.contains(&(in_pt.0 / 32, in_pt.1 / 32)),
+            "world {wid} revive {in_pt:?} outside safe zone"
+        );
+        assert!(
+            !safe.contains(&(out_pt.0 / 32, out_pt.1 / 32)),
+            "world {wid} wilds {out_pt:?} leaked into safe zone"
+        );
+    }
+}
+
+#[test]
+fn all_ten_sect_hqs_and_five_starters_have_open_revive_positions() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let slots = crate::world::load_worlds(&root);
+    let target_worlds: [i32; 24] = [
+        20, 53, 99, 100, 101, 174, // starter villages + Long Tuyền Thôn
+        13, 25, 49, 59, 81, 103, 115, 131, 154, 183, // 10 sect HQs
+        1, 2, 11, 37, 121, 153, 162, 176, // 8 iconic cities/towns/maps
+    ];
+    let mut obstacles = HashMap::new();
+    for wid in target_worlds {
+        let slot = slots
+            .iter()
+            .find(|s| s.id == wid)
+            .unwrap_or_else(|| panic!("missing world {wid} in WorldSet.ini"));
+        let map = crate::region::load_map(&root, slot)
+            .unwrap_or_else(|| panic!("failed to load world {wid}"));
+        for (k, g) in map.obstacles {
+            obstacles.insert((wid, k.0, k.1), g);
+        }
+    }
+    let (revive_positions, default_revive) = load_revive_positions(&root);
+
+    for wid in target_worlds {
+        assert!(
+            default_revive.contains_key(&wid),
+            "world {wid} missing from RevivePos.ini"
+        );
+        let pts: Vec<(i32, i32, i32)> = revive_positions
+            .iter()
+            .filter_map(|(&(w, rid), &(x, y))| (w == wid).then_some((rid, x, y)))
+            .collect();
+        assert!(!pts.is_empty(), "world {wid} has no revive points");
+        for (rid, rx, ry) in pts {
+            assert!(
+                is_open_walkable_pos(&obstacles, wid, rx, ry, MIN_OUTDOOR_OPEN_CELLS),
+                "world {wid} revive id={rid} ({rx}, {ry}) is blocked or inside isolated pocket"
+            );
+        }
+    }
+
+    // Exact Ngũ Độc Giáo (world 183) revive entries + trapped pocket detection
+    assert_eq!(revive_positions.get(&(183, 70)), Some(&(55872, 85536)));
+    assert_eq!(revive_positions.get(&(183, 71)), Some(&(47712, 101664)));
+    assert!(!is_walkable_pos(&obstacles, 183, 43264, 93696), "wor midpoint is blocked");
+    assert!(is_walkable_pos(&obstacles, 183, 43184, 93744), "pocket cell itself is walkable");
+    assert!(
+        !is_open_walkable_pos(&obstacles, 183, 43184, 93744, MIN_OUTDOOR_OPEN_CELLS),
+        "(43184, 93744) must be detected as a trapped isolated pocket"
+    );
+}
+
+#[test]
+fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let slots = crate::world::load_worlds(&root);
+    let slot = slots
+        .iter()
+        .find(|s| s.id == 195)
+        .expect("missing world 195 (Nhạn Đãng Sơn) in WorldSet.ini");
+    let map = crate::region::load_map(&root, slot)
+        .expect("failed to load world 195 (Nhạn Đãng Sơn)");
+    assert!(!map.obstacles.is_empty(), "world 195 has no obstacle grids");
+    assert!(!map.npcs.is_empty(), "world 195 has no baked NPCs");
+    assert!(!map.traps.is_empty(), "world 195 has no traps");
+
+    let mut obstacles = HashMap::new();
+    for (k, g) in map.obstacles {
+        obstacles.insert((195, k.0, k.1), g);
+    }
+    // Arrival point from Long Tuyền Thôn: NewWorld(195, 682, 2863) -> pixels (21824, 91616)
+    assert!(
+        is_open_walkable_pos(&obstacles, 195, 682 * 32, 2863 * 32, MIN_OUTDOOR_OPEN_CELLS),
+        "world 195 entry (682, 2863) from Long Tuyền Thôn is blocked or trapped"
+    );
+}
+
+/// A server with the real item tables, no maps, and one role in game.
+fn world_with_role(acct: &str) -> Option<World> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let root = DataRoot::open(path).ok()?;
+    let player_tables = PlayerTables::load(&root);
+    let item_catalog = ItemCatalog::load(&root);
+    let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
+    let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
+    let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
+    Some(World {
+        accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 1,
+        spawn_y: 1,
+        frames: AtomicU64::new(0),
+        projectiles: Mutex::new(Vec::new()),
+    missiles: Mutex::new(Vec::new()),
+        next_session: AtomicU64::new(2),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        gold_templates: NpcGoldTemplateTable::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        player_tables,
+        loaded_worlds: HashMap::new(),
+        indoor_worlds: HashSet::new(),
+        revive_positions: HashMap::new(),
+        default_revive: HashMap::new(),
+        npcs: Mutex::new(Vec::new()),
+        map_objs: Vec::new(),
+        item_catalog,
+        repair_params: Default::default(),
+        ground_items: Mutex::new(Vec::new()),
+        next_uid: AtomicU32::new(1),
+        obstacles: HashMap::new(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        traps: HashMap::new(),
+        trap_scripts: HashMap::new(),
+        safe_zones: HashMap::new(),
+        toggle_gate_tids: HashSet::new(),
+    })
+}
+
+fn add_role(world: &World, acct: &str, faction: &str) {
+    let data = jx_role::starter_role_data(acct, acct, 1, 0, 53);
+    let mut role =
+        Role::from_role_data(&data, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
+    role.stats.faction = faction.into();
+    let account = Account { password: String::new(), role: Some(role), active_session: Some(9) };
+    world.accounts.lock().unwrap().insert(acct.into(), account);
+}
+
+#[test]
+fn only_the_people_of_a_channel_read_it() {
+    let Some(world) = world_with_role("me") else { return };
+    add_role(&world, "mate", "唐门");
+    add_role(&world, "kin", "少林派");
+    add_role(&world, "other", "唐门");
+    let say = |line: &str| command(line, &mut Some("me".to_string()), 1, &world);
+    let readers = || {
+        let mut accounts = world.accounts.lock().unwrap();
+        let mut out: Vec<String> = accounts
+            .iter_mut()
+            .filter_map(|(n, a)| {
+                let events = std::mem::take(&mut a.role.as_mut().unwrap().pending_events);
+                (!events.is_empty()).then(|| n.clone())
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert!(say("say all xin chào").ends_with("ok say\n"));
+    assert_eq!(readers(), ["kin", "mate", "other"]);
+    for closed in ["whisper", "tong"] {
+        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
+        assert!(readers().is_empty(), "{closed}");
+    }
+    assert!(say("say team a").ends_with("fail no_team\n"));
+    assert!(say("say faction a").ends_with("fail no_faction\n"));
+    assert!(readers().is_empty());
+
+    world.accounts.lock().unwrap().get_mut("me").unwrap().role.as_mut().unwrap().stats.faction = "少林派".into();
+    assert!(say("say faction a").starts_with("chat faction Tester a\n"));
+    assert_eq!(readers(), ["kin"]);
+    world.teams.lock().unwrap().make_for_test("me", &["mate"]);
+    assert!(say("say team a").ends_with("ok say\n"));
+    assert_eq!(readers(), ["mate"]);
+}
+
+#[test]
+fn death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner() {
+    let Some(world) = world_with_role("killer") else { return };
+    add_role(&world, "top", "少林派");
+    add_role(&world, "mate", "少林派");
+    add_role(&world, "far", "唐门");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        for (acct, x, y) in [("killer", 1000, 1000), ("top", 1500, 1000), ("mate", 1050, 1000), ("far", 2024, 1000)] {
+            let r = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+            r.world = 53;
+            r.x = x;
+            r.y = y;
+            r.stats.level = 10;
+            r.stats.exp = 0;
+            r.stats.next_exp = 10000;
+        }
+    }
+    world.teams.lock().unwrap().make_for_test("top", &["mate"]);
+
+    let ev = NpcDeathEvent {
+        acct: "killer".into(),
+        npc_id: 99,
+        exp: 1000,
+        hp_max: 1000,
+        npc_level: 10,
+        npc_elite: 0,
+        npc_name: "TestMob".into(),
+        npc_world: 53,
+        npc_x: 1000,
+        npc_y: 1000,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        treasure: 0,
+        series: 0,
+        script: String::new(),
+        prev_temps: [0, 0, 0],
+        damage_records: vec![
+            ("top".into(), 600),
+            ("killer".into(), 100),
+            ("far".into(), 300),
+        ],
+    };
+    let res = {
+        let mut accounts = world.accounts.lock().unwrap();
+        distribute_npc_death_exp(&world, &mut accounts, &ev)
+    };
+    // Killer (solo, in range) gets 100 EXP.
+    assert_eq!(res.killer_exp, (100, 0));
+    // Drop owner is the highest-damage party ("top"'s team) -> nearest member ("mate").
+    assert_eq!(res.drop_owner.as_deref(), Some("mate"));
+
+    let accounts = world.accounts.lock().unwrap();
+    let top_r = accounts.get("top").unwrap().role.as_ref().unwrap();
+    let mate_r = accounts.get("mate").unwrap().role.as_ref().unwrap();
+    let far_r = accounts.get("far").unwrap().role.as_ref().unwrap();
+    // Team pool = 600 EXP split equally (65% each = 390).
+    assert_eq!(top_r.stats.exp, 390);
+    assert_eq!(mate_r.stats.exp, 390);
+    assert!(top_r.pending_events.iter().any(|l| l.contains("390")));
+    assert!(mate_r.pending_events.iter().any(|l| l.contains("390")));
+    // Solo player at distance == 1024 (strict <) gets nothing.
+    assert_eq!(far_r.stats.exp, 0);
+    assert!(far_r.pending_events.is_empty());
+}
+
+/// Puts plain items of the given `(uid, width, height, tab, x, y)` in a room.
+fn fill(world: &World, box_room: bool, items: &[(u32, u8, u8, u8, u8, u8)]) {
+    let mut accounts = world.accounts.lock().unwrap();
+    let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+    role.open_box_at = Some((role.world, role.x, role.y));
+    let room = if box_room { &mut role.stats.store_box } else { &mut role.stats.bag };
+    room.clear();
+    for &(uid, width, height, grid_tab, grid_x, grid_y) in items {
+        let mut it = ItemCatalog::make_horse(uid, "x", 1, "a.spr");
+        (it.width, it.height, it.grid_tab, it.grid_x, it.grid_y) = (width, height, grid_tab, grid_x, grid_y);
+        room.push(it);
+    }
+}
+
+fn places(world: &World, box_room: bool) -> Vec<(u32, u8, u8, u8)> {
+    let accounts = world.accounts.lock().unwrap();
+    let stats = &accounts["acc"].role.as_ref().unwrap().stats;
+    let room = if box_room { &stats.store_box } else { &stats.bag };
+    let mut out: Vec<_> = room.iter().map(|i| (i.uid, i.grid_tab, i.grid_x, i.grid_y)).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_item_put_on_another_one_changes_places_with_it() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+    // Same size: they change places. The reply names the item that made room.
+    fill(&world, false, &[(101, 1, 1, 0, 0, 0), (102, 1, 1, 1, 5, 5)]);
+    assert!(run("bag_move 101 1 5 5").ends_with("ok bag_move 101 102\n"));
+    assert_eq!(places(&world, false), [(101, 1, 5, 5), (102, 0, 0, 0)]);
+
+    // The old place of the small item is too small for the sword: first free place.
+    fill(&world, false, &[(101, 1, 1, 0, 5, 9), (102, 2, 4, 0, 0, 0)]);
+    assert!(run("bag_move 101 0 1 1").ends_with("ok bag_move 101 102\n"));
+    assert_eq!(places(&world, false), [(101, 0, 1, 1), (102, 0, 2, 0)]);
+
+    // The two overlap after the exchange unless the sword looks for another place.
+    fill(&world, false, &[(101, 2, 2, 0, 0, 0), (102, 2, 2, 0, 2, 0)]);
+    assert!(run("bag_move 101 0 1 0").ends_with("ok bag_move 101 102\n"));
+    assert_eq!(places(&world, false), [(101, 0, 1, 0), (102, 0, 3, 0)]);
+
+    // Two items in the way: refused, nothing moves.
+    let two = [(101, 2, 1, 0, 0, 0), (102, 1, 1, 0, 2, 0), (103, 1, 1, 0, 3, 0)];
+    fill(&world, false, &two);
+    assert!(run("bag_move 101 0 2 0").ends_with("fail no_space\n"));
+    assert_eq!(places(&world, false), [(101, 0, 0, 0), (102, 0, 2, 0), (103, 0, 3, 0)]);
+
+    // Bag and chest, both ways.
+    fill(&world, false, &[(101, 1, 2, 0, 0, 0)]);
+    fill(&world, true, &[(201, 1, 1, 2, 3, 3)]);
+    assert!(run("box_put 101 2 3 2").ends_with("ok box_put 101 201\n"));
+    assert_eq!((places(&world, false), places(&world, true)), (vec![(201, 0, 0, 0)], vec![(101, 2, 3, 2)]));
+    assert!(run("box_take 101 0 0 0").ends_with("ok box_take 101 201\n"));
+    assert_eq!((places(&world, false), places(&world, true)), (vec![(101, 0, 0, 0)], vec![(201, 2, 3, 2)]));
+    fill(&world, true, &[(201, 1, 1, 0, 0, 0), (202, 1, 1, 0, 1, 0)]);
+    assert!(run("box_move 201 0 1 0").ends_with("ok box_move 201 202\n"));
+    assert_eq!(places(&world, true), [(201, 0, 1, 0), (202, 0, 0, 0)]);
+
+    // A full bag has no room for the larger item of the chest: refused, nothing is lost.
+    let full: Vec<_> =
+        (0..300u32).map(|i| (1000 + i, 1, 1, (i / 60) as u8, (i % 6) as u8, (i % 60 / 6) as u8)).collect();
+    fill(&world, false, &full);
+    fill(&world, true, &[(201, 1, 2, 0, 0, 0)]);
+    let before = (places(&world, false), places(&world, true));
+    assert!(run("box_put 1000 0 0 0").ends_with("fail box_no_space\n"));
+    assert_eq!((places(&world, false), places(&world, true)), before);
+}
+
+#[test]
+fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    let wear = || {
+        let mut it = ItemCatalog::make_horse(50, "x", 1, "a.spr");
+        (it.width, it.height) = (2, 2);
+        world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.equipped[10] = Some(it);
+    };
+    let worn = || world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.equipped[10].is_some();
+
+    wear();
+    fill(&world, false, &[(101, 1, 1, 1, 0, 0)]);
+    // Taken cells, outside the grid, no such page, half a place: nothing moves.
+    for (place, reason) in [
+        ("1 0 0", "fail bag_no_space"),
+        ("0 5 0", "fail bag_no_space"),
+        ("0 255 255", "fail bag_no_space"),
+        ("5 0 0", "fail invalid_tab"),
+        ("0 1", "fail unequip <slot> [tab gx gy]"),
+        ("0 1 x", "fail unequip <slot> [tab gx gy]"),
+        ("0 1 1 1", "fail unequip <slot> [tab gx gy]"),
+    ] {
+        let reply = run(&format!("unequip 10 {place}"));
+        assert!(reply.ends_with(&format!("{reason}\n")), "{place}: {reply}");
+        assert!(worn() && places(&world, false) == [(101, 1, 0, 0)], "{place}");
+    }
+    assert!(run("unequip 10 1 3 4").ends_with("ok unequip 10\n"));
+    assert!(!worn());
+    assert_eq!(places(&world, false), [(50, 1, 3, 4), (101, 1, 0, 0)]);
+
+    // Without a place it goes to the first free one, as before.
+    wear();
+    fill(&world, false, &[(101, 1, 1, 0, 0, 0)]);
+    assert!(run("unequip 10").ends_with("ok unequip 10\n"));
+    assert_eq!(places(&world, false), [(50, 0, 1, 0), (101, 0, 0, 0)]);
+}
+
+#[test]
+fn the_same_medicine_still_stacks_instead_of_changing_places() {
+    let Some(world) = world_with_role("acc") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bag = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats.bag;
+        bag.clear();
+        for (uid, x) in [(7, 0), (8, 1)] {
+            let mut it = world.item_catalog.make_potion(uid, 0, 1, 3).unwrap();
+            (it.grid_tab, it.grid_x, it.grid_y) = (0, x, 0);
+            bag.push(it);
+        }
+    }
+    let reply = command("bag_move 7 0 1 0", &mut Some("acc".to_string()), 1, &world);
+    assert!(reply.ends_with("ok bag_move 7\n"), "{reply}");
+    let accounts = world.accounts.lock().unwrap();
+    let bag = &accounts["acc"].role.as_ref().unwrap().stats.bag;
+    assert_eq!(bag.iter().map(|i| (i.uid, i.count)).collect::<Vec<_>>(), [(8, 6)]);
+}
+
+#[test]
+fn an_open_shop_stops_the_player_but_accepts_the_same_position() {
+    let Some(world) = world_with_role("a") else { return };
+    let mut account = Some("a".to_string());
+    let (x, y) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.stats.move_state = MoveState::Run;
+        (role.x, role.y)
+    };
+    let state = || {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["a"].role.as_ref().unwrap();
+        (role.x, role.y, role.stats.move_state)
+    };
+
+    let reply = command(&format!("move {x} {y} stand"), &mut account, 1, &world);
+    assert_eq!(reply, format!("ok move {x} {y}\n"));
+    assert_eq!(state(), (x, y, MoveState::Stand));
+
+    let reply = command(&format!("move {} {y} run", x + 8), &mut account, 1, &world);
+    assert_eq!(reply, format!("fail blocked {x} {y}\n"));
+    assert_eq!(state(), (x, y, MoveState::Stand));
+}
+
+#[test]
+fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut account = Some("acc".to_string());
+    let mut run = |line: &str| command(line, &mut account, 1, &world);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats;
+        stats.add_potion(&world.item_catalog, 0, 1, 2, &mut || 7).unwrap();
+    }
+
+    for slot in ["0", "10", "x"] {
+        assert!(run(&format!("bindpotion {slot} 0 1")).starts_with("fail bindpotion <1-9>"));
+        assert!(run(&format!("usepotion {slot}")).starts_with("fail usepotion <1-9>"));
+    }
+    assert!(run("usepotion 9").ends_with("ok usepotion 0\n"), "slot 9 starts empty");
+    let bound = run("bindpotion 9 0 1");
+    assert!(bound.ends_with("ok bindpotion 9\n"), "{bound}");
+    assert!(bound.contains(" pot9=2 qpot9=0:1 ") && bound.contains(" qpot8=none "), "{bound}");
+    let used = run("usepotion 9");
+    assert!(used.ends_with("ok usepotion 9\n"), "{used}");
+    assert!(used.contains(" pot9=1 "), "{used}");
+
+    let accounts = world.accounts.lock().unwrap();
+    let saved = accounts["acc"].role.as_ref().unwrap().to_role_data("acc");
+    assert_eq!(saved.quick_potions[8], Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }));
+    let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
+    assert_eq!(back.stats.quick_potions, saved.quick_potions);
+}
+
+#[test]
+fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let Ok(root) = DataRoot::open(path) else { return };
+    let tables = PlayerTables::load(&root);
+    let catalog = crate::item::ItemCatalog::load(&root);
+    let obs = HashMap::new();
+    let mut role = Role::from_role_data(
+        &jx_role::starter_role_data("acc", "tester", 1, 0, 174),
+        &tables,
+        &catalog,
+        &obs,
+        (174, 100 * 32 + 16, 100 * 32 + 16),
+    );
+    role.stats.fight_state = 0;
+    role.stat_dirty = false;
+
+    let mut safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+    let mut town_safe = HashSet::new();
+    town_safe.insert((100, 100));
+    safe_zones.insert(174, town_safe);
+
+    let prev_world = role.world;
+    let prev_fight = role.stats.fight_state;
+    role.world = 195;
+    role.x = 682 * 32;
+    role.y = 2863 * 32;
+    let _ = sync_world_transition_fight_state(&safe_zones, prev_world, prev_fight, &mut role);
+    assert_eq!(role.stats.fight_state, 1);
+    assert!(role.stat_dirty);
+}
+
+#[test]
+fn a_ladder_query_returns_the_lines_of_one_board() {
+    let Some(world) = world_with_role("acc") else { return };
+    let ask = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    assert_eq!(ask("ladder 2"), "ladder_end 2\nok ladder\n", "no boards yet");
+
+    let entry = |name: &str, value| LadderEntry { name: name.into(), value };
+    let mut boards = vec![Vec::new(); LADDER_COUNT];
+    boards[1] = vec![entry("Đại Hiệp", 5_000_000_000), entry("a|b", 7)];
+    *world.ladder.lock().unwrap() = boards;
+    assert_eq!(ask("ladder 2"), "ladder 2|5000000000|Đại Hiệp\nladder 2|7|a|b\nladder_end 2\nok ladder\n");
+    assert_eq!(ask("ladder 25"), "ladder_end 25\nok ladder\n");
+    for bad in ["ladder", "ladder 0", "ladder 26", "ladder -1", "ladder x"] {
+        assert!(ask(bad).starts_with("fail ladder"), "{bad}");
+    }
+    assert!(command("ladder 1", &mut None, 1, &world).starts_with("fail login"));
+}
+
+#[test]
+fn in_sync_region_matches_3x3_512x1024_grid() {
+    let px = 512 * 10 + 100;
+    let py = 1024 * 5 + 200;
+    assert!(in_sync_region(px, py, px, py));
+    assert!(in_sync_region(512 * 9, 1024 * 4, px, py));
+    assert!(in_sync_region(512 * 11 + 511, 1024 * 6 + 1023, px, py));
+    assert!(!in_sync_region(512 * 8 + 511, py, px, py));
+    assert!(!in_sync_region(512 * 12, py, px, py));
+    assert!(!in_sync_region(px, 1024 * 3 + 1023, px, py));
+    assert!(!in_sync_region(px, 1024 * 7, px, py));
+}
+
+#[test]
+fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
+    let Some(world) = world_with_role("acc") else { return };
+    let (pw, px, py) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = 512 * 10 + 100;
+        role.y = 1024 * 10 + 100;
+        (role.world, role.x, role.y)
+    };
+    let make_npc = |id: u32, x: i32, y: i32, name: &str| NpcInstance {
+        id,
+        world: pw,
+        template: 1,
+        name: name.into(),
+        base_name: name.into(),
+        script: String::new(),
+        kind: 0,
+        level: 1,
+        elite: 0,
+        can_be_gold: false,
+        gold_type: None,
+        series: 0,
+        treasure: 0,
+        base_treasure: 0,
+        cur_frame: 0,
+        spawn_x: x,
+        spawn_y: y,
+        x,
+        y,
+        hp: 100,
+        hp_max: 100,
+        exp: 10,
+        ar: 10,
+        def: 10,
+        min_dmg: 1,
+        max_dmg: 2,
+        walk_speed: 4,
+        attack_frame: 18,
+        ai_mode: 5,
+        vision_radius: 400,
+        active_radius: 400,
+        phys_res: 0,
+        fire_res: 0,
+        cold_res: 0,
+        light_res: 0,
+        poison_res: 0,
+        phys_res_max: 0,
+        fire_res_max: 0,
+        cold_res_max: 0,
+        light_res_max: 0,
+        poison_res_max: 0,
+        life_replenish: 0,
+        hit_recover: 0,
+        hurt_frame: 10,
+        base_hp_max: 100,
+        base_exp: 10,
+        base_ar: 10,
+        base_def: 10,
+        base_min_dmg: 1,
+        base_max_dmg: 2,
+        base_walk_speed: 4,
+        base_has_drops: false,
+        base_phys_res: 0,
+        base_fire_res: 0,
+        base_cold_res: 0,
+        base_light_res: 0,
+        base_poison_res: 0,
+        base_phys_res_max: 0,
+        base_fire_res_max: 0,
+        base_cold_res_max: 0,
+        base_light_res_max: 0,
+        base_poison_res_max: 0,
+        base_life_replenish: 0,
+        revive_ticks: 100,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        state: NpcState::Stand,
+        aggro: None,
+        next_attack_tick: 0,
+        patrol_target: None,
+        next_patrol_tick: 0,
+        slow_until: 0,
+        stun_until: 0,
+        poison_ticks: 0,
+        poison_dmg: 0,
+        next_poison_tick: 0,
+        poison_interval: 0,
+        poison_caster: None,
+        curses: Vec::new(),
+        death_calc_exp: Default::default(),
+        cur_camp: None,
+    };
+    let far_x = px + 512 * 3;
+    let far_y = py;
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.push(make_npc(101, px + 50, py + 50, "NearNpc"));
+        npcs.push(make_npc(102, px + 512, py - 1024, "AdjRegionNpc"));
+        npcs.push(make_npc(103, far_x, far_y, "FarNpc"));
+    }
+    // Client tries to snoop at far_x, far_y with max radius 4000x8000.
+    let reply = command(
+        &format!("npcs {far_x} {far_y} 4000 8000"),
+        &mut Some("acc".to_string()),
+        1,
+        &world,
+    );
+    assert!(reply.contains("NearNpc"), "{reply}");
+    assert!(reply.contains("AdjRegionNpc"), "{reply}");
+    assert!(!reply.contains("FarNpc"), "must not leak distant NPC: {reply}");
+}
+
+#[test]
+fn warp_blocks_dead_combat_and_disabled_town_portal() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.life = 0;
+    }
+    let dead_res = run("warp 53");
+    assert!(dead_res.contains("fail player_dead") && dead_res.contains("msg "), "{dead_res}");
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.life = role.stats.life_max;
+        role.stats.fight_state = 1;
+    }
+    let combat_res = run("warp 53");
+    assert!(combat_res.contains("fail in_combat") && combat_res.contains("msg "), "{combat_res}");
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 0;
+        role.stats.disabled_use_town_p = true;
+    }
+    let disabled_res = run("warp 53");
+    assert!(
+        disabled_res.contains("fail town_portal_disabled") && disabled_res.contains("msg "),
+        "{disabled_res}"
+    );
+}
+
+#[test]
+fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+    // buy_portal command must be removed.
+    let buy_res = run("buy_portal");
+    assert!(buy_res.starts_with("fail "), "buy_portal should be removed: {buy_res}");
+
+    // Prepare role with cash, no town portal items, fight_state = 1.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 5000;
+        role.stats.fight_state = 1;
+        role.stats.disabled_use_town_p = false;
+        role.stats.bag.retain(|i| i.genre != ITEM_GENRE_TOWNPORTAL);
+    }
+    let no_item = run("use_portal");
+    assert!(no_item.contains("fail no_portal"), "{no_item}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["acc"].role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 5000, "must not charge 500 cash fallback");
+    }
+
+    // Grant 3 TownPortal items and bind slot 8 to TownPortal.
+    let first_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let granted = grant_town_portals(&world.item_catalog, &mut role.stats, 3, || {
+            world.next_uid.fetch_add(1, Ordering::Relaxed)
+        });
+        assert_eq!(granted, 3, "expected TownPortal template in catalog");
+        role.stats.quick_potions[7] = Some(QuickPotionRef {
+            genre: ITEM_GENRE_TOWNPORTAL,
+            detail: 0,
+            level: 1,
+        });
+        role.stats
+            .bag
+            .iter()
+            .find(|i| i.genre == ITEM_GENRE_TOWNPORTAL)
+            .unwrap()
+            .uid
+    };
+
+    // 1) All three paths must reject when fight_state == 0.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats.fight_state = 0;
+    }
+    for cmd in ["use_portal".to_string(), "usepotion 8".to_string(), format!("useitem {first_uid}")] {
+        let res = run(&cmd);
+        assert!(res.contains("fail not_in_combat"), "{cmd}: {res}");
+    }
+
+    // 2) All three paths must reject when disabled_use_town_p == true.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.disabled_use_town_p = true;
+    }
+    for cmd in ["use_portal".to_string(), "usepotion 8".to_string(), format!("useitem {first_uid}")] {
+        let res = run(&cmd);
+        assert!(res.contains("fail town_portal_disabled"), "{cmd}: {res}");
+    }
+
+    // 3) All three paths succeed in combat when sitting, stand up, and consume 1 item each.
+    for (expected_rem, cmd) in [
+        (2, "use_portal".to_string()),
+        (1, "usepotion 8".to_string()),
+        (0, format!("useitem {first_uid}")),
+    ] {
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.fight_state = 1;
+            role.stats.disabled_use_town_p = false;
+            role.stats.move_state = MoveState::Sit;
+        }
+        let res = run(&cmd);
+        assert!(res.contains("warp "), "{cmd}: {res}");
+        assert!(res.contains(&format!("(Còn {expected_rem} lá)")), "{cmd}: {res}");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["acc"].role.as_ref().unwrap();
+        assert_eq!(role.stats.move_state, MoveState::Stand, "{cmd} must stand up");
+        assert_eq!(role.stats.fight_state, 0, "{cmd} must clear fight_state");
+        assert_eq!(role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL), expected_rem);
+    }
+}
+
+#[test]
+fn legacy_portals_counter_migrates_to_bag_items() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut data = jx_role::starter_role_data("acc", "tester", 1, 0, 53);
+    data.portals = 3;
+    let role = Role::from_role_data(
+        &data,
+        &world.player_tables,
+        &world.item_catalog,
+        &HashMap::new(),
+        (53, 100, 100),
+    );
+    assert_eq!(role.stats.bag_genre_count(ITEM_GENRE_TOWNPORTAL), 3);
+    let resaved = role.to_role_data("acc");
+    assert_eq!(resaved.portals, 0, "migrated counter must be zeroed on save");
+}

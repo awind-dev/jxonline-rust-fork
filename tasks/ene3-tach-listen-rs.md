@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 3
 parent:
 deps: []
-owner:
+owner: huynq55-v3
 ---
 
 # [Gameserver] Tách `listen.rs` (10.346 dòng) thành module directory
@@ -31,9 +31,9 @@ Có thể chia thành 2 PR nhỏ để dễ review (PR 1: tách `tests.rs` + `wo
 
 ## Hoàn thành khi
 
-- [ ] `bins/gameserver/src/listen.rs` được thay bằng `bins/gameserver/src/listen/` theo các module trên (hoặc tương đương hợp lý).
-- [ ] `cargo test -p gameserver` pass toàn bộ, không phát sinh warning mới.
-- [ ] Không thay đổi hành vi/logic game.
+- [x] `bins/gameserver/src/listen.rs` được thay bằng `bins/gameserver/src/listen/` theo các module trên (hoặc tương đương hợp lý).
+- [x] `cargo test -p gameserver` pass toàn bộ, không phát sinh warning mới.
+- [x] Không thay đổi hành vi/logic game.
 
 ## Ngoài phạm vi
 
