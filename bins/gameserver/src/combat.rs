@@ -362,6 +362,8 @@ impl NpcState {
 pub struct CombatStatus {
     pub slow_until: u64,
     pub stun_until: u64,
+    /// `KNpc::DoHurt` (`0x08099270`) stagger end tick (shared by PvE and PvP, `ecs8`).
+    pub hurt_until: u64,
     pub poison_ticks: u16,
     pub poison_dmg: i32,
     pub next_poison_tick: u64,
@@ -373,6 +375,36 @@ pub struct CombatStatus {
 impl CombatStatus {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Returns `true` when stunned or staggered (`DoHurt`), blocking move/cast/attack.
+    #[inline]
+    pub fn is_locked(&self, now: u64) -> bool {
+        now < self.stun_until || now < self.hurt_until
+    }
+
+    /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope):
+    /// shared by both players (`Role`) and monsters (`NpcInstance`).
+    /// - ignored if already hurt, dead, or `hit_recover >= 100`
+    /// - triggers with 50% chance (`g_Random(100) > 49`)
+    /// - duration is `(hurt_frame * (100 - hit_recover) / 100).max(1)` frames
+    pub fn try_do_hurt(
+        &mut self,
+        now: u64,
+        hurt_frame: i32,
+        hit_recover: i32,
+        is_dead: bool,
+        seed: u64,
+    ) -> bool {
+        if is_dead || now < self.hurt_until || hit_recover >= 100 {
+            return false;
+        }
+        if rng_percent(seed) < 50 {
+            return false;
+        }
+        let frames = (hurt_frame.max(1) * (100 - hit_recover) / 100).max(1) as u64;
+        self.hurt_until = now + frames;
+        true
     }
 
     pub fn prune_curses(&mut self, now: u64) {
@@ -2345,6 +2377,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             status: CombatStatus {
                 slow_until: 0,
                 stun_until: 0,
+                hurt_until: 0,
                 poison_ticks: 2,
                 poison_dmg: 25,
                 next_poison_tick: 100,
@@ -3006,5 +3039,28 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert_eq!(npc.status.poison_dmg, role_status.poison_dmg);
         assert_eq!(npc.status.poison_ticks, role_status.poison_ticks);
         assert_eq!(npc.status.poison_interval, role_status.poison_interval);
+    }
+
+    #[test]
+    fn player_do_hurt_matches_0x08099270_and_locks_actions_ecs8() {
+        let mut st = CombatStatus::default();
+        // Dead or HitRecover >= 100 never stagger.
+        for seed in 0..32u64 {
+            assert!(!st.try_do_hurt(100, 10, 0, true, seed));
+            assert!(!st.try_do_hurt(100, 10, 100, false, seed));
+        }
+        // Find a triggering seed (50% chance).
+        let hit_seed = (0..128u64).find(|&s| rng_percent(s) >= 50).unwrap();
+        let miss_seed = (0..128u64).find(|&s| rng_percent(s) < 50).unwrap();
+        assert!(!st.try_do_hurt(100, 10, 40, false, miss_seed));
+        assert!(!st.is_locked(100));
+
+        assert!(st.try_do_hurt(100, 10, 40, false, hit_seed));
+        // Duration = max(1, 10 * (100 - 40) / 100) = 6 frames -> hurt_until = 106.
+        assert_eq!(st.hurt_until, 106);
+        assert!(st.is_locked(105));
+        assert!(!st.is_locked(106));
+        // Does not re-trigger while already staggered.
+        assert!(!st.try_do_hurt(103, 10, 0, false, hit_seed));
     }
 }

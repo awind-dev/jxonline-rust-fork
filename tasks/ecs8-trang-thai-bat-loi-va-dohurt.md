@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: c3t3
 deps: [q32w]
-owner:
+owner: huynq55-v3
 ---
 
 # [Hiệu ứng] Trạng thái bất lợi đầy đủ (DoHurt người chơi, thiêu đốt, hiển thị icon)
@@ -26,10 +26,10 @@ Sau `ly24` (choáng và băng sát) và `q32w` (dùng chung `CombatStatus` cho c
 
 ## Hoàn thành khi
 
-- [ ] `DoHurt` hoạt động cho cả người chơi lẫn quái theo đúng `0x08099270` và có unit test.
-- [ ] Trạng thái thiêu đốt được xác minh với `re/dump/jx_linux_y` (sửa hoặc ghi rõ là stub trong `RE.md`).
-- [ ] Các trạng thái bất lợi & bùa chú có trong `状态图形对照表.txt` hiển thị đúng phía client cho NPC, nhân vật mình và người chơi khác.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] `DoHurt` hoạt động cho cả người chơi lẫn quái theo đúng `0x08099270` và có unit test.
+- [x] Trạng thái thiêu đốt được xác minh với `re/dump/jx_linux_y` (sửa hoặc ghi rõ là stub trong `RE.md`).
+- [x] Các trạng thái bất lợi & bùa chú có trong `状态图形对照表.txt` hiển thị đúng phía client cho NPC, nhân vật mình và người chơi khác.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 

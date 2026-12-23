@@ -399,6 +399,11 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     if fatal_extra > 0 {
         target.stats.life = (target.stats.life - fatal_extra).max(0);
     }
+    if target.stats.life > 0 {
+        target
+            .status
+            .try_do_hurt(now, 10, tb.hit_recover, false, seed ^ 0x4855_5254);
+    }
     if roll_knockback(eval.knockback_pct, seed ^ 0x4B42) {
         let dx = target.x - attacker.x;
         let dy = target.y - attacker.y;

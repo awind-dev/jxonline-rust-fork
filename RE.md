@@ -752,3 +752,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KNpcAI::CommonAction()` | `0x080a6210` | `m_Kind == 3` (`dialoger`) gửi `do_stand`; ngược lại 80% đi về gốc `(m_OriginX, m_OriginY)`, 20% (`g_Random(100) > 79`) đi lệch ngẫu nhiên trong `m_CurrentActiveRadius / 2` (số lẻ lấy âm). | `combat.rs` (`NpcInstance::common_action`) |
 | `KNpcAI::KeepActiveRange()` | `0x080a64a0` | Nếu khoảng cách bình phương tới gốc `> m_ActiveRadius²` thì thu `m_CurrentActiveRadius = m_ActiveRadius >> 1`; nếu `> m_CurrentActiveRadius²` trả `TRUE` (đi về gốc), ngược lại khôi phục `m_CurrentActiveRadius = m_ActiveRadius` và trả `FALSE`. | `combat.rs` (`NpcInstance::keep_active_range`) |
 | `KNpcAI::Flee(nIdx)` | `0x080a6330` | Tính `ratio = (x1 << 10) / (x1 + 1 + y1)`, `xHeft = (ratio * 100) >> 10`, `yHeft = ((0x400 - ratio) * 100) >> 10`, bước ra xa `(x2, y2)` theo dấu từng trục. | `combat.rs` (`NpcInstance::flee_target`) |
+
+---
+
+## Phần 17 - `DoHurt` người chơi và xác minh trạng thái thiêu đốt (`ecs8`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm / Trạng thái | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DoHurt(nAntiHitRecover)` | `0x08099270` | Dùng chung cho cả người chơi và quái: bỏ qua nếu đang `do_hurt`/`do_death` hoặc `HitRecover >= 100`; tỉ lệ 50% (`g_Random(100) > 49`); thời gian khựng `max(1, HurtFrame * (100 - HitRecover) / 100)`. | `combat.rs` (`CombatStatus::try_do_hurt`, `CombatStatus::is_locked`), `pk.rs` (`strike`), `listen/commands.rs` |
+| `m_BurnState` (thiêu đốt) | `0x0809f6f0` | **Không tồn tại** trong `KNpc::ProcessState` (chỉ có `m_FreezeState`, `m_StunState`, `m_PoisonState`). Tương tự `KNpcAttribModify::BurnTimeReduceP` (`0x080acac0`) là stub rỗng 5 byte. | Không cài đặt trạng thái thiêu đốt giả. |
+| `状态图形对照表.txt` | SHXT 2006 | `Status1..5` là cờ nội bộ `Special` (Choáng = `Status50` `\spr\skill\补充\mag_spe_眩晕.spr`, Độc, Băng, Đốt stub, Hỗn loạn); `Status6..107` là hiệu ứng bùa/buff/aura được nối qua `state_special_id`. | `listen/mod.rs` (`active_visual_state_ids`) |
