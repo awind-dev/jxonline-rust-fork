@@ -33,6 +33,21 @@ pub struct MapView {
     pub loaded: HashMap<(i32, i32), Entity>,
     pub missing: HashSet<(i32, i32)>,
     pub obstacles: HashMap<(i32, i32), jx_data::Obstacles>,
+    region_bios: HashMap<(i32, i32), Vec<BioSortEntry>>,
+}
+
+struct BioSortEntry {
+    entity: Entity,
+    local_x: f32,
+    local_y: f32,
+    is_line: bool,
+    is_anim: bool,
+    x0: i32,
+    x1: i32,
+    op1: (i32, i32),
+    op2: (i32, i32),
+    base_foot: f32,
+    cur_foot: f32,
 }
 
 impl MapView {
@@ -55,6 +70,7 @@ impl MapView {
         self.region_pixels.clear();
         self.region_ground_handles.clear();
         self.region_missing_cells.clear();
+        self.region_bios.clear();
         // Release cached frame images from the previous map so animated sprites do not leak VRAM.
         self.images.clear();
     }
@@ -382,6 +398,9 @@ pub struct Bio {
     pub x: i32,
     pub y: i32,
     pub foot: f32,
+    pub op1: (i32, i32),
+    pub op2: (i32, i32),
+    pub is_line: bool,
     pub order: u16,
     pub is_above: bool,
     pub frame_draw: bool,
@@ -414,7 +433,8 @@ pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
             scene_to_screen(op1.0, op1.1, op1.2)
         };
         // Point-sorted objects store their base at oPos1.y; line/tree objects span oPos1..oPos2.
-        let foot = if (props & 0x300) == 0 {
+        let is_line = (props & 0x300) != 0;
+        let foot = if !is_line {
             (op1.1 as f32) * 0.5
         } else {
             ((op1.1 + op2.1) as f32) * 0.25
@@ -425,6 +445,9 @@ pub fn buildin_objects(d: &[u8]) -> Vec<Bio> {
             x,
             y,
             foot,
+            op1: (op1.0, op1.1),
+            op2: (op2.0, op2.1),
+            is_line,
             order,
             is_above,
             frame_draw,
@@ -666,6 +689,7 @@ fn spawn_prepared(
         }
     }
 
+    let mut bio_entries: Vec<BioSortEntry> = Vec::new();
     for (bio, spr) in p.bios {
         let idx = if bio.frame < spr.frames.len() { bio.frame } else { 0 };
         let Some(f) = spr.frame(idx) else { continue };
@@ -685,7 +709,8 @@ fn spawn_prepared(
             -((draw_y - k.1 * REGION_H) as f32),
             global_z - GROUND_Z,
         );
-        if is_loop_anim(&spr) {
+        let is_anim = is_loop_anim(&spr);
+        let child = if is_anim {
             let Some((handles, offsets)) = cached_frame_set(&mut view.images, images, &bio.name, &spr) else {
                 continue;
             };
@@ -697,24 +722,140 @@ fn spawn_prepared(
             if let Some(anim) = make_world_anim(handles, offsets, pos, idx, &spr) {
                 ent.insert(anim);
             }
-            let child = ent.id();
-            commands.entity(e).add_child(child);
+            ent.id()
         } else {
             let Some(handle) = cached_frame_image(&mut view.images, images, &bio.name, idx, &spr) else {
                 continue;
             };
-            let child = commands
+            commands
                 .spawn((
                     Sprite::from_image(handle),
                     Anchor::TOP_LEFT,
                     Transform::from_translation(pos),
                 ))
-                .id();
-            commands.entity(e).add_child(child);
+                .id()
+        };
+        commands.entity(e).add_child(child);
+        if !bio.is_above {
+            bio_entries.push(BioSortEntry {
+                entity: child,
+                local_x: pos.x,
+                local_y: pos.y,
+                is_line: bio.is_line,
+                is_anim,
+                x0: draw_x,
+                x1: draw_x + f.width as i32,
+                op1: bio.op1,
+                op2: bio.op2,
+                base_foot: bio.foot,
+                cur_foot: bio.foot,
+            });
         }
     }
 
+    view.region_bios.insert(k, bio_entries);
     view.loaded.insert(k, e);
+    resolve_region_line_depths(commands, view, k);
+}
+
+/// Adjust a line/wall BuildinObj's 1D sort Y so overlapping point props in front of
+/// the line segment (`op1 -> op2`) are never clipped behind it (e.g. Ba Lang Huyen
+/// grocery props vs `house067_2\3.spr`).
+fn resolve_line_foot(
+    line_op1: (i32, i32),
+    line_op2: (i32, i32),
+    line_x0: i32,
+    line_x1: i32,
+    base_foot: f32,
+    points: &[((i32, i32), i32, i32, f32)],
+) -> f32 {
+    let (a, b) = if line_op1.0 <= line_op2.0 {
+        (line_op1, line_op2)
+    } else {
+        (line_op2, line_op1)
+    };
+    let dx = (b.0 - a.0) as f64;
+    if dx.abs() < 1.0 {
+        return base_foot;
+    }
+    let ay = a.1 as f64 * 0.5;
+    let by = b.1 as f64 * 0.5;
+    let dy = by - ay;
+    let min_y = ay.min(by) as f32;
+    let max_y = ay.max(by) as f32;
+
+    let mut upper_cap: Option<f32> = None; // must draw behind these front points
+    let mut lower_floor: Option<f32> = None; // must draw in front of these back points
+
+    for &(p_op1, p_x0, p_x1, p_foot) in points {
+        if p_x1 <= line_x0 || p_x0 >= line_x1 {
+            continue;
+        }
+        let px = p_op1.0 as f64;
+        let py = p_op1.1 as f64 * 0.5;
+        let cross = dx * (py - ay) - dy * (px - a.0 as f64);
+        if cross > 0.0 && base_foot >= p_foot {
+            let want = (p_foot - 0.1).max(min_y);
+            upper_cap = Some(upper_cap.map_or(want, |u| u.min(want)));
+        } else if cross < 0.0 && base_foot <= p_foot {
+            let want = (p_foot + 0.1).min(max_y);
+            lower_floor = Some(lower_floor.map_or(want, |l| l.max(want)));
+        }
+    }
+
+    // Prefer keeping front props unclipped when both sides conflict.
+    if let Some(u) = upper_cap {
+        u
+    } else if let Some(l) = lower_floor {
+        l
+    } else {
+        base_foot
+    }
+}
+
+fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, center: (i32, i32)) {
+    let mut keys = Vec::with_capacity(9);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let rk = (center.0 + dx, center.1 + dy);
+            if view.region_bios.contains_key(&rk) {
+                keys.push(rk);
+            }
+        }
+    }
+    for rk in keys {
+        // Gather point props from `rk`'s own 3×3 neighborhood so updating `rk`
+        // triggered by a far neighbor never drops props on `rk`'s opposite edge.
+        let mut points = Vec::new();
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(entries) = view.region_bios.get(&(rk.0 + dx, rk.1 + dy)) {
+                    for b in entries {
+                        if !b.is_line {
+                            points.push((b.op1, b.x0, b.x1, b.base_foot));
+                        }
+                    }
+                }
+            }
+        }
+        let Some(entries) = view.region_bios.get_mut(&rk) else {
+            continue;
+        };
+        for b in entries.iter_mut() {
+            if !b.is_line || b.is_anim {
+                continue;
+            }
+            let want = resolve_line_foot(b.op1, b.op2, b.x0, b.x1, b.base_foot, &points);
+            if (want - b.cur_foot).abs() > 0.01 {
+                b.cur_foot = want;
+                commands.entity(b.entity).insert(Transform::from_xyz(
+                    b.local_x,
+                    b.local_y,
+                    depth(want) - GROUND_Z,
+                ));
+            }
+        }
+    }
 }
 
 /// Immediately load the regions overlapping the viewport on spawn so there are no black gaps on frame 1.
@@ -851,6 +992,36 @@ mod animation_tests {
         assert_eq!(tf.translation.x, 10.0);
         assert_eq!(tf.translation.y, 20.0);
     }
+
+    #[test]
+    fn line_wall_depth_sorts_behind_overlapping_front_prop() {
+        // Exact Ba Lang Huyen grocery coordinates:
+        // house067_2\3.spr f=2: op1=(51127, 101254) -> op2=(51340, 101458), x=[51127..51340], base_foot=50678.0
+        // 桶.spr f=5: op1=(51083, 101328), x=[51083..51189], foot=50664.0 (strictly in front of line)
+        let line_foot = resolve_line_foot(
+            (51127, 101254),
+            (51340, 101458),
+            51127,
+            51340,
+            50678.0,
+            &[((51083, 101328), 51083, 51189, 50664.0)],
+        );
+        assert!(
+            line_foot < 50664.0 && line_foot >= 50627.0,
+            "expected wall foot in [50627.0, 50664.0), got {line_foot}"
+        );
+
+        // Non-overlapping prop must not move the wall.
+        let unchanged = resolve_line_foot(
+            (51127, 101254),
+            (51340, 101458),
+            51127,
+            51340,
+            50678.0,
+            &[((51078, 101321), 51078, 51112, 50660.5)],
+        );
+        assert_eq!(unchanged, 50678.0);
+    }
 }
 
 pub fn stream(
@@ -885,6 +1056,7 @@ pub fn stream(
         view.region_pixels.remove(&k);
         view.region_ground_handles.remove(&k);
         view.region_missing_cells.remove(&k);
+        view.region_bios.remove(&k);
     }
     view.pending.retain(|k, _| !far(k));
 
