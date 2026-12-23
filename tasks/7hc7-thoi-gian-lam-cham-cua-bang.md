@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: 0mwk
 deps: []
-owner:
+owner: huynq55-v3
 github: 102
 ---
 
@@ -35,11 +35,11 @@ Gốc: `KNpc::CalcColdAttribDamage` `0x08092810`, `KNpcAttribModify::ColdEnhance
 
 ## Hoàn thành khi
 
-- [ ] Skill Nga My không làm chậm khi chưa học 252 và không có đồ băng.
-- [ ] Khi có 252, số frame đúng ở cấp 1, 10, 20, 30, giống nhau trên quái và trong PK.
-- [ ] Đòn tiếp theo không gia hạn khi mục tiêu đang bị chậm.
-- [ ] Có test cho các điểm trên, `cargo test -p gameserver` đạt.
-- [ ] `RE.md` có các hàm gốc vừa dùng, nếu chưa có.
+- [x] Skill Nga My không làm chậm khi chưa học 252 và không có đồ băng.
+- [x] Khi có 252, số frame đúng ở cấp 1, 10, 20, 30, giống nhau trên quái và trong PK.
+- [x] Đòn tiếp theo không gia hạn khi mục tiêu đang bị chậm.
+- [x] Có test cho các điểm trên, `cargo test -p gameserver` đạt.
+- [x] `RE.md` có các hàm gốc vừa dùng, nếu chưa có.
 
 ## Ngoài phạm vi
 

@@ -155,6 +155,12 @@ pub struct EvaluatedSkillDamage {
     pub slow_frames: u64,
     pub stun_frames: u64,
     pub is_outer: bool,
+    /// True when the active skill itself has `colddamage_v` with `nValue[0] > 0` (`KNpc::CalcColdAttribDamage` `0x08092810`).
+    pub has_skill_cold: bool,
+    /// Passive `coldenhance_p` already folded into `slow_frames` (`KNpcAttribModify::ColdEnhanceP` `0x080adbc0`).
+    pub cold_enh: i32,
+    /// Max slow duration computed from passive `addcolddamage_v` (`KNpcAttribModify::AddColdDamageV` `0x080ae930`).
+    pub add_cold_time: u64,
     /// `magic_ignoredefense_p` from the skill data (`KSkills.cpp` damage attrib slot 1); not an equipment attribute in Minh Phụng.
     pub ignore_def: i32,
     /// Equipment elemental damage (attrs 122..125) snapshotted at cast time (`KNpc::AppendSkillEffect`, physical skills only).
@@ -216,6 +222,16 @@ pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
         101 => Some("Phi Đao"),
         102 => Some("Tụ Tiễn (Nỏ)"),
         _ => None,
+    }
+}
+
+/// `KNpcAttribModify::AddColdDamageV` (`0x080ae930`):
+/// `nColdTime = min((v / 10) * 4 + 10, 54)` when `v >= 1`, else `0`.
+pub fn cold_time_from_add_cold_damage_v(v: i32) -> u64 {
+    if v < 1 {
+        0
+    } else {
+        ((v / 10) * 4 + 10).min(54) as u64
     }
 }
 
@@ -650,6 +666,8 @@ impl SkillDef {
         }
 
         let mut attrs = eval_skill_script_attribs(root, &d.lvl_set_script, &d.lvl_settings, lv);
+        let has_skill_cold = attrs.get("colddamage_v").is_some_and(|(v1, _, _)| *v1 > 0);
+        let mut passive_add_cold_time = 0u64;
 
         let mut synergy_pct = 0i32;
         // Generic passive/support skill aggregation across all sects & elements:
@@ -665,6 +683,9 @@ impl SkillDef {
                 };
                 if pdef.skill_style == 3 {
                     let pattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                    if let Some(&(cv, _, _)) = pattrs.get("addcolddamage_v") {
+                        passive_add_cold_time = passive_add_cold_time.max(cold_time_from_add_cold_damage_v(cv));
+                    }
                     for (k, (pv1, pv2, pv3)) in pattrs {
                         let entry = attrs.entry(k).or_insert((0, 0, 0));
                         entry.0 += pv1;
@@ -821,10 +842,24 @@ impl SkillDef {
             }
         }
 
-        let slow_frames = attrs
+        let cold_enh = attrs
+            .get("coldenhance_p")
+            .map(|(v1, _, _)| (*v1).max(0))
+            .unwrap_or(0);
+        let mut slow_frames = attrs
             .get("colddamage_v")
             .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
             .unwrap_or(0);
+        // `KNpc::CalcColdAttribDamage` (`0x08092810`):
+        // - Skill part: `nValue[1] = skill.nValue[1] + m_CurrentColdEnhance` (even when `skill.nValue[1] == 0`).
+        // - Outer part: `max(nValue[1], addcolddamage_time + m_CurrentColdEnhance)`.
+        if has_skill_cold && cold_enh > 0 {
+            slow_frames = slow_frames.saturating_add(cold_enh as u64);
+        }
+        if is_outer && passive_add_cold_time > 0 {
+            let outer_t = passive_add_cold_time.saturating_add(cold_enh as u64);
+            slow_frames = slow_frames.max(outer_t);
+        }
         let stun_frames = attrs
             .get("stun_p")
             .or_else(|| attrs.get("stun_v"))
@@ -867,6 +902,9 @@ impl SkillDef {
             slow_frames,
             stun_frames,
             is_outer,
+            has_skill_cold,
+            cold_enh,
+            add_cold_time: passive_add_cold_time,
             ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
             // Mirrors `jx_linux_y`: deadly strike only applies to physical/outer attacks.
             deadly_pct: if is_outer {
@@ -2199,7 +2237,8 @@ impl CharacterStats {
         eval.fatally_strike_pct += eb.fatally_strike.max(0);
         let fire_enh: i32 =
             eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
-        let cold_enh: i32 = eb.cold_enhance.max(0);
+        let eq_cold_enh: i32 = eb.cold_enhance.max(0);
+        let total_cold_enh: i32 = (eq_cold_enh + eval.cold_enh).max(0);
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2219,8 +2258,8 @@ impl CharacterStats {
                     eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
                 }
             }
-            if cold_enh > 0 && eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
-                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
+            if eq_cold_enh > 0 && eval.has_skill_cold {
+                eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
             }
             let eq_in_poison = eb.in_poison_dmg.max(0);
             if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
@@ -2243,13 +2282,18 @@ impl CharacterStats {
             }
         }
         eval.eq_cold = eb.cold_dmg.max(0);
-        // `CalcColdAttribDamage` (`0x08092810`): `m_CurrentColdEnhance` adds to freeze/slow frames (`nValue[1]`).
-        if cold_enh > 0 {
-            if eval.elem == Some(SkillElement::Cold) && eval.slow_frames > 0 {
-                eval.slow_frames = eval.slow_frames.saturating_add(cold_enh as u64);
-            } else if eval.eq_cold > 0 {
-                eval.slow_frames = eval.slow_frames.max(cold_enh as u64);
-            }
+        // `CalcColdAttribDamage` (`0x08092810`):
+        // - Skill part: `nValue[1] = skill.nValue[1] + m_CurrentColdEnhance`.
+        // - Outer part: `max(nValue[1], m_CurrentColdDamage.nValue[1] + m_CurrentColdEnhance)`.
+        if eq_cold_enh > 0 && eval.has_skill_cold {
+            eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
+        }
+        let eq_add_cold_time = cold_time_from_add_cold_damage_v(eval.eq_cold);
+        let outer_cold_time = eval.add_cold_time.max(eq_add_cold_time);
+        if outer_cold_time > 0 && (eval.has_skill_cold || eval.eq_cold > 0 || eval.add_cold_time > 0) {
+            eval.slow_frames = eval
+                .slow_frames
+                .max(outer_cold_time.saturating_add(total_cold_enh as u64));
         }
         eval.eq_light = eb.light_dmg.max(0);
         let eq_poison = eb.poison_dmg.max(0);
@@ -5832,19 +5876,69 @@ mod tests {
         let mut eval = EvaluatedSkillDamage {
             is_outer: true,
             elem: Some(SkillElement::Cold),
+            has_skill_cold: true,
             elem_dmg: 50,
             slow_frames: 15,
             ..Default::default()
         };
         st.snapshot_equip_elem_damage(&mut eval);
-        // `CalcColdAttribDamage` (0x08092810): cold_enhance adds to slow_frames, does NOT multiply damage.
+        // `CalcColdAttribDamage` (0x08092810) + `AddColdDamageV` (0x080ae930):
+        // skill: 15 + 20 = 35; outer eq_cold=100 -> min((100/10)*4+10, 54) = 50 + 20 = 70; max(35, 70) = 70.
         assert_eq!(eval.eq_cold, 100);
         assert_eq!(eval.elem_dmg, 50);
-        assert_eq!(eval.slow_frames, 35);
+        assert_eq!(eval.slow_frames, 70);
         // `CalcLightAttribDamage` (0x08092960): light_enhance pulls min toward max (not flat %).
         assert_eq!(eval.eq_light, 100);
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    fn cold_slow_duration_matches_jx_linux_y_7hc7() {
+        assert_eq!(cold_time_from_add_cold_damage_v(0), 0);
+        assert_eq!(cold_time_from_add_cold_damage_v(1), 10);
+        assert_eq!(cold_time_from_add_cold_damage_v(10), 14);
+        assert_eq!(cold_time_from_add_cold_damage_v(70), 38);
+        assert_eq!(cold_time_from_add_cold_damage_v(100), 50);
+        assert_eq!(cold_time_from_add_cold_damage_v(146), 54);
+        assert_eq!(cold_time_from_add_cold_damage_v(315), 54);
+
+        let Ok(root) = DataRoot::open("../../data/server") else {
+            return;
+        };
+        let tables = PlayerTables::load(&root);
+        let Some(s80) = tables.skill_def(80) else { return };
+        let Some(s85) = tables.skill_def(85) else { return };
+
+        // Without passive 252 or cold gear, Nga My inner (80) and outer (85) skills have 0 slow frames.
+        let ev80_none = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s80), 80, 10, 10, 0, 1,
+        );
+        let ev85_none = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s85), 85, 10, 10, 0, 1,
+        );
+        assert_eq!(ev80_none.slow_frames, 0, "skill 80 must not slow without 252");
+        assert_eq!(ev85_none.slow_frames, 0, "skill 85 must not slow without 252");
+
+        // With passive 252 (Phật Pháp Vô Biên) at levels 1, 10, 20, 30:
+        // coldenhance_p = 8, 17, 27, 37; addcolddamage_v time = 38, 54, 54, 54
+        let mut expected_inner = Vec::new();
+        let mut expected_outer = Vec::new();
+        for lv in [1, 10, 20, 30] {
+            let learned = [PlayerSkill { id: 252, level: lv, exp: 0 }];
+            let ev80 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                &root, Some(&tables), &learned, Some(s80), 80, 10, 10, 0, 1,
+            );
+            let ev85 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                &root, Some(&tables), &learned, Some(s85), 85, 10, 10, 0, 1,
+            );
+            expected_inner.push(ev80.slow_frames);
+            expected_outer.push(ev85.slow_frames);
+            assert!(ev80.slow_frames > 0, "skill 80 should slow with 252 lv {lv}");
+            assert!(ev85.slow_frames > ev80.slow_frames, "skill 85 outer should include addcolddamage_v time at lv {lv}");
+        }
+        assert_eq!(expected_inner, vec![8, 17, 27, 37]);
+        assert_eq!(expected_outer, vec![46, 71, 81, 91]);
     }
 }

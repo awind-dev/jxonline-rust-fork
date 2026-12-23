@@ -384,9 +384,11 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     if tb.poison_dmg_reduce > 0 {
         target.status.apply_poison_damage_reduce(tb.poison_dmg_reduce);
     }
-    if eval.slow_frames > 0 {
+    if eval.slow_frames > 0 && now >= target.status.slow_until {
         let t = target.stats.freeze_frames_after_reduce(target.status.scale_freeze_time(eval.slow_frames, now));
-        target.status.slow_until = target.status.slow_until.max(now + t.max(1));
+        if t > 0 {
+            target.status.slow_until = now + t;
+        }
     }
     let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
     let stun_frames = eval.stun_frames.max(eq_stun);

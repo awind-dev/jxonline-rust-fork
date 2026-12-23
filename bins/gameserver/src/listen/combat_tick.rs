@@ -395,7 +395,6 @@ pub(super) fn apply_equip_elem_effect(
     eval_dmg: &crate::player::EvaluatedSkillDamage,
 ) -> i32 {
     use crate::player::SkillElement;
-    const COLD_TIME: u64 = 60;
     const POISON_TIME: u64 = 60;
     const POISON_INTERVAL: u64 = 10;
     let mut extra = 0;
@@ -407,8 +406,12 @@ pub(super) fn apply_equip_elem_effect(
     }
     if eval_dmg.eq_cold > 0 {
         extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
-        let cold_dur = target.scale_freeze_time(COLD_TIME, now);
-        target.slow_until = target.slow_until.max(now + cold_dur);
+    }
+    if eval_dmg.slow_frames > 0 && now >= target.slow_until {
+        let cold_dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
+        if cold_dur > 0 {
+            target.slow_until = now + cold_dur;
+        }
     }
     if eval_dmg.eq_poison > 0 {
         let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison)) as u64;
@@ -487,9 +490,12 @@ pub(super) fn apply_skill_element_effect_inner(
 ) -> i32 {
     match elem {
         Some(crate::player::SkillElement::Cold) => {
-            let raw_dur = if eval_dmg.slow_frames > 0 { eval_dmg.slow_frames } else { 54 };
-            let dur = target.scale_freeze_time(raw_dur, now);
-            target.slow_until = target.slow_until.max(now + dur);
+            if eval_dmg.slow_frames > 0 && now >= target.slow_until {
+                let dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
+                if dur > 0 {
+                    target.slow_until = now + dur;
+                }
+            }
             base
         }
         Some(crate::player::SkillElement::Poison) => {

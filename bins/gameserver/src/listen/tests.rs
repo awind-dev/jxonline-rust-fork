@@ -1430,3 +1430,68 @@ fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
         assert!(atk.starts_with("fail stunned"), "attack while stunned: {atk}");
     }
 }
+
+#[test]
+fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
+    let Some(world) = world_with_role("acc") else { return };
+    // Monster slow: 0 slow_frames must NOT apply 54-frame fallback.
+    let mut npc = world.npcs.lock().unwrap().first().cloned();
+    if let Some(ref mut target) = npc {
+        target.slow_until = 0;
+        let eval_zero = crate::player::EvaluatedSkillDamage {
+            elem: Some(crate::player::SkillElement::Cold),
+            slow_frames: 0,
+            has_skill_cold: true,
+            ..Default::default()
+        };
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 10);
+        assert_eq!(target.slow_until, 0, "0 slow_frames must not slow monster");
+
+        let eval_17 = crate::player::EvaluatedSkillDamage {
+            elem: Some(crate::player::SkillElement::Cold),
+            slow_frames: 17,
+            has_skill_cold: true,
+            ..Default::default()
+        };
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        let first_until = target.slow_until;
+        assert_eq!(first_until, 117);
+
+        // Next hit while already slowed must NOT extend slow_until.
+        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        assert_eq!(target.slow_until, first_until, "monster slow must not refresh while active");
+
+        // After slow expires, next hit applies slow again.
+        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        assert_eq!(target.slow_until, 134);
+    }
+
+    // PK slow: matches monster duration and must NOT refresh while already slowed.
+    let mut attacker = world.accounts.lock().unwrap().get_mut("acc").unwrap().role.take().unwrap();
+    attacker.name = "atk".into();
+    attacker.stats.fight_state = 1;
+    let Some(world_def) = world_with_role("def") else { return };
+    let mut defender = world_def.accounts.lock().unwrap().get_mut("def").unwrap().role.take().unwrap();
+    defender.name = "def".into();
+    defender.stats.fight_state = 1;
+    defender.status.slow_until = 0;
+
+    let eval_17 = crate::player::EvaluatedSkillDamage {
+        elem: Some(crate::player::SkillElement::Cold),
+        elem_dmg: 20,
+        slow_frames: 17,
+        has_skill_cold: true,
+        ..Default::default()
+    };
+    let blow1 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 100, seed: 1 };
+    crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow1);
+    assert_eq!(defender.status.slow_until, 117);
+
+    let blow2 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 110, seed: 2 };
+    crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow2);
+    assert_eq!(defender.status.slow_until, 117, "PK slow must not refresh while active");
+
+    let blow3 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 117, seed: 3 };
+    crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow3);
+    assert_eq!(defender.status.slow_until, 134, "PK slow should re-apply after expiry");
+}
