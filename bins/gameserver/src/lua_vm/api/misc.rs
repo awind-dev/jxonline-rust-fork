@@ -166,6 +166,125 @@ lua_cb!(cb_set_death_script, |ctx, lib, l| {
     0
 });
 
+fn parse_ini_data(text: &str) -> IniFileData {
+    let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut cur = String::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with(';') || line.starts_with("//") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            cur = rest.trim().to_ascii_lowercase();
+            sections.entry(cur.clone()).or_default();
+        } else if let Some((k, v)) = line.split_once('=') {
+            sections
+                .entry(cur.clone())
+                .or_default()
+                .insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    IniFileData { sections }
+}
+
+lua_cb!(cb_inifile_load, |ctx, lib, l| {
+    let Some(path) = read_str(lib, l, 1) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let alias = read_str(lib, l, 2)
+        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if ctx.ini_files.contains_key(&key) || alias.as_ref().is_some_and(|a| ctx.ini_files.contains_key(a)) {
+        if let Some(data) = ctx
+            .ini_files
+            .get(&key)
+            .cloned()
+            .or_else(|| alias.as_ref().and_then(|a| ctx.ini_files.get(a).cloned()))
+        {
+            ctx.ini_files.insert(key, data.clone());
+            if let Some(a) = alias {
+                ctx.ini_files.insert(a, data);
+            }
+        }
+        (lib.pushnumber)(l, 1.0);
+        return 1;
+    }
+    let Some(resolved) = resolve_tab_path(ctx.root, &path) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    match ctx.root.read_text(&resolved) {
+        Ok(text) => {
+            let data = parse_ini_data(&text);
+            ctx.ini_files.insert(key, data.clone());
+            if let Some(a) = alias {
+                ctx.ini_files.insert(a, data);
+            }
+            (lib.pushnumber)(l, 1.0);
+        }
+        Err(_) => (lib.pushnumber)(l, 0.0),
+    }
+    1
+});
+
+lua_cb!(cb_inifile_get_data, |ctx, lib, l| {
+    let key = read_str(lib, l, 1)
+        .map(|s| s.trim().replace('/', "\\").to_ascii_lowercase())
+        .unwrap_or_default();
+    let sect = read_str(lib, l, 2)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let field = read_str(lib, l, 3)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let val = ctx
+        .ini_files
+        .get(&key)
+        .and_then(|ini| ini.sections.get(&sect))
+        .and_then(|sec| sec.get(&field))
+        .map(String::as_str)
+        .unwrap_or("");
+    push_str(lib, l, val);
+    1
+});
+
+lua_cb!(cb_inifile_set_data, |ctx, lib, l| {
+    let Some(path) = read_str(lib, l, 1) else {
+        return 0;
+    };
+    let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+    let sect = read_str(lib, l, 2)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let field = read_str(lib, l, 3)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let val = read_str(lib, l, 4).unwrap_or_default();
+    ctx.ini_files
+        .entry(key)
+        .or_default()
+        .sections
+        .entry(sect)
+        .or_default()
+        .insert(field, val);
+    0
+});
+
+lua_cb!(cb_inifile_save, |_ctx, lib, l| {
+    (lib.pushnumber)(l, 1.0);
+    1
+});
+
+lua_cb!(cb_inifile_unload, |ctx, lib, l| {
+    if let Some(path) = read_str(lib, l, 1) {
+        let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+        ctx.ini_files.remove(&key);
+    }
+    0
+});
+
 lua_cb!(cb_tabfile_load, |ctx, lib, l| {
     let Some(path) = read_str(lib, l, 1) else {
         (lib.pushnumber)(l, 0.0);

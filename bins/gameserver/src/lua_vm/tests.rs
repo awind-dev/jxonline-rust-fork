@@ -1915,6 +1915,7 @@ end
         loaded_worlds: &loaded_worlds,
         included: HashSet::new(),
         tab_files: HashMap::new(),
+        ini_files: HashMap::new(),
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
@@ -2054,4 +2055,73 @@ fn scan_scripts_reports_unregistered_original_lua_calls() {
     ] {
         assert!(registered.contains(req), "{req} should be registered");
     }
+}
+
+#[test]
+fn inifile_apis_load_and_get_revivepos_data() {
+    let Ok(root) = DataRoot::open("../../data/server") else {
+        return;
+    };
+    if !root.exists(r"\script\lib\file.lua") || !root.exists(r"\settings\revivepos.ini") {
+        return;
+    }
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(11, (51200, 102400))]);
+    let mut pv = ScriptPlayerView {
+        team: Default::default(),
+        world: 11,
+        x: 51200,
+        y: 102400,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    // Call GetIniFileData from \script\lib\file.lua which uses IniFile_Load / IniFile_GetData.
+    let lua = r#"
+Include("\\script\\lib\\file.lua")
+function test_inifile()
+    local pos = GetIniFileData("\\settings\\revivepos.ini", "11", "5")
+    if pos == nil or pos == "" then
+        error("revivepos.ini [11] 5 should not be empty")
+    end
+    IniFile_SetData("\\settings\\revivepos.ini", "11", "test_key", "42")
+    local v = GetIniFileData("\\settings\\revivepos.ini", "11", "test_key")
+    if v ~= "42" then
+        error("expected 42, got " .. tostring(v))
+    end
+    Msg2Player("revivepos=" .. pos)
+end
+"#;
+    let st = LuaState::new().expect("state");
+    register_jx_api(&st);
+    let mut ctx = ScriptCtx {
+        lib: lua_lib().expect("lib"),
+        root: &root,
+        tables: &tables,
+        loaded_worlds: &loaded_worlds,
+        included: HashSet::new(),
+        tab_files: HashMap::new(),
+        ini_files: HashMap::new(),
+        player: &mut pv,
+        outcome: ScriptOutcome::default(),
+        str_stack: Vec::new(),
+    };
+    unsafe {
+        let lib = ctx.lib;
+        (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
+        (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
+        st.exec_chunk("test_inifile", lua).expect("load chunk");
+        let _ = (lib.getglobal)(st.ptr, b"test_inifile\0".as_ptr() as *const c_char);
+        let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
+        if call_rc != 0 {
+            panic!("lua error: {}", pop_err(lib, st.ptr));
+        }
+    }
+    assert!(
+        ctx.outcome
+            .messages
+            .iter()
+            .any(|m| m.starts_with("revivepos=") && m.contains(',')),
+        "expected revivepos x,y message, got {:?}",
+        ctx.outcome.messages
+    );
 }

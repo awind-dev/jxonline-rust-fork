@@ -1036,6 +1036,11 @@ pub fn push_world_snapshot(snap: LuaWorldSnapshot) -> LuaWorldSnapshotGuard {
 }
 
 #[derive(Clone, Debug, Default)]
+struct IniFileData {
+    sections: HashMap<String, HashMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Default)]
 struct TabFileData {
     rows: Vec<Vec<String>>,
 }
@@ -1047,6 +1052,7 @@ struct ScriptCtx<'a> {
     loaded_worlds: &'a HashMap<i32, (i32, i32)>,
     included: HashSet<String>,
     tab_files: HashMap<String, TabFileData>,
+    ini_files: HashMap<String, IniFileData>,
     player: &'a mut ScriptPlayerView,
     outcome: ScriptOutcome,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
@@ -1250,6 +1256,11 @@ fn register_jx_api(st: &LuaState) {
         ("dofile", cb_dofile),
         ("ST_SyncMiniMapObj", cb_st_sync_minimap_obj),
         ("TabFile_Load", cb_tabfile_load),
+        ("IniFile_Load", cb_inifile_load),
+        ("IniFile_GetData", cb_inifile_get_data),
+        ("IniFile_SetData", cb_inifile_set_data),
+        ("IniFile_Save", cb_inifile_save),
+        ("IniFile_UnLoad", cb_inifile_unload),
         ("TabFile_GetCell", cb_tabfile_get_cell),
         ("TabFile_GetRowCount", cb_tabfile_get_row_count),
         ("GetExp", cb_get_exp),
@@ -1300,6 +1311,7 @@ thread_local! {
     static SCRIPT_VMS: RefCell<HashMap<String, LuaState>> = RefCell::new(HashMap::new());
     /// `TabFile_Load` tables live in the engine, so later callbacks can still read them.
     static TAB_FILES: RefCell<HashMap<String, TabFileData>> = RefCell::new(HashMap::new());
+    static INI_FILES: RefCell<HashMap<String, IniFileData>> = RefCell::new(HashMap::new());
 }
 
 fn script_cache_key(script_vpath: &str) -> String {
@@ -1370,6 +1382,7 @@ fn run_loaded_script(
         loaded_worlds,
         included: HashSet::new(),
         tab_files: TAB_FILES.with(|t| t.borrow().clone()),
+        ini_files: INI_FILES.with(|t| t.borrow().clone()),
         player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
@@ -1434,6 +1447,7 @@ fn run_loaded_script(
     }
 
     TAB_FILES.with(|t| *t.borrow_mut() = ctx.tab_files.clone());
+    INI_FILES.with(|t| *t.borrow_mut() = ctx.ini_files.clone());
     exec_res?;
     call_res?;
     Ok(ctx.outcome)
