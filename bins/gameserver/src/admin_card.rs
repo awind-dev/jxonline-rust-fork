@@ -213,7 +213,7 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
             req_faction: None,
             quality: 0,
             price: 0,
-            icon: String::new(),
+            icon: r"\spr\item\questkey\obj_item_cardg.spr".into(),
             obj_idx: 41,
             min_dmg: 0,
             max_dmg: 0,
@@ -340,7 +340,6 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 ("Reset kỹ năng".into(), Action::ResetSkills),
                 ("Tặng 10 vạn lượng".into(), Action::AddCash(100_000)),
                 ("Triệu hồi Boss Hoàng Kim".into(), Action::SpawnGoldBoss),
-                ("Thoát".into(), Action::Close),
             ],
         ),
         Page::Series => (
