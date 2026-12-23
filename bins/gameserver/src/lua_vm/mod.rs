@@ -1164,6 +1164,7 @@ fn register_jx_api(st: &LuaState) {
         ("SetRevPos", cb_set_rev_pos),
         ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
+        ("SetProtectTime", cb_set_protect_time),
         ("AddStation", cb_add_station),
         ("AddTermini", cb_add_termini),
         ("GetStation", cb_get_station),

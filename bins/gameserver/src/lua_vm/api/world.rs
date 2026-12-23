@@ -81,6 +81,13 @@ lua_cb!(cb_set_fight_state, |ctx, lib, l| {
     0
 });
 
+// `LuaSetProtectTime(nFrames)` (`0x08121ea0`): sets `Player[idx].m_nProtectTime = round(nFrames)`.
+// Role-level spawn-protection timer is not wired yet, so accept cleanly without Lua error.
+lua_cb!(cb_set_protect_time, |_ctx, lib, l| {
+    let _frames = (lib.tonumberx)(l, 1, ptr::null_mut()).round() as i32;
+    0
+});
+
 lua_cb!(cb_add_station, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if id > 0 && !ctx.player.stats.stations.contains(&id) {
