@@ -801,3 +801,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KNpcAI::ProcessAIType04` | `0x080a8170` | Bị động (không tự quét); trong chiến đấu giống Type 01. |
 | `KNpcAI::ProcessAIType05` | `0x080a7f00` | Bị động; trong chiến đấu giống Type 02 (hồi máu Skill 1 hoặc `Flee`). |
 | `KNpcAI::ProcessAIType06` | `0x080a7d10` | Bị động; trong chiến đấu giống Type 03 (Skill 1 liều hoặc `Flee`). |
+
+---
+
+## Phần 21 - Chọn kỹ năng tầm xa & mục tiêu AI (`k71u`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAI::KeepAttackRange(nEnemy, nRange)` | `0x080a7020` | Chọn điểm quanh mục tiêu ở khoảng cách `nRange` theo 1 trong 4 góc phần tư ngẫu nhiên. | `combat.rs` (`NpcInstance::keep_attack_range`) |
+| `KNpcAI::FollowAttack(i)` | `0x080a72c0` | `dist² <= 0x400` thì lùi/điều chỉnh vị trí qua `KeepAttackRange`; trong cả `AttackRadius` lẫn `VisionRadius` và không ẩn thân thì gửi `do_skill`; ngược lại bước tới cách `min(atk_r, vis_r) / 2`. | `combat.rs` (`NpcInstance::follow_attack`) |
+| `KNpcAI::CheckAttackTarget()` | `0x080a3640` | Chuyển mục tiêu về `m_nLastDamageIdx` khi `m_Kind == 0`; xóa mục tiêu nếu chết/hồi sinh hoặc người chơi tắt chiến đấu (`m_FightMode == 0`). | `combat.rs` (`NpcInstance::check_attack_target`, `is_hostile_camp`) |

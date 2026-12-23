@@ -342,6 +342,22 @@ pub enum AiDecision {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowAttackAction {
+    None,
+    CastSkill { skill_id: u16, skill_lv: i32 },
+    WalkTo { x: i32, y: i32 },
+}
+
+/// Hostility check using `pk::camp_relation` (`k71u`: select players & hostile bots by camp).
+#[inline]
+pub fn is_hostile_camp(npc_camp: Option<i32>, target_camp: i32) -> bool {
+    match npc_camp {
+        Some(c) => crate::pk::camp_relation(c, target_camp) == crate::pk::Relation::Enemy,
+        None => true,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NpcState {
     Stand,
     Walk,
@@ -1111,6 +1127,110 @@ impl NpcInstance {
         } else {
             AiDecision::FollowAttack { skill_slot: slot }
         }
+    }
+
+    /// Mirrors `KNpcAI::CheckAttackTarget` (`jx_linux_y` `0x080a3640`).
+    /// Switches aggro to `last_damage_acct` for fighting monsters (`kind == 0`), and clears
+    /// aggro if the target is dead or a peaceful player (`fight_mode == 0`).
+    pub fn check_attack_target(
+        &mut self,
+        last_damage_acct: Option<&str>,
+        target_dead: bool,
+        target_is_player_peaceful: bool,
+    ) {
+        if self.kind == 0 {
+            if let Some(attacker) = last_damage_acct {
+                if self.aggro.as_deref() != Some(attacker) {
+                    self.aggro = Some(attacker.to_string());
+                }
+            }
+        }
+        if target_dead || target_is_player_peaceful {
+            self.aggro = None;
+        }
+    }
+
+    /// Mirrors `KNpcAI::KeepAttackRange` (`jx_linux_y` `0x080a7020`).
+    /// Returns a walk coordinate around `(enemy_x, enemy_y)` at distance `range`.
+    pub fn keep_attack_range(
+        &self,
+        enemy_x: i32,
+        enemy_y: i32,
+        range: i32,
+        quadrant: u32,
+    ) -> (i32, i32) {
+        let dx = (enemy_x - self.x) as f64;
+        let dy = (enemy_y - self.y) as f64;
+        let dist = dx.hypot(dy);
+        let (mut ox, mut oy) = if dist > 0.0 {
+            (
+                (dx / dist * range as f64).round() as i32,
+                (dy / dist * range as f64).round() as i32,
+            )
+        } else {
+            (range, 0)
+        };
+        match quadrant % 4 {
+            1 => ox = -ox,
+            2 => oy = -oy,
+            3 => {
+                ox = -ox;
+                oy = -oy;
+            }
+            _ => {}
+        }
+        (enemy_x + ox, enemy_y + oy)
+    }
+
+    /// Mirrors `KNpcAI::FollowAttack` (`jx_linux_y` `0x080a72c0`).
+    /// Selects `skill_slot` (1..=4, or first non-zero skill when 0) and casts from range when
+    /// within both `attack_radius` and `vision_radius`, otherwise steps closer or repositions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow_attack(
+        &self,
+        enemy_x: i32,
+        enemy_y: i32,
+        skill_slot: usize,
+        attack_radius: i32,
+        enemy_dead: bool,
+        enemy_hidden: bool,
+        quadrant: u32,
+    ) -> FollowAttackAction {
+        if enemy_dead {
+            return FollowAttackAction::None;
+        }
+        let dx = (enemy_x - self.x) as i64;
+        let dy = (enemy_y - self.y) as i64;
+        let dist_sq = dx * dx + dy * dy;
+        if dist_sq <= 0x400 {
+            let (wx, wy) =
+                self.keep_attack_range(enemy_x, enemy_y, self.walk_speed + 0x20, quadrant);
+            return FollowAttackAction::WalkTo { x: wx, y: wy };
+        }
+        let atk_r = attack_radius.max(32) as i64;
+        let vis_r = self.vision_radius.max(32) as i64;
+        if dist_sq < atk_r * atk_r && dist_sq < vis_r * vis_r && !enemy_hidden {
+            let chosen = if (1..=4).contains(&skill_slot) && self.skills[skill_slot - 1].0 > 0 {
+                self.skills[skill_slot - 1]
+            } else {
+                self.skills
+                    .iter()
+                    .copied()
+                    .find(|(id, _)| *id > 0)
+                    .unwrap_or((0, 0))
+            };
+            if chosen.0 > 0 {
+                return FollowAttackAction::CastSkill {
+                    skill_id: chosen.0,
+                    skill_lv: chosen.1.max(1),
+                };
+            }
+        }
+        let dist = (dist_sq as f64).sqrt().max(1.0);
+        let half_r = atk_r.min(vis_r) as f64 / 2.0;
+        let wx = enemy_x - ((dx as f64 / dist) * half_r).round() as i32;
+        let wy = enemy_y - ((dy as f64 / dist) * half_r).round() as i32;
+        FollowAttackAction::WalkTo { x: wx, y: wy }
     }
 
     pub fn visible_at(&self, now: u64) -> bool {
@@ -3372,5 +3492,50 @@ pc\战斗_wul20_罗宵七鬼.lua"
             n6.process_ai_type(true, 100, 1000, 900, 900, &mut heals, &mut |_| 0),
             AiDecision::FollowAttack { skill_slot: 1 }
         );
+    }
+
+    #[test]
+    fn follow_attack_keep_range_and_camp_target_k71u() {
+        let mut npc = test_npc();
+        npc.x = 1000;
+        npc.y = 1000;
+        npc.walk_speed = 6;
+        npc.vision_radius = 400;
+        npc.skills = [(153, 18), (0, 0), (0, 0), (0, 0)];
+
+        // Trường Bạch Sơn monster casts Skill1=153 from range (300px < 400px vision & 360px atk).
+        assert_eq!(
+            npc.follow_attack(1300, 1000, 1, 360, false, false, 0),
+            FollowAttackAction::CastSkill {
+                skill_id: 153,
+                skill_lv: 18,
+            }
+        );
+        // Out of range: walks toward enemy stopping half radius away.
+        assert_eq!(
+            npc.follow_attack(1600, 1000, 1, 360, false, false, 0),
+            FollowAttackAction::WalkTo { x: 1420, y: 1000 }
+        );
+        // Too close (dist_sq <= 0x400): repositions via KeepAttackRange.
+        assert!(matches!(
+            npc.follow_attack(1010, 1000, 1, 360, false, false, 0),
+            FollowAttackAction::WalkTo { .. }
+        ));
+        // Dead enemy returns None.
+        assert_eq!(
+            npc.follow_attack(1200, 1000, 1, 360, true, false, 0),
+            FollowAttackAction::None
+        );
+
+        // CheckAttackTarget: switches to last damager, clears on peaceful/dead.
+        npc.check_attack_target(Some("hero"), false, false);
+        assert_eq!(npc.aggro.as_deref(), Some("hero"));
+        npc.check_attack_target(None, false, true);
+        assert_eq!(npc.aggro, None);
+
+        // Camp hostility check (camp 1 vs camp 2 hostile, camp 1 vs camp 1 allied).
+        assert!(is_hostile_camp(Some(1), 2));
+        assert!(!is_hostile_camp(Some(1), 1));
+        assert!(is_hostile_camp(None, 0));
     }
 }

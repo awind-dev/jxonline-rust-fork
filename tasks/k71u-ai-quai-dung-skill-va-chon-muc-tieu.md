@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: yztn
 deps: [hb2r]
-owner:
+owner: huynq55-v3
 ---
 
 # [AI quái] Quái dùng Skill1..4, tầm xa và chọn mục tiêu theo phe
@@ -23,9 +23,9 @@ Hiện tại quái chỉ đánh cận chiến cố định tầm `112px` theo nh
 
 ## Hoàn thành khi
 
-- [ ] Quái có kỹ năng tầm xa (vd. Trường Bạch Sơn `Skill1 = 153`) tung chiêu từ xa đúng tầm.
-- [ ] Có unit test cho chọn kỹ năng, tầm xa và chọn mục tiêu theo phe.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] Quái có kỹ năng tầm xa (vd. Trường Bạch Sơn `Skill1 = 153`) tung chiêu từ xa đúng tầm.
+- [x] Có unit test cho chọn kỹ năng, tầm xa và chọn mục tiêu theo phe.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 
