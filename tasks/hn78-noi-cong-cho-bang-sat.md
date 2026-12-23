@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: 0mwk
 deps: []
-owner:
+owner: hukadev
 github: 101
 ---
 
@@ -25,11 +25,11 @@ Cộng điểm Nội công cho `colddamage_v` của skill nội công, sau phầ
 
 ## Hoàn thành khi
 
-- [ ] 80, 82, 243, 91, 380, 331 được cộng điểm Nội công, sau phần cộng dồn %.
-- [ ] Skill ngoại công (85, 88, 328, 385) không được cộng.
-- [ ] Có test cho một skill băng nội công của phái khác.
-- [ ] Có test cho các điểm trên, `cargo test -p gameserver` đạt.
-- [ ] `RE.md` có các hàm gốc vừa dùng, nếu chưa có.
+- [x] 80, 82, 243, 91, 380, 331 được cộng điểm Nội công, sau phần cộng dồn %.
+- [x] Skill ngoại công (85, 88, 328, 385) không được cộng.
+- [x] Có test cho một skill băng nội công của phái khác.
+- [x] Có test cho các điểm trên, `cargo test -p gameserver` đạt. Riêng `sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step` trượt trên macOS từ trước task này, vì dữ liệu có hai thư mục `Global/` và `global/`.
+- [x] `RE.md` có các hàm gốc vừa dùng, nếu chưa có.
 
 ## Ngoài phạm vi
 

@@ -6089,7 +6089,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
                     let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives(
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
                         &root,
                         Some(&world.player_tables),
                         &boosted,
@@ -6097,6 +6097,7 @@ fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &Wo
                         skill_id,
                         base_dmg,
                         lv,
+                        role.stats.energy,
                         seed ^ 0x5A5A,
                     );
                     role.stats.snapshot_equip_elem_damage(&mut ev);

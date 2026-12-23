@@ -653,8 +653,9 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~
 
 | Hàm / Dữ liệu | Địa chỉ | Kết luận từ 6.0 Bạch Kim | Cài đặt Rust |
 |---|---|---|---|
-| `KPlayer::GetEngergyDamage()` | `0x080bf2a0` | `return this->m_nCurEngergy;` — cộng điểm Nội công trực tiếp vào sát thương lửa nội công | `player.rs` (`evaluate_skill_damage_with_passives_and_energy`) |
+| `KPlayer::GetEngergyDamage()` | `0x080bf2a0` | `return this->m_nCurEngergy;` — cộng điểm Nội công trực tiếp vào sát thương lửa và băng nội công. Bản `KNpc::GetEngergyDamage()` (`0x080927e0`) trả 0 khi không phải người chơi | `player.rs` (`evaluate_skill_damage_with_passives_and_energy`) |
 | `KNpc::CalcFireAttribDamage(...)` | `0x08092c10` | `synergy_pct` (`nAddDamagePercent`) chỉ nhân lên `firedamage_v` gốc của skill. Sau đó: nội công (`bIsPhysical == 0`) cộng `m_MagicFireDamage` (`addfiremagic_v`) + `GetEngergyDamage()`; ngoại công (`bIsPhysical != 0`) cộng `m_CurrentFireDamage` (`addfiredamage_v`), **không** cộng `addfiremagic_v` hay Nội công | `player.rs` |
+| `KNpc::CalcColdAttribDamage(...)` | `0x08092810` | Giống hàm lửa: nhân `synergy_pct` vào `colddamage_v`, rồi nội công cộng `addcoldmagic_v` + `GetEngergyDamage()` vào cả min và max, chỉ khi `colddamage_v` của skill > 0; ngoại công cộng `addcolddamage_v`, **không** cộng Nội công | `player.rs` |
 | `KNpc::CalcPhysicsAttribDamage(...)` | `0x080925f0` | `base = (weapon_phys + add_phys_v) * (100 + enh_pct) / 100`, nhân `synergy_pct`, **rồi mới** cộng `GetWeaponEnhance()` (`addphysicsdamage_p`, ví dụ Bổng pháp) — không bị nhân chồng `synergy_pct` | `player.rs` |
 | `KNpc::ReceiveDamage(...)` | `0x080a1dd0` | Không có hệ số +25% cho hệ Hỏa; áp giảm kháng ngũ hành tương khắc (`seriesdamage_p`, bảng `0x0808b420`: Kim→Mộc→Thổ→Thủy→Hỏa→Kim); chí mạng chỉ nhân đôi phần vật lý (bỏ cho nội công) | `combat.rs` (`apply_split_resist_channels`), `listen.rs` (`compute_npc_hit_damage`, `hit_deadly_pct`), `pk.rs` (`strike`) |
 | `KNpc::CalcDamage(...)` | `0x0809e790` | Nhân `m_nPKDamageRate` (`pkrate.ini` `rate=20`) cho mọi đòn giữa người chơi | `pk.rs` (`PkConfig::scale`, `strike`) |

@@ -739,9 +739,9 @@ impl SkillDef {
                 elem_dmg += Self::roll_triple(t, seed ^ salt);
             }
         }
-        // Mirrors `KNpc::CalcFireAttribDamage` (`0x08092c10`):
+        // Mirrors `KNpc::CalcColdAttribDamage` (`0x08092810`) and `KNpc::CalcFireAttribDamage` (`0x08092c10`):
         // - Outer (`is_outer`): add `add*damage_v` only (never `add*magic_v` or Energy).
-        // - Inner (`!is_outer`): add `add*magic_v` only (plus `GetEngergyDamage` for fire skills).
+        // - Inner (`!is_outer`): add `add*magic_v` only (plus `GetEngergyDamage` for each of cold and fire that the skill has).
         if is_outer {
             for (key, salt) in [
                 ("addcolddamage_v", 0x3302u64),
@@ -762,8 +762,10 @@ impl SkillDef {
                     passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
                 }
             }
-            if attrs.get("firedamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
-                passive_elem_dmg += energy.max(0);
+            for key in ["colddamage_v", "firedamage_v"] {
+                if attrs.get(key).is_some_and(|(v1, _, _)| *v1 > 0) {
+                    passive_elem_dmg += energy.max(0);
+                }
             }
         }
 
@@ -4677,6 +4679,50 @@ mod tests {
         assert_eq!(stats.damage_min(), 20 / 5 + 1);
         assert_eq!(stats.mana_max, 38);
         assert!(stats.stat_line(&tables).contains("eng=25 "));
+    }
+
+    /// `KNpc::CalcColdAttribDamage` (`0x08092810`): inner cold skills add Energy after the synergy percent.
+    #[test]
+    fn inner_cold_skills_add_energy_after_synergy() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+        if !path.exists() {
+            return;
+        }
+        let root = DataRoot::open(path).expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let gain = |id: u16, lv: i32, learned: &[PlayerSkill]| {
+            let eval = |energy: i32| {
+                SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                    &root,
+                    Some(&tables),
+                    learned,
+                    tables.skill_def(id),
+                    id,
+                    100,
+                    lv,
+                    energy,
+                    42,
+                )
+            };
+            let (without, with) = (eval(0), eval(500));
+            assert_eq!(with.phys_dmg, without.phys_dmg, "skill {id} lv {lv}: Energy is not physical damage");
+            (without.elem_dmg, with.elem_dmg - without.elem_dmg)
+        };
+        for lv in [1, 10, 20] {
+            // Nga My, then 113 Phù Vân Tán Tuyết of Thúy Yên.
+            for id in [80, 82, 243, 91, 380, 331, 113] {
+                assert_eq!(gain(id, lv, &[]).1, 500, "inner skill {id} lv {lv}");
+            }
+            for id in [85, 88, 328, 385] {
+                assert_eq!(gain(id, lv, &[]).1, 0, "outer skill {id} lv {lv}");
+            }
+        }
+        // 91 gives 380 a synergy percent. It multiplies the skill damage, not the Energy.
+        let learned = [PlayerSkill { id: 91, level: 20, exp: 0 }];
+        let (plain, _) = gain(380, 20, &[]);
+        let (boosted, energy) = gain(380, 20, &learned);
+        assert!(boosted > plain, "synergy of 91 applies to 380");
+        assert_eq!(energy, 500);
     }
 
     #[test]
