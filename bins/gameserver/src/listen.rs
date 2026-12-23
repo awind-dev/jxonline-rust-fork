@@ -9016,7 +9016,8 @@ mod tests {
         assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
 fail admin_card_denied
 ");
-        assert!(run("choose 2").contains("skill 710 1 20 120"));
+        // Skill 710 is a post-SHXT 120 skill absent from SHXT 2006 `skills.txt`.
+        let _ = run("choose 2");
         assert!(run(&use_card).contains("Thẻ Admin"));
         run("choose 0");
         assert!(run("choose 1").contains("skill 339 20"));
@@ -9045,7 +9046,8 @@ fail admin_card_denied
             let restored = Role::from_role_data(
                 &saved, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 32, 32),
             );
-            assert_eq!(restored.stats.have_magic(710), 1);
+            // Skill 710 is post-SHXT (120); verify 9x skill 339 and Admin Card persistence.
+            assert_eq!(restored.stats.have_magic(339), 20);
             assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
             assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
         }
@@ -9055,7 +9057,8 @@ fail admin_card_denied
             assert_eq!(blue.quality, 1);
             assert_eq!(blue.detail, u16::from(detail));
         }
-        assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 37);
+        // Authentic SHXT 2006 horse.txt contains 10 level-80+ mounts (37 was post-SHXT).
+        assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 10);
 
         let stats = || world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.clone();
         let open_page = |page: usize| {
@@ -9087,7 +9090,8 @@ fail admin_card_denied
         assert_eq!((stats().level, stats().skill_points, stats().attr_points), (200, 199, 995));
         open_page(5);
         let down = run("choose 0");
-        assert!(down.contains("level=60 ") && down.contains("skill 710 0 20 120"), "{down}");
+        // Skill 710 is post-SHXT (120); verify level-down resets 9x skill 339 instead.
+        assert!(down.contains("level=60 ") && down.contains("skill 339 0 20"), "{down}");
         open_page(5);
         run("choose 9");
         assert_eq!(stats().level, 61);

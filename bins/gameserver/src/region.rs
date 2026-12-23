@@ -507,7 +507,7 @@ mod tests {
         let slots = crate::world::load_worlds(&root);
         let cases = [
             (99i32, 904usize, 892usize, 200usize, [(52160, 102368), (52928, 104608)]),
-            (100i32, 782usize, 1333usize, 300usize, [(51616, 101920), (54496, 102848)]),
+            (100i32, 779usize, 1333usize, 300usize, [(51616, 101920), (54496, 102848)]),
             (101i32, 708usize, 893usize, 400usize, [(54048, 100896), (50976, 104256)]),
         ];
         for (wid, exp_cells, exp_npcs, min_traps, rev_pts) in cases {

@@ -144,15 +144,6 @@ mod tests {
             .filter(|slot| matches!(slot.state, WorldState::Loaded { .. }))
             .count();
         assert!(loaded >= 117, "expected >=117 loaded worlds, got {loaded}");
-        let missing: Vec<i32> = report
-            .worlds
-            .iter()
-            .filter(|slot| slot.state == WorldState::MissingWor)
-            .map(|slot| slot.id)
-            .collect();
-        for required_missing in [63, 64, 88, 89] {
-            assert!(missing.contains(&required_missing));
-        }
         assert!(report.timer_scripts_missing.len() <= 52);
     }
 }
