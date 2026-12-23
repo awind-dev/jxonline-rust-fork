@@ -112,8 +112,8 @@ fail admin_card_denied
         assert_eq!(blue.quality, 1);
         assert_eq!(blue.detail, u16::from(detail));
     }
-    // Authentic SHXT 2006 horse.txt contains 10 level-80+ mounts (37 was post-SHXT).
-    assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 10);
+    // Authentic SHXT 2006 horse.txt contains 10 level-80+ mounts + Phiên Vũ (0, 10, 7, 10) = 11.
+    assert_eq!(world.item_catalog.templates.iter().filter(|it| it.detail == 10 && it.req_level >= 80).count(), 11);
 
     let stats = || world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.clone();
     let open_page = |page: usize| {
