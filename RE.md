@@ -674,3 +674,16 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~
 | Vẽ ô trang bị, lưới đồ | `Game.exe` `0x40fbc0`, `0x40fdf0` | Đều gọi hàm viền ở trên, không xét đồ hỏng hay trỏ chuột. Lưới thụt vào `UnitBorder = 2`, ô trang bị không thụt | `inv_ui.rs`, `status_ui.rs`, `store_box_ui.rs` |
 | Màu nền ô | `CoreClient.dll` `0x10077c3c` | Trỏ chuột, rồi không mặc được, rồi mặc được (`NormalColor`). Vật phẩm không phải trang bị không có nền | `item_face.rs` (`item_back`) |
 | Màu tên | `CoreClient.dll` `0x10055640`, `0x10057750` | Hỏng 255,0,66; trắng 255,255,255; xanh 100,100,255; tím 170,30,255; Hoàng Kim 255,255,0 | `item_hover.rs` (`item_lines`) |
+
+---
+
+## Phần 11 - Ngoại hình đồ Hoàng Kim (`GoldEquipRes.txt`, `9mch`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemChangeRes::LoadGoldEquipRes()` | `0x08071260` | Gọi `LoadEquipRes("\\settings\\item\\GoldEquipRes.txt", &m_GoldEquipMap)` | `npcres.rs` (`load_gold_equip_res_table`) |
+| `KItemChangeRes::LoadEquipRes(...)` | `0x080710b0` | Đọc từ dòng 2: cột 1 `nItemIndex` (default 0), cột 2 `nResIndex` (**default `2` khi trống**), cột 3 `nPartPos` (default 0); key `(nPartPos << 16) \| (nItemIndex & 0xffff)` | `npcres.rs` (`parse_gold_equip_res`) |
+| `KItemChangeRes::GetGoldEquipRes(nItemIndex, nPartPos)` | `0x08070dc0` | Gọi `GetEquipRes(nItemIndex, nPartPos, &m_GoldEquipMap)` | `npcres.rs` (`gold_equip_res`) |
+| `KItemChangeRes::GetEquipRes(...)` | `0x08070cf0` | Tìm key `((nItemIndex & 0xffff) + 1) + (nPartPos << 16)`. Nếu không thấy và `nPartPos != 0`, **fallback** về `nPartPos = 0`; vẫn không thấy thì trả `-1` | `npcres.rs` (`gold_equip_res`) |

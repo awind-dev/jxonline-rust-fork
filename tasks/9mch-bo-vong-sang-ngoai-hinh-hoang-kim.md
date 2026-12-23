@@ -4,7 +4,7 @@ type: task
 priority: 2
 parent: sh4n
 deps: [fyee]
-owner:
+owner: huynq55-v3
 ---
 
 # [Client] Bỏ vòng sáng Hoàng Kim, ngoại hình và tên đồ rơi theo VLOFFLINE
@@ -24,9 +24,14 @@ owner:
 
 ## Hoàn thành khi
 
-- [ ] Mặc đồ Hoàng Kim không còn vòng sáng, ở cả nhân vật mình và người khác.
-- [ ] Món có dòng trong `GoldEquipRes.txt` hiện đúng bộ phận của bảng, có test.
-- [ ] Màu tên đồ rơi có địa chỉ hàm gốc ghi trong `RE.md`.
+- [x] Mặc đồ Hoàng Kim không còn vòng sáng, ở cả nhân vật mình và người khác. (Giữ `GOLDEN_HALO_SPR` cho fallback vòng sáng boss/tinh anh trong `p0_ui.rs` và giữ kỹ năng La Hán Trận.)
+- [ ] Món có dòng trong `GoldEquipRes.txt` hiện đúng bộ phận của bảng, có test. *(Đã nạp bảng `GoldEquipRes.txt`, khớp `jx_linux_y` `0x080710b0`/`0x08070cf0` kèm unit test `gold_equip_res_defaults_blank_to_2_and_falls_back_to_part_0`. Còn thiếu: file `goldequipres.txt` phía `data/client/`, trường `gold_id` trong `ClientItem` và giao thức người chơi khác để áp dụng khi hiển thị.)*
+- [ ] Màu tên đồ rơi có địa chỉ hàm gốc ghi trong `RE.md`. *(Máy hiện tại không có `CoreClient.dll` của VLOFFLINE để đọc địa chỉ màu tên đồ rơi.)*
+
+## Ghi chú tiến độ
+
+- Giữ `status: open` theo `tasks/README.md` vì còn 2 mục chưa đủ điều kiện đóng.
+- Đã kiểm chứng từ `re/dump/jx_linux_y`: khi cột 2 (`nResIndex`) trống, `KItemChangeRes::LoadEquipRes` (`0x080710b0`) dùng giá trị mặc định `2` (chỉ số 0-based là `0`). Khi không tìm thấy `nPartPos != 0`, `GetEquipRes` (`0x08070cf0`) fallback về `nPartPos = 0`.
 
 ## Ngoài phạm vi
 

@@ -442,6 +442,9 @@ pub struct PlayerRes {
     melee_res_tbl: Vec<Option<usize>>,
     range_res_tbl: Vec<Option<usize>>,
     horse_res_tbl: Vec<Option<usize>>,
+    /// `(part_pos, equip_id_1based)` -> 0-based part table row index (raw - 2), matching
+    /// `KItemChangeRes::LoadGoldEquipRes` (`0x08071260`) & `LoadEquipRes` (`0x080710b0`).
+    gold_equip_res_tbl: HashMap<(u16, u16), usize>,
     pub default_helm: usize,
     pub default_armor: usize,
     pub default_weapon: usize,
@@ -462,6 +465,7 @@ impl Default for PlayerRes {
             melee_res_tbl: Vec::new(),
             range_res_tbl: Vec::new(),
             horse_res_tbl: Vec::new(),
+            gold_equip_res_tbl: HashMap::new(),
             default_helm: 18,
             default_armor: 18,
             default_weapon: 0,
@@ -494,6 +498,42 @@ fn lookup_change_res(tbl: &[Option<usize>], row_1based: usize, fallback: usize) 
         return fallback;
     }
     tbl.get(row_1based - 1).copied().flatten().unwrap_or(fallback)
+}
+
+/// Parses `settings/item/GoldEquipRes.txt`, matching `KItemChangeRes::LoadEquipRes` (`0x080710b0`):
+/// - Col 1: 1-based item index (`equip_id`)
+/// - Col 2: raw res index (blank defaults to `2` via `GetInteger(row, 2, 2, &res)`), stored as `(raw - 2).max(0)`
+/// - Col 3: part position (`part_pos`, default `0`)
+fn parse_gold_equip_res(text: &str) -> HashMap<(u16, u16), usize> {
+    let mut map = HashMap::new();
+    for line in text.lines().skip(1) {
+        let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
+        let equip_id: u16 = match cols.first().and_then(|s| s.trim().parse().ok()) {
+            Some(v) if v > 0 => v,
+            _ => continue,
+        };
+        let raw_res: isize = cols
+            .get(1)
+            .and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() { None } else { t.parse().ok() }
+            })
+            .unwrap_or(2);
+        let part_pos: u16 = cols
+            .get(2)
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        map.insert((part_pos, equip_id), (raw_res - 2).max(0) as usize);
+    }
+    map
+}
+
+fn load_gold_equip_res_table(files: &Files) -> HashMap<(u16, u16), usize> {
+    files
+        .text("settings/item/GoldEquipRes.txt")
+        .or_else(|| files.text("settings/item/004/GoldEquipRes.txt"))
+        .map(|text| parse_gold_equip_res(&text))
+        .unwrap_or_default()
 }
 
 fn parse_sort_dirs(text: &str) -> Option<[Vec<u8>; 8]> {
@@ -550,6 +590,7 @@ impl PlayerRes {
         out.melee_res_tbl = load_change_res_table(files, "settings/item/MeleeRes.txt");
         out.range_res_tbl = load_change_res_table(files, "settings/item/RangeRes.txt");
         out.horse_res_tbl = load_change_res_table(files, "settings/item/HorseRes.txt");
+        out.gold_equip_res_tbl = load_gold_equip_res_table(files);
         out.default_helm = lookup_change_res(&out.helm_res_tbl, 2, 18);
         out.default_armor = lookup_change_res(&out.armor_res_tbl, 2, 18);
         out.default_weapon = lookup_change_res(&out.melee_res_tbl, 2, 0);
@@ -637,6 +678,19 @@ impl PlayerRes {
             1 => lookup_change_res(&self.range_res_tbl, row.saturating_sub(1), self.default_weapon),
             _ => self.default_weapon,
         }
+    }
+
+    /// Mirrors `KItemChangeRes::GetGoldEquipRes(nItemIndex, nPartPos)` (`0x08070dc0`)
+    /// and `GetEquipRes` (`0x08070cf0`): looks up `(part_pos, gold_id)` where `gold_id` is 1-based,
+    /// falling back to `(0, gold_id)` when `part_pos != 0`.
+    pub fn gold_equip_res(&self, gold_id: u16, part_pos: u16) -> Option<usize> {
+        if gold_id == 0 {
+            return None;
+        }
+        self.gold_equip_res_tbl
+            .get(&(part_pos, gold_id))
+            .or_else(|| (part_pos != 0).then(|| self.gold_equip_res_tbl.get(&(0, gold_id))).flatten())
+            .copied()
     }
 
     /// Mirrors `KItemChangeRes::GetHorseRes(nParti, nLevel)` (`HorseRes.txt` value - 2).
@@ -1161,5 +1215,26 @@ mod shxt_tests {
         let app = res.appearance_from_equipped(None, None, None, Some(6), 0);
         let path = res.part_path(PlayerAction::Stand, 12, app).expect("horse head spr");
         assert!(path.contains("MA_HH_007"), "expected MA_HH_007 for Hồng Mã, got {path}");
+    }
+
+    #[test]
+    fn gold_equip_res_defaults_blank_to_2_and_falls_back_to_part_0() {
+        let tsv = "\
+装备编号\t部件编号\t部件位置
+1\t4\t0
+3\t\t0
+6\t29\t0
+6\t31\t2
+";
+        let mut res = PlayerRes::default();
+        res.gold_equip_res_tbl = parse_gold_equip_res(tsv);
+        assert_eq!(res.gold_equip_res(0, 0), None);
+        assert_eq!(res.gold_equip_res(1, 0), Some(2));
+        // Blank col 2 defaults to 2 -> 0-based index 0 (`KItemChangeRes::LoadEquipRes` `0x080710b0`).
+        assert_eq!(res.gold_equip_res(3, 0), Some(0));
+        // Exact part_pos match wins; missing part_pos falls back to part_pos = 0 (`0x08070cf0`).
+        assert_eq!(res.gold_equip_res(6, 2), Some(29));
+        assert_eq!(res.gold_equip_res(6, 1), Some(27));
+        assert_eq!(res.gold_equip_res(999, 0), None);
     }
 }

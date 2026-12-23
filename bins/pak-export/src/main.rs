@@ -509,6 +509,8 @@ fn static_files() -> Vec<(&'static str, u8)> {
         (r"\settings\item\ArmorRes.txt", BOTH),
         (r"\settings\item\HelmRes.txt", BOTH),
         (r"\settings\item\HorseRes.txt", BOTH),
+        (r"\settings\item\GoldEquipRes.txt", BOTH),
+        (r"\settings\item\004\GoldEquipRes.txt", BOTH),
         (r"\settings\item\004\magicscript.txt", BOTH),
         (r"\settings\item\004\goldequip.txt", BOTH),
         (r"\settings\item\004\magicattrib_ge.txt", BOTH),

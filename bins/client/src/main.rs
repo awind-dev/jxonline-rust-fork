@@ -176,7 +176,8 @@ pub(crate) struct Player {
 #[derive(Component)]
 struct PlayerShadow;
 
-/// Authentic VLTK 1 foot-level golden halo sprite (La Hán Trận — Vòng sáng Hoàng Kim).
+/// Fallback sprite for boss/elite NPC auras (`p0_ui::EliteAuraAssets`).
+/// No longer drawn under players wearing Hoàng Kim gear (task `9mch`).
 pub(crate) const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
 
 #[derive(Component)]
@@ -3894,32 +3895,8 @@ fn animate_player(
             &mut vis,
         );
     }
-    // Render animated Vòng sáng Hoàng Kim beneath the player when wearing Hoàng Kim gear
-    let has_gold = inv
-        .equipped
-        .iter()
-        .flatten()
-        .any(|i| i.quality >= 2 && i.detail != 10);
-    for (mut sp, mut tf, mut vis) in &mut horse_q {
-        if has_gold {
-            if let Some(spr) = files.spr(GOLDEN_HALO_SPR) {
-                let n = spr.frames.len().max(1);
-                let fi = ((time.elapsed_secs() * 10.0) as usize) % n;
-                sp.color = Color::srgba(1.35, 1.15, 0.42, 0.92);
-                apply_spr_frame(
-                    &spr,
-                    GOLDEN_HALO_SPR,
-                    fi,
-                    -0.000038,
-                    &mut cache,
-                    &mut images,
-                    &mut sp,
-                    &mut tf,
-                    &mut vis,
-                );
-                continue;
-            }
-        }
+    // Hoàng Kim foot aura removed for players (task `9mch`); boss/elite auras keep `GOLDEN_HALO_SPR`.
+    for (mut _sp, mut _tf, mut vis) in &mut horse_q {
         *vis = Visibility::Hidden;
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
@@ -5369,27 +5346,8 @@ fn animate_remote_players(
         state_map.insert(m.id, (action, m.dir, frac, m.horse, m.gold, appearance));
     }
 
-    for (aura, mut sp, mut tf, mut vis) in &mut auras {
-        let has_gold = state_map.get(&aura.0).is_some_and(|s| s.4);
-        if has_gold {
-            if let Some(spr) = files.spr(GOLDEN_HALO_SPR) {
-                let n = spr.frames.len().max(1);
-                let fi = ((time.elapsed_secs() * 10.0) as usize) % n;
-                sp.color = Color::srgba(1.35, 1.15, 0.42, 0.92);
-                apply_spr_frame(
-                    &spr,
-                    GOLDEN_HALO_SPR,
-                    fi,
-                    -0.000038,
-                    &mut cache,
-                    &mut images,
-                    &mut sp,
-                    &mut tf,
-                    &mut vis,
-                );
-                continue;
-            }
-        }
+    // Hoàng Kim foot aura removed for remote players (task `9mch`); boss/elite auras keep `GOLDEN_HALO_SPR`.
+    for (_aura, mut _sp, mut _tf, mut vis) in &mut auras {
         *vis = Visibility::Hidden;
     }
 
