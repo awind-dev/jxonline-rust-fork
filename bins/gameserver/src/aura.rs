@@ -12,6 +12,7 @@ use crate::player::{PlayerTables, SkillDef, SkillElement};
 pub const AURA_PULSE_INTERVAL_TICKS: u64 = 10;
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 struct AuraEffectSpec {
     skill_id: u16,
     skill_level: i32,

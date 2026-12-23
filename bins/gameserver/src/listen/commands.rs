@@ -3122,7 +3122,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
 
             let mut splash_deaths: Vec<NpcDeathEvent> = Vec::new();
-            let mut pending_cast_push: Option<(i32, String)> = None;
+            let pending_cast_push: Option<(i32, String)>;
             let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {

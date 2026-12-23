@@ -979,6 +979,7 @@ pub enum NpcOp {
 /// Read-only mission snapshot supplied to Lua callbacks during script execution.
 #[derive(Clone, Debug, Default)]
 pub struct MissionSnapshot {
+    #[allow(dead_code)]
     pub mission_id: u32,
     pub values: Vec<i32>,
     pub strings: HashMap<i32, String>,

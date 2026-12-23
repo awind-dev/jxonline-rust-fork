@@ -807,7 +807,7 @@ mod animation_tests {
     #[test]
     fn directional_atlases_are_not_treated_as_looping_animation() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
-        let mut spr = |rel: &str| {
+        let spr = |rel: &str| {
             let bytes = std::fs::read(path.join(rel)).ok()?;
             jx_spr::decode(&bytes).ok()
         };

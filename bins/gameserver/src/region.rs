@@ -51,6 +51,7 @@ pub struct LoadedMap {
     /// obstacle kinds per region, keyed by (region x, region y)
     pub obstacles: std::collections::HashMap<(i32, i32), jx_data::Obstacles>,
     /// region coordinates that actually loaded a real `Region_S.dat` or `Region_C.dat` file
+    #[allow(dead_code)]
     pub real_regions: std::collections::HashSet<(i32, i32)>,
     /// server traps keyed by global cell `(gx, gy) = (x.div_euclid(32), y.div_euclid(32))` -> `uTrapId`
     pub traps: std::collections::HashMap<(i32, i32), u32>,

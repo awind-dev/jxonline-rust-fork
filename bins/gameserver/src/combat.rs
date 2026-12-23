@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use jx_data::{is_blocked, locate, DataRoot, Obstacles, TabFile};
+use jx_data::{DataRoot, Obstacles, TabFile};
 
 use crate::item::{GroundItem, GroundKind};
 use crate::listen::Account;
@@ -1279,6 +1279,7 @@ pub struct NpcDeathEvent {
     pub exp: i32,
     pub hp_max: i32,
     pub npc_level: i16,
+    #[allow(dead_code)]
     pub npc_elite: u8,
     pub npc_name: String,
     pub npc_world: i32,

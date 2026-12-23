@@ -27,6 +27,7 @@ impl ParticipantId {
 
 /// Mirrors `TMissionPlayerInfo` in `KMission.h`.
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct MissionMember {
     pub participant: ParticipantId,
     pub group: u8,

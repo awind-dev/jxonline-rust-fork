@@ -19,7 +19,7 @@ use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
-use crate::store_box_layout::{BoxBtn, MoneyMove, MoneyPrompt};
+use crate::store_box_layout::{BoxBtn, MoneyPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);

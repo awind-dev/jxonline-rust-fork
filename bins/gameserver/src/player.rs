@@ -58,6 +58,7 @@ pub enum SkillElement {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct SkillDef {
     pub req_level: i32,
     pub max_level: i32,
