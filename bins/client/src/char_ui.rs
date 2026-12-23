@@ -81,11 +81,37 @@ pub struct PortraitClip {
 #[derive(Resource, Default)]
 pub struct CharUiAssets {
     pub bg_login2: Option<Handle<Image>>,
+    pub panel_native: Option<Handle<Image>>,
+    pub panel_create: Option<Handle<Image>>,
+    pub btn_ok: Option<[Handle<Image>; 3]>,
+    pub btn_cancel: Option<[Handle<Image>; 3]>,
     pub places: Vec<NativePlaceEntry>,
     pub place_images: HashMap<i32, Handle<Image>>,
     pub series_icons: [Option<(Handle<Image>, Handle<Image>)>; 5],
     pub voices: [[Option<String>; 2]; 5],
     pub portraits: HashMap<(u8, i32, u8), Option<PortraitClip>>,
+}
+
+fn load_spr_single(
+    files: &Files,
+    images: &mut Assets<Image>,
+    vpath: &str,
+) -> Option<Handle<Image>> {
+    let spr = files.spr(vpath)?;
+    let img = full_frame_image(&spr, 0)?;
+    Some(images.add(img))
+}
+
+fn load_spr_btn3(
+    files: &Files,
+    images: &mut Assets<Image>,
+    vpath: &str,
+) -> Option<[Handle<Image>; 3]> {
+    let spr = files.spr(vpath)?;
+    let f0 = full_frame_image(&spr, 0)?;
+    let f1 = full_frame_image(&spr, 1).or_else(|| full_frame_image(&spr, 0))?;
+    let f2 = full_frame_image(&spr, 2).or_else(|| full_frame_image(&spr, 0))?;
+    Some([images.add(f0), images.add(f1), images.add(f2)])
 }
 
 pub(crate) fn load_jpg_image(
@@ -225,6 +251,18 @@ impl CharUiAssets {
     pub fn load(files: &Files, images: &mut Assets<Image>) -> Self {
         let mut out = Self::default();
         out.bg_login2 = load_jpg_image(files, images, r"\Spr\Ui3\登入界面\登入-底图2.jpg");
+        out.panel_native = load_spr_single(files, images, r"\Spr\Ui3\登入界面\登入-选新手村.spr");
+        out.panel_create = load_spr_single(files, images, r"\Spr\Ui3\登入界面\登入-新建角色2.spr");
+        out.btn_ok = load_spr_btn3(
+            files,
+            images,
+            r"\Spr\Ui3\登入界面\选存档角色按钮\登入-选存档角色－确定.spr",
+        );
+        out.btn_cancel = load_spr_btn3(
+            files,
+            images,
+            r"\Spr\Ui3\登入界面\选存档角色按钮\登入-选存档角色－取消.spr",
+        );
 
         if let Some(txt) = files.text("settings/NativePlaceList.ini") {
             let sections = crate::ui::parse_ini(&txt);
@@ -257,7 +295,7 @@ impl CharUiAssets {
             }
         }
         if out.places.is_empty() {
-            for id in [53, 20, 99, 100, 101] {
+            for id in [53, 20, 99, 100, 101, 121, 153, 174] {
                 let (name_vi, desc_vi) = translate_village(id, "");
                 out.places.push(NativePlaceEntry {
                     id,
@@ -430,6 +468,9 @@ pub struct CharPane(PaneKind);
 #[derive(Component)]
 pub struct CharActionBtn(pub CharBtnKind);
 
+#[derive(Component)]
+pub struct CharSpriteBtn(pub CharBtnKind);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CharPortraitKind {
     PlacePreview,
@@ -595,12 +636,63 @@ fn spawn_btn(
         });
 }
 
+fn abs_node(left: f32, top: f32, width: f32, height: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(left),
+        top: Val::Px(top),
+        width: Val::Px(width),
+        height: Val::Px(height),
+        ..default()
+    }
+}
+
+fn spawn_sprite_btn(
+    parent: &mut ChildSpawnerCommands,
+    kind: CharBtnKind,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    frames: &Option<[Handle<Image>; 3]>,
+    fallback_label: &str,
+) {
+    let mut e = parent.spawn((
+        abs_node(left, top, width, height),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
+        CharActionBtn(kind),
+        CharSpriteBtn(kind),
+    ));
+    if let Some(f) = frames {
+        e.insert(ImageNode::new(f[0].clone()));
+    } else {
+        e.insert(BackgroundColor(BG_BTN));
+        e.insert(BorderColor::all(BORDER_GOLD));
+        e.with_children(|b| {
+            b.spawn((
+                BitmapText::label(fallback_label, 14.5, TEXT_GOLD),
+                CharTextTag::BtnLabel(kind),
+            ));
+        });
+    }
+}
+
 fn spawn_char_screen(
     commands: &mut Commands,
     assets: &CharUiAssets,
     win_w: f32,
     win_h: f32,
 ) {
+    // Exact 800x600 SHXT 2006 / VNG layout from 选新手村.ini and 新建角色.ini
+    const SERIES_POS: [(f32, f32); 5] = [
+        (372.0, 70.0),  // Gold
+        (372.0, 132.0), // Wood
+        (372.0, 195.0), // Water
+        (372.0, 257.0), // Fire
+        (372.0, 323.0), // Earth
+    ];
+
     commands
         .spawn((
             Node {
@@ -614,7 +706,7 @@ fn spawn_char_screen(
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(BG_BACKDROP),
+            BackgroundColor(Color::BLACK),
             GlobalZIndex(40),
             CharSelectUi,
         ))
@@ -627,454 +719,324 @@ fn spawn_char_screen(
                 ));
             }
 
-            root.spawn((
-                Node {
-                    width: Val::Px(766.0),
-                    max_width: Val::Percent(96.0),
-                    max_height: Val::Px(582.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
-                    ..default()
-                },
-                BackgroundColor(BG_PANEL),
-                BorderColor::all(BORDER_GOLD),
-            ))
-            .with_children(|panel| {
-                // Header bar
-                panel
+            // Centered 800x600 authentic stage
+            root.spawn(Node {
+                width: Val::Px(800.0),
+                height: Val::Px(600.0),
+                ..default()
+            })
+            .with_children(|stage_root| {
+                // ===========================================================
+                // Pane 1: NativePlace (ui/ui3/选新手村.ini)
+                // ===========================================================
+                stage_root
                     .spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(36.0),
-                            padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            border: UiRect::bottom(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(7.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_HEADER),
-                        BorderColor::all(BORDER_DIM),
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            BitmapText::label("", 17.0, TEXT_GOLD),
-                            CharTextTag::HeaderTitle,
-                        ));
-                        hdr.spawn((
-                            BitmapText::label("", 13.0, TEXT_JADE),
-                            CharTextTag::AccountTitle,
-                        ));
-                    });
-
-                // ===========================================================
-                // Pane 1: NativePlace (Chọn Thôn Sinh Ra)
-                // ===========================================================
-                panel
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(10.0),
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(800.0),
+                            height: Val::Px(600.0),
                             display: Display::None,
                             ..default()
                         },
                         CharPane(PaneKind::NativePlace),
                     ))
                     .with_children(|np| {
-                        np.spawn(Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(384.0),
-                            column_gap: Val::Px(12.0),
-                            ..default()
-                        })
-                        .with_children(|cols| {
-                            // Left: Village preview + description
-                            cols.spawn((
+                        if let Some(panel_img) = &assets.panel_native {
+                            np.spawn((
+                                ImageNode::new(panel_img.clone()),
+                                abs_node(0.0, 0.0, 800.0, 600.0),
+                            ));
+                        }
+
+                        // [PlaceImg] Left=131, Top=95, Width=400, Height=280
+                        np.spawn((
+                            abs_node(131.0, 95.0, 400.0, 280.0),
+                            BackgroundColor(Color::BLACK),
+                        ))
+                        .with_children(|img_wrap| {
+                            img_wrap.spawn((
+                                ImageNode::default(),
                                 Node {
-                                    width: Val::Px(464.0),
-                                    height: Val::Percent(100.0),
-                                    padding: UiRect::all(Val::Px(10.0)),
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(8.0),
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                                    width: Val::Px(400.0),
+                                    height: Val::Px(280.0),
                                     ..default()
                                 },
-                                BackgroundColor(BG_CARD),
-                                BorderColor::all(BORDER_DIM),
-                            ))
-                            .with_children(|left| {
-                                left.spawn((
-                                    Node {
-                                        width: Val::Percent(100.0),
-                                        height: Val::Px(246.0),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                                        overflow: Overflow::clip(),
-                                        ..default()
-                                    },
-                                    BackgroundColor(Color::BLACK),
-                                    BorderColor::all(BORDER_GOLD),
-                                ))
-                                .with_children(|img_wrap| {
-                                    img_wrap.spawn((
-                                        ImageNode::default(),
-                                        Node {
-                                            width: Val::Px(440.0),
-                                            height: Val::Px(242.0),
-                                            ..default()
-                                        },
-                                        Visibility::Hidden,
-                                        CharPortraitTag(CharPortraitKind::PlacePreview),
-                                    ));
-                                });
-
-                                left.spawn(Node {
-                                    width: Val::Percent(100.0),
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                })
-                                .with_children(|title_row| {
-                                    title_row.spawn((
-                                        BitmapText::label("", 16.0, TEXT_GOLD),
-                                        CharTextTag::PlaceTitle,
-                                    ));
-                                });
-
-                                left.spawn((
-                                    BitmapText::label("", 13.0, TEXT_MAIN).wrapped(360.0),
-                                    CharTextTag::PlaceDesc,
-                                ));
-                            });
-
-                            // Right: 5 starter village buttons
-                            cols.spawn((
-                                Node {
-                                    flex_grow: 1.0,
-                                    height: Val::Percent(100.0),
-                                    padding: UiRect::all(Val::Px(10.0)),
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(10.0),
-                                    border: UiRect::all(Val::Px(1.5)),
-                                    border_radius: BorderRadius::all(Val::Px(8.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(BG_CARD),
-                                BorderColor::all(BORDER_DIM),
-                            ))
-                            .with_children(|right| {
-                                right.spawn((
-                                    BitmapText::label("Danh sách Tân Thủ Thôn:", 14.5, TEXT_GOLD),
-                                ));
-
-                                for (v_idx, place) in assets.places.iter().enumerate() {
-                                    spawn_btn(
-                                        right,
-                                        CharBtnKind::Village(v_idx),
-                                        &place.name_vi,
-                                        Val::Percent(100.0),
-                                        48.0,
-                                        15.0,
-                                        BG_BTN,
-                                    );
-                                }
-                            });
+                                Visibility::Hidden,
+                                CharPortraitTag(CharPortraitKind::PlacePreview),
+                            ));
                         });
 
+                        // [List] Left=535, Top=93, Width=135, Height=280 (8 villages x 34px)
+                        let row_h = (280.0 / assets.places.len().max(1) as f32).min(35.0);
                         np.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(535.0),
+                            top: Val::Px(93.0),
+                            width: Val::Px(135.0),
+                            height: Val::Px(280.0),
+                            flex_direction: FlexDirection::Column,
                             ..default()
                         })
-                        .with_children(|row| {
-                            spawn_btn(
-                                row,
-                                CharBtnKind::NativeCancel,
-                                "Quay lại chọn nhân vật",
-                                Val::Px(220.0),
-                                40.0,
-                                14.5,
-                                BG_BTN,
-                            );
-                            spawn_btn(
-                                row,
-                                CharBtnKind::NativeOk,
-                                "Tiếp tục tạo nhân vật >",
-                                Val::Px(240.0),
-                                40.0,
-                                15.0,
-                                BG_BTN_PRIMARY,
-                            );
+                        .with_children(|list| {
+                            for (v_idx, place) in assets.places.iter().enumerate() {
+                                list.spawn((
+                                    Node {
+                                        width: Val::Px(135.0),
+                                        height: Val::Px(row_h),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::NONE),
+                                    BorderColor::all(Color::NONE),
+                                    CharActionBtn(CharBtnKind::Village(v_idx)),
+                                ))
+                                .with_children(|b| {
+                                    b.spawn((
+                                        BitmapText::label(
+                                            &place.name_vi,
+                                            14.0,
+                                            Color::srgb_u8(255, 252, 178),
+                                        ),
+                                        CharTextTag::BtnLabel(CharBtnKind::Village(v_idx)),
+                                    ));
+                                });
+                            }
+                        });
+
+                        // [OK] Left=129, Top=370, Width=162, Height=30
+                        spawn_sprite_btn(
+                            np,
+                            CharBtnKind::NativeOk,
+                            129.0,
+                            370.0,
+                            162.0,
+                            30.0,
+                            &assets.btn_ok,
+                            "Xác nhận",
+                        );
+
+                        // [Cancel] Left=516, Top=370, Width=157, Height=30
+                        spawn_sprite_btn(
+                            np,
+                            CharBtnKind::NativeCancel,
+                            516.0,
+                            370.0,
+                            157.0,
+                            30.0,
+                            &assets.btn_cancel,
+                            "Hủy bỏ",
+                        );
+
+                        // [PlaceDescText] Left=131, Top=423, Width=540, Height=56, Color=0,255,115
+                        np.spawn(abs_node(131.0, 423.0, 540.0, 56.0)).with_children(|d| {
+                            d.spawn((
+                                BitmapText::label("", 13.5, Color::srgb_u8(0, 255, 115))
+                                    .wrapped(535.0),
+                                CharTextTag::PlaceDesc,
+                            ));
                         });
                     });
 
                 // ===========================================================
-                // Pane 2: CharCreate (Nam / Ngũ Hành / Nữ + Tên)
+                // Pane 2: CharCreate (ui/ui3/新建角色.ini)
                 // ===========================================================
-                panel
+                stage_root
                     .spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(7.0),
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(800.0),
+                            height: Val::Px(600.0),
                             display: Display::None,
                             ..default()
                         },
                         CharPane(PaneKind::Create),
                     ))
                     .with_children(|cr| {
-                        cr.spawn((
-                            BitmapText::label("Thôn sinh ra: Ba Lăng Huyện", 13.5, TEXT_JADE),
-                            CharTextTag::CreatePlaceLabel,
-                        ));
+                        if let Some(panel_img) = &assets.panel_create {
+                            cr.spawn((
+                                ImageNode::new(panel_img.clone()),
+                                abs_node(0.0, 0.0, 800.0, 600.0),
+                            ));
+                        }
 
-                        // 3-column stage: Male | 5 Elements | Female
-                        cr.spawn(Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(264.0),
-                            column_gap: Val::Px(10.0),
-                            align_items: AlignItems::Stretch,
-                            ..default()
-                        })
-                        .with_children(|stage| {
-                            // Male selector card (Sex 0)
-                            stage
-                                .spawn((
-                                    Node {
-                                        flex_grow: 1.0,
-                                        flex_basis: Val::Px(0.0),
-                                        height: Val::Percent(100.0),
-                                        padding: UiRect::all(Val::Px(6.0)),
-                                        flex_direction: FlexDirection::Column,
-                                        justify_content: JustifyContent::SpaceBetween,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(2.0)),
-                                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(BG_CARD),
-                                    BorderColor::all(BORDER_DIM),
-                                    CharActionBtn(CharBtnKind::Sex(0)),
-                                ))
-                                .with_children(|m| {
-                                    m.spawn((
-                                        BitmapText::label("Nhân vật Nam", 14.5, TEXT_GOLD),
-                                        CharTextTag::BtnLabel(CharBtnKind::Sex(0)),
-                                    ));
-                                    m.spawn(Node {
-                                        width: Val::Percent(100.0),
-                                        height: Val::Px(206.0),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        overflow: Overflow::clip(),
-                                        ..default()
-                                    })
-                                    .with_children(|img_box| {
-                                        img_box.spawn((
-                                            ImageNode::default(),
-                                            Node {
-                                                width: Val::Px(150.0),
-                                                height: Val::Px(200.0),
-                                                ..default()
-                                            },
-                                            Visibility::Hidden,
-                                            CharPortraitTag(CharPortraitKind::CreateGender(0)),
-                                        ));
-                                    });
-                                    m.spawn((
-                                        BitmapText::label("", 12.0, TEXT_WARN),
-                                        CharTextTag::GenderHint(0),
-                                    ));
-                                });
-
-                            // Center column: 5 Five Elements buttons
-                            stage
-                                .spawn(Node {
-                                    width: Val::Px(168.0),
-                                    height: Val::Percent(100.0),
-                                    flex_direction: FlexDirection::Column,
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    ..default()
-                                })
-                                .with_children(|els| {
-                                    for s in 0..=4u8 {
-                                        els.spawn((
-                                            Node {
-                                                width: Val::Percent(100.0),
-                                                height: Val::Px(46.0),
-                                                padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)),
-                                                justify_content: JustifyContent::FlexStart,
-                                                align_items: AlignItems::Center,
-                                                column_gap: Val::Px(10.0),
-                                                border: UiRect::all(Val::Px(1.5)),
-                                                border_radius: BorderRadius::all(Val::Px(7.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(BG_BTN),
-                                            BorderColor::all(BORDER_GOLD),
-                                            CharActionBtn(CharBtnKind::Series(s)),
-                                        ))
-                                        .with_children(|b| {
-                                            if let Some((ic, _)) = &assets.series_icons[s as usize] {
-                                                b.spawn((
-                                                    ImageNode::new(ic.clone()),
-                                                    Node {
-                                                        width: Val::Px(34.0),
-                                                        height: Val::Px(34.0),
-                                                        ..default()
-                                                    },
-                                                    CharSeriesIcon(s),
-                                                ));
-                                            }
-                                            b.spawn((
-                                                BitmapText::label(format!("Hệ {}", series_name(s)), 15.0, series_color(s)),
-                                                CharTextTag::BtnLabel(CharBtnKind::Series(s)),
-                                            ));
-                                        });
-                                    }
-                                });
-
-                            // Female selector card (Sex 1)
-                            stage
-                                .spawn((
-                                    Node {
-                                        flex_grow: 1.0,
-                                        flex_basis: Val::Px(0.0),
-                                        height: Val::Percent(100.0),
-                                        padding: UiRect::all(Val::Px(6.0)),
-                                        flex_direction: FlexDirection::Column,
-                                        justify_content: JustifyContent::SpaceBetween,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(2.0)),
-                                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(BG_CARD),
-                                    BorderColor::all(BORDER_DIM),
-                                    CharActionBtn(CharBtnKind::Sex(1)),
-                                ))
-                                .with_children(|fem| {
-                                    fem.spawn((
-                                        BitmapText::label("Nhân vật Nữ", 14.5, TEXT_GOLD),
-                                        CharTextTag::BtnLabel(CharBtnKind::Sex(1)),
-                                    ));
-                                    fem.spawn(Node {
-                                        width: Val::Percent(100.0),
-                                        height: Val::Px(206.0),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        overflow: Overflow::clip(),
-                                        ..default()
-                                    })
-                                    .with_children(|img_box| {
-                                        img_box.spawn((
-                                            ImageNode::default(),
-                                            Node {
-                                                width: Val::Px(150.0),
-                                                height: Val::Px(200.0),
-                                                ..default()
-                                            },
-                                            Visibility::Hidden,
-                                            CharPortraitTag(CharPortraitKind::CreateGender(1)),
-                                        ));
-                                    });
-                                    fem.spawn((
-                                        BitmapText::label("", 12.0, TEXT_WARN),
-                                        CharTextTag::GenderHint(1),
-                                    ));
-                                });
-                        });
-
-                        // Lore + starter stats card
+                        // Male portrait click area (Sex 0, Left=0..370, Top=27..465)
                         cr.spawn((
                             Node {
-                                width: Val::Percent(100.0),
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: BorderRadius::all(Val::Px(7.0)),
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(27.0),
+                                width: Val::Px(370.0),
+                                height: Val::Px(438.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::FlexEnd,
                                 ..default()
                             },
-                            BackgroundColor(BG_CARD),
-                            BorderColor::all(BORDER_DIM),
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                            CharActionBtn(CharBtnKind::Sex(0)),
                         ))
+                        .with_children(|m| {
+                            m.spawn((
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(300.0),
+                                    height: Val::Px(400.0),
+                                    ..default()
+                                },
+                                Visibility::Hidden,
+                                CharPortraitTag(CharPortraitKind::CreateGender(0)),
+                            ));
+                            m.spawn((
+                                abs_node(120.0, 408.0, 140.0, 22.0),
+                                BitmapText::label("", 12.5, TEXT_WARN),
+                                CharTextTag::GenderHint(0),
+                            ));
+                        });
+
+                        // Female portrait click area (Sex 1, Left=432..800, Top=27..465)
+                        cr.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(432.0),
+                                top: Val::Px(27.0),
+                                width: Val::Px(368.0),
+                                height: Val::Px(438.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::FlexEnd,
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                            CharActionBtn(CharBtnKind::Sex(1)),
+                        ))
+                        .with_children(|fem| {
+                            fem.spawn((
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(300.0),
+                                    height: Val::Px(400.0),
+                                    ..default()
+                                },
+                                Visibility::Hidden,
+                                CharPortraitTag(CharPortraitKind::CreateGender(1)),
+                            ));
+                            fem.spawn((
+                                abs_node(110.0, 408.0, 140.0, 22.0),
+                                BitmapText::label("", 12.5, TEXT_WARN),
+                                CharTextTag::GenderHint(1),
+                            ));
+                        });
+
+                        // 5 Five Elements sprite buttons at exact 新建角色.ini coordinates
+                        for s in 0..=4u8 {
+                            let (lx, ty) = SERIES_POS[s as usize];
+                            let mut btn = cr.spawn((
+                                abs_node(lx, ty, 60.0, 60.0),
+                                BackgroundColor(Color::NONE),
+                                BorderColor::all(Color::NONE),
+                                CharActionBtn(CharBtnKind::Series(s)),
+                            ));
+                            btn.with_children(|b| {
+                                if let Some((ic, _)) = &assets.series_icons[s as usize] {
+                                    b.spawn((
+                                        ImageNode::new(ic.clone()),
+                                        Node {
+                                            width: Val::Px(60.0),
+                                            height: Val::Px(60.0),
+                                            ..default()
+                                        },
+                                        CharSeriesIcon(s),
+                                    ));
+                                } else {
+                                    b.spawn((
+                                        BitmapText::label(series_name(s), 15.0, series_color(s)),
+                                        CharTextTag::BtnLabel(CharBtnKind::Series(s)),
+                                    ));
+                                }
+                            });
+                        }
+
+                        // [PropertyShow] Left=204, Top=472, Width=397, Height=28
+                        cr.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(204.0),
+                            top: Val::Px(468.0),
+                            width: Val::Px(397.0),
+                            height: Val::Px(36.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
                         .with_children(|prev| {
                             prev.spawn((
-                                BitmapText::label("", 12.5, TEXT_MAIN).wrapped(520.0),
+                                BitmapText::label("", 12.0, TEXT_MAIN).wrapped(395.0),
                                 CharTextTag::LoreAndStats,
                             ));
                         });
 
-                        // Name input + actions on compact footer rows
-                        cr.spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Px(36.0),
-                                padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
-                                align_items: AlignItems::Center,
-                                column_gap: Val::Px(10.0),
-                                border: UiRect::all(Val::Px(1.5)),
-                                border_radius: BorderRadius::all(Val::Px(7.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BG_CARD),
-                            BorderColor::all(BORDER_GOLD),
-                        ))
+                        // [Name] Left=326, Top=523, Width=160, Height=20
+                        cr.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(326.0),
+                            top: Val::Px(519.0),
+                            width: Val::Px(160.0),
+                            height: Val::Px(24.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
                         .with_children(|box_n| {
                             box_n.spawn((
-                                BitmapText::label("Tên nhân vật:", 14.0, TEXT_DIM),
-                            ));
-                            box_n.spawn((
-                                BitmapText::label("_", 16.5, TEXT_GOLD),
+                                BitmapText::label("_", 16.0, Color::srgb_u8(255, 252, 178)),
                                 CharTextTag::NameInput,
                             ));
                         });
 
-                        cr.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            spawn_btn(
-                                row,
-                                CharBtnKind::CancelCreate,
-                                "< Đổi thôn sinh ra",
-                                Val::Px(210.0),
-                                38.0,
-                                14.5,
-                                BG_BTN,
-                            );
-                            spawn_btn(
-                                row,
-                                CharBtnKind::ConfirmCreate,
-                                "Xác nhận tạo nhân vật",
-                                Val::Px(230.0),
-                                38.0,
-                                15.0,
-                                BG_BTN_PRIMARY,
-                            );
-                        });
+                        // [OK] Left=51, Top=515, Width=162, Height=30
+                        spawn_sprite_btn(
+                            cr,
+                            CharBtnKind::ConfirmCreate,
+                            51.0,
+                            515.0,
+                            162.0,
+                            30.0,
+                            &assets.btn_ok,
+                            "Xác nhận",
+                        );
+
+                        // [Cancel] Left=588, Top=515, Width=157, Height=30
+                        spawn_sprite_btn(
+                            cr,
+                            CharBtnKind::CancelCreate,
+                            588.0,
+                            515.0,
+                            157.0,
+                            30.0,
+                            &assets.btn_cancel,
+                            "Hủy bỏ",
+                        );
                     });
 
-                // Status footer
-                panel
+                // Status overlay at bottom center
+                stage_root
                     .spawn(Node {
-                        width: Val::Percent(100.0),
-                        min_height: Val::Px(22.0),
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(100.0),
+                        top: Val::Px(560.0),
+                        width: Val::Px(600.0),
+                        height: Val::Px(24.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         ..default()
                     })
                     .with_children(|st| {
                         st.spawn((
-                            BitmapText::label("", 13.0, TEXT_JADE).wrapped(700.0),
+                            BitmapText::label("", 13.0, TEXT_JADE).wrapped(590.0),
                             CharTextTag::Status,
                         ));
                     });
@@ -1453,7 +1415,8 @@ pub fn sync_char_panes(
     char_ui: Res<CharSelectState>,
     assets: Res<CharUiAssets>,
     mut panes_q: Query<(&CharPane, &mut Node), Without<CharPortraitTag>>,
-    mut btns_q: Query<(&CharActionBtn, &mut BackgroundColor, &mut BorderColor)>,
+    mut btns_q: Query<(&CharActionBtn, &mut BackgroundColor, &mut BorderColor), Without<CharSpriteBtn>>,
+    mut sprite_btns_q: Query<(&CharSpriteBtn, &mut ImageNode), (Without<CharPortraitTag>, Without<CharSeriesIcon>)>,
     mut icons_q: Query<(&CharSeriesIcon, &mut ImageNode), Without<CharPortraitTag>>,
 ) {
     if !matches!(
@@ -1476,57 +1439,50 @@ pub fn sync_char_panes(
 
     for (btn, mut bg, mut border) in &mut btns_q {
         let hot = char_ui.hover_btn == Some(btn.0);
-        let disabled = char_ui.busy
-            || match btn.0 {
-                CharBtnKind::Sex(sx) => !CharSelectState::series_allows_sex(char_ui.new_series, sx),
-                _ => false,
-            };
-
-        let is_selected_choice = match btn.0 {
-            CharBtnKind::Series(s) => char_ui.new_series == s,
-            CharBtnKind::Sex(sx) => {
-                char_ui.new_sex == sx && CharSelectState::series_allows_sex(char_ui.new_series, sx)
-            }
+        let is_selected = match btn.0 {
             CharBtnKind::Village(idx) => char_ui.selected_place_idx == idx,
             _ => false,
         };
+        match btn.0 {
+            CharBtnKind::Village(_) => {
+                // Exact 选新手村.ini [List] SelItemBgColor=150,142,105
+                bg.0 = if is_selected {
+                    Color::srgb_u8(150, 142, 105)
+                } else if hot {
+                    Color::srgba_u8(150, 142, 105, 110)
+                } else {
+                    Color::NONE
+                };
+                *border = BorderColor::all(Color::NONE);
+            }
+            _ => {
+                bg.0 = Color::NONE;
+                *border = BorderColor::all(Color::NONE);
+            }
+        }
+    }
 
-        bg.0 = if disabled {
-            if matches!(btn.0, CharBtnKind::Sex(_)) {
-                BG_CARD_DISABLED
-            } else {
-                BG_BTN_DISABLED
-            }
-        } else if hot && pressed {
-            BG_BTN_PRESS
-        } else {
-            match btn.0 {
-                CharBtnKind::ConfirmCreate | CharBtnKind::NativeOk => {
-                    if hot { BG_BTN_PRIMARY_HOVER } else { BG_BTN_PRIMARY }
-                }
-                CharBtnKind::Sex(_) => {
-                    if is_selected_choice {
-                        BG_CARD_SEL
-                    } else if hot {
-                        BG_CARD_HOVER
-                    } else {
-                        BG_CARD
-                    }
-                }
-                _ if is_selected_choice => BG_BTN_HOVER,
-                _ => {
-                    if hot { BG_BTN_HOVER } else { BG_BTN }
-                }
-            }
+    for (sbtn, mut img_node) in &mut sprite_btns_q {
+        let frames = match sbtn.0 {
+            CharBtnKind::NativeOk | CharBtnKind::ConfirmCreate => &assets.btn_ok,
+            CharBtnKind::NativeCancel | CharBtnKind::CancelCreate => &assets.btn_cancel,
+            _ => &None,
         };
-
-        *border = BorderColor::all(if disabled {
-            BORDER_DIM
-        } else if is_selected_choice || hot {
-            BORDER_GOLD_HI
-        } else {
-            BORDER_GOLD
-        });
+        if let Some([f0, f1, f2]) = frames {
+            let hot = char_ui.hover_btn == Some(sbtn.0);
+            let want = if char_ui.busy {
+                f0
+            } else if hot && pressed {
+                f1
+            } else if hot {
+                f2
+            } else {
+                f0
+            };
+            if img_node.image != *want {
+                img_node.image = want.clone();
+            }
+        }
     }
 
     for (icon, mut img_node) in &mut icons_q {
@@ -1659,7 +1615,14 @@ pub fn sync_char_texts(
                     }
                     _ => false,
                 };
-                text.color = if let CharBtnKind::Series(s) = kind {
+                text.color = if let CharBtnKind::Village(idx) = kind {
+                    // Exact 选新手村.ini [List] SelColor / Color
+                    if char_ui.selected_place_idx == *idx {
+                        Color::srgb_u8(255, 253, 122)
+                    } else {
+                        Color::srgb_u8(255, 252, 178)
+                    }
+                } else if let CharBtnKind::Series(s) = kind {
                     if char_ui.busy {
                         TEXT_DIM
                     } else {
