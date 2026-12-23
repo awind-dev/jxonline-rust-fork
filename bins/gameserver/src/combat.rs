@@ -1140,10 +1140,26 @@ pub fn rng_percent(seed: u64) -> i32 {
 
 /// Mirrors `KNpc::CheckHitTarget`: `nPercent = AR * 100 / (AR + Def * (100 - ignore) / 100)`,
 /// clamped to `MIN_HIT_PERCENT` (5) .. `MAX_HIT_PERCENT` (95); 50% when `AR + Def == 0`.
+/// Mirrors `KNpc::CheckHitTarget` (`0x080951b0`):
+/// - `ar < 0`: always miss (`false`).
+/// - `def < 0`: hit chance is `95%`.
+/// - otherwise `pct = ar * 100 / (ar + defense)` (50 if denominator is 0), clamped to `[5, 95]`.
 pub fn check_hit_target(ar: i32, def: i32, ignore_def_pct: i32, seed: u64) -> bool {
-    let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
-    let pct = if ar + defense == 0 { 50 } else { ar * 100 / (ar + defense) };
-    rng_percent(seed) < pct.clamp(5, 95)
+    if ar < 0 {
+        return false;
+    }
+    let pct = if def < 0 {
+        95
+    } else {
+        let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
+        let denom = ar + defense;
+        if denom == 0 {
+            50
+        } else {
+            (ar * 100 / denom).clamp(5, 95)
+        }
+    };
+    rng_percent(seed) < pct
 }
 
 /// Deadly strike doubles the hit. The Minh Phụng dump stores `m_CurrentDeadlyStrike` and skill
