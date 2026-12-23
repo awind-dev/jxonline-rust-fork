@@ -154,8 +154,20 @@ fn translate_village(id: i32, fallback_name: &str) -> (String, String) {
             "Đạo Hương Thôn".into(),
             "Ngôi làng sông nước phương Nam cây cối xanh tươi, mùa gặt tỏa ngát hương lúa chín khắp vùng.".into(),
         ),
+        121 => (
+            "Long Môn Trấn".into(),
+            "Thị trấn nhỏ gần sa mạc Tây Bắc, bốn mùa gió cát. Gần Hoàng Hà Nguyên Đầu và Dược Vương Cốc.".into(),
+        ),
+        153 => (
+            "Thạch Cổ Trấn".into(),
+            "Thôn nhỏ bốn mùa phong thịnh gần nước Đại Lý, nổi danh với câu đố cổ Thạch Nhân đối Thạch Cổ.".into(),
+        ),
+        174 => (
+            "Long Tuyền Thôn".into(),
+            "Nằm trên vùng bình nguyên rộng lớn, cảnh sắc diễm lệ, tương truyền cá nơi đây thường hóa rồng.".into(),
+        ),
         _ => (
-            format!("{fallback_name} ({id})"),
+            fallback_name.to_string(),
             "Tân Thủ Thôn khởi đầu hành trình giang hồ.".into(),
         ),
     }
@@ -752,7 +764,15 @@ fn spawn_char_screen(
 
                         // [PlaceImg] Left=131, Top=95, Width=400, Height=280
                         np.spawn((
-                            abs_node(131.0, 95.0, 400.0, 280.0),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(131.0),
+                                top: Val::Px(95.0),
+                                width: Val::Px(400.0),
+                                height: Val::Px(280.0),
+                                overflow: Overflow::clip(),
+                                ..default()
+                            },
                             BackgroundColor(Color::BLACK),
                         ))
                         .with_children(|img_wrap| {
@@ -831,10 +851,23 @@ fn spawn_char_screen(
                         );
 
                         // [PlaceDescText] Left=131, Top=423, Width=540, Height=56, Color=0,255,115
-                        np.spawn(abs_node(131.0, 423.0, 540.0, 56.0)).with_children(|d| {
+                        np.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(131.0),
+                                top: Val::Px(423.0),
+                                width: Val::Px(540.0),
+                                height: Val::Px(56.0),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.65)),
+                        ))
+                        .with_children(|d| {
                             d.spawn((
-                                BitmapText::label("", 13.5, Color::srgb_u8(0, 255, 115))
-                                    .wrapped(535.0),
+                                BitmapText::label("", 13.5, Color::srgb_u8(120, 255, 145))
+                                    .wrapped(520.0),
                                 CharTextTag::PlaceDesc,
                             ));
                         });
@@ -961,20 +994,24 @@ fn spawn_char_screen(
                             });
                         }
 
-                        // [PropertyShow] Left=204, Top=472, Width=397, Height=28
-                        cr.spawn(Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(204.0),
-                            top: Val::Px(468.0),
-                            width: Val::Px(397.0),
-                            height: Val::Px(36.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
+                        // [PropertyShow] Left=204, Top=468, Width=397, Height=38
+                        cr.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(170.0),
+                                top: Val::Px(464.0),
+                                width: Val::Px(460.0),
+                                height: Val::Px(44.0),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.04, 0.03, 0.68)),
+                        ))
                         .with_children(|prev| {
                             prev.spawn((
-                                BitmapText::label("", 12.0, TEXT_MAIN).wrapped(395.0),
+                                BitmapText::label("", 12.5, TEXT_MAIN).wrapped(440.0),
                                 CharTextTag::LoreAndStats,
                             ));
                         });
@@ -1362,8 +1399,8 @@ pub fn animate_char_portraits(
                     if img_node.image != *handle {
                         img_node.image = handle.clone();
                     }
-                    node.width = Val::Px(440.0);
-                    node.height = Val::Px(242.0);
+                    node.width = Val::Px(400.0);
+                    node.height = Val::Px(280.0);
                     *vis = Visibility::Inherited;
                 } else {
                     *vis = Visibility::Hidden;
@@ -1398,7 +1435,7 @@ pub fn animate_char_portraits(
                     if img_node.image != *handle {
                         img_node.image = handle.clone();
                     }
-                    let (w, h) = fit_box(clip.aspect, 240.0, 200.0);
+                    let (w, h) = fit_box(clip.aspect, 360.0, 420.0);
                     node.width = Val::Px(w);
                     node.height = Val::Px(h);
                     *vis = Visibility::Inherited;
