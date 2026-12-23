@@ -505,6 +505,9 @@ fn static_files() -> Vec<(&'static str, u8)> {
         (r"\settings\item\ArmorRes.txt", BOTH),
         (r"\settings\item\HelmRes.txt", BOTH),
         (r"\settings\item\HorseRes.txt", BOTH),
+        (r"\settings\item\004\magicscript.txt", BOTH),
+        (r"\settings\item\004\goldequip.txt", BOTH),
+        (r"\settings\item\004\magicattrib_ge.txt", BOTH),
         (r"\settings\obj\ObjData.txt", BOTH),
         (r"\settings\obj\MoneyObj.txt", BOTH),
         (r"\settings\obj\ObjNameColor.ini", CLIENT),
@@ -1530,7 +1533,7 @@ fn export_audio() -> Result<(), String> {
 /// Export `*24.jpg` minimap images for every map listed in `settings/MapList.ini`.
 fn export_minimap() -> Result<(), String> {
     let root = out_root();
-    let maplist_path = root.join("client/settings/MapList.ini");
+    let maplist_path = root.join("client/settings/maplist.ini");
     let maplist = decode(&fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?);
     let mut catalog = Catalog::open()?;
     let (mut ok, mut miss) = (0u32, Vec::new());
@@ -1779,7 +1782,7 @@ fn export_map() -> Result<(), String> {
     }
     let mut catalog = Catalog::open()?;
     let out_root = out_root();
-    let maplist_path = out_root.join("server/settings/MapList.ini");
+    let maplist_path = out_root.join("server/settings/maplist.ini");
     let maplist_bytes =
         fs::read(&maplist_path).map_err(|e| format!("read {}: {e}", maplist_path.display()))?;
     let maplist_text = decode(&maplist_bytes);

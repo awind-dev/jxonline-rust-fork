@@ -91,11 +91,10 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 
 > Kết quả quét hash `g_FileName2Id` (GBK, signed char) đối chiếu với **98.312 ID** trong toàn bộ `~/SHXT 2006/data/*.pak`.
 
-### 5.1 Nhóm `settings/` (chỉ thiếu 39 file — hầu hết settings khác đều có trong SHXT 2006)
-- **Có đủ 100% trong SHXT 2006:** `buysell.txt`, `goods.txt`, `maplist.ini`, `missles.txt`, `skills.txt`, `npcs.txt`, `revivepos.ini`, `station*.txt`, `waypoint*.txt`, `wharf*.txt`, `timertask.txt`, `faction/`, `npc/` (8/8), `npcres/` (1/1), `obj/` (2/2), `tong/` (1/1), `weather/` (1/1), `武器物理攻击对照表.txt`, và 33/36 file `settings/item/`.
-- **Không có trong SHXT 2006 (39 file):**
+### 5.1 Nhóm `settings/` (chỉ thiếu 36 file — hầu hết settings khác đều có trong SHXT 2006)
+- **Có đủ 100% trong SHXT 2006:** `buysell.txt`, `goods.txt`, `maplist.ini`, `missles.txt`, `skills.txt`, `npcs.txt`, `revivepos.ini`, `station*.txt`, `waypoint*.txt`, `wharf*.txt`, `timertask.txt`, `faction/`, `npc/` (8/8), `npcres/` (1/1), `obj/` (2/2), `tong/` (1/1), `weather/` (1/1), `武器物理攻击对照表.txt`, và **36/36** file `settings/item/` *(lưu ý: `goldequip.txt`, `magicattrib_ge.txt`, `magicscript.txt` nằm trong thư mục con `settings/item/004/` bên trong `update.pak`/`update01.pak`)*.
+- **Không có trong SHXT 2006 (36 file):**
   - `settings/vi_dict.tsv` *(tự tạo/repo)*
-  - `settings/item/` (3): `goldequip.txt`, `magicattrib_ge.txt`, `magicscript.txt`
   - `settings/task/` (5): `killmostert.txt`, `partner_task_def.txt`, `player_task_def.txt`, `player_tmp_task_def.txt`, `world_task_def.txt`
   - `settings/droprate/` (30):
     - `boss/` (18): `baiyingyingdroprate.ini`, `bosstask_lev20..90.ini` (8 file), `damahudroprate.ini`, `hanmengdroprate.ini`, `qingxiaoshitaidroprate.ini`, `shansinandroprate.ini`, `tangburandroprate.ini`, `wangzuodroprate.ini`, `xuanjizidroprate.ini`, `xuanjuedashidroprate.ini`, `yanxiaoqiandroprate.ini`

@@ -374,7 +374,7 @@ def convert_tree(root: Path, dry_run: bool) -> Counter:
             continue
         if kind in {"utf8_fffd", "utf8_bom_fffd"}:
             stats["utf8_fffd"] += 1
-            print(f"FFFD {path.relative_to(ROOT)}", file=sys.stderr)
+            print(f"FFFD {path.relative_to(root)}", file=sys.stderr)
             continue
         converted, chunk_stats = convert_bytes(data)
         # Round-trip check: decoded UTF-8 must not introduce replacement chars
@@ -382,7 +382,7 @@ def convert_tree(root: Path, dry_run: bool) -> Counter:
         text = converted.decode("utf-8-sig")
         if "\ufffd" in text:
             stats["convert_fffd"] += 1
-            print(f"WARN replacement after convert {path.relative_to(ROOT)}", file=sys.stderr)
+            print(f"WARN replacement after convert {path.relative_to(root)}", file=sys.stderr)
         stats[f"converted_{kind}"] += 1
         stats["converted"] += 1
         stats.update({f"chunk_{k}": v for k, v in chunk_stats.items()})

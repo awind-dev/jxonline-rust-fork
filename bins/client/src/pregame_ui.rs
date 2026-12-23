@@ -480,8 +480,18 @@ pub struct PreGame {
 impl PreGame {
     pub fn load(files: &Files, launch: &str) -> Self {
         let mut inis = HashMap::new();
-        for name in ["UiInit", "UiSelServer", "UiLogin", "UiConnectInfo", "UiSelPlayer", "UiLoginBg"] {
-            match files.text(&format!(r"\Ui\ui3\{name}.ini")) {
+        for (name, cn_name) in [
+            ("UiInit", "开始"),
+            ("UiSelServer", "选服务器"),
+            ("UiLogin", "登陆"),
+            ("UiConnectInfo", "登陆过程提示"),
+            ("UiSelPlayer", "选游戏存档人物"),
+            ("UiLoginBg", "登陆过程背景窗口"),
+        ] {
+            match files
+                .text(&format!(r"\Ui\ui3\{name}.ini"))
+                .or_else(|| files.text(&format!(r"\ui\ui3\{cn_name}.ini")))
+            {
                 Some(text) => inis.insert(name, parse_ini(&text)),
                 None => {
                     warn!("missing UI layout {name}.ini");

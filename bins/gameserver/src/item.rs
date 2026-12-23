@@ -1381,15 +1381,47 @@ impl ItemCatalog {
                 }
             }
         }
+        let mut missing_drops = Vec::new();
+        let mut empty_drops = Vec::new();
         for vpath in drop_paths {
             let key = jx_data::normalize(&vpath);
             if drop_rates.contains_key(&key) {
                 continue;
             }
-            if let Ok(ini_txt) = root.read_text(&vpath) {
-                if let Some(table) = DropRateTable::parse(&ini_txt) {
-                    drop_rates.insert(key, table);
+            match root.read_text(&vpath) {
+                Ok(ini_txt) => match DropRateTable::parse(&ini_txt) {
+                    Some(table) => {
+                        drop_rates.insert(key, table);
+                    }
+                    None => {
+                        empty_drops.push(vpath);
+                    }
+                },
+                Err(_) => {
+                    missing_drops.push(vpath);
                 }
+            }
+        }
+        if !missing_drops.is_empty() {
+            missing_drops.sort();
+            missing_drops.dedup();
+            eprintln!(
+                "[WARN] missing droprate files ({}):",
+                missing_drops.len()
+            );
+            for p in &missing_drops {
+                eprintln!("  missing droprate: {p}");
+            }
+        }
+        if !empty_drops.is_empty() {
+            empty_drops.sort();
+            empty_drops.dedup();
+            eprintln!(
+                "[WARN] empty/invalid droprate files ({}):",
+                empty_drops.len()
+            );
+            for p in &empty_drops {
+                eprintln!("  empty/invalid droprate: {p}");
             }
         }
 
