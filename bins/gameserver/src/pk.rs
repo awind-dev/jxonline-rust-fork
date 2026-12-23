@@ -334,8 +334,9 @@ pub struct Blow<'a> {
 pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: &mut Role, t_acct: &str, blow: &Blow) -> Option<i32> {
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
+    let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
     if blow.uses_ar
-        && !check_hit_target(attacker.stats.attack_rating(), target.stats.defense(), eval.ignore_def, seed ^ 0x7711)
+        && !check_hit_target(attacker.stats.attack_rating(), eff_def, eval.ignore_def, seed ^ 0x7711)
     {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
         return None;

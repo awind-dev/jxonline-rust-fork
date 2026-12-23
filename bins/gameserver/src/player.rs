@@ -129,6 +129,7 @@ pub enum MissleEventKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvaluatedCurse {
     pub skill_id: u16,
+    pub level: i32,
     pub state_special_id: u16,
     pub duration_frames: u64,
     pub poison_time_reduce_p: i32,
@@ -278,6 +279,7 @@ impl SkillDef {
         let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
         let mut out = EvaluatedCurse {
             skill_id,
+            level: lv,
             state_special_id: self.state_special_id,
             duration_frames: 0,
             ..Default::default()

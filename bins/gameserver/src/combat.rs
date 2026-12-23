@@ -413,12 +413,21 @@ impl CombatStatus {
         }
     }
 
+    /// Applies or refreshes a curse/debuff (`KNpc::SetStateSkillEffect` `0x080a11b0`).
+    /// - If an active curse with the same `skill_id` has a strictly higher `level`, ignore.
+    /// - Same `level` refreshes duration; higher `level` upgrades.
+    /// - Does NOT retroactively modify running `m_PoisonState` (`poison_ticks`).
     pub fn apply_curse(&mut self, now: u64, curse: &crate::player::EvaluatedCurse) {
         self.prune_curses(now);
-        let old_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
+        if let Some(existing) = self.curses.iter().find(|c| c.skill_id == curse.skill_id) {
+            if curse.level < existing.level {
+                return;
+            }
+        }
         self.curses.retain(|c| c.skill_id != curse.skill_id);
         self.curses.push(NpcCurseState {
             skill_id: curse.skill_id,
+            level: curse.level,
             state_special_id: curse.state_special_id,
             until_tick: now.saturating_add(curse.duration_frames.max(18)),
             poison_time_reduce_p: curse.poison_time_reduce_p,
@@ -433,16 +442,22 @@ impl CombatStatus {
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
         });
-        if self.poison_ticks > 0 {
-            let new_reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-            if new_reduce < old_reduce {
-                let old_mult = (100 - old_reduce).max(1) as u64;
-                let new_mult = (100 - new_reduce).max(1) as u64;
-                let scaled =
-                    ((self.poison_ticks as u64).saturating_mul(new_mult) + old_mult - 1) / old_mult;
-                self.poison_ticks = scaled.clamp(self.poison_ticks as u64, 2000) as u16;
-            }
-        }
+    }
+
+    pub fn curse_def_add(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.def_add)
+            .sum()
+    }
+
+    pub fn curse_walk_speed_p(&self, now: u64) -> i32 {
+        self.curses
+            .iter()
+            .filter(|c| now < c.until_tick)
+            .map(|c| c.walk_speed_p)
+            .sum()
     }
 
     pub fn poison_time_reduce_p(&self, now: u64) -> i32 {
@@ -855,6 +870,7 @@ pub struct NpcInstance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NpcCurseState {
     pub skill_id: u16,
+    pub level: i32,
     pub state_special_id: u16,
     pub until_tick: u64,
     pub poison_time_reduce_p: i32,
@@ -1917,10 +1933,13 @@ pub fn tick_npcs(
                 npc.y,
                 role.x,
                 role.y,
-                if now < npc.status.slow_until {
-                    (npc.walk_speed.max(5) / 2).max(2)
-                } else {
-                    npc.walk_speed.max(5)
+                {
+                    let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
+                    if now < npc.status.slow_until {
+                        (spd / 2).max(2)
+                    } else {
+                        spd
+                    }
                 },
                 npc.world,
                 obstacles,
@@ -2562,8 +2581,9 @@ pc\战斗_wul20_罗宵七鬼.lua"
         npc.status.poison_interval = 10;
         npc.status.next_poison_tick = 200;
         npc.status.poison_caster = Some("wudu".into());
-        npc.apply_curse(200, &c73_lv1); // -100% -> 2x remaining ticks (6 -> 12)
-        assert_eq!(npc.status.poison_ticks, 12, "apply_curse must extend active poison_ticks");
+        // KNpc::SetStateSkillEffect (0x080a11b0) does NOT retroactively alter running poison_ticks.
+        npc.apply_curse(200, &c73_lv1);
+        assert_eq!(npc.status.poison_ticks, 6, "apply_curse must not extend active poison_ticks per 0x080a11b0");
 
         npc.state = NpcState::Hurt { until: 220 };
         let mut accounts = HashMap::new();
@@ -2587,7 +2607,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &HashMap::new(),
         );
         assert!(npc.hp < 500, "poison DoT must deal damage during Hurt state");
-        assert_eq!(npc.status.poison_ticks, 11);
+        assert_eq!(npc.status.poison_ticks, 5);
 
         let hp_after_hurt = npc.hp;
         npc.state = NpcState::Attack { until: 230 };
@@ -2604,7 +2624,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             &HashMap::new(),
         );
         assert!(npc.hp < hp_after_hurt, "poison DoT must deal damage during Attack state");
-        assert_eq!(npc.status.poison_ticks, 10);
+        assert_eq!(npc.status.poison_ticks, 4);
     }
 
     #[test]
@@ -2964,6 +2984,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
         let mut role_status = CombatStatus::default();
         let curse = crate::player::EvaluatedCurse {
             skill_id: 73,
+            level: 1,
             state_special_id: 73,
             duration_frames: 180,
             poison_time_reduce_p: -100,
@@ -3062,5 +3083,50 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(!st.is_locked(106));
         // Does not re-trigger while already staggered.
         assert!(!st.try_do_hurt(103, 10, 0, false, hit_seed));
+    }
+
+    #[test]
+    fn curse_level_overwrite_def_add_and_walk_speed_p_6w37() {
+        let mut st = CombatStatus::default();
+        let lv10 = crate::player::EvaluatedCurse {
+            skill_id: 72,
+            level: 10,
+            state_special_id: 11,
+            duration_frames: 180,
+            def_add: -50,
+            walk_speed_p: -30,
+            ..Default::default()
+        };
+        let lv3 = crate::player::EvaluatedCurse {
+            skill_id: 72,
+            level: 3,
+            state_special_id: 11,
+            duration_frames: 360,
+            def_add: -10,
+            walk_speed_p: -5,
+            ..Default::default()
+        };
+        let lv15 = crate::player::EvaluatedCurse {
+            skill_id: 72,
+            level: 15,
+            state_special_id: 11,
+            duration_frames: 180,
+            def_add: -80,
+            walk_speed_p: -45,
+            ..Default::default()
+        };
+        st.apply_curse(100, &lv10);
+        assert_eq!(st.curse_def_add(100), -50);
+        assert_eq!(st.curse_walk_speed_p(100), -30);
+
+        // Lower level must NOT overwrite higher level (`KNpc::SetStateSkillEffect` 0x080a11b0).
+        st.apply_curse(120, &lv3);
+        assert_eq!(st.curse_def_add(120), -50);
+        assert_eq!(st.curse_walk_speed_p(120), -30);
+
+        // Higher level upgrades cleanly.
+        st.apply_curse(130, &lv15);
+        assert_eq!(st.curse_def_add(130), -80);
+        assert_eq!(st.curse_walk_speed_p(130), -45);
     }
 }

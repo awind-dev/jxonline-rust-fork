@@ -877,6 +877,7 @@ mod tests {
             100,
             &crate::player::EvaluatedCurse {
                 skill_id: 73,
+                level: 1,
                 state_special_id: 7,
                 duration_frames: 18 * 45,
                 poison_time_reduce_p: -100,

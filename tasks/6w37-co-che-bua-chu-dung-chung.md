@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: c3t3
 deps: [q32w]
-owner:
+owner: huynq55-v3
 ---
 
 # [Bùa chú] Hoàn thiện cơ chế bùa chú dùng chung mọi phái
@@ -31,10 +31,10 @@ Sau `q32w`, cả `NpcInstance` và `Role` cùng dùng `CombatStatus::apply_curse
 
 ## Hoàn thành khi
 
-- [ ] `def_add` và `walk_speed_p` có hiệu lực thực tế trên cả quái và người chơi, có unit test.
-- [ ] Quy tắc bùa cấp cao/thấp và tương tác với độc đang chạy khớp `re/dump/jx_linux_y`, có unit test.
-- [ ] Phạm vi và số mục tiêu bùa nhóm khớp `re/dump/jx_linux_y`, có unit test.
-- [ ] `cargo test -p gameserver` đạt.
+- [x] `def_add` và `walk_speed_p` có hiệu lực thực tế trên cả quái và người chơi, có unit test.
+- [x] Quy tắc bùa cấp cao/thấp và tương tác với độc đang chạy khớp `re/dump/jx_linux_y`, có unit test.
+- [x] Phạm vi và số mục tiêu bùa nhóm khớp `re/dump/jx_linux_y`, có unit test.
+- [x] `cargo test -p gameserver` đạt.
 
 ## Ngoài phạm vi
 
