@@ -14,7 +14,7 @@ github: 42
 
 Quái hành động theo đúng 6 kiểu AI của bản gốc. PK và quan hệ phe mà epic này cần đã có trên `main`.
 
-Epic này chưa có task con. Người nhận lập kế hoạch: đọc lại hàm gốc, chốt các điểm lệch, rồi tạo các task con.
+Epic đã được chia thành 4 task con: `hb2r` (đọc tham số AI & `Skill1..4`), `47l4` (6 kiểu `ProcessAIType01..06`), `k71u` (quái dùng skill tầm xa & chọn mục tiêu theo phe), và `qn6m` (client vẽ kỹ năng quái).
 
 Hiện trạng trên `main` tại `ab29b3694`:
 
