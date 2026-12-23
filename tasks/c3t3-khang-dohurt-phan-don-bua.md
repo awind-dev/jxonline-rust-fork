@@ -14,7 +14,13 @@ github: 61
 
 Công thức nhận sát thương, trạng thái bất lợi, phản đòn và bùa chú giống bản gốc, ở cả PvE và PvP.
 
-Epic này chưa có task con. Người nhận lập kế hoạch: đọc lại hàm gốc, chốt các điểm lệch, rồi tạo các task con.
+Epic này đã được tách thành các task con:
+
+- `ly24` (`done`): hiển thị choáng và băng sát.
+- `q32w`: thống nhất `CombatStatus` và pipeline xử lý skill PvE/PvP.
+- `ecs8` (`deps: [q32w]`): `DoHurt` người chơi, thiêu đốt và đầy đủ icon trạng thái bất lợi.
+- `6w37` (`deps: [q32w]`): cơ chế bùa chú dùng chung (`def_add`, `walk_speed_p`, ghi đè theo cấp, độc đang chạy, bùa nhóm).
+- `5ufx` (`deps: [q32w]`): giới hạn kháng chung, kháng độc trang bị 1 lần, phản đòn từng kênh, sát thương tối thiểu và điều kiện chết.
 
 Các điểm lệch dưới đây được tìm bằng cách so với bản C++ cũ, không còn trong repo. Mã Rust đã được kiểm tra lại trên `main` tại `ab29b3694`. **Hành vi gốc phải đối chiếu lại với `re/dump/jx_linux_y` trước khi sửa.**
 
