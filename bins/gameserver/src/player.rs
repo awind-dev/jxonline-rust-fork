@@ -57,16 +57,22 @@ pub enum SkillElement {
     Fire,
 }
 
-/// Tang Men (Đường Môn) attack skills and traps up to 9x, with the skills they trigger.
-/// Their missiles follow the `KMissle` rules of `jx_linux_y` exactly (epic `7a4k`).
+/// Tang Men (Đường Môn) and Cui Yan (Thúy Yên) attack skills and traps up to 9x, with the skills they trigger.
+/// Their missiles follow the `KMissle` rules of `jx_linux_y` exactly (epics `7a4k`, `ue7r`).
 pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 45 | 54 | 58 | 227 | 249 | 301..=304 | 339..=342 | 345..=352)
+    matches!(
+        skill_id,
+        45 | 54 | 58 | 102 | 105 | 108 | 111 | 112 | 113 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 382
+    )
 }
 
 /// Skills whose missiles the client draws from `mnew` and `mend` instead of guessing the
 /// flight from `pcast`.
 pub fn is_server_drawn_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 45 | 54 | 58 | 227 | 249 | 301..=304 | 339..=342 | 345..=352)
+    matches!(
+        skill_id,
+        45 | 54 | 58 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 382
+    )
 }
 
 /// Tang Men (Đường Môn) skills that open a standing area at the target (`SKILL_MF_AtTarget`).

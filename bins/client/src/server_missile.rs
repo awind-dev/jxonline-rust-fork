@@ -409,4 +409,19 @@ mod tests {
         assert_eq!(m.frame_once(24.5, 40), 20);
         assert_eq!(m.frame_once(60.0, 40), 39);
     }
+
+    #[test]
+    fn reads_cuiyan_linear_and_stationary_mnew_ue7r() {
+        let m336 = new("mnew 11 99 336 20 600 1040 32.00 0.00 1 10 24 0");
+        assert_eq!(m336.skill_id, 336);
+        assert_eq!(m336.position(10.0), Vec2::new(600.0, 1040.0));
+        assert_eq!(m336.position(15.0), Vec2::new(760.0, 1040.0));
+        let m338 = new("mnew 12 99 338 11 700 1040 0.00 0.00 0 2 15 0");
+        assert_eq!(m338.skill_id, 338);
+        assert_eq!(m338.position(20.0), Vec2::new(700.0, 1040.0));
+        assert_eq!(
+            parse("mend 11 760 1040 hit"),
+            Some(MissileOp::End { mid: 11, at: Vec2::new(760.0, 1040.0), reason: EndReason::Hit })
+        );
+    }
 }

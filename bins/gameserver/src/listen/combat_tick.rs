@@ -860,7 +860,7 @@ pub(super) fn spawn_skill_missiles(
             }
             // 2: SKILL_MF_Spread — fan spread around aim direction
             2 => {
-                let step_rad = if matches!(skill_id, 341 | 342) {
+                let step_rad = if matches!(skill_id, 336 | 341 | 342) {
                     // `KSkill::CastSpread` (`0x08105f00`): `Param1` counts steps of 1/64 turn.
                     sdef.param1 as f64 * std::f64::consts::TAU / 64.0
                 } else if sdef.param1 > 0 {

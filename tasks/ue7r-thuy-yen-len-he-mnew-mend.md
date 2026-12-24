@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: v2d1
 deps: [m9vk]
-owner:
+owner: huynq55-v3
 ---
 
 # [Thúy Yên] Đưa skill đạn và chiêu con lên hệ mnew/mend
@@ -27,9 +27,9 @@ Các phần còn thiếu của Thúy Yên cần được triển khai thẳng tr
 
 ## Hoàn thành khi
 
-- [ ] `336, 337, 338, 382` được server gửi bằng `mnew` / `mend` và client vẽ bằng `server_missile.rs`.
-- [ ] `105` tạo lưới 16 viên, `336` tỏa `11.25°`, `102` / `382` đúng nhịp `DmgInterval + 1`.
-- [ ] `cargo test -p gameserver` và `cargo test -p client` pass toàn bộ.
+- [x] `336, 337, 338, 382` được server gửi bằng `mnew` / `mend` và client vẽ bằng `server_missile.rs`.
+- [x] `105` tạo lưới 16 viên, `336` tỏa `11.25°`, `102` / `382` đúng nhịp `DmgInterval + 1`.
+- [x] `cargo test -p gameserver` và `cargo test -p client` pass toàn bộ.
 
 ## Ngoài phạm vi
 

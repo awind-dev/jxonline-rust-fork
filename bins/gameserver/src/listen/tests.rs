@@ -2392,3 +2392,57 @@ fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
     // The missile stays on its cell, so a role that walks away loses the second state.
     assert_eq!(cuiyan_heal(20, 100, 1, Some(112)), Some(700));
 }
+
+#[test]
+fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
+    // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles.
+    let Some(world) = world_for_missiles() else { return };
+    let at = (FLY_ORIGIN.0 + 180, FLY_ORIGIN.1);
+    cast_at(&world, 105, 10, at);
+    assert_eq!(world.missiles.lock().unwrap().len(), 16, "105 spawns a 4x4 grid");
+
+    // 336 (Băng Tung Vô Ảnh): exact 1/64 turn spread (Param1 = 2 -> 11.25 deg) + mnew/mend.
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    cast_at(&world, 336, 20, at);
+    let m336 = new_lines(&rx, 336);
+    assert_eq!(m336.len(), 5, "336 at Lv.20 spawns 5 blades");
+    let mut angles: Vec<f64> = m336.iter().map(|f| f[7].atan2(f[6]).to_degrees()).collect();
+    angles.sort_by(|a, b| a.total_cmp(b));
+    let expected_step = 360.0 * 2.0 / 64.0;
+    for pair in angles.windows(2) {
+        assert!((pair[1] - pair[0] - expected_step).abs() < 0.5, "{angles:?}");
+    }
+
+    // 336 Lv.10 vs Lv.11 hitting a target: announces mend(Hit), and spawns 382 only at Lv >= 11.
+    for (lv, want_382) in [(10, 0), (11, 1)] {
+        let Some(world) = world_for_missiles() else { return };
+        let rx = listen_to_pushes(&world);
+        add_target(&world, 1, FLY_ORIGIN.0 + 150, FLY_ORIGIN.1);
+        cast_at(&world, 336, lv, (FLY_ORIGIN.0 + 150, FLY_ORIGIN.1));
+        fly_for(&world, 60);
+        let events: Vec<String> = rx.try_iter().collect();
+        let n_336 = events.iter().filter(|l| l.starts_with("mnew ") && l.contains(" 336 ")).count();
+        let n_382 = events.iter().filter(|l| l.starts_with("mnew ") && l.contains(" 382 ")).count();
+        assert_eq!(n_336, 2, "336 Lv.{lv} spawns 2 blades");
+        assert!(
+            if want_382 == 0 { n_382 == 0 } else { n_382 >= 1 },
+            "336 Lv.{lv} child 382 count = {n_382}"
+        );
+        assert!(events.iter().any(|l| l.starts_with("mend ") && l.ends_with(" hit\n")), "{events:?}");
+    }
+
+    // 337 Lv.10 vs Lv.11: flies through and emits 338 only from Lv.11.
+    for (lv, want_338) in [(10, false), (11, true)] {
+        let Some(world) = world_for_missiles() else { return };
+        let rx = listen_to_pushes(&world);
+        add_target(&world, 1, FLY_ORIGIN.0 + 150, FLY_ORIGIN.1);
+        cast_at(&world, 337, lv, (FLY_ORIGIN.0 + 150, FLY_ORIGIN.1));
+        fly_for(&world, 60);
+        let events: Vec<String> = rx.try_iter().collect();
+        let n_337 = events.iter().filter(|l| l.starts_with("mnew ") && l.contains(" 337 ")).count();
+        let has_338 = events.iter().any(|l| l.starts_with("mnew ") && l.contains(" 338 "));
+        assert_eq!(n_337, 1, "337 Lv.{lv}");
+        assert_eq!(has_338, want_338, "337 Lv.{lv} child 338");
+    }
+}
