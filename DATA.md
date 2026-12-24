@@ -2,6 +2,83 @@
 
 Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` và `gameserver`, nguồn gốc (`SHXT 2006` / `Server 6.0` / `Tự tạo`), và các nhóm dư thừa có thể dọn.
 
+## Nền nhiệm vụ Cái Bang (#242)
+
+`scripts/gaibang_data_manifest.json` liệt kê **62 script bắt buộc**, gồm tiếp dẫn,
+NPC/trap/obj Cái Bang và năm tầng địa đạo, ba NPC Dương Châu, lính Kim Thục Cương
+Sơn, Ngự Hoa Viên/địa đạo, sát thủ Long Cung Động và đủ mười sát thủ cùng Giới Vô
+Tà ở Trường Giang Nguyên Đầu. Công cụ chỉ đồng bộ ba map **177/178/180** theo
+manifest, không đăng ký lại map 9 của #112, không mở map 10 và không thay `add_gb`.
+
+Nguồn ưu tiên: cây client SHXT 2006 đã giải nén, sau đó cây server 6.0 đã giải
+nén khi client thiếu. Snapshot client được kiểm kê không có cả 62 script này;
+61 file server đã được đọc để kiểm tra encoding/Include tĩnh, không chỉ liệt kê
+tên. Tất cả đường dẫn chính xác nằm trong manifest; JSON kiểm kê ghi đường dẫn,
+nguồn được chọn, SHA-256 của bytes gốc và mức kiểm tra. Việc giữ file đích không
+chứng minh file ấy còn nguyên bản; kiểm kê không đồng nghĩa đã chạy callback.
+
+**Nguồn còn thiếu:** `script/江南区/临安/御花园/npc/路人_曹公公.lua`.
+File cùng tên ở `script/江南区/临安/御花园山洞/npc/路人_曹公公.lua` có tồn tại,
+nhưng không phải bằng chứng cho script ở Ngự Hoa Viên: không sao chép thay thế,
+đổi đường dẫn NPC hoặc tạo stub. Tìm nguồn client SHXT trước, sau đó server hợp
+lệ; khi chưa có, công cụ trả mã lỗi và issue phải giữ mở.
+
+Snapshot `script/中原南区/丐帮/丐帮/npc/路人_何人我.lua` còn Include
+`script/task/lv120skill/head.lua` và `script/misc/daiyitoushi/toushi_function.lua`.
+Các đường dẫn này và `150skilltask`/`global/pgaming` bị chặn trước khi ghi, kể cả
+khi thư viện đã có ở đích. Phần sửa lựa chọn/hook nhiệm vụ SHXT thuộc task con;
+PR nền không tự xóa luật Lua để khiến kiểm kê đạt, không chép thư viện đời sau.
+Các Include ngoài manifest khác chỉ kiểm tra sự hiện diện ở runtime, không
+được đồng bộ cả thư mục; closure đệ quy và callback vẫn chưa được chứng minh.
+Đường dẫn Include được chuẩn hóa cả thành phần `./` trước khi đối chiếu bộ lọc;
+đường dẫn rỗng, lùi thư mục hoặc escape chưa hỗ trợ bị từ chối. `.wor` phải có
+đúng một `rect` hợp lệ trong section `MAIN`, không lấy `rect` của section khác.
+
+```sh
+# Hai cây nguồn phải được giải nén, giữ đường dẫn maps/ và script/.
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --inventory --report /tmp/gaibang-inventory.json
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --check --report /tmp/gaibang-check.json
+# Chỉ thực hiện sau khi đã giải quyết mọi nguồn thiếu/Include bị chặn:
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --report /tmp/gaibang-sync.json
+python3 -m unittest discover -s scripts -p 'test_sync_*.py'
+cargo test -p gameserver gaibang_maps_load_server_producers_and_garden_round_trip
+```
+
+`--inventory` chỉ đọc script và ghi báo cáo ngoài cây nguồn/đích; có blocker thì
+trả 1. Nó không kiểm tra map và không phải một cách bỏ qua điều kiện đồng bộ.
+Đích đồng bộ cần có `server/settings/maplist.ini`, `server/maps/worldset.ini`
+và thư viện Lua cơ bản. Phần đồng bộ dùng `scripts/sync_quest_data.py` dùng chung
+với nền Đường Môn/Thiếu Lâm, không phụ thuộc vào branch PR khác. Nó giữ file đã
+dịch/vá, xử lý hoa/thường, UTF-8/BOM/GBK/TCVN3 qua `convert_data_utf8.py`, kiểm tra
+`.wor` nằm cạnh thư mục vùng, bounds Region_S/Region_C, WorldSet Count/index và
+đăng ký không trùng. Thiếu vùng server thì báo lỗi, không dùng geometry client
+để coi như đã có NPC/trap. Kiểm tra xong mới ghi; lỗi có thể bắt được rollback
+file mới. Không chạy đồng thời với người sửa runtime; không cam kết giao dịch
+nguyên tử khi tiến trình bị dừng đột ngột.
+
+Nếu cần giải nén map bằng công cụ hiện có (vùng NPC/trap không có ở client):
+
+```sh
+JX_OUT_ROOT="$PWD/data" JX_GAME_ROOT=CLIENT_SHXT JX_SERVER_ROOT=SERVER_60 \
+  cargo run -p pak-export -- map 177 178 180
+```
+
+Lệnh pak-export riêng này ghi trực tiếp runtime, không được bao trong giao dịch
+của sync_gaibang; chỉ chạy khi đã xác nhận nguồn cần giải nén và sao lưu bản vá.
+Trước khi đọc/dùng nguồn server phải thông báo tên file theo AGENTS.md.
+
+Kiểm chứng snapshot: map 177/178/180 đã đăng ký, có lần lượt 48/81/202 file vùng
+server. Test loader kiểm tra vùng thật, trap, NPC Cao Công Công/Hoàng Cung Vệ Sĩ
+ở 178, sát thủ ở 180 và tọa độ nằm trong vùng đã nạp; cặp trap 177↔178 được đặt
+thật và trỏ đúng map. Chưa kiểm chứng toàn bộ đường ra/vào 180, callback của
+script còn thiếu hoặc đi thử trong client, nên không coi chuỗi đã chơi được.
+
+Fixture độc lập kiểm tra đồng bộ đủ manifest hai lần không đổi thêm, bảo toàn
+`skills_table.lua`/phái khác/map 9 và từ chối nguồn thiếu/Include hậu SHXT trước
+khi ghi. Hai lần chạy đồng bộ trên snapshot thực đều bị chặn đúng; đối chiếu
+SHA-256 của 742 file trong phạm vi nguồn/đích cho thấy không đổi. Đây không phải
+bằng chứng đã đồng bộ thành công trên runtime thiếu nguồn.
+
 ## Quy ước chung
 
 - **Đường dẫn trên đĩa luôn viết chữ thường** (`spr/`, `sound/`, `music/`, `ui/`, `font/`, `settings/npcres/`, `script/global/`, `trap/`), dù file `.ini`/`.txt`/`.lua` gốc có thể ghi lẫn hoa/thường.

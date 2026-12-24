@@ -9,6 +9,8 @@ mod combat;
 #[cfg(test)]
 mod cuiyan_quest_tests;
 mod enchase;
+#[cfg(test)]
+mod gaibang_data_tests;
 mod item;
 mod listen;
 mod lua_vm;
