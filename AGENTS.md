@@ -52,7 +52,7 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    - With an issue URL, take that issue. If it is not ready, tell the user why, and propose a ready issue: first from the same epic, then from the top of the list. If the issue is already assigned to the user, continue it.
    - With "open tasks", take the first issue of the list.
    - Read the issue, its comments and its parent epic: the epic holds the shared design and rules.
-2. **Claim before any other work.** Comment `/claim`, then wait up to 2 minutes until the assignee is the user's account. Trust the assignee, not the reply. If someone else has the issue, pick another one.
+2. **Claim before any other work.** Comment `/claim`, then wait up to 2 minutes until the assignee is the user's account. Trust the assignee, not the reply. If someone else has the issue, pick another one. If there is still no assignee after 2 minutes, read the comments: the oldest `/claim` without a later `/unclaim` or a refusal from the bot has the issue. If it is yours, start, and tell the user that the Action did not run.
 
    ```bash
    gh issue comment <N> -R huynq55-v3/jxonline-rust --body '/claim'
