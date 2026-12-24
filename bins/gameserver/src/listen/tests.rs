@@ -41,6 +41,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         missions: Default::default(),
         projectiles: Default::default(),
         missiles: Default::default(),
+        laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -745,6 +746,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         frames: AtomicU64::new(0),
         projectiles: Mutex::new(Vec::new()),
     missiles: Mutex::new(Vec::new()),
+        laid_traps: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
         goddess: None,
@@ -1996,6 +1998,138 @@ fn skills_off_the_list_send_no_missile_lines_afwf() {
     fly_until_gone(&world);
     let (new, end) = missile_lines(&rx);
     assert!(new.is_empty() && end.is_empty());
+}
+
+/// `world_for_missiles` with a caster who may lay `skill_id`.
+fn world_for_trap(skill_id: u16) -> Option<World> {
+    let world = world_for_missiles()?;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana_max = 10_000;
+        role.stats.mana = 10_000;
+        role.stats.skills.push(crate::player::PlayerSkill { id: skill_id, level: 5, exp: 0 });
+    }
+    Some(world)
+}
+
+fn run_cmd(world: &World, line: &str) -> String {
+    // The cast cadence is tested by wall clock; these tests cast without a pause.
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+    command(line, &mut Some("acc".to_string()), 1, world)
+}
+
+fn tick_to(world: &World, from: u64, to: u64) {
+    for now in from..=to {
+        world.frames.store(now, Ordering::Relaxed);
+        tick_missiles(world, now);
+    }
+}
+
+fn live_skills(world: &World) -> Vec<u16> {
+    world.missiles.lock().unwrap().iter().map(|m| m.skill_id).collect()
+}
+
+#[test]
+fn trap_351_waits_without_a_target_and_ends_quietly_90bg() {
+    let Some(world) = world_for_trap(351) else { return };
+    let rx = listen_to_pushes(&world);
+    let out = run_cmd(&world, "cast 351");
+    assert!(out.contains("ok cast 351"), "{out}");
+    tick_to(&world, 1, 1079);
+    assert_eq!(live_skills(&world), [351]);
+    tick_to(&world, 1080, 1081);
+    assert!(live_skills(&world).is_empty(), "gone after its time, without 352");
+    let (new, end) = missile_lines(&rx);
+    assert_eq!(new.len(), 1);
+    assert_eq!(end, [(new[0].0, "expire".to_string())]);
+    assert!(world.laid_traps.lock().unwrap().is_empty());
+}
+
+#[test]
+fn every_trap_blows_up_once_as_sixteen_missiles_90bg() {
+    for (trap, blast) in [(303, 304), (345, 346), (347, 348), (349, 350), (351, 352)] {
+        let Some(world) = world_for_trap(trap) else { return };
+        let rx = listen_to_pushes(&world);
+        run_cmd(&world, &format!("cast {trap}"));
+        // Outside of 2 cells: nothing happens.
+        add_target(&world, 1, FLY_ORIGIN.0 + 80, FLY_ORIGIN.1);
+        tick_to(&world, 1, 20);
+        assert_eq!(live_skills(&world), [trap]);
+        world.npcs.lock().unwrap()[0].x = FLY_ORIGIN.0 + 40;
+        tick_to(&world, 21, 21);
+        assert_eq!(live_skills(&world), [blast; 16], "{trap}");
+        assert!(world.npcs.lock().unwrap()[0].hp < 1_000_000, "{trap}: the trap itself hurts");
+        tick_to(&world, 22, 200);
+        let (new, end) = missile_lines(&rx);
+        assert_eq!((new.len(), end.len()), (17, 17), "{trap}");
+        assert!(end.contains(&(new[0].0, "hit".to_string())), "{trap}");
+    }
+}
+
+#[test]
+fn a_trap_is_refused_without_cost_90bg() {
+    type Change = fn(&mut Role);
+    let cases: [(&str, Change); 4] = [
+        ("fail no_mana", |r| r.stats.mana = 0),
+        ("fail stunned", |r| r.status.stun_until = 100),
+        ("fail safe_zone", |r| r.stats.fight_state = 0),
+        ("fail skill_not_learned", |r| r.stats.skills.clear()),
+    ];
+    for (want, change) in cases {
+        let Some(world) = world_for_trap(351) else { return };
+        change(world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap());
+        let mana = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.mana;
+        let out = run_cmd(&world, "cast 351");
+        assert!(out.contains(want), "{want}: {out}");
+        assert!(live_skills(&world).is_empty());
+        assert_eq!(world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.mana, mana);
+    }
+}
+
+#[test]
+fn an_attack_with_a_trap_lays_it_and_two_traps_live_together_90bg() {
+    let Some(world) = world_for_trap(351) else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
+    let mana = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.mana;
+    let out = run_cmd(&world, "attack 1 351");
+    assert!(out.contains("ok cast 351"), "{out}");
+    assert!(world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.mana < mana);
+    run_cmd(&world, "cast 351");
+    tick_to(&world, 1, 5);
+    assert_eq!(live_skills(&world), [351, 351]);
+    assert_eq!(world.npcs.lock().unwrap()[0].hp, 1_000_000, "no direct damage");
+}
+
+#[test]
+fn a_trap_goes_quietly_with_its_owner_90bg() {
+    let Some(world) = world_for_trap(351) else { return };
+    let rx = listen_to_pushes(&world);
+    run_cmd(&world, "cast 351");
+    tick_to(&world, 1, 5);
+    add_target(&world, 1, FLY_ORIGIN.0, FLY_ORIGIN.1);
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role = None;
+    tick_to(&world, 6, 6);
+    assert!(live_skills(&world).is_empty());
+    assert_eq!(world.npcs.lock().unwrap()[0].hp, 1_000_000);
+    assert!(world.laid_traps.lock().unwrap().is_empty());
+    drop(rx);
+}
+
+#[test]
+fn a_late_player_gets_the_traps_with_the_time_left_90bg() {
+    let Some(world) = world_for_trap(351) else { return };
+    run_cmd(&world, "cast 351");
+    tick_to(&world, 1, 80);
+    let mut shown = None;
+    let lines = missed_traps(&world, Some("acc"), &mut shown);
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.starts_with("mnew ") && lines.ends_with(" 0 1000\n"), "{lines}");
+    assert_eq!(lines.split_whitespace().count(), 12);
+    assert_eq!(missed_traps(&world, Some("acc"), &mut shown), "", "only once for each map");
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().world = 54;
+    assert_eq!(missed_traps(&world, Some("acc"), &mut shown), "", "no traps on the other map");
 }
 
 /// A Thúy Yên role in game that knows `skill` at `level`.

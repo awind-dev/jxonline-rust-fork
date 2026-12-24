@@ -267,8 +267,14 @@ impl SkillMeta {
         }
     }
 
+    /// Tang Men (Đường Môn) traps: laid at the caster's feet, without a target.
+    pub fn is_trap(&self) -> bool {
+        matches!(self.id, 303 | 345 | 347 | 349 | 351)
+    }
+
     pub fn is_self_cast(&self) -> bool {
         self.skill_style == 2
+            || self.is_trap()
             || self.is_aura
             || self.missles_form == 3
             || ((self.target_self || self.target_ally) && !self.target_enemy)

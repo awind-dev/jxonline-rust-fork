@@ -6,18 +6,12 @@ use bevy::prelude::*;
 use crate::audio::Audio;
 use crate::hud_ui::{SkillCatalog, GAME_FPS};
 use crate::jx_features::{
-    dir_from_screen, position_spr_effect, spawn_impact_burst, MissleCatalog,
+    dir_from_screen, position_spr_effect, spawn_impact_burst, AnimInfo, MissleCatalog, MissleDef,
 };
 use crate::{AnimCache, Files, Form, RemotePlayers};
 
 /// A missile without a `mend` disappears this long after its last flying tick.
 const LOST_AFTER_SECS: f32 = 1.0;
-
-/// Skills whose missiles come from `mnew`. Keep in step with `is_server_drawn_skill` in the
-/// game server.
-pub(crate) fn is_server_drawn(skill_id: u16) -> bool {
-    matches!(skill_id, 339 | 340)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
@@ -50,13 +44,15 @@ impl NewMissile {
 pub(crate) enum MissileOp {
     New(NewMissile),
     End { mid: u32, at: Vec2, reason: EndReason },
+    /// A missile of `skill_id` hit something here and flies on.
+    Pierce { skill_id: u16, at: Vec2 },
     /// The player was moved to this map; missiles of another map are dropped.
     Warp(i32),
 }
 
 impl MissileOp {
     /// Reads `mnew <mid> <caster> <skill> <lv> <x> <y> <vx> <vy> <move_kind> <delay> <life>`
-    /// or `mend <mid> <x> <y> <hit|expire|gone>`.
+    /// or `mend <mid> <x> <y> <hit|expire|gone>` or `mhit <skill> <x> <y> srv`.
     pub(crate) fn parse(parts: &[&str]) -> Option<Self> {
         let num = |i: usize| parts.get(i)?.parse::<f32>().ok().filter(|v| v.is_finite());
         match *parts.first()? {
@@ -78,6 +74,10 @@ impl MissileOp {
                     "gone" => EndReason::Gone,
                     _ => return None,
                 },
+            }),
+            "mhit" if parts.get(4) == Some(&"srv") => Some(Self::Pierce {
+                skill_id: parts.get(1)?.parse().ok()?,
+                at: Vec2::new(num(2)?, num(3)?),
             }),
             _ => None,
         }
@@ -111,17 +111,21 @@ pub(crate) fn tick_server_missiles(
     mut missiles: Query<(&mut Transform, &mut Sprite, &mut Visibility, &mut ServerMissile)>,
 ) {
     if !form.in_game {
-        for (_, (e, _)) in live.drain() {
-            commands.entity(e).despawn();
+        // Lines that come with the reply to `enter` wait here until the game starts.
+        if map.take().is_some() {
+            for (_, (e, _)) in live.drain() {
+                commands.entity(e).despawn();
+            }
+            remote.missile_ops.clear();
         }
-        remote.missile_ops.clear();
-        *map = None;
         return;
     }
     if map.is_none() {
         *map = form.spawn.map(|s| s.0);
     }
 
+    // Many missiles can start or hit in one frame (a trap blast has 16): one sound is enough.
+    let mut sounds = std::collections::BTreeSet::new();
     for op in std::mem::take(&mut remote.missile_ops) {
         match op {
             MissileOp::New(new) => {
@@ -136,7 +140,7 @@ pub(crate) fn tick_server_missiles(
                             def.height,
                         );
                     }
-                    audio.play_skill_sfx(&def.start_snd);
+                    sounds.insert(def.start_snd.as_str());
                 }
                 let e = commands
                     .spawn((
@@ -155,17 +159,22 @@ pub(crate) fn tick_server_missiles(
                 let Some((e, skill_id)) = live.remove(&mid) else { continue };
                 commands.entity(e).despawn();
                 let Some(def) = missles.for_skill(&skills, skill_id) else { continue };
-                let collide = (&def.collide_spr, def.collide_info, &def.collide_snd);
-                let vanish = (&def.vanish_spr, def.vanish_info, &def.vanish_snd);
-                let (spr, info, snd) = match reason {
-                    EndReason::Gone => continue,
-                    EndReason::Hit if !def.collide_spr.is_empty() => collide,
-                    EndReason::Hit | EndReason::Expire => vanish,
+                let effect = match reason {
+                    EndReason::Gone => None,
+                    EndReason::Hit => collide_effect(def).or_else(|| vanish_effect(def)),
+                    EndReason::Expire => vanish_effect(def),
                 };
-                if !spr.is_empty() {
+                if let Some((spr, info, snd)) = effect {
                     spawn_impact_burst(&mut commands, &files, spr, info, at, def.height);
-                    audio.play_skill_sfx(snd);
+                    sounds.insert(snd);
                 }
+            }
+            MissileOp::Pierce { skill_id, at } => {
+                let Some(def) = missles.for_skill(&skills, skill_id) else { continue };
+                if let Some((spr, info, _)) = collide_effect(def) {
+                    spawn_impact_burst(&mut commands, &files, spr, info, at, def.height);
+                }
+                sounds.insert(&def.collide_snd);
             }
             MissileOp::Warp(to) => {
                 if map.replace(to) != Some(to) {
@@ -194,7 +203,7 @@ pub(crate) fn tick_server_missiles(
         let Some(def) = missles.for_skill(&skills, m.new.skill_id) else { return true };
         if !m.flying {
             m.flying = true;
-            audio.play_skill_sfx(&def.fly_snd);
+            sounds.insert(def.fly_snd.as_str());
         }
         let Some(spr) = files.spr(&def.fly_spr) else { return true };
         let dirs = (spr.directions as usize).max(1);
@@ -217,6 +226,22 @@ pub(crate) fn tick_server_missiles(
         );
         true
     });
+    for snd in sounds {
+        audio.play_skill_sfx(snd);
+    }
+}
+
+type Effect<'a> = (&'a str, AnimInfo, &'a str);
+
+fn collide_effect(def: &MissleDef) -> Option<Effect<'_>> {
+    (!def.collide_spr.is_empty())
+        .then_some((def.collide_spr.as_str(), def.collide_info, def.collide_snd.as_str()))
+}
+
+/// A blast such as 352 names its own sprite here without frame data: that is no effect.
+fn vanish_effect(def: &MissleDef) -> Option<Effect<'_>> {
+    (!def.vanish_spr.is_empty() && def.vanish_info.total_frames > 0)
+        .then_some((def.vanish_spr.as_str(), def.vanish_info, def.vanish_snd.as_str()))
 }
 
 #[cfg(test)]
@@ -241,6 +266,9 @@ mod tests {
             let want = MissileOp::End { mid: 7, at: Vec2::new(10.0, 20.0), reason };
             assert_eq!(parse(&format!("mend 7 10 20 {word}")), Some(want));
         }
+        let pierce = MissileOp::Pierce { skill_id: 339, at: Vec2::new(10.0, 20.0) };
+        assert_eq!(parse("mhit 339 10 20 srv"), Some(pierce));
+        assert_eq!(parse("mhit 141 10 20"), None, "other skills keep the old path");
         for bad in ["mnew 7 99 339", "mnew 7 99 339 11 600 1040 NaN 0 1 5 16", "mend 7 10 20 what"] {
             assert_eq!(parse(bad), None, "{bad}");
         }

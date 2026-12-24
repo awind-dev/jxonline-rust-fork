@@ -64,9 +64,14 @@ pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
 }
 
 /// Skills whose missiles the client draws from `mnew` and `mend` instead of guessing the
-/// flight from `pcast`. Keep in step with `is_server_drawn` in the client.
+/// flight from `pcast`.
 pub fn is_server_drawn_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 339 | 340)
+    matches!(skill_id, 303 | 304 | 339 | 340 | 345..=352)
+}
+
+/// Tang Men (Đường Môn) traps: missiles that lie at the caster's feet until a monster comes.
+pub fn is_trap_skill(skill_id: u16) -> bool {
+    matches!(skill_id, 303 | 345 | 347 | 349 | 351)
 }
 
 #[derive(Clone, Debug)]

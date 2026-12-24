@@ -1934,6 +1934,131 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     }
 }
 
+/// Lays a trap (`SKILL_MF_AtFirer`) at the caster's feet. It needs no target and gives no
+/// damage by itself: `tick_missiles` makes it explode when a monster comes near.
+fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
+    let now = world.frames.load(Ordering::Relaxed);
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
+        return "fail enter first\n".to_string();
+    };
+    if role.stats.is_dead() {
+        return "fail player_dead\n".to_string();
+    }
+    if role.status.is_locked(now) {
+        return "fail stunned\n".to_string();
+    }
+    if role.stats.fight_state == 0 {
+        return "fail safe_zone\n".to_string();
+    }
+    if role.stats.have_magic(skill_id) < 1 {
+        return "fail skill_not_learned\n".to_string();
+    }
+    let Some(sdef) = world.player_tables.skill_def(skill_id) else {
+        return "fail skill_not_learned\n".to_string();
+    };
+    if let Err(err_msg) = sdef.check_horse(role.stats.horse) {
+        return format!("msg {err_msg}\nfail horse_limit\n");
+    }
+    if let Err(req_wp) = sdef.check_weapon(role.stats.equipped_weapon_code()) {
+        return format!(
+            "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+        );
+    }
+    let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
+    let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
+    let now_instant = Instant::now();
+    if role.last_attack_at.is_some_and(|last| {
+        now_instant.duration_since(last).as_millis() < (interval_ms * 85 / 100).max(150)
+    }) {
+        return "fail too_fast\n".to_string();
+    }
+    let (x, y, world_id, dir) = (role.x, role.y, role.world, role.dir);
+    let seed = now ^ ((skill_id as u64) << 12) ^ (x as u64);
+    let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
+    let (mana_cost, resolved, eval_dmg) = {
+        let root = world.root.lock().expect("root");
+        let mana_cost = sdef.mana_cost_at_level(&root, lv);
+        if role.stats.mana < mana_cost {
+            return "fail no_mana\n".to_string();
+        }
+        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+        let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root,
+            Some(&world.player_tables),
+            &boosted,
+            Some(sdef),
+            skill_id,
+            base_dmg,
+            lv,
+            role.stats.energy,
+            seed ^ 0x5A5A,
+        );
+        role.stats.snapshot_equip_elem_damage(&mut ev);
+        (mana_cost, sdef.resolved_at_level(&root, lv), ev)
+    };
+    role.last_attack_at = Some(now_instant);
+    role.stats.mana -= mana_cost;
+    if role.stats.move_state == MoveState::Sit {
+        role.stats.move_state = MoveState::Stand;
+    }
+    role.last_combat_tick = now;
+    role.stat_dirty = true;
+    let prev_temps = [28, 29, 30].map(|k| role.stats.task_temps.get(&k).copied().unwrap_or(0));
+    let player_ar = role.stats.attack_rating();
+    let mut out = String::new();
+    flush_pending(role, &world.player_tables, &mut out);
+    out.push_str(&format!("ok cast {skill_id}\n"));
+    drop(accounts);
+
+    let caster = crate::team::fnv1a(name);
+    let act = action_kind_for_skill(&world.player_tables, skill_id);
+    let dur_ms = interval_ms.clamp(180, 1200);
+    let cast_line =
+        format!("pcast {caster} {act} {dir} {skill_id} {dur_ms} {x} {y} {x} {y} srv\n");
+    push_to_world_others(world, "", world_id, &cast_line);
+    spawn_skill_missiles(
+        world,
+        name,
+        world_id,
+        skill_id,
+        x,
+        y,
+        x,
+        y,
+        x,
+        y,
+        None,
+        lv,
+        &resolved,
+        player_ar,
+        seed,
+        sdef.is_use_ar,
+        eval_dmg.phys_dmg,
+        eval_dmg.elem_dmg,
+        eval_dmg.elem,
+        &eval_dmg,
+        prev_temps,
+        0,
+        now,
+    );
+    out
+}
+
+/// `mnew` lines for the traps of the map that the player has just come to, else nothing.
+/// `shown` is the map for which this session already has them.
+pub(super) fn missed_traps(world: &World, account: Option<&str>, shown: &mut Option<i32>) -> String {
+    let here = account.and_then(|name| {
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts.get(name).and_then(|a| a.role.as_ref()).map(|r| r.world)
+    });
+    if *shown == here {
+        return String::new();
+    }
+    *shown = here;
+    here.map(|w| laid_trap_lines(world, w, world.frames.load(Ordering::Relaxed))).unwrap_or_default()
+}
+
 pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &World) -> String {
     let mut parts = line.split_whitespace();
     let Some(verb) = parts.next() else {
@@ -2816,6 +2941,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail cast <skill_id>\n".to_string();
             };
+            if crate::player::is_trap_skill(skill_id) {
+                return lay_trap(world, &name, skill_id);
+            }
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();
@@ -3114,6 +3242,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let skill_id = parts.next().and_then(|v| v.parse::<u16>().ok()).unwrap_or(53);
             if skill_id == 210 {
                 return "fail not_attack_skill\n".to_string();
+            }
+            if crate::player::is_trap_skill(skill_id) {
+                return lay_trap(world, &name, skill_id);
             }
             let now = world.frames.load(Ordering::Relaxed);
             let is_npc = world

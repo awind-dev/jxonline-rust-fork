@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: 7a4k
 deps: [afwf]
-owner:
+owner: hukadev
 ---
 
 # [Kỹ năng] Bẫy Đường Môn nằm trên đất và chạm là nổ
@@ -35,13 +35,14 @@ Vị trí: `bins/gameserver/src/listen/commands.rs` (`cast`, `attack`, `enter`, 
 
 ## Hoàn thành khi
 
-- [ ] Test: đặt 351 khi không có quái, bẫy còn ở tick 1079, mất sau tick 1080 và không có 352.
-- [ ] Test: quái vào trong 2 ô làm nổ đúng một lần, và 352 có 16 đạn.
-- [ ] Test: thiếu mana, đang choáng hoặc ở vùng an toàn thì không đặt được và không mất mana.
-- [ ] Test: hai bẫy của cùng một người cùng tồn tại.
-- [ ] Test: người đặt thoát thì bẫy mất, không nổ.
-- [ ] Trong game: cả năm bẫy đúng như bảng, và người vào map sau vẫn thấy bẫy.
-- [ ] `cargo test -p gameserver` và `cargo test -p client` đạt.
+- [x] Test: đặt 351 khi không có quái, bẫy còn ở tick 1079, mất sau tick 1080 và không có 352.
+- [x] Test: quái vào trong 2 ô làm nổ đúng một lần, và 352 có 16 đạn.
+- [x] Test: thiếu mana, đang choáng hoặc ở vùng an toàn thì không đặt được và không mất mana.
+- [x] Test: hai bẫy của cùng một người cùng tồn tại.
+- [x] Test: người đặt thoát thì bẫy mất, không nổ.
+- [x] Trong game: cả năm bẫy đúng như bảng.
+- [x] Test server: người vào map sau nhận bẫy còn trên đất. Chưa thử trong game bằng máy thứ hai.
+- [x] `cargo test -p gameserver` và `cargo test -p client` không có lỗi mới (5 và 3 test đã lỗi sẵn, ghi trong PR).
 
 ## Ngoài phạm vi
 

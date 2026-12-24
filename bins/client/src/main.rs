@@ -493,7 +493,8 @@ struct NetNpc {
 
 #[derive(Clone, Debug)]
 enum CombatEvent {
-    Hit { id: u32, dmg: i32 },
+    /// `srv`: the missile that hit draws the effect itself.
+    Hit { id: u32, dmg: i32, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
     PlayerHit { npc_id: u32, dmg: i32 },
@@ -1335,8 +1336,8 @@ fn network(
             }
             continue;
         }
-        if matches!(parts.first(), Some(&("mnew" | "mend"))) {
-            remote_players.missile_ops.extend(server_missile::MissileOp::parse(&parts));
+        if let Some(op) = server_missile::MissileOp::parse(&parts) {
+            remote_players.missile_ops.push(op);
             continue;
         }
         if parts.first() == Some(&"mhit") && parts.len() >= 4 {
@@ -1549,6 +1550,7 @@ fn network(
             sync.combat_events.push(CombatEvent::Hit {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                srv: parts.last() == Some(&"srv"),
             });
             continue;
         }
@@ -2943,7 +2945,7 @@ fn walk(
                         .map(|m| {
                             (
                                 m.cooldown_secs(stats.horse),
-                                m.missles_form == 3 && m.target_enemy,
+                                (m.missles_form == 3 && m.target_enemy) || m.is_trap(),
                             )
                         })
                         .unwrap_or((0.0, false));
@@ -4365,16 +4367,14 @@ fn show_npcs(
         ));
     };
 
-    // The server draws the hits of these skills with `mhit` or `mend`.
-    let hit_has_own_effect = server_missile::is_server_drawn(last_attack_skill);
     for ev in sync.combat_events.drain(..) {
         match ev {
-            CombatEvent::Hit { id, dmg } => {
+            CombatEvent::Hit { id, dmg, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
-                    if !hit_has_own_effect {
+                    if !srv {
                         actions
                             .pending_hit_impacts
                             .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
@@ -4387,7 +4387,7 @@ fn show_npcs(
                     spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
-                        if !hit_has_own_effect {
+                        if !srv {
                             actions
                                 .pending_hit_impacts
                                 .push((last_attack_skill, rpos));

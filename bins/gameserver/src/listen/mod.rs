@@ -755,6 +755,8 @@ pub(crate) struct World {
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
     pub(crate) missiles: Mutex<Vec<ActiveMissile>>,
+    /// Traps on the ground by missile id, for players who come to the map later.
+    pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -903,6 +905,7 @@ pub fn serve(
         missions: Mutex::new(mission_mgr),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
+        laid_traps: Default::default(),
     });
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
@@ -1265,6 +1268,7 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
         }
     });
     let mut account: Option<String> = None;
+    let mut traps_shown: Option<i32> = None;
     const MAX_LINE: usize = 4096;
     let res = loop {
         let line = match read_line_capped(&mut reader, MAX_LINE) {
@@ -1283,7 +1287,10 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
             }
             continue;
         }
-        let reply = command(trimmed, &mut account, session_id, &world);
+        let mut reply = command(trimmed, &mut account, session_id, &world);
+        if reply != "bye\n" {
+            reply.push_str(&missed_traps(&world, account.as_deref(), &mut traps_shown));
+        }
         if reply.is_empty() {
             continue;
         }
