@@ -48,6 +48,11 @@ pub(crate) struct ActiveMissile {
     pub angle: f64,
     pub orbit_radius: f64,
     pub rolled_back: bool,
+    /// Skill data at the cast level, only for `is_tangmen_missile_skill`: these missiles
+    /// follow the `KMissle` timing and event rules exactly.
+    pub exact: Option<std::sync::Arc<crate::player::SkillDef>>,
+    /// Camp and PK mode of the caster (`m_btOwerCamp`, `m_btOwerPKFlag`), read on the first tick.
+    pub owner_state: Option<(i32, u8)>,
     /// Movement steps done since `start_life_time`.
     pub flown: u32,
     /// `m_nHeight`, `m_nHeightSpeed` and `m_nZAcceleration` (1/1024 units).
@@ -751,7 +756,12 @@ pub(super) fn spawn_skill_missiles(
     event_depth: u8,
     now: u64,
 ) {
-    let count = sdef.child_skill_num.max(1) as usize;
+    let exact = crate::player::is_tangmen_missile_skill(skill_id)
+        .then(|| std::sync::Arc::new(sdef.clone()));
+    let side = sdef.child_skill_num.max(1) as usize;
+    // `KSkill::CastZone` (`0x08107340`): `ChildSkillNum` is the side of a square of cells.
+    let is_grid = exact.is_some() && matches!(sdef.missles_form, 5..=7);
+    let count = if is_grid { side * side } else { side };
     let speed = sdef.missle_speed.max(0) as f64;
     let base_life = sdef.missle_life_time.max(1) as u32;
     // In `jx_linux_y`, `Param2 == 65537` (`0x0001_0001`) encodes two 16-bit flags for
@@ -785,6 +795,13 @@ pub(super) fn spawn_skill_missiles(
         let start_life_time = sdef.missle_generate_time(i, mseed);
         let total_life = base_life.saturating_add(start_life_time);
         let (sx, sy, angle, cx, cy, orbit_r) = match sdef.missles_form {
+            form if is_grid => {
+                let (rx, ry) = if form == 7 { (origin_x, origin_y) } else { (aim_x, aim_y) };
+                let half = if side == 1 { 0 } else { side as i32 * 32 / 2 };
+                let px = (rx - half + (i % side) as i32 * 32) as f64;
+                let py = (ry - half + (i / side) as i32 * 32) as f64;
+                (px, py, base_angle, px, py, 0.0)
+            }
             // 0: SKILL_MF_Wall — perpendicular wall across aim direction
             0 => {
                 let perp = base_angle + std::f64::consts::FRAC_PI_2;
@@ -895,6 +912,8 @@ pub(super) fn spawn_skill_missiles(
             angle,
             orbit_radius: orbit_r,
             rolled_back: false,
+            exact: exact.clone(),
+            owner_state: None,
             flown: 0,
             height: sdef.missle_height << 10,
             height_speed,
@@ -1038,7 +1057,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         if m.event_depth >= 2 {
             return;
         }
-        let Some(sdef) = world.player_tables.skill_def(m.skill_id) else {
+        let Some(sdef) =
+            m.exact.as_deref().or_else(|| world.player_tables.skill_def(m.skill_id))
+        else {
             return;
         };
         let Some((esid, elv)) = sdef.event_skill_for(kind, m.skill_lv) else {
@@ -1080,6 +1101,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 continue;
             }
             let (role_x, role_y) = (role.x, role.y);
+            // `KMissle::Activate` (`0x0808de30`): `DoVanish(0)`, no event, when the caster
+            // changes camp or PK mode.
+            let owner_state = (role.stats.cur_camp, role.stats.pk_mode);
+            if m.exact.is_some() && *m.owner_state.get_or_insert(owner_state) != owner_state {
+                continue;
+            }
 
             // `InteruptTypeWhenMove` / `StopWhenMove`: end missile life if caster moved.
             if m.stop_when_move != 0
@@ -1188,9 +1215,6 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     }
                     m.x += m.vx;
                     m.y += m.vy;
-                    if m.flown + 1 >= flight {
-                        m.life_left = 0;
-                    }
                 }
                 // `KMissle::OnFly` (`0x0808d8e0`): straight on the map, an arc in height.
                 MOVE_PARABOLA => {
@@ -1206,6 +1230,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 }
             }
             m.flown += 1;
+            // A missile flies for `LifeTime` ticks, whatever its `StartLifeTime`.
+            if (m.exact.is_some() || m.move_kind == MOVE_ROLL_BACK)
+                && m.flown >= m.life_time - m.start_life_time
+            {
+                m.life_left = 0;
+            }
 
             let mx = m.x.round() as i32;
             let my = m.y.round() as i32;
@@ -1236,7 +1266,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let can_damage = if m.dmg_interval > 0 {
                 if now >= m.next_dmg_tick {
                     m.hit_ids.clear();
-                    m.next_dmg_tick = now + m.dmg_interval as u64;
+                    if m.exact.is_none() {
+                        m.next_dmg_tick = now + m.dmg_interval as u64;
+                    }
                     true
                 } else {
                     false
@@ -1246,11 +1278,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             };
 
             // Periodic `FlyEvent` every `FlyEventTime` ticks after `start_life_time`.
-            if !vanished
-                && m.fly_event_time > 0
-                && m.age > m.start_life_time
-                && (m.age - m.start_life_time) % m.fly_event_time == 0
-            {
+            // `KMissle::Activate` (`0x0808de30`) also fires it on the first flying tick.
+            let fly_event_due = m.fly_event_time > 0
+                && if m.exact.is_some() {
+                    (m.flown - 1) % m.fly_event_time == 0
+                } else {
+                    m.age > m.start_life_time
+                        && (m.age - m.start_life_time) % m.fly_event_time == 0
+                };
+            if !vanished && fly_event_due {
                 queue_event(
                     &mut events,
                     &m,
@@ -1265,6 +1301,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             let mut collided_npc: Option<u32> = None;
             let mut collided_pos: Option<(i32, i32)> = None;
+            // `KMissle::DoCollision` (`0x0808c670`) runs once per collision step. A piercing
+            // missile takes one step for each cell with a target: `(cell, contact point, target)`.
+            let steps_by_cell =
+                m.exact.is_some() && m.move_kind != 0 && !m.col_vanish && m.collid_radius <= 32.0;
+            let mut steps: Vec<((i32, i32), (i32, i32), u32)> = Vec::new();
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
             // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
             if !vanished && !m.client_send && can_damage && in_reach {
@@ -1295,6 +1336,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.hit_ids.push(npc.id);
                     collided_npc = Some(npc.id);
                     collided_pos = Some((npc.x, npc.y));
+                    if steps_by_cell {
+                        let cell = cell_of(npc.x as f64, npc.y as f64);
+                        if !steps.iter().any(|s| s.0 == cell) {
+                            let contact = (cx_pt.round() as i32, cy_pt.round() as i32);
+                            steps.push((cell, contact, npc.id));
+                        }
+                    }
                     let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
                     if !m.uses_ar
                         || check_hit_target(
@@ -1406,16 +1454,26 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             if let Some(hid) = collided_npc {
-                queue_event(
-                    &mut events,
-                    &m,
-                    crate::player::MissleEventKind::Collide,
-                    mx,
-                    my,
-                    Some(hid),
-                    role_x,
-                    role_y,
-                );
+                if !steps_by_cell {
+                    steps.push(((0, 0), (mx, my), hid));
+                }
+                for (_, (ex, ey), id) in steps {
+                    queue_event(
+                        &mut events,
+                        &m,
+                        crate::player::MissleEventKind::Collide,
+                        ex,
+                        ey,
+                        Some(id),
+                        role_x,
+                        role_y,
+                    );
+                }
+                // `KMissle::ProcessCollision` (`0x0808c950`): the timer starts at a hit, and
+                // `m_nLoopRate <= m_ulNextCalDamageTime` still blocks tick `now + interval`.
+                if m.exact.is_some() && m.dmg_interval > 0 {
+                    m.next_dmg_tick = now + m.dmg_interval as u64 + 1;
+                }
             }
 
             if landed {
@@ -1434,12 +1492,19 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 }
             }
 
+            // The original explodes one tick after the last flying tick, under the same timer.
+            let explode_ready =
+                m.exact.is_none() || m.dmg_interval == 0 || now + 1 >= m.next_dmg_tick;
+            if m.exact.is_some() && m.dmg_interval > 0 && explode_ready && collided_npc.is_none() {
+                m.hit_ids.clear();
+            }
+
             // On vanish or expiry, trigger `ProcessCollision` around `(ex_x, ex_y)`.
             // `KMissle::CheckCollision` (`0x0808ca60`): on any NPC collision (even when
             // `ColVanish = 1` and `IsRangeDmg = 0`), still process damage across `m_nDamageRange`
             // centered on the collided NPC's cell when `m_nDamageRange == 1`.
             if (vanished && (m.is_range_dmg || collided_npc.is_some()))
-                || (!vanished && m.life_left == 0 && m.auto_explode)
+                || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready)
             {
                 let (ex_x, ex_y) = if m.dmg_radius <= 32.0 {
                     collided_pos.unwrap_or((mx, my))
@@ -1585,6 +1650,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         let Some(esdef) = world.player_tables.skill_def(ev.event_skill_id) else {
             continue;
         };
+        let resolved = crate::player::is_tangmen_missile_skill(ev.event_skill_id).then(|| {
+            let root = world.root.lock().expect("root");
+            esdef.resolved_at_level(&root, ev.event_skill_lv)
+        });
+        let esdef = resolved.as_ref().unwrap_or(esdef);
         let eval_dmg = {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {

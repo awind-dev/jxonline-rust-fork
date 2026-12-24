@@ -34,7 +34,7 @@ Vị trí: `bins/gameserver/src/listen/combat_tick.rs`, `bins/client/src/main.rs
 
 - [ ] Test server: mỗi `mnew` có đúng một `mend` với lý do đúng.
 - [ ] Test client: đọc hai dòng, và vị trí đạn thẳng theo thời gian.
-- [ ] Trong game: 339 bay qua mục tiêu, và từ cấp 10 hiện 340 tại mỗi quái trúng, ở máy người đánh và máy thứ hai.
+- [ ] Trong game: 339 bay qua mục tiêu, và từ cấp 11 hiện 340 tại mỗi quái trúng, ở máy người đánh và máy thứ hai.
 - [ ] Mỗi lần trúng hiện một hiệu ứng.
 - [ ] `cargo test -p gameserver` và `cargo test -p client` đạt.
 

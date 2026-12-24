@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: 7a4k
 deps: [6qlt]
-owner:
+owner: hukadev
 ---
 
 # [KMissle] Nhịp sát thương, sự kiện và lưới vùng cho skill Đường Môn
@@ -27,13 +27,13 @@ Vị trí: `bins/gameserver/src/listen/combat_tick.rs`, `bins/gameserver/src/pla
 
 ## Hoàn thành khi
 
-- [ ] Test: 339 đi qua ba quái ở ba ô tạo ba lần 340 ở cấp 10, và không tạo 340 ở cấp 9.
-- [ ] Test: 340 gây sát thương hai lần cho quái đứng yên (`d = 8`, 16 tick).
-- [ ] Test: 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Ở cấp 10, 301 xuất hiện ở tick đầu.
-- [ ] Test: 352 có 16 đạn trong lưới 4 x 4.
-- [ ] Test: đạn mất, không có sự kiện, khi người đánh đổi map.
-- [ ] Test: một skill ngoài danh sách giữ nhịp sát thương cũ.
-- [ ] `RE.md` có các hàm vừa dùng, `cargo test -p gameserver` đạt.
+- [x] Test: 339 đi qua ba quái ở ba ô tạo ba lần 340 ở cấp 11, và không tạo 340 ở cấp 10. Hàm `Link` trong `tangmen.lua` lấy đoạn đầu tiên khớp, nên `{10,0},{10,1}` cho 0 ở cấp 10.
+- [x] Test: 340 gây sát thương hai lần cho quái đứng yên (`d = 8`, 16 tick).
+- [x] Test: 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Ở cấp 11, 301 xuất hiện ở tick đầu.
+- [x] Test: 352 có 16 đạn trong lưới 4 x 4.
+- [x] Test: đạn mất, không có sự kiện, khi người đánh đổi map.
+- [x] Test: một skill ngoài danh sách giữ nhịp sát thương cũ.
+- [x] `RE.md` có các hàm vừa dùng, `cargo test -p gameserver` không có lỗi mới (5 test đã lỗi sẵn, ghi trong PR).
 
 ## Ngoài phạm vi
 

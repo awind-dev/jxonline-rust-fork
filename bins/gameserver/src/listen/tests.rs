@@ -1742,3 +1742,175 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     drop(world);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+/// Runs `ticks` ticks from `now = 1` and returns, for each tick, the live missiles as
+/// `(skill id, x, y)` and the ids of the targets that lost life in that tick.
+#[allow(clippy::type_complexity)]
+fn fly_for(world: &World, ticks: u64) -> Vec<(Vec<(u16, i32, i32)>, Vec<u32>)> {
+    (1..=ticks)
+        .map(|now| {
+            let before: Vec<i32> = world.npcs.lock().unwrap().iter().map(|n| n.hp).collect();
+            tick_missiles(world, now);
+            let npcs = world.npcs.lock().unwrap();
+            let hits =
+                npcs.iter().zip(before).filter(|(n, hp)| n.hp < *hp).map(|(n, _)| n.id).collect();
+            let missiles = world.missiles.lock().unwrap();
+            let live = missiles
+                .iter()
+                .map(|m| (m.skill_id, m.x.round() as i32, m.y.round() as i32))
+                .collect();
+            (live, hits)
+        })
+        .collect()
+}
+
+/// Number of missiles of `skill_id` that appeared during the log.
+fn spawned(log: &[(Vec<(u16, i32, i32)>, Vec<u32>)], skill_id: u16) -> usize {
+    let counts: Vec<usize> =
+        log.iter().map(|(live, _)| live.iter().filter(|m| m.0 == skill_id).count()).collect();
+    let first = counts.first().copied().unwrap_or(0);
+    first + counts.windows(2).map(|w| w[1].saturating_sub(w[0])).sum::<usize>()
+}
+
+#[test]
+fn shadow_339_casts_340_once_for_each_cell_from_level_11_u953() {
+    for (lv, want) in [(10, 0), (11, 3)] {
+        let Some(world) = world_for_missiles() else { return };
+        for (id, dx) in [(1, 100), (2, 200), (3, 300)] {
+            add_target(&world, id, FLY_ORIGIN.0 + dx, FLY_ORIGIN.1);
+        }
+        cast_at(&world, 339, lv, (FLY_ORIGIN.0 + 300, FLY_ORIGIN.1));
+        let log = fly_for(&world, 23);
+        for id in 1..=3 {
+            assert!(log.iter().any(|(_, hits)| hits.contains(&id)), "level {lv} pierces to {id}");
+        }
+        assert_eq!(spawned(&log, 340), want, "level {lv}");
+    }
+}
+
+#[test]
+fn two_targets_in_two_cells_give_two_collide_events_in_one_tick_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    // 339 moves about 30 px per tick, so these two are met in the same tick.
+    add_target(&world, 1, 606, FLY_ORIGIN.1);
+    add_target(&world, 2, 610, FLY_ORIGIN.1);
+    cast_at(&world, 339, 11, (FLY_ORIGIN.0 + 300, FLY_ORIGIN.1));
+    let log = fly_for(&world, 8);
+    let both = log.iter().find(|(_, hits)| hits.len() == 2);
+    assert!(both.is_some(), "both are hit in one tick: {log:?}");
+    assert_eq!(spawned(&log, 340), 2);
+}
+
+#[test]
+fn burst_340_hits_a_still_target_twice_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    cast_at(&world, 340, 10, FLY_ORIGIN);
+    let log = fly_for(&world, 40);
+    let ticks: Vec<usize> =
+        log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
+    assert_eq!(ticks.len(), 2, "{ticks:?}");
+    assert_eq!(ticks[1] - ticks[0], 9, "DmgInterval 8 gives damage again after 9 ticks");
+}
+
+#[test]
+fn a_late_target_is_hit_on_the_tick_it_arrives_u953() {
+    // The damage timer starts at a hit, not at a tick without targets.
+    let Some(world) = world_for_missiles() else { return };
+    cast_at(&world, 303, 1, FLY_ORIGIN);
+    fly_for(&world, 5);
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    let before = world.npcs.lock().unwrap()[0].hp;
+    tick_missiles(&world, 6);
+    assert!(world.npcs.lock().unwrap()[0].hp < before);
+}
+
+#[test]
+fn storm_302_lives_by_level_and_casts_301_at_once_u953() {
+    for (lv, life) in [(1, 18), (20, 36)] {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 302, lv, FLY_ORIGIN);
+        let wait = 5;
+        let log = fly_for(&world, 60);
+        let alive = log.iter().filter(|(live, _)| live.iter().any(|m| m.0 == 302)).count();
+        // The missile is gone after the last of its flying ticks.
+        assert_eq!(alive, wait + life - 1 - 1, "level {lv}");
+    }
+    for (lv, first, total) in [(10, 0, 0), (11, 8, 8), (20, 8, 16)] {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 302, lv, FLY_ORIGIN);
+        // `WaitTime` is 5: the first flying tick is tick 5.
+        let log = fly_for(&world, 5);
+        assert_eq!(spawned(&log, 301), first, "level {lv}, first tick");
+        let mut count = first;
+        let mut last = first;
+        for now in 6..=60 {
+            tick_missiles(&world, now);
+            let n = world.missiles.lock().unwrap().iter().filter(|m| m.skill_id == 301).count();
+            count += n.saturating_sub(last);
+            last = n;
+        }
+        assert_eq!(count, total, "level {lv}, whole life");
+    }
+}
+
+#[test]
+fn trap_blast_352_is_a_four_by_four_grid_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    cast_at(&world, 352, 1, FLY_ORIGIN);
+    let mut at: Vec<(i32, i32)> = world
+        .missiles
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| (m.x.round() as i32 - FLY_ORIGIN.0, m.y.round() as i32 - FLY_ORIGIN.1))
+        .collect();
+    at.sort_unstable();
+    let want: Vec<(i32, i32)> = [-64, -32, 0, 32]
+        .into_iter()
+        .flat_map(|x| [-64, -32, 0, 32].into_iter().map(move |y| (x, y)))
+        .collect();
+    assert_eq!(at, want);
+}
+
+#[test]
+fn missiles_end_without_event_when_the_caster_changes_state_u953() {
+    type Change = fn(&mut Role);
+    let changes: [(&str, Change); 3] = [
+        ("map", |r| r.world = 54),
+        ("camp", |r| r.stats.cur_camp += 1),
+        ("pk", |r| r.stats.pk_mode += 1),
+    ];
+    for (name, change) in changes {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 303, 1, FLY_ORIGIN);
+        fly_for(&world, 3);
+        assert_eq!(world.missiles.lock().unwrap().len(), 1, "{name}");
+        add_target(&world, 1, FLY_ORIGIN.0, FLY_ORIGIN.1);
+        change(world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap());
+        tick_missiles(&world, 4);
+        assert!(world.missiles.lock().unwrap().is_empty(), "{name}: no trap and no 304");
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 1_000_000, "{name}");
+    }
+}
+
+#[test]
+fn other_schools_keep_their_damage_rhythm_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    // The same data as 340, under an id that is not on the list.
+    let sdef = {
+        let root = world.root.lock().unwrap();
+        world.player_tables.skill_def(340).unwrap().resolved_at_level(&root, 10)
+    };
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    let (x, y) = FLY_ORIGIN;
+    spawn_skill_missiles(
+        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, 100, 7, false, 100, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    let log = fly_for(&world, 40);
+    let ticks: Vec<usize> =
+        log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
+    assert_eq!(ticks[1] - ticks[0], 8, "{ticks:?}");
+}

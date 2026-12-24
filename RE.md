@@ -741,6 +741,10 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | `Parabola`: `HeightSpeed = (khoảng cách / Speed - 1) * Zacc / 2`. Mỗi tick `Height += HeightSpeed`, `HeightSpeed -= Zacc`, `Z = Height >> 10`. | `listen/combat_tick.rs` (`spawn_skill_missiles`, `MOVE_PARABOLA`) |
 | `KMissle::CheckCollision()` | `0x0808ca60` | `Z > 20`: không va chạm. `Z < 1`: đạn biến mất, chỉ nổ khi `AutoExplode != 0`. Rust chỉ áp dụng cho `Parabola`. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KSkill::CastSpread(...)` | `0x08105f00` | Đạn thứ `i` lệch `(i - ChildSkillNum / 2) * Param1` bước, một vòng có 64 bước. Rust áp dụng cho 341 và 342. | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
+| `KMissle::Activate()` | `0x0808de30` | Đạn mất, không có sự kiện, khi người đánh thoát, đổi map, đổi phe hoặc đổi chế độ PK. `FlyEvent` chạy khi `(life - start) % FlyEventTime == 0`, gồm cả tick bay đầu tiên. Rust áp dụng phần phe, PK và tick đầu cho skill Đường Môn. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::ProcessCollision(...)` | `0x0808c950` | Bộ đếm `DamageInterval` bắt đầu khi có va chạm. Lần tiếp theo ở tick `t + d + 1`. Rust áp dụng cho skill Đường Môn. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::DoCollision()` | `0x0808c670` | `CollideEvent` chạy một lần cho mỗi bước va chạm. Đạn xuyên qua hai ô có quái gọi hai lần, kể cả trong cùng một tick. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KSkill::CastZone(...)` | `0x08107340` | `Zone`, `AtTarget`, `AtFirer`: `ChildSkillNum = n` tạo lưới `n x n` cách nhau 32 px, góc đầu lùi `n * 32 / 2` px. Khi sự kiện gọi từ đạn, tâm lưới là vị trí của đạn. Rust áp dụng cho skill Đường Môn. | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
 | `KMissle::CheckBeyondRegion(dx, dy)` | `0x0808c1d0` | Kiểm tra vùng mới khi đạn bước qua ranh giới `16×32` ô; trả `0` khi `nNewRegion < 0` (xóa đạn sạch, không kích hoạt sát thương va chạm). | `listen/combat_tick.rs` (`is_in_loaded_region`) |
 
 ---

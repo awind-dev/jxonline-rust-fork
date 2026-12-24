@@ -57,9 +57,16 @@ pub enum SkillElement {
     Fire,
 }
 
+/// Tang Men (Đường Môn) attack skills and traps up to 9x, with the skills they trigger.
+/// Their missiles follow the `KMissle` rules of `jx_linux_y` exactly (epic `7a4k`).
+pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
+    matches!(skill_id, 45 | 54 | 58 | 227 | 249 | 301..=304 | 339..=342 | 345..=352)
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct SkillDef {
+    pub id: u16,
     pub req_level: i32,
     pub max_level: i32,
     pub attack_radius: i32,
@@ -468,8 +475,16 @@ impl SkillDef {
                 out.collide_skill_id = v3 as u16;
             }
         }
-        if let Some(&(v1, _, v3)) = attrs.get("skill_flyevent") {
+        if let Some(&(life, _, _)) = attrs.get("missle_lifetime_v") {
+            if life > 0 && is_tangmen_missile_skill(self.id) {
+                out.missle_life_time = life;
+            }
+        }
+        if let Some(&(v1, v2, v3)) = attrs.get("skill_flyevent") {
             out.fly_event = v1 != 0;
+            if v2 > 0 && is_tangmen_missile_skill(self.id) {
+                out.fly_event_time = v2;
+            }
             if v3 > 0 {
                 out.fly_skill_id = v3 as u16;
             }
@@ -1196,6 +1211,7 @@ impl PlayerTables {
                 skills.insert(
                     sid,
                     SkillDef {
+                        id: sid,
                         req_level,
                         max_level,
                         attack_radius,

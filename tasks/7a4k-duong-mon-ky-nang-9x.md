@@ -73,8 +73,8 @@ Giá trị ở cấp 20 nếu Lua có ghi đè. Các giá trị khác lấy từ
 | 341 Tán Hoa Tiêu | Quạt 5 đạn, bay ra 16 tick, quay về 16 tick | Xuyên, mỗi quái trúng hiện hiệu ứng. Lượt về trúng lại được | Biến mất ở điểm xuất phát |
 | 342 Cửu Cung Phi Tinh | Như 341, tốc độ 28-32, tỏa từ giữa ra (mỗi bậc chậm 2 tick) | Mỗi phi tiêu dừng ở lần chạm đầu và hiện hiệu ứng tại đó | Biến mất ở điểm xuất phát |
 | 302 Bạo Vũ Lê Hoa | Đứng yên tại mục tiêu. Thời gian sống 18-36 tick theo `missle_lifetime_v` | Phạm vi 1 ô, `d = 17` | Hết hình |
-| 301 (từ 302 cấp 10) | 8 phi đao tỏa tròn từ vị trí 302, ở tick 0 và ở tick 30 nếu 302 sống quá 30 tick | Mỗi phi đao dừng ở lần chạm đầu | Biến mất |
-| 339 Nhiếp Hồn Nguyệt Ảnh | 1 đạn thẳng, 16 tick, tốc độ 28-32, không dừng ở mục tiêu | Xuyên. Từ cấp 10, mỗi lần va chạm gọi 340 cùng cấp tại đó | Biến mất, không gọi 340 |
+| 301 (từ 302 cấp 11) | 8 phi đao tỏa tròn từ vị trí 302, ở tick 0 và ở tick 30 nếu 302 sống quá 30 tick | Mỗi phi đao dừng ở lần chạm đầu | Biến mất |
+| 339 Nhiếp Hồn Nguyệt Ảnh | 1 đạn thẳng, 16 tick, tốc độ 28-32, không dừng ở mục tiêu | Xuyên. Từ cấp 11, mỗi lần va chạm gọi 340 cùng cấp tại đó | Biến mất, không gọi 340 |
 | 340 | Đứng yên, 16 tick | Phạm vi 3 ô, `d = 8` | Hết hình |
 
 ### Bẫy
@@ -186,12 +186,12 @@ Các sửa khác về lưới `CastZone`, góc quạt, `DamageInterval`, `FlyEve
 - [ ] Mọi task con (`6qlt`, `u953`, `afwf`, `90bg`, `e93c`, `r5mj`) đã `done`.
 - [ ] 342: 5 phi tiêu cách nhau 5,625 độ, không gặp nhau ở mục tiêu, quay về ở giữa đời đạn. Mỗi phi tiêu trúng nhiều nhất một lần rồi mất.
 - [ ] 341: xuyên qua mọi quái trên đường, và trúng lại quái ở lượt về.
-- [ ] 339: ba quái thẳng hàng ở ba ô khác nhau đều mất máu. Ở cấp 9 không có 340. Ở cấp 10 có ba lần 340, tại ba chỗ trúng.
+- [ ] 339: ba quái thẳng hàng ở ba ô khác nhau đều mất máu. Ở cấp 10 không có 340. Ở cấp 11 có ba lần 340, tại ba chỗ trúng.
 - [ ] 351: đặt được khi không có quái, nằm đủ 1080 tick, nổ thành 352 với 16 đạn khi quái vào trong 2 ô, và không nổ khi hết giờ.
 - [ ] 303, 345, 347, 349: như 351, với 540 tick và skill nổ riêng.
 - [ ] 45 bay vòng cung tới mục tiêu và không quay về.
 - [ ] 58 có 1 phi đao đuổi mục tiêu, và 227 chỉ xuất hiện khi trúng.
-- [ ] 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Từ cấp 10, 301 xuất hiện ở tick 0.
+- [ ] 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Từ cấp 11, 301 xuất hiện ở tick 0.
 - [ ] 54, 249 và 340 gây sát thương đúng phạm vi và đúng số lần trong bảng.
 - [ ] Trong game, hình của đạn và bẫy mất đúng chỗ server báo, ở máy người đánh và máy thứ hai. Người vào map sau thấy bẫy còn trên đất.
 - [ ] Mỗi lần trúng chỉ hiện một hiệu ứng.
