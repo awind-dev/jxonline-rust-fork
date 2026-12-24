@@ -404,8 +404,6 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
-    } else if p.minimap.expanded {
-        Some(UiSurfaceKind::Minimap)
     } else {
         None
     };

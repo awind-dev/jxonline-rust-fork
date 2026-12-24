@@ -73,6 +73,10 @@ pub struct MinimapState {
     pub coord_consumed_key: bool,
     coord_box_hot: bool,
     go_was_hot: bool,
+    /// User pan offset in map pixels when expanded (reset on collapse / map change).
+    pub pan_offset: Vec2,
+    right_dragging: bool,
+    right_drag_last: Option<Vec2>,
     /// Current viewport layout cached each frame for accurate mouse-to-scene mapping.
     vp_w: f32,
     vp_h: f32,
@@ -124,15 +128,16 @@ impl MinimapState {
         };
         let scale = 1.0;
         let p_px = self.scene_to_map_px(player_pos.x, player_pos.y);
+        let pan = if self.expanded { self.pan_offset } else { Vec2::ZERO };
         let ox = if img_w <= vp_w {
             (vp_w - img_w) * 0.5
         } else {
-            (vp_w * 0.5 - p_px.x).clamp(vp_w - img_w, 0.0)
+            (vp_w * 0.5 - p_px.x + pan.x).clamp(vp_w - img_w, 0.0)
         };
         let oy = if img_h <= vp_h {
             (vp_h - img_h) * 0.5
         } else {
-            (vp_h * 0.5 - p_px.y).clamp(vp_h - img_h, 0.0)
+            (vp_h * 0.5 - p_px.y + pan.y).clamp(vp_h - img_h, 0.0)
         };
         (vp_w, vp_h, scale, ox, oy)
     }
@@ -703,6 +708,9 @@ pub fn sync_minimap_asset(
     state.has_image = false;
     state.world_bounds = None;
     state.coord_focused = false;
+    state.pan_offset = Vec2::ZERO;
+    state.right_dragging = false;
+    state.right_drag_last = None;
     state.coord_input.clear();
     if let Some(ref dir) = view.dir {
         if let (Some(name), Some(parent)) = (dir.file_name().map(|n| n.to_string_lossy()), dir.parent()) {
@@ -914,6 +922,11 @@ pub fn update_minimap_input(
             && matches!(ui_pointer.active_modal, None | Some(UiSurfaceKind::Minimap))
         {
             state.expanded = !state.expanded;
+            if !state.expanded {
+                state.pan_offset = Vec2::ZERO;
+                state.right_dragging = false;
+                state.right_drag_last = None;
+            }
             audio.play_ui(UiSound::WndOpenClose);
         }
     }
@@ -939,8 +952,37 @@ pub fn update_minimap_input(
         *border = BorderColor::all(if hot || state.expanded { BORDER_GOLD_HI } else { BORDER_DIM });
         if hot && released {
             state.expanded = !state.expanded;
+            if !state.expanded {
+                state.pan_offset = Vec2::ZERO;
+                state.right_dragging = false;
+                state.right_drag_last = None;
+            }
             ui_pointer.consume_left();
             audio.play_ui(UiSound::WndOpenClose);
+        }
+    }
+
+    // Right-click drag panning when expanded (only starts inside the minimap viewport).
+    if state.expanded && mouse.just_pressed(MouseButton::Right) {
+        if let (Some(pt), Ok((cn, tf))) = (phys_cursor, vp_q.single()) {
+            if cn.size.x > 0.0 && cn.size.y > 0.0 && cn.contains_point(*tf, pt) {
+                state.right_dragging = true;
+                state.right_drag_last = Some(pt);
+            }
+        }
+    }
+    if state.right_dragging {
+        if state.expanded && mouse.pressed(MouseButton::Right) {
+            if let (Some(pt), Some(prev), Ok((cn, _))) = (ui_pointer.cursor_phys, state.right_drag_last, vp_q.single()) {
+                let delta = pt - prev;
+                let sx = if cn.size.x > 0.0 { state.vp_w / cn.size.x } else { 1.0 };
+                let sy = if cn.size.y > 0.0 { state.vp_h / cn.size.y } else { 1.0 };
+                state.pan_offset += Vec2::new(delta.x * sx, delta.y * sy);
+                state.right_drag_last = Some(pt);
+            }
+        } else {
+            state.right_dragging = false;
+            state.right_drag_last = None;
         }
     }
 
@@ -1133,6 +1175,23 @@ pub fn sync_minimap_ui(
     state.scale = scale;
     state.offset_x = ox;
     state.offset_y = oy;
+    if state.expanded {
+        let p_px = state.scene_to_map_px(player.pos.x, player.pos.y);
+        state.pan_offset.x = if state.img_w > vp_w {
+            ox - (vp_w * 0.5 - p_px.x)
+        } else {
+            0.0
+        };
+        state.pan_offset.y = if state.img_h > vp_h {
+            oy - (vp_h * 0.5 - p_px.y)
+        } else {
+            0.0
+        };
+    } else if state.pan_offset != Vec2::ZERO || state.right_dragging {
+        state.pan_offset = Vec2::ZERO;
+        state.right_dragging = false;
+        state.right_drag_last = None;
+    }
 
     for (mut node, mut z) in &mut wrap_q {
         node.left = Val::Auto;
