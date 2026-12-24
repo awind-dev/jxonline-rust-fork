@@ -2573,7 +2573,8 @@ pub enum MissileMotion {
     Straight,
     /// Cubic Bézier curve `P0 -> C1 -> C2 -> P3` with dynamic tangent orientation `B'(u)`.
     /// Used for authentic VLTK 1 converging trajectories:
-    /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
+    /// - `MoveKind == 100`: Cửu Cung Phi Tinh (`342`) & Tán Hoa Tiêu (`341`) 5-star converging fan
+    /// - `MoveKind == 5` on `form == 3`: frost petals converging on the target
     /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
     CubicBezier { c1: Vec2, c2: Vec2 },
     /// Circular arc / orbit (`MoveKind == 3`, `MISSLE_MMK_Circle`, e.g. Bách Độc Xuyên Tâm `384`).
@@ -2742,6 +2743,19 @@ pub(crate) fn spawn_impact_burst(
     spawn_impact_burst_delayed(commands, files, spr_path, info, "", scene_pos, height, 0.0);
 }
 
+fn start_skill_points(parent_form: i32, child: u16, caster: Vec2, target: Vec2) -> (Vec2, Vec2) {
+    match child {
+        329 => (caster, caster),
+        331 => (caster, target),
+        _ if parent_form == 6 => (target, target),
+        _ => (caster, target),
+    }
+}
+
+fn frost_petal_start(caster: Vec2, angle: f32) -> Vec2 {
+    caster + rotate_iso(Vec2::new(34.0, 0.0), angle)
+}
+
 /// Cast sound and cast effect at the caster, without missiles.
 #[allow(clippy::too_many_arguments)]
 fn spawn_cast_effect(
@@ -2777,7 +2791,6 @@ fn spawn_cast_effect(
         }
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 fn spawn_skill_visuals(
     commands: &mut Commands,
@@ -2803,11 +2816,10 @@ fn spawn_skill_visuals(
     if depth == 0 && base_delay <= 0.0 {
         spawn_cast_effect(commands, files, audio, sex, skill_id, meta, from_scene, to_scene);
     }
-    let start_skill_id = meta.effective_start_skill(skill_level);
-    if start_skill_id > 0 && start_skill_id != skill_id && depth < 2 {
-        // Target-zone skills (MisslesForm == 6, e.g. 380 Phong Sương Toái Ảnh -> 331, 82 Tứ Tượng Đồng Quy -> 243)
-        // anchor their StartSkillId at `to_scene` (around the target) instead of the caster!
-        let start_from = if meta.missles_form == 6 { to_scene } else { from_scene };
+    let (start_skill_id, start_level) = meta.effective_start_skill(skill_level);
+    if start_skill_id > 0 && start_skill_id != skill_id && (1..64).contains(&start_level) && depth < 2 {
+        let (start_from, start_to) =
+            start_skill_points(meta.missles_form, start_skill_id, from_scene, to_scene);
         spawn_skill_visuals(
             commands,
             files,
@@ -2817,9 +2829,9 @@ fn spawn_skill_visuals(
             audio,
             sex,
             start_skill_id,
-            skill_level,
+            start_level,
             start_from,
-            to_scene,
+            start_to,
             base_delay,
             depth + 1,
         );
@@ -3192,21 +3204,25 @@ fn spawn_skill_visuals(
                 }
             }
             // 3: 360° Circle
-            //    - MoveKind == 5 (380->331 Phong Sương Toái Ảnh): 4 frost petals burst OUT from target then CURVE BACK & CONVERGE into target!
+            //    - 331 starts on a ring around the caster and converges on the target.
             //    - Skill 243 (82->243 Tứ Tượng Đồng Quy): 4 ice pillars rush INWARD from diamond ring into target!
             //    - Standard (301 Bạo Vũ Lê Hoa 8-way, 112 Bích Hải Triều Sinh 16-way): radiate outward in 360°
             3 => {
                 let n = count.max(1);
                 if def.move_kind == 5 {
-                    // Authentic Phong Sương Toái Ảnh (380 -> 331): 4 frost beams shoot outward in petals, then curve inward & converge onto target!
                     let petal_r = 165.0;
                     for i in 0..n {
                         let angle = std::f32::consts::TAU * (i as f32 / n as f32)
                             + std::f32::consts::FRAC_PI_4;
-                        let c1 = to_scene + rotate_iso(Vec2::new(petal_r, 0.0), angle - 0.55);
+                        let start = if skill_id == 331 {
+                            frost_petal_start(from_scene, angle)
+                        } else {
+                            to_scene
+                        };
+                        let c1 = start + rotate_iso(Vec2::new(petal_r, 0.0), angle - 0.55);
                         let c2 = to_scene + rotate_iso(Vec2::new(petal_r, 0.0), angle + 0.55);
                         trajectories.push((
-                            to_scene,
+                            start,
                             to_scene,
                             0.0,
                             MissileMotion::CubicBezier { c1, c2 },
@@ -3217,7 +3233,7 @@ fn spawn_skill_visuals(
                     // Authentic Tứ Tượng Đồng Quy (82 -> 243): 4 ice crystals converge inward onto target
                     for i in 0..n {
                         let angle = std::f32::consts::TAU * (i as f32 / n as f32);
-                        let start = to_scene + rotate_iso(Vec2::new(96.0, 0.0), angle);
+                        let start = to_scene + rotate_iso(Vec2::new(90.0, 0.0), angle);
                         trajectories.push((start, to_scene, 0.0, MissileMotion::Straight, Some(0.42)));
                     }
                 } else {
@@ -3929,6 +3945,22 @@ pub fn _keep_hud_action_import(_: HudBtnAction) {}
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn emei_child_origins_keep_caster_and_target_distinct() {
+        let caster = Vec2::new(32.0, 64.0);
+        let target = Vec2::new(400.0, 320.0);
+        let (origin, end) = start_skill_points(6, 331, caster, target);
+        assert_eq!(end, target);
+        for i in 0..3 {
+            let angle = std::f32::consts::TAU * i as f32 / 3.0;
+            let offset = frost_petal_start(origin, angle) - caster;
+            let radius = Vec2::new(offset.x, offset.y * 0.5).length();
+            assert!((radius - 34.0).abs() < 0.001);
+        }
+        assert_eq!(start_skill_points(0, 329, caster, target), (caster, caster));
+        assert_eq!(start_skill_points(6, 243, caster, target), (target, target));
+    }
 
     #[test]
     fn dir_from_screen_maps_1_8_16_directions() {

@@ -381,6 +381,56 @@ impl SkillLevelCache {
     }
 }
 
+fn load_level_script(files: &Files, script: &str) -> Option<SkillLuaState> {
+    let rel = script.trim().trim_start_matches(['\\', '/']).replace('\\', "/");
+    let code = files.text(&rel)?;
+    let st = SkillLuaState::new().ok()?;
+    st.exec_chunk(&rel, &code).ok()?;
+    Some(st)
+}
+
+/// Evaluate once at catalog load, never on the rendering path.
+pub(crate) fn load_visual_levels(
+    files: &Files,
+    script: &str,
+    settings: &[(String, String)],
+) -> Vec<crate::hud_ui::VisualLevel> {
+    let Some(st) = load_level_script(files, script) else {
+        warn!("Cannot evaluate visual levels for {script}, using Skills.txt defaults");
+        return Vec::new();
+    };
+    evaluate_visual_levels(settings, |name, data, level| st.call_level_data(name, data, level))
+}
+
+fn evaluate_visual_levels(
+    settings: &[(String, String)],
+    eval: impl Fn(&str, &str, i32) -> Option<(i32, i32, i32)>,
+) -> Vec<crate::hud_ui::VisualLevel> {
+    // KSkill::OnStartEvent accepts skill levels 1..63.
+    let mut levels = vec![crate::hud_ui::VisualLevel::default(); 63];
+    for (name, data) in settings {
+        if !matches!(name.as_str(), "skill_startevent" | "skill_eventskilllevel" | "skill_misslenum_v") {
+            continue;
+        }
+        for (i, visual) in levels.iter_mut().enumerate() {
+            let Some((v1, _, v3)) = eval(name, data, i as i32 + 1) else {
+                continue;
+            };
+            match name.as_str() {
+                "skill_startevent" => visual.start_id = Some(if v1 > 0 {
+                    u16::try_from(v3).unwrap_or(0)
+                } else {
+                    0
+                }),
+                "skill_eventskilllevel" => visual.event_level = Some(v1),
+                "skill_misslenum_v" => visual.missile_count = Some(v1),
+                _ => unreachable!(),
+            }
+        }
+    }
+    levels
+}
+
 fn compute_skill_level(files: &Files, meta: &SkillMeta, level: i32) -> EvaluatedSkillLevel {
     let mut ev = EvaluatedSkillLevel {
         cost: meta.base_cost,
@@ -393,20 +443,9 @@ fn compute_skill_level(files: &Files, meta: &SkillMeta, level: i32) -> Evaluated
     if level <= 0 || meta.lvl_set_script.is_empty() || meta.lvl_settings.is_empty() {
         return ev;
     }
-    let rel = meta
-        .lvl_set_script
-        .trim()
-        .trim_start_matches(['\\', '/'])
-        .replace('\\', "/");
-    let Some(code) = files.text(&rel) else {
+    let Some(st) = load_level_script(files, &meta.lvl_set_script) else {
         return ev;
     };
-    let Ok(st) = SkillLuaState::new() else {
-        return ev;
-    };
-    if st.exec_chunk(&rel, &code).is_err() {
-        return ev;
-    }
     for (setting, data) in &meta.lvl_settings {
         if let Some((v1, v2, v3)) = st.call_level_data(setting, data, level) {
             apply_evaluated_attrib(&mut ev, &setting.to_ascii_lowercase(), v1, v2, v3);
@@ -665,6 +704,78 @@ mod tests {
     use super::*;
     use crate::hud_ui::{SkillBonus, SkillEntry};
     use std::path::Path;
+
+    #[test]
+    fn start_events_use_lua_flag_id_and_level_over_table_defaults() {
+        for (parent, child) in [(328, 329), (380, 331)] {
+            let settings = [
+                ("skill_startevent".into(), String::new()),
+                ("skill_eventskilllevel".into(), String::new()),
+            ];
+            let meta = SkillMeta {
+                id: parent,
+                start_skill_id: child,
+                event_skill_level: 1,
+                visual_levels: evaluate_visual_levels(&settings, |name, _, level| {
+                    Some(match name {
+                        "skill_startevent" => (i32::from(level >= 11), 0, i32::from(child)),
+                        "skill_eventskilllevel" => (-1, 0, 0),
+                        _ => unreachable!(),
+                    })
+                }),
+                ..default()
+            };
+            assert_eq!(meta.effective_start_skill(10).0, 0);
+            assert_eq!(meta.effective_start_skill(11), (child, 11));
+            assert_eq!(meta.effective_start_skill(20), (child, 20));
+        }
+        let fixed = SkillMeta {
+            id: 82,
+            start_skill_id: 243,
+            event_skill_level: 1,
+            ..default()
+        };
+        assert_eq!(fixed.effective_start_skill(20), (243, 1));
+    }
+
+    #[test]
+    fn frost_petal_count_uses_level_data_instead_of_static_four() {
+        let settings = [("skill_misslenum_v".into(), String::new())];
+        let meta = SkillMeta {
+            id: 331,
+            child_skill_num: 4,
+            visual_levels: evaluate_visual_levels(&settings, |_, _, level| {
+                let n = match level {
+                    1..=14 => 1,
+                    15..=19 => 2,
+                    _ => 3,
+                };
+                Some((n, 0, 0))
+            }),
+            ..default()
+        };
+        for (level, count) in [(1, 1), (11, 1), (14, 1), (15, 2), (19, 2), (20, 3)] {
+            assert_eq!(meta.effective_missile_count(level), count);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn emei_start_events_match_client_scripts() {
+        let Some(d) = data() else { return };
+        if skill_lua_lib().is_err() {
+            return;
+        }
+        let skills = &d.catalog;
+        for (parent, child) in [(328, 329), (380, 331)] {
+            assert_eq!(skills.0[&parent].effective_start_skill(10).0, 0);
+            assert_eq!(skills.0[&parent].effective_start_skill(11), (child, 11));
+        }
+        assert_eq!(skills.0[&82].effective_start_skill(20), (243, 1));
+        for (level, count) in [(1, 1), (14, 1), (15, 2), (19, 2), (20, 3)] {
+            assert_eq!(skills.0[&331].effective_missile_count(level), count);
+        }
+    }
 
     const YELLOW: Color = Color::srgb_u8(255, 255, 0);
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);

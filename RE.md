@@ -101,6 +101,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 ### 1.6 `KSkill` & `ISkill` (15 hàm) — Sinh đạn, kiểm tra & sự kiện kỹ năng con
 
+**Sự kiện bắt đầu của Nga My (`ofs4`, client)**
+
+- `KSkill::LoadSkillLevelData` (`0x08102b70`) duyệt 20 cặp `LvlSetting` và `LvlData`, gọi `GetSkillLevelData` theo cấp.
+- Trong `KSkill::AddMagicAttribute` (`0x081023e0`), thuộc tính `0x10b` lấy cờ bật từ `nValue[0] > 0` và ID kỹ năng con từ `nValue[2]`. Thuộc tính `0x0c` đặt cấp sự kiện từ `nValue[0]`.
+- `KSkill::OnStartEvent` (`0x08107780`) thay cấp `-1` bằng cấp cha, chỉ nhận cấp 1–63 và gọi `Cast` với cùng người đánh và tham số mục tiêu.
+- Client đọc `skill_startevent`, `skill_eventskilllevel` và `skill_misslenum_v` qua VM khi nạp danh mục. Phần sát thương trên server thuộc `8jtw`.
+
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KSkill::GetMissleGenerateTime(int)` | `0x08100bd0` | 222 | ✅ Có | Đã merge qua PR #79 (`f29e1500e`) |

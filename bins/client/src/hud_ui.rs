@@ -94,6 +94,13 @@ pub fn scene_step(scene_dir: Vec2, speed_per_tick: i32, dt: f32) -> Vec2 {
     scene_dir.normalize() * (speed_per_tick as f32 * GAME_FPS * dt)
 }
 
+#[derive(Default, Clone, Copy, Debug)]
+pub struct VisualLevel {
+    pub start_id: Option<u16>,
+    pub event_level: Option<i32>,
+    pub missile_count: Option<i32>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct SkillMeta {
     pub id: u16,
@@ -157,6 +164,7 @@ pub struct SkillMeta {
     pub state_special_id: u16,
     pub pre_cast_spr: String,
     pub start_skill_id: u16,
+    pub visual_levels: Vec<VisualLevel>,
     pub fly_skill_id: u16,
     pub fly_event_time: i32,
     pub colide_skill_id: u16,
@@ -340,10 +348,7 @@ impl SkillMeta {
             }
             // Vô Ngã Vô Kiếm (wudang.lua): 1 -> 1, scales to 8 at Lv.20
             165 => (1 + ((lv - 1) * 7) / 19).clamp(1, 8),
-            // Phong Sương Toái Ảnh petals (emei.lua): 1..10 -> 2, 11..19 -> 3, 20+ -> 4
-            331 => {
-                if lv >= 20 { 4 } else if lv >= 11 { 3 } else { 2 }
-            }
+            331 => self.visual_level(lv).missile_count.unwrap_or(self.child_skill_num),
             _ => self.child_skill_num.max(1),
         };
         n.clamp(1, 16) as usize
@@ -365,8 +370,23 @@ impl SkillMeta {
         }
     }
 
-    pub fn effective_start_skill(&self, _skill_level: i32) -> u16 {
-        self.start_skill_id
+    fn visual_level(&self, level: i32) -> VisualLevel {
+        self.visual_levels.get((level.max(1) - 1) as usize).copied().unwrap_or_default()
+    }
+
+    pub fn effective_start_skill(&self, level: i32) -> (u16, i32) {
+        let visual = self.visual_level(level);
+        let id = visual.start_id.unwrap_or(self.start_skill_id);
+        let child_level = match (self.id, id) {
+            (82, 243) | (328, 329) | (380, 331) => {
+                match visual.event_level.unwrap_or(self.event_skill_level) {
+                    -1 => level,
+                    fixed => fixed,
+                }
+            }
+            _ => level,
+        };
+        (id, child_level)
     }
 
     pub fn effective_fly_skill(&self, skill_level: i32) -> u16 {
@@ -559,6 +579,7 @@ impl SkillCatalog {
         let c_pre_cast = col("PreCastSpr");
         let c_start_ev = col("StartEvent");
         let c_start_id = col("StartSkillId");
+        let c_event_level = col("EventSkillLevel");
         let c_fly_ev = col("FlyEvent");
         let c_fly_id = col("FlySkillId");
         let c_fly_time = col("FlyEventTime");
@@ -600,8 +621,11 @@ impl SkillCatalog {
             let raw_desc = cell_str(&cells, c_desc);
             let desc = crate::vi::skill_desc(id).unwrap_or(raw_desc);
 
+            let emei_visual = matches!(id, 82 | 328 | 380 | 331);
+            // KSkill::LoadSkillLevelData reads 20 pairs. Keep other tooltips unchanged.
+            let columns = if emei_visual { &lvl_cols[..] } else { &lvl_cols[..10] };
             let mut lvl_settings = Vec::new();
-            for &(cs, cd) in &lvl_cols {
+            for &(cs, cd) in columns {
                 let setting = cell_str(&cells, cs);
                 let data = cell_str(&cells, cd);
                 // Match `KSkills.cpp:2109`: empty LvlData is passed through; only literal "0" skips.
@@ -610,6 +634,12 @@ impl SkillCatalog {
                 }
             }
 
+            let script = cell_str(&cells, c_script);
+            let visual_levels = if emei_visual {
+                crate::skill_tooltip::load_visual_levels(files, &script, &lvl_settings)
+            } else {
+                Vec::new()
+            };
             map.insert(
                 id,
                 SkillMeta {
@@ -620,7 +650,7 @@ impl SkillCatalog {
                     attrib: cell_i32(&cells, c_attrib),
                     series: cell_i32_or(&cells, c_series, -1),
                     show_event: cell_i32(&cells, c_show_event),
-                    event_skill_level: cell_i32(&cells, c_event_level),
+                    event_skill_level: cell_i32_or(&cells, c_event_level, -1),
                     show_addition: cell_i32(&cells, c_show_addition) != 0,
                     skill_style: cell_i32(&cells, c_style),
                     is_physical: cell_i32(&cells, c_phys) != 0,
@@ -679,7 +709,8 @@ impl SkillCatalog {
                     },
                     man_cast_snd: clean_asset_path(&cell_str(&cells, c_man_snd)),
                     fm_cast_snd: clean_asset_path(&cell_str(&cells, c_fm_snd)),
-                    lvl_set_script: cell_str(&cells, c_script),
+                    visual_levels,
+                    lvl_set_script: script,
                     lvl_settings,
                 },
             );
