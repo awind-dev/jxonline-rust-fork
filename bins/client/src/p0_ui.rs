@@ -1060,14 +1060,6 @@ pub fn handle_p0_buttons_and_keys(
         if keys.just_pressed(KeyCode::KeyZ) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
-        if keys.just_pressed(KeyCode::KeyU) {
-            if p0.datau.open {
-                p0.datau.open = false;
-                p0.ui_dirty = true;
-            } else {
-                let _ = net.tx.send("datau_open".into());
-            }
-        }
     }
 
     let Some(cursor) = ui_pointer.cursor_phys else {

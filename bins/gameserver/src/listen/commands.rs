@@ -2766,6 +2766,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if scene_dist(npc.x, npc.y, role.x, role.y) > 400.0 {
                     return "fail too_far\n".to_string();
                 }
+                if npc.name.trim() == "Dã Tẩu" || npc.script.to_ascii_lowercase().contains("seasonnpc") {
+                    let mut out = String::new();
+                    emit_datau_lines(role, true, &mut out);
+                    out.push_str("ok talk\n");
+                    return out;
+                }
                 if npc.script.is_empty() {
                     let greeting = format!("{} : Xin chào thiếu hiệp! Chúc hành tẩu giang hồ bình an.", npc.name);
                     return format!(
