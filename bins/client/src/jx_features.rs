@@ -3124,7 +3124,7 @@ fn spawn_skill_visuals(
                         let offset_idx = i as f32 - (count as f32 - 1.0) * 0.5;
                         let off = perp_norm * (offset_idx * 30.0);
                         trajectories.push((
-                            from_scene + off * 0.55,
+                            from_scene + off,
                             to_scene + off,
                             0.0,
                             MissileMotion::Straight,
