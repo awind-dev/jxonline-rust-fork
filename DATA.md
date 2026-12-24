@@ -286,3 +286,30 @@ settings/task/missions.txt                                 [từ boot.rs]
 
 - Cây nạp trên giải thích chính xác vì sao **`vng_event/`**, **`vng_lib/`**, **`dailogsys/`**, **`activitysys/`**, **`tong/`** vẫn còn bị kéo vào: chuỗi gốc xuất phát từ **`script/global/路人_武林盟传人.lua`** (được tham chiếu bởi `map_spawns.rs`).
 - Ngoài **591** file tĩnh ở mục 6.1, server còn nạp động script NPC / `obj` / `trap` được nhúng bên trong **35.843** file `*_region_s.dat` của 129 bản đồ đang bật trong `maps/worldset.ini`.
+
+---
+
+## Dữ liệu cho nhiệm vụ Thúy Yên (14 map, 60 script)
+
+`data/` không nằm trong git, nên mỗi máy phải tự thêm phần này. Thiếu phần này server và client vẫn chạy, chỉ không vào được các map của nhiệm vụ. Chạy một lệnh, với đường dẫn đến client `SHXT 2006` và server 6.0:
+
+```bash
+python3 scripts/sync_thuy_yen.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
+```
+
+Lệnh này cần `data/client` và `data/server` có sẵn, và chạy lại nhiều lần vẫn an toàn. Nó làm các việc sau:
+
+- **Map** 160, 161, 163-173 và 230. Địa hình và sprite lấy từ `SHXT 2006`. File `*_region_s.dat` (NPC, vật thể, trap) lấy từ Server 6.0, vì client không có:
+
+  ```bash
+  JX_OUT_ROOT=$PWD/data JX_GAME_ROOT="$HOME/SHXT 2006" JX_SERVER_ROOT=$HOME/jxser_6_bachkim/server1 \
+    cargo run -p pak-export -- map 160 161 163 164 165 166 167 168 169 170 171 172 173 230
+  ```
+
+- **`maps/WorldSet.ini`**: thêm 160, 161, 163, 165, 166, 168-173, 230 (164 và 167 đã có) và tăng `Count` từ 167 lên 179.
+- **Script** lấy từ Server 6.0, đổi sang UTF-8 BOM. Client không có script khu vực (mục 5.4). Tất cả nằm trong `script/西南南区/`:
+  - `大理府/`: `大理府/{trap,obj}`, `恶霸家地道/`, `千寻塔一层/`, `千寻塔二层/`, `千寻塔三层/`, `大理街景/`.
+  - `点苍山/`: `点苍山/{trap,obj}`, `土匪迷宫/`, `龙眼洞迷宫/`, `凤眼洞迷宫/`, `点苍山洞一层/`, `点苍山洞二层/`, `点苍山洞三层/`.
+- **Script sửa tay**, theo bản 6.0:
+  - `script/Global/各派接引弟子/翠烟接引弟子.lua`: gọi `add_cy(10)` thay cho `add_cy(GetLevel())`.
+  - `script/Global/skills_table.lua`, `add_cy(90)`: 336 và 337 ở cấp 1, bỏ 713, 1063, 1065.

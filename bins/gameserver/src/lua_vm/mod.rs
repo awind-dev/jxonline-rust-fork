@@ -1190,7 +1190,7 @@ fn register_jx_api(st: &LuaState) {
         ("AddGoldItem", cb_add_gold_item),
         ("DelItem", cb_del_item),
         ("HaveItem", cb_have_item),
-        ("GetItemCount", cb_have_item),
+        ("GetItemCount", cb_get_item_count),
         ("Sale", cb_sale),
         ("OpenBox", cb_open_box),
         ("OpenDaTau", cb_open_datau),

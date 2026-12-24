@@ -38,7 +38,10 @@ struct Catalog {
 impl Catalog {
     fn open() -> Result<Self, String> {
         let root_str = env::var("JX_GAME_ROOT").unwrap_or_else(|_| GAME_ROOT.to_string());
-        let root = Path::new(&root_str);
+        Self::open_at(Path::new(&root_str))
+    }
+
+    fn open_at(root: &Path) -> Result<Self, String> {
         let list = default_list(root)?;
         let packages = read_package_list(root, &list)?;
         eprintln!("package list: {}", packages.source.display());
@@ -1812,9 +1815,15 @@ fn export_cursors() -> Result<(), String> {
 fn export_map() -> Result<(), String> {
     let world_ids: Vec<String> = env::args().skip(2).collect();
     if world_ids.is_empty() {
-        return Err("usage: pak-export map <world_id> [...]".into());
+        return Err("usage: [JX_SERVER_ROOT=<server folder>] pak-export map <world_id> [...]".into());
     }
     let mut catalog = Catalog::open()?;
+    // A client has no `*_Region_S.dat` (NPCs, objects, traps). `JX_SERVER_ROOT`
+    // names a server folder with its own `package.ini` that supplies them.
+    let mut server_catalog = match env::var_os("JX_SERVER_ROOT") {
+        Some(root) => Some(Catalog::open_at(Path::new(&root))?),
+        None => None,
+    };
     let out_root = out_root();
     let maplist_path = out_root.join("server/settings/maplist.ini");
     let maplist_bytes =
@@ -1864,8 +1873,16 @@ fn export_map() -> Result<(), String> {
 
         let mut sprite_names: HashSet<String> = HashSet::new();
         let mut cells_ok = 0u32;
+        let mut server_cells = 0u32;
         for y in top..=bottom {
             for x in left..=right {
+                if let Some(server) = server_catalog.as_mut() {
+                    let vs = format!(r"{v_folder}\v_{y:03}\{x:03}_Region_S.dat");
+                    if let Some(bytes) = server.read(&vs)? {
+                        write_side(&out_root, "server", &vs, &bytes)?;
+                        server_cells += 1;
+                    }
+                }
                 let vc = format!(r"{v_folder}\v_{y:03}\{x:03}_Region_C.dat");
                 let bytes = match catalog.read(&vc)? {
                     Some(b) => Some(b),
@@ -1909,7 +1926,7 @@ fn export_map() -> Result<(), String> {
         }
 
         eprintln!(
-            "map {id_str} ({rel_folder}): {cells_ok} cells -> client & server, sprites existing={spr_existing} unpacked={spr_written} missing={}",
+            "map {id_str} ({rel_folder}): {cells_ok} cells -> client & server, {server_cells} server regions, sprites existing={spr_existing} unpacked={spr_written} missing={}",
             spr_missing.len()
         );
         for m in &spr_missing {

@@ -79,7 +79,7 @@ fn norm_script(s: &str) -> String {
     s.trim().replace('/', "\\").to_ascii_lowercase()
 }
 
-fn parse_newworld_target(txt: &str) -> Option<i32> {
+pub(crate) fn parse_newworld_target(txt: &str) -> Option<i32> {
     for line in txt.lines() {
         let code = line.split("--").next().unwrap_or("");
         if let Some(idx) = code.find("NewWorld") {
@@ -308,7 +308,7 @@ const SECT_LINES: &[SectQuestLine] = &[
             SectQuestTier { level: 30, script: r"\script\西南南区\翠烟门\百花厅\npc\路人_何暮雪.lua", npc_vn: "Hà Mộ Tuyết (Bách Hoa Sảnh)", hint: "Vào Bách Hoa Sảnh gặp Hà Mộ Tuyết nhận nhiệm vụ cấp 30." },
             SectQuestTier { level: 40, script: r"\script\西南南区\翠烟门\守玉厅\npc\路人_嫣晓倩.lua", npc_vn: "Yên Hiểu Thiến (Thủ Ngọc Sảnh)", hint: "Vào Thủ Ngọc Sảnh gặp Yên Hiểu Thiến nhận nhiệm vụ cấp 40." },
             SectQuestTier { level: 50, script: r"\script\西南南区\翠烟门\主房\npc\路人_尹含烟.lua", npc_vn: "Môn Chủ Doãn Hàm Yên", hint: "Vào Chủ Phòng gặp Doãn Hàm Yên nhận nhiệm vụ cấp 50." },
-            SectQuestTier { level: 60, script: r"\script\西南南区\翠烟门\主房\npc\路人_尹含烟.lua", npc_vn: "Môn Chủ Doãn Hàm Yên", hint: "Vào Chủ Phòng gặp Doãn Hàm Yên nhận nhiệm vụ Xuất sư cấp 60." },
+            SectQuestTier { level: 60, script: r"\script\西南南区\翠烟门\翠烟门\npc\路人_春香婆婆.lua", npc_vn: "Xuân Hương Bà Bà", hint: "Gặp Xuân Hương Bà Bà tại Thúy Yên Môn nhận nhiệm vụ Xuất sư." },
         ],
     },
     SectQuestLine {
@@ -493,6 +493,18 @@ impl QuestGuideIndex {
             {
                 let fname = key.rsplit('\\').next().unwrap_or(&key).to_string();
                 by_world_suffix.push((n.world, fname, loc));
+            }
+        }
+
+        // Quest objects (flowers, switches) are targets of the guide too.
+        for m in maps {
+            for o in m.objs.iter().filter(|o| !o.script.trim().is_empty()) {
+                all_by_script.entry(norm_script(&o.script)).or_default().push(NpcLoc {
+                    world: m.id,
+                    x: o.x,
+                    y: o.y,
+                    name: String::new(),
+                });
             }
         }
 
@@ -863,12 +875,210 @@ impl QuestGuideIndex {
                     )
                 }
             }
+            ("cuiyan", _) => self.cuiyan_objective(tier_lv, npc_vn, return_loc, stats),
             _ => (
                 return_loc.to_string(),
                 format!(
                     "Đang thực hiện nhiệm vụ cấp {tier_lv}. Quay về gặp {npc_vn} trả nhiệm vụ."
                 ),
             ),
+        }
+    }
+
+    /// Next step of the Thúy Yên quest in progress (task 6).
+    fn cuiyan_objective(
+        &self,
+        tier_lv: i32,
+        npc_vn: &str,
+        return_loc: &str,
+        stats: &CharacterStats,
+    ) -> (String, String) {
+        const SECT: &str = r"\script\西南南区\翠烟门";
+        const DALI: &str = r"\script\西南南区\大理府";
+        const DIANCANG: &str = r"\script\西南南区\点苍山";
+        let step = stats.tasks.get(&6).copied().unwrap_or(0) - tier_lv * 256;
+        let has = |id: &str| stats.event_items.get(id).copied().unwrap_or(0);
+        let at = |label: &str, base: &str, rel: &str, fallback: &str| {
+            let place = self.format_script_targets(&format!("{base}{rel}"), 6);
+            format!("{label}: {}", place.unwrap_or_else(|| fallback.to_string()))
+        };
+        let back = |what: &str| (return_loc.to_string(), format!("Quay về gặp {npc_vn} {what}."));
+
+        match tier_lv {
+            10 if has("0") >= 1 => back("giao Thúy Vũ Trâm"),
+            10 => (
+                at("Hồng Hồ", SECT, r"\翠烟门\npc\战斗_cyl10_红狐.lua", "Thúy Yên môn"),
+                "Đánh Hồng Hồ ở khu rừng nhỏ phía đông nam để tìm Thúy Vũ Trâm (0/1).".into(),
+            ),
+            20 if has("1") >= 10 => back("nộp 10 Hoa Đại Mạn Đà La và giải độc"),
+            20 => (
+                at("Hoa Đại Mạn Đà La", SECT, r"\翠烟门\obj\捡拾_cyl20_大曼陀罗花.lua", "Thúy Yên môn"),
+                format!(
+                    "Hái đủ 10 Hoa Đại Mạn Đà La ({}/10). Hoa có độc: từ bông đầu tiên, quá 2 giờ mà chưa về giải độc thì sẽ chết và mất hết hoa.",
+                    has("1")
+                ),
+            ),
+            30 if step < 20 => (
+                at("Đoàn Hoa Nông", DALI, r"\大理府\npc\路人_段花农.lua", "Đại Lý"),
+                "Đến Đại Lý hỏi Đoàn Hoa Nông cách trồng Vũ Y Nghê Thường.".into(),
+            ),
+            30 if step < 30 => (
+                at("Thổ Phỉ", DIANCANG, r"\土匪迷宫\npc\战斗_cyl30_土匪.lua", "Thổ Phỉ động"),
+                "Từ Đại Lý lên Điểm Thương sơn, vào Thổ Phỉ động đánh Thổ Phỉ cứu cháu gái Đoàn Hoa Nông.".into(),
+            ),
+            30 if step < 40 => (
+                at("Đoàn Hoa Nông", DALI, r"\大理府\npc\路人_段花农.lua", "Đại Lý"),
+                "Đã cứu được cháu gái, quay lại Đại Lý gặp Đoàn Hoa Nông hỏi bí quyết trồng hoa.".into(),
+            ),
+            30 if has("2") < 1 => (
+                at("Thuyền Gia", DALI, r"\大理府\npc\路人_船家.lua", "Đại Lý"),
+                "Mua Cá Ngân Tuyết của Thuyền Gia ở Nhĩ Hải (1000 lượng) (0/1).".into(),
+            ),
+            30 if has("3") < 1 => (
+                at("Bích Thường Phụng Điệp", DALI, r"\大理府\obj\捡拾_cyl30_碧裳凤蝶.lua", "Đại Lý"),
+                "Bắt Bích Thường Phụng Điệp bên suối Hồ Điệp ở Đại Lý (0/1).".into(),
+            ),
+            30 if has("4") < 1 => (
+                at("Giun đất đỏ", DALI, r"\大理府\obj\捡拾_cyl30_红蚯蚓.lua", "Đại Lý"),
+                "Tìm giun đất đỏ gần Vân Nông đình ở Đại Lý (0/1).".into(),
+            ),
+            30 => back("giao Cá Ngân Tuyết, Bích Thường Phụng Điệp và giun đất đỏ"),
+            40 if step < 20 => (
+                at("Tay chân Ác Bá", DALI, r"\恶霸家地道\npc\战斗_cyl40_恶霸打手.lua", "Ác Bá địa đạo"),
+                "Vào Ác Bá địa đạo trong thành Đại Lý, đánh tay chân Ác Bá để cứu các thiếu nữ.".into(),
+            ),
+            40 if step >= 30 => back("báo đã cứu các thiếu nữ"),
+            40 if has("197") < 1 => (
+                at("Bảo tiêu Ác Bá", DIANCANG, r"\点苍山洞一层\npc\战斗_cyl40_恶霸保镖.lua", "Điểm Thương động tầng 1"),
+                "Từ Điểm Thương sơn vào Điểm Thương động tầng 1, đánh bảo tiêu lấy Đồng Thược Thi (0/1).".into(),
+            ),
+            40 if has("196") < 1 => (
+                at("Hộ viện Ác Bá", DIANCANG, r"\点苍山洞二层\npc\战斗_cyl40_恶霸护院.lua", "Điểm Thương động tầng 2"),
+                "Xuống Điểm Thương động tầng 2, đánh hộ viện lấy Thiết Thược Thi (0/1).".into(),
+            ),
+            40 if has("198") < 1 => (
+                at("Tay chân Ác Bá", DIANCANG, r"\点苍山洞三层\npc\战斗_cyl40_恶霸打手.lua", "Điểm Thương động tầng 3"),
+                "Xuống Điểm Thương động tầng 3, đánh tay chân Ác Bá lấy Ngân Thược Thi (0/1).".into(),
+            ),
+            40 => (
+                at("Cơ quan", DIANCANG, r"\点苍山洞三层\obj\地图_cyl40_机关.lua", "Điểm Thương động tầng 3"),
+                "Đã đủ 3 chìa khóa, mở cơ quan ở Điểm Thương động tầng 3 để cứu các thiếu nữ.".into(),
+            ),
+            50 if step >= 50 => back("báo đã tìm lại Vũ Đồng Quan Âm"),
+            50 if step < 32 || has("5") >= 1 => (
+                at("Hư Viên Phương Trượng", DALI, r"\大理府\npc\路人_崇圣寺虚圆方丈.lua", "Đại Lý"),
+                if step < 32 {
+                    "Đến Sùng Thánh tự ở Đại Lý gặp Hư Viên Phương Trượng.".into()
+                } else {
+                    "Trả Vũ Đồng Quan Âm cho Hư Viên Phương Trượng ở Sùng Thánh tự.".into()
+                },
+            ),
+            50 => {
+                // Bits 1, 2 and 3 of task 6 mark the defeated thief of each floor.
+                let left = [(1, "一", "01"), (2, "二", "02"), (4, "三", "03")]
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (bit, _, _))| (step - 32) & bit == 0);
+                let (floor, (_, cn, no)) = left.unwrap_or((0, (1, "一", "01")));
+                let floor = floor + 1;
+                (
+                    at(
+                        "Đạo Bảo Tặc",
+                        DALI,
+                        &format!(r"\千寻塔{cn}层\npc\战斗_cyl50_盗宝贼{no}.lua"),
+                        &format!("Thiên Tầm tháp tầng {floor}"),
+                    ),
+                    format!("Vào Thiên Tầm tháp ở Đại Lý, đánh Đạo Bảo Tặc ở cả 3 tầng ({}/3).", (step - 32).count_ones()),
+                )
+            }
+            _ if step >= 30 => {
+                let master = r"\script\西南南区\翠烟门\主房\npc\路人_尹含烟.lua";
+                let loc = self.by_script.get(&norm_script(master));
+                (
+                    loc.map(|l| self.format_npc_location(154, l, "Môn Chủ Doãn Hàm Yên", Some(154)))
+                        .unwrap_or_else(|| "Môn Chủ Doãn Hàm Yên".into()),
+                    "Gặp Môn Chủ Doãn Hàm Yên giao thư để xuất sư.".into(),
+                )
+            }
+            _ if step >= 20 => back("kể lại chân tướng"),
+            _ if has("237") >= 1 => (
+                at("Vô Danh Lão Nhân", SECT, r"\禁地迷宫\npc\路人_cyl60_无名老者.lua", "Mê cung cấm địa"),
+                "Đã có khăn thêu, gặp Vô Danh Lão Nhân trong Mê cung cấm địa.".into(),
+            ),
+            _ => (
+                at("Thảo Khấu", SECT, r"\禁地迷宫\npc\战斗_cyl60_草寇.lua", "Mê cung cấm địa"),
+                "Vào Mê cung cấm địa gần Ngọc Nữ hồ, đánh Thảo Khấu lấy khăn thêu (0/1). Chưa có khăn thì đừng gặp Vô Danh Lão Nhân: ông sẽ giết bạn.".into(),
+            ),
+        }
+    }
+
+    /// Thúy Yên quests outside task 6 `10*256..70*256`: registered disciple,
+    /// return to the sect, and level 90 (task 126).
+    fn push_cuiyan_side_quests(&self, cur_world: i32, stats: &CharacterStats, entries: &mut Vec<QuestEntry>) {
+        let task = |id: i32| stats.tasks.get(&(id as _)).copied().unwrap_or(0);
+        let at = |rel: &str, name: &str| {
+            self.by_script
+                .get(&norm_script(&format!(r"\script\西南南区{rel}")))
+                .map(|l| self.format_npc_location(cur_world, l, name, Some(154)))
+                .unwrap_or_else(|| name.to_string())
+        };
+        let gate_in = || at(r"\翠烟门\翠烟门\npc\路人_翠烟门弟子01.lua", "Thúy Yên môn đệ tử (cổng vào Hoa Khôi trận)");
+        let master = || at(r"\翠烟门\主房\npc\路人_尹含烟.lua", "Môn Chủ Doãn Hàm Yên");
+        let duan = || at(r"\大理府\大理府\npc\路人_段思成.lua", "Đoàn Tư Thành");
+        let li = || at(r"\翠烟门\翠烟门\npc\路人_郦秋水.lua", "Lệ Thu Thủy");
+        let mut push = |status, title: &str, location: String, desc: &str| {
+            entries.push(QuestEntry { status, title: title.into(), location, desc: desc.into() });
+        };
+
+        let sect = task(6);
+        let graduate = sect >= 70 * 256 && sect != 75 * 256;
+        let registered = (task(36) >> 8) & 0xff;
+        let member = stats.faction == "cuiyan";
+        let love = task(126);
+
+        if registered == 10 {
+            let title = "Ký danh đệ tử Thúy Yên Môn";
+            if stats.event_items.get("106").copied().unwrap_or(0) >= 1 {
+                let loc = at(r"\翠烟门\翠烟门\npc\路人_翠烟门弟子02.lua", "Thúy Yên môn đệ tử (lối ra Hoa Khôi trận)");
+                push("active", title, loc, "Giao Tình Hoa cho đệ tử Thúy Yên môn ở lối ra Hoa Khôi trận.");
+            } else {
+                push("active", title, gate_in(), "Vào Hoa Khôi trận đánh đệ tử Thúy Yên môn lấy Tình Hoa (0/1).");
+            }
+        }
+
+        if stats.camp == 4 && stats.level >= 60 && sect == 70 * 256 && love < 10 {
+            push("ready", "Trùng phản Thúy Yên Môn", master(), "Gặp Doãn Hàm Yên xin về lại môn phái, cần 5 vạn lượng.");
+        } else if stats.camp == 4 && (sect == 70 * 256 + 10 || sect == 70 * 256 + 20) {
+            push("active", "Trùng phản Thúy Yên Môn", master(), "Mang 5 vạn lượng đến gặp Doãn Hàm Yên để về lại môn phái.");
+        }
+
+        let title = "Nhiệm vụ Thúy Yên Môn cấp 90";
+        match love {
+            0..=9 if graduate && stats.level >= 90 => {
+                if member {
+                    push("locked", title, master(), "Đang ở trong môn phái. Gặp Doãn Hàm Yên xin hạ sơn trước khi nhận nhiệm vụ.");
+                } else if registered != 127 {
+                    push("locked", title, gate_in(), "Cần là Ký danh đệ tử Thúy Yên Môn: vượt Hoa Khôi trận trước.");
+                } else if stats.repute() < 240 {
+                    push("locked", title, duan(), "Cần danh vọng cấp 5 (240 điểm) để nhận nhiệm vụ.");
+                } else {
+                    push("ready", title, duan(), "Đến Đại Lý gặp Đoàn Tư Thành nhận nhiệm vụ.");
+                }
+            }
+            10 if stats.event_items.get("391").copied().unwrap_or(0) < 1 => {
+                push("active", title, duan(), "Mất thư: gặp lại Đoàn Tư Thành ở Đại Lý để lấy thư khác.");
+            }
+            10 => push("active", title, li(), "Giao thư của Đoàn Tư Thành cho Lệ Thu Thủy."),
+            20 => push("active", title, master(), "Gặp Doãn Hàm Yên nhờ giúp khuyên Lệ Thu Thủy."),
+            30 => push("active", title, li(), "Gặp lại Lệ Thu Thủy."),
+            40 => push("active", title, duan(), "Quay về Đại Lý gặp Đoàn Tư Thành. Chuẩn bị chiến đấu."),
+            45 => push("active", title, duan(), "Gặp Đoàn Tư Thành và đánh bại kẻ thần bí."),
+            50 => push("active", title, duan(), "Đã đánh bại kẻ thần bí, nói chuyện với Đoàn Tư Thành."),
+            60 => push("active", title, li(), "Báo cho Lệ Thu Thủy rằng Đoàn Tư Thành bị thương nặng."),
+            70 => push("active", title, duan(), "Quay về Đại Lý hỏi thăm Đoàn Tư Thành."),
+            80 if member => push("active", title, master(), "Đang ở trong môn phái. Xin hạ sơn rồi gặp lại Doãn Hàm Yên để nhận thưởng."),
+            80 => push("active", title, master(), "Gặp Doãn Hàm Yên nhận thưởng Băng Tung Vô Ảnh và Băng Tâm Tiên Tử."),
+            _ => {}
         }
     }
 
@@ -1595,6 +1805,8 @@ impl QuestGuideIndex {
                     ((val / 256) / 10 * 10).clamp(10, 60)
                 };
                 let in_progress = val > tier_lv * 256;
+                // `路人_春香婆婆.lua` gives the Thúy Yên graduation quest at level 50.
+                let need_lv = if line.id == "cuiyan" { tier_lv.min(50) } else { tier_lv };
                 if let Some(tier) = line.tiers.iter().find(|t| t.level == tier_lv) {
                     let key = norm_script(tier.script);
                     let return_loc = self
@@ -1611,13 +1823,13 @@ impl QuestGuideIndex {
                             stats,
                         );
                         ("active", loc, d)
-                    } else if stats.level >= tier_lv {
+                    } else if stats.level >= need_lv {
                         ("ready", return_loc, tier.hint.to_string())
                     } else {
                         (
                             "locked",
                             return_loc,
-                            format!("Cần đạt cấp {tier_lv} (hiện cấp {}). {}", stats.level, tier.hint),
+                            format!("Cần đạt cấp {need_lv} (hiện cấp {}). {}", stats.level, tier.hint),
                         )
                     };
                     entries.push(QuestEntry {
@@ -1629,6 +1841,8 @@ impl QuestGuideIndex {
                 }
             }
         }
+
+        self.push_cuiyan_side_quests(cur_world, stats, &mut entries);
 
         entries
     }
@@ -2309,5 +2523,139 @@ mod tests {
             assert_eq!(names.get(&wid).map(|s| s.as_str()), Some(expected), "world {wid}");
         }
         assert_eq!(vietnamese_world_name(37, r"中原北区\汴京\汴京", &names), "Biện Kinh");
+    }
+
+    /// `None` on a machine without the scripts of the Đại Lý maps, which are not in git.
+    fn cuiyan_index(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
+        build_index_for_worlds(world_ids)
+            .filter(|(root, ..)| root.exists(r"\script\西南南区\点苍山\土匪迷宫\npc\战斗_cyl30_土匪.lua"))
+    }
+
+    #[test]
+    fn cuiyan_guide_gives_the_next_target_of_each_step() {
+        let worlds: Vec<i32> = [154, 155, 158, 230].into_iter().chain(160..=173).collect();
+        let Some((_root, tables, idx)) = cuiyan_index(&worlds) else { return };
+        // (tier, step, items, target). Every target must have coordinates.
+        let steps: &[(i32, i32, &[(&str, i32)], &str)] = &[
+            (10, 10, &[], "Hồng Hồ"),
+            (10, 10, &[("0", 1)], "Doãn Hàm Yên"),
+            (20, 10, &[], "Hoa Đại Mạn Đà La"),
+            (20, 20, &[("1", 9)], "Hoa Đại Mạn Đà La"),
+            (20, 20, &[("1", 10)], "Yên Hiểu"),
+            (30, 10, &[], "Đoàn Hoa Nông"),
+            (30, 20, &[], "Thổ Phỉ"),
+            (30, 30, &[], "Đoàn Hoa Nông"),
+            (30, 40, &[], "Thuyền Gia"),
+            (30, 40, &[("2", 1)], "Bích Thường Phụng Điệp"),
+            (30, 40, &[("2", 1), ("3", 1)], "Giun đất đỏ"),
+            (30, 40, &[("2", 1), ("3", 1), ("4", 1)], "Hà Mộ Tuyết"),
+            (40, 10, &[], "Tay chân Ác Bá"),
+            (40, 20, &[], "Bảo tiêu Ác Bá"),
+            (40, 20, &[("197", 1)], "Hộ viện Ác Bá"),
+            (40, 20, &[("197", 1), ("196", 1)], "Tay chân Ác Bá"),
+            (40, 20, &[("197", 1), ("196", 1), ("198", 1)], "Cơ quan"),
+            (40, 30, &[], "Yên Hiểu"),
+            (50, 10, &[], "Hư Viên Phương Trượng"),
+            (50, 32, &[], "Đạo Bảo Tặc"),
+            (50, 39, &[("5", 1)], "Hư Viên Phương Trượng"),
+            (50, 50, &[], "Doãn Hàm Yên"),
+            (60, 10, &[], "Thảo Khấu"),
+            (60, 10, &[("237", 1)], "Vô Danh Lão Nhân"),
+            (60, 20, &[], "Xuân Hương Bà Bà"),
+            (60, 30, &[], "Doãn Hàm Yên"),
+        ];
+        for &(tier, step, items, target) in steps {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.level = tier;
+            stats.faction = "cuiyan".into();
+            stats.tasks.insert(6, tier * 256 + step);
+            for &(id, n) in items {
+                stats.event_items.insert(id.into(), n);
+            }
+            let entries = idx.build_entries(154, &stats);
+            let q = entries
+                .iter()
+                .find(|e| e.title.contains(&format!("cấp {tier}")))
+                .unwrap_or_else(|| panic!("no entry for {tier}+{step}"));
+            println!("{tier}+{step} {items:?}: {} | {}", q.location, q.desc);
+            assert_eq!(q.status, "active");
+            assert!(q.location.contains(target), "{tier}+{step}: {}", q.location);
+            assert!(q.location.contains('('), "{tier}+{step} has no coordinates: {}", q.location);
+        }
+    }
+
+    #[test]
+    fn cuiyan_guide_names_each_tower_floor_and_the_graduation_level() {
+        let worlds: Vec<i32> = [154].into_iter().chain(160..=166).collect();
+        let Some((_root, tables, idx)) = cuiyan_index(&worlds) else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 50;
+        stats.faction = "cuiyan".into();
+        let mut seen = Vec::new();
+        for bits in [0, 1, 3, 4, 6] {
+            stats.tasks.insert(6, 50 * 256 + 32 + bits);
+            let entries = idx.build_entries(154, &stats);
+            seen.push(entries.iter().find(|e| e.title.contains("cấp 50")).unwrap().location.clone());
+        }
+        println!("{seen:#?}");
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[1], seen[2]);
+        assert_eq!(seen[0], seen[3]);
+        assert_eq!(seen[0], seen[4]);
+
+        // Xuân Hương Bà Bà gives the graduation quest from level 50.
+        stats.tasks.insert(6, 60 * 256);
+        for (level, status) in [(49, "locked"), (50, "ready")] {
+            stats.level = level;
+            let entries = idx.build_entries(154, &stats);
+            let q = entries.iter().find(|e| e.title.contains("cấp 60")).unwrap();
+            assert_eq!(q.status, status);
+            assert!(q.location.contains("Xuân Hương Bà Bà"), "{}", q.location);
+        }
+    }
+
+    #[test]
+    fn cuiyan_guide_covers_registration_return_and_level_90() {
+        let Some((_root, tables, idx)) = cuiyan_index(&[154, 161, 162, 230]) else { return };
+        let find = |stats: &CharacterStats, title: &str| {
+            idx.build_entries(154, stats).into_iter().find(|e| e.title.contains(title))
+        };
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = 10;
+        assert!(find(&stats, "Thúy Yên").is_none(), "other players must not see it");
+        stats.tasks.insert(36, 10 << 8);
+        assert!(find(&stats, "Ký danh").unwrap().desc.contains("Tình Hoa (0/1)"));
+        stats.event_items.insert("106".into(), 2);
+        assert!(find(&stats, "Ký danh").unwrap().desc.contains("Giao Tình Hoa"));
+
+        stats.tasks.insert(36, 127 << 8);
+        stats.tasks.insert(6, 70 * 256);
+        stats.level = 60;
+        stats.camp = 4;
+        assert_eq!(find(&stats, "Trùng phản").unwrap().status, "ready");
+        assert!(find(&stats, "cấp 90").is_none());
+
+        stats.level = 90;
+        assert_eq!(find(&stats, "cấp 90").unwrap().status, "locked");
+        stats.add_repute(240);
+        assert_eq!(find(&stats, "cấp 90").unwrap().status, "ready");
+        stats.faction = "cuiyan".into();
+        assert_eq!(find(&stats, "cấp 90").unwrap().status, "locked");
+        stats.faction = String::new();
+        stats.tasks.insert(126, 10);
+        assert!(find(&stats, "cấp 90").unwrap().desc.contains("Mất thư"));
+        stats.event_items.insert("391".into(), 1);
+        for (step, name) in [
+            (10, "Lệ Thu Thủy"), (20, "Doãn Hàm Yên"), (30, "Lệ Thu Thủy"), (40, "Đoàn Tư Thành"),
+            (45, "Đoàn Tư Thành"), (50, "Đoàn Tư Thành"), (60, "Lệ Thu Thủy"), (70, "Đoàn Tư Thành"),
+            (80, "Doãn Hàm Yên"),
+        ] {
+            stats.tasks.insert(126, step);
+            let q = find(&stats, "cấp 90").unwrap_or_else(|| panic!("no entry at {step}"));
+            assert_eq!(q.status, "active");
+            assert!(q.location.contains(name) && q.location.contains('('), "{step}: {}", q.location);
+        }
+        stats.tasks.insert(126, 255);
+        assert!(find(&stats, "cấp 90").is_none());
     }
 }
