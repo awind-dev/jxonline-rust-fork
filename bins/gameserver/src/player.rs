@@ -6005,6 +6005,32 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn phien_vu_attributes_apply_only_while_mounted() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let mut horse = crate::item::ItemCatalog::make_horse(7, "Phiên Vũ", 10, "horse012.spr");
+        horse.particular = 7;
+        horse.magic = vec![
+            crate::item::MagicLine { attr_id: 111, val: 100, param3: 0 },
+            crate::item::MagicLine { attr_id: 93, val: 1000, param3: 0 },
+            crate::item::MagicLine { attr_id: 85, val: 500, param3: 0 },
+            crate::item::MagicLine { attr_id: 150, val: 500, param3: 0 },
+            crate::item::MagicLine { attr_id: 114, val: 10, param3: 0 },
+        ];
+        st.equipped[10] = Some(horse);
+        let dismounted = st.compute_equip_bonuses();
+        st.horse = true;
+        let mounted = st.compute_equip_bonuses();
+        assert_eq!(dismounted.speed_pct, 0);
+        assert_eq!(mounted.speed_pct, 100);
+        assert_eq!(mounted.hp, dismounted.hp + 500);
+        assert_eq!(mounted.sp, dismounted.sp + 1000);
+        assert_eq!(mounted.rphy, dismounted.rphy + 10);
+        assert_eq!(mounted.rpois, dismounted.rpois + 10);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn new_magic_attrib_codes_parse_and_apply() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);

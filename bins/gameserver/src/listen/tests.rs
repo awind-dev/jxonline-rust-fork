@@ -81,7 +81,7 @@ fail admin_card_denied
     run("choose 0");
     assert!(run("choose 1").contains("skill 339 20"));
 
-    for (choice, count) in [6, 5, 9, 4, 4].into_iter().enumerate() {
+    for (choice, count) in [5, 9, 4, 4].into_iter().enumerate() {
         run(&use_card);
         assert!(run("choose 2").contains("An Bang"));
         let reply = run(&format!("choose {choice}"));
@@ -109,6 +109,8 @@ fail admin_card_denied
         assert_eq!(restored.stats.have_magic(339), 20);
         assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
         assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
+        let dinh_quoc_five: Vec<_> = restored.stats.bag.iter().filter(|it| it.gold_set_id == 33).collect();
+        assert!(dinh_quoc_five.len() >= 5 && dinh_quoc_five.iter().all(|it| !it.magic.is_empty()));
     }
 
     for detail in 0..10 {
@@ -226,7 +228,7 @@ fail admin_card_denied
     };
     run(&use_card);
     run("choose 2");
-    assert!(run("choose 4").contains("không đủ chỗ"));
+    assert!(run("choose 3").contains("không đủ chỗ"));
     assert_eq!(run("inv"), format!("{before}ok inv
 "));
 

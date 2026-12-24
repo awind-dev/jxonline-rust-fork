@@ -67,8 +67,7 @@ const FACTIONS: [(u8, &str, i32, &str); 10] = [
     (4, "kunlun", 3, "Côn Lôn"),
 ];
 
-const GOLD_SETS: [(&str, u16); 5] = [
-    ("Định Quốc (6 món)", 32),
+const GOLD_SETS: [(&str, u16); 4] = [
     ("Định Quốc (5 món)", 33),
     ("Kim Phong", 36),
     ("Nhu Tình", 38),
@@ -906,4 +905,15 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
         ),
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GOLD_SETS;
+
+    #[test]
+    fn gold_admin_menu_keeps_five_piece_dinh_quoc_only() {
+        assert!(GOLD_SETS.iter().any(|&(_, id)| id == 33));
+        assert!(!GOLD_SETS.iter().any(|&(_, id)| id == 32));
+    }
 }

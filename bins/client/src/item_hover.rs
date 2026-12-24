@@ -284,11 +284,11 @@ pub fn item_lines(
     }
 
     let (awake, asleep) = magic_colors(item.quality);
-    let hidden = item.magic.len() / 2;
+    let hidden = if item.detail == 10 { 0 } else { item.magic.len() / 2 };
     let active = if worn.is_some() { (item.active_count as usize).min(hidden) } else { 0 };
     for (i, &(attr, value)) in item.magic.iter().enumerate() {
         // Every second line is hidden until a worn item of the right element wakes it.
-        let on = i % 2 == 0 || i / 2 < active;
+        let on = item.detail == 10 || i % 2 == 0 || i / 2 < active;
         let param3 = item.magic_times.get(i).copied().unwrap_or(0);
         out.push(line(format_magic_line_with_param3(attr, value, param3), if on { awake } else { asleep }));
     }
@@ -1009,6 +1009,19 @@ mod tests {
         let asleep = magic_colors(1).1;
         assert_eq!(colors(Some(2)), [BLUE, BLUE, BLUE, asleep]);
         assert_eq!(colors(None), [BLUE, asleep, BLUE, asleep]);
+    }
+
+    #[test]
+    fn a_horse_shows_all_five_attributes_without_hidden_lines() {
+        let horse = item(
+            "7 10 7 0 10 150 -1 2 0 0 0 0 250000 111:100,93:1000,85:500,150:500,114:10 a.spr g0:1:-1:0:2:3 Phiên_Vũ",
+        );
+        let lines = item_lines(&horse, None, None, &PlayerStats::default(), false);
+        let attrs = ["Tốc độ di chuyển", "Thể lực tối đa", "Sinh lực tối đa", "Né tránh", "Kháng tất cả"];
+        let found: Vec<_> = attrs.iter().map(|name| find(&lines, name)).collect();
+        assert_eq!(found.len(), 5);
+        assert!(found.iter().all(|line| line.color == found[0].color), "{found:?}");
+        assert!(!lines.iter().any(|line| line.text.contains("Kích ẩn")));
     }
 
     #[test]
