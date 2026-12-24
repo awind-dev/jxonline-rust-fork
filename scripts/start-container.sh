@@ -17,6 +17,23 @@ if [[ ! -d "$JX_SERVER_DATA/settings" || ! -d "$JX_SERVER_DATA/maps" ]]; then
     echo "LỖI: cần mount dữ liệu server đã chuẩn bị vào $JX_SERVER_DATA (settings/, maps/)." >&2
     exit 1
 fi
+require_config() (
+    # Match DataRoot's case-insensitive lookup, without changing shell options.
+    shopt -s nocasematch
+    local candidate selected="" count=0
+    for candidate in "$1"/*; do
+        if [[ "${candidate##*/}" == "$2" ]]; then
+            selected="$candidate"
+            count=$((count + 1))
+        fi
+    done
+    if [[ "$count" != 1 || ! -f "$selected" || ! -s "$selected" ]]; then
+        echo "LỖI: cần đúng một file cấu hình không rỗng: $1/$2" >&2
+        exit 1
+    fi
+)
+require_config "$JX_SERVER_DATA/maps" worldset.ini
+require_config "$JX_SERVER_DATA/settings" maplist.ini
 mkdir -p "$JX_GODDESS_DIR" .run
 if [[ -z "${JX_INTERNAL_TOKEN:-}" ]]; then
     JX_INTERNAL_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"

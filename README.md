@@ -66,6 +66,10 @@ nghĩa với `start.sh`. Mặc định trong container Bishop/GameServer lắng 
 `JX_GS_TIMEOUT` mặc định 180 giây kể từ lần log nạp map tiến triển cuối cùng,
 giống cách gia hạn thời gian chờ của `start.sh`. Dữ liệu thiếu làm launcher
 báo lỗi; xem trạng thái bằng `podman compose ps` và log bằng lệnh trên.
+Launcher yêu cầu `maps/WorldSet.ini` và `settings/MapList.ini` không rỗng
+(tên file không phân biệt hoa/thường), trước khi tạo RoleDB hay chạy dịch vụ.
+Healthcheck kiểm tra các cổng và yêu cầu Bishop xác nhận đã có GameServer đăng
+ký; chỉ mở cổng TCP chưa đủ để được báo healthy.
 Nếu ổ đĩa chia sẻ của Podman Machine/Docker Desktop chậm và bước lập chỉ mục
 sau khi nạp map im lặng lâu, tăng giới hạn, ví dụ
 `JX_GS_TIMEOUT=900 podman compose up -d`. Healthcheck cũng nhận thời gian khởi
@@ -101,6 +105,7 @@ native. Hướng dẫn compose provider nằm trong [tài liệu Podman](https:/
 
 ```bash
 cargo test
+python3 -m unittest discover -s scripts -p 'test_container_*.py'
 ```
 
 ## Đóng góp
