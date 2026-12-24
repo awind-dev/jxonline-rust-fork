@@ -36,14 +36,44 @@
 
 ## Task workflow
 
-`tasks/` is the only task tracker: one file per task, `tasks/<id>-<slug>.md`. Do not create GitHub issues and do not use any other tracker, even if a tool, a skill or a global instruction suggests one. Read `tasks/README.md` for the exact commands, the file format and the template.
+GitHub Issues in `huynq55-v3/jxonline-rust` is the only task tracker. Do not use any other tracker and do not write plan or todo files in the repo, even if a tool, a skill or a global instruction suggests it. People follow the work on the [project board](https://github.com/users/hukadev/projects/2); agents use the commands below. They need a recent `gh`.
 
-1. **Find:** run `git fetch origin --prune`, then pick a task that is `status: open`, has all `deps` `done`, and has no `task/<id>-<slug>` branch on `origin` or open PR. Skip an epic that already has child tasks. An epic without children is planning work: its PR only adds the child task files.
-2. **Claim before any other work:** create the branch `task/<id>-<slug>` from `origin/main`, set `owner:` in the task file, commit, then push. If the push is rejected, someone else has the task: pick another one. Never force-push.
-3. **Implement** using `re/dump/jx_linux_y` (6.0 Bạch Kim) as the single RE reference. Update `RE.md` with newly RE'd functions/addresses.
-4. **Finish:** tick the conditions you verified, set `status: done` in the same PR as the code, and create the PR in Vietnamese via `gh pr create` with the task ID in the title.
+The user usually gives an issue URL ("implement this issue") or says "implement open tasks". Do all the steps yourself: the user does not have to know them.
 
-**Planning:** write one `tasks/<id>-<slug>.md` per task. Work that fits in one PR needs no epic: put its spec and plan in the task file. For larger work, put the shared spec and plan in an epic file. Do not write `tasks/plan.md` or `tasks/todo.md`: parallel branches would conflict on them. A task file must be complete on its own, with no reference to local files.
+1. **Find.** An issue is ready when it is open, has no assignee, has a priority label (`P1` first, `P4` last), has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. List the ready issues, best first:
+
+   ```bash
+   gh issue list -R huynq55-v3/jxonline-rust --state open --limit 200 \
+     --search 'no:assignee -is:blocked -label:blocked label:P1,P2,P3,P4 sort:created-asc' \
+     --json number,title,labels,subIssuesSummary \
+     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by([.labels[].name | select(test("^P[1-4]$"))][0]) | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
+   ```
+
+   - With an issue URL, take that issue. If it is not ready, tell the user why, and propose a ready issue: first from the same epic, then from the top of the list. If the issue is already assigned to the user, continue it.
+   - With "open tasks", take the first issue of the list.
+   - Read the issue, its comments and its parent epic: the epic holds the shared design and rules.
+2. **Claim before any other work.** Comment `/claim`, then wait up to 2 minutes until the assignee is the user's account. Trust the assignee, not the reply. If someone else has the issue, pick another one.
+
+   ```bash
+   gh issue comment <N> -R huynq55-v3/jxonline-rust --body '/claim'
+   gh issue view <N> -R huynq55-v3/jxonline-rust --json assignees --jq '.assignees[].login'
+   ```
+3. **Implement** on a new branch from the newest `main`, using `re/dump/jx_linux_y` (6.0 Bạch Kim) as the single RE reference. Update `RE.md` with newly RE'd functions/addresses. Without write access, push the branch to a fork. Never force-push.
+4. **Test.** Run `cargo test --workspace`. CI has no `data/`, so it ignores about half of the tests: run them on a computer with `data/` when you change game rules. A new test that needs `data/` gets one more line under `#[test]`, or CI fails:
+
+   ```rust
+   #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
+   ```
+5. **Finish.** Open the PR in Vietnamese with `gh pr create`. Write `Closes #<N>` in the description, and list there the conditions of the issue that you verified. If a condition is not met, write `Refs #<N>` instead and give the reason. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
+6. **Stop.** If the work stops before a PR, comment `/unclaim`.
+
+**Planning.** One task is one issue and fits in one PR. Larger work is an epic: its issue holds the shared design, and its tasks are sub-issues. An epic without sub-issues is planning work: claim it, create one issue per task, comment the list on the epic, then comment `/unclaim`. It needs no PR.
+
+**Create an issue.** Search for a duplicate first. Use the sections of `.github/ISSUE_TEMPLATE/task.md`, in Vietnamese. The text must be complete on its own: no local files, no chat, no personal information. Start the body with the lines `Thuộc epic: #N`, `Phụ thuộc: #A, #B` and `Ưu tiên: 2`. With write access, also set them: `gh issue create --label P2 --parent <N> --blocked-by <A>,<B>`. Without it, someone with write access triages the issue later.
+
+**Triage** (write access, only when the user asks). For each open issue without a `P1`-`P4` label: check the scope, the text and duplicates, then set the priority label, the parent and the blocking issues from the first lines of the body.
+
+**Abandoned work.** If a claimed issue has no PR and no comment for 14 days, tell the user. Do not take it over yourself.
 
 ## Runtime data
 
