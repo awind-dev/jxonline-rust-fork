@@ -13,7 +13,7 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use jx_spr::Spr;
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{Align, BitmapText};
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
@@ -519,6 +519,7 @@ pub fn rebuild_p0_bar(
 struct DaTauLayout {
     main: Rect4,
     main_img: String,
+    notice: Rect4,
     notice_color: Color,
     reward_imgs: [String; 5],
 }
@@ -536,10 +537,15 @@ impl DaTauLayout {
             .and_then(|s| s.str("Image"))
             .unwrap_or(r"\Spr\Ui\Custom\DaTau\Main.spr")
             .to_string();
+        let notice = ini
+            .find("Notice")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or(Rect4 { x: 30.0, y: 40.0, w: 373.0, h: 140.0 });
         let notice_color = ini
             .find("Notice")
             .and_then(|s| s.color("Color"))
-            .unwrap_or(TEXT_MAIN);
+            .unwrap_or(Color::srgb_u8(255, 250, 196));
         let img = |sec: &str, def: &str| {
             ini.find(sec)
                 .and_then(|s| s.str("Image"))
@@ -549,6 +555,7 @@ impl DaTauLayout {
         Self {
             main,
             main_img,
+            notice,
             notice_color,
             reward_imgs: [
                 img("ExpBtn", r"\Spr\Ui\Custom\DaTau\ExpBtn.spr"),
@@ -689,8 +696,7 @@ pub fn rebuild_p0_panels(
         let dt = p0.datau.clone();
         let can_complete = dt.is_completable(stats.cash);
         let dt_layout = art.datau_layout.as_ref().expect("datau_layout loaded");
-        let panel_w = dt_layout.main.w.max(360.0);
-        let inner_w = (panel_w - 28.0).max(280.0);
+        let has_bg = art.datau_bg.is_some();
         let mut root = commands.spawn((
             P0PanelRoot,
             DaTauPanelRoot,
@@ -698,13 +704,10 @@ pub fn rebuild_p0_panels(
                 position_type: PositionType::Absolute,
                 top: Val::Px(layout.left_dock_top),
                 left: Val::Px(layout.left_dock_left),
-                width: Val::Px(panel_w),
-                min_height: Val::Px(dt_layout.main.h),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(14.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
+                width: Val::Px(dt_layout.main.w),
+                height: Val::Px(dt_layout.main.h),
+                border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
+                border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
                 ..default()
             },
             GlobalZIndex(UiLayer::DOCK_LEFT),
@@ -716,85 +719,131 @@ pub fn rebuild_p0_panels(
             root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
         }
         root.with_children(|col| {
-                col.spawn((
-                    Node {
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(HEADER_BG),
-                ))
-                .with_children(|h| {
-                    h.spawn((
-                        BitmapText::label(format!("Nhiệm Vụ Dã Tẩu — Chuỗi liên hoàn: {}", dt.streak), 14.0, TEXT_GOLD),
-                    ));
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+            // Title centered at top + close button at top-right
+            col.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(28.0),
+                top: Val::Px(8.0),
+                width: Val::Px(dt_layout.main.w - 56.0),
+                height: Val::Px(20.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|h| {
+                h.spawn(BitmapText {
+                    align: Align::Center,
+                    ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), 13.0, TEXT_GOLD)
                 });
+            });
 
-                col.spawn((
-                    BitmapText::label(dt.quest_desc(), 12.5, dt_layout.notice_color).wrapped(inner_w),
-                ));
+            col.spawn(Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(8.0),
+                top: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|h| {
+                spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.5);
+            });
 
+            // [Notice] area: quest description + streak note
+            col.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(dt_layout.notice.x),
+                top: Val::Px(dt_layout.notice.y),
+                width: Val::Px(dt_layout.notice.w),
+                height: Val::Px(dt_layout.notice.h),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|notice| {
+                notice.spawn(
+                    BitmapText::label(dt.quest_desc(), 13.0, dt_layout.notice_color)
+                        .wrapped(dt_layout.notice.w),
+                );
                 if dt.reward_ready {
-                    col.spawn((
-                        BitmapText::label("Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:", 12.5, TEXT_GOLD)
-                            .wrapped(inner_w),
-                    ));
-                    let next_streak = dt.streak + 1;
-                    let equip_lbl = if next_streak % 5 == 0 {
-                        "3. Trang Bị HOÀNG KIM (Mốc chuỗi 5!)"
-                    } else {
-                        "3. Trang Bị Xanh / Hoàng Kim"
-                    };
-                    let rewards: [(&str, Color, Color, usize); 5] = [
-                        ("1. Kinh Nghiệm Lớn (Exp)", BTN_ACTIVE, TEXT_MAIN, 0),
-                        ("2. Ngân Lượng Dồi Dào (Money)", BTN_GOLD, TEXT_MAIN, 1),
-                        (equip_lbl, BTN_BG, Color::srgb(0.45, 0.85, 1.0), 2),
-                        ("4. +2 Tiềm Năng & +3 Thổ Địa Phù", BTN_BG, Color::srgb(0.86, 0.62, 1.0), 3),
-                        ("5. Ngẫu Nhiên May Mắn (Lucky)", BTN_DANGER, TEXT_GOLD, 4),
-                    ];
-                    for (lbl, bg, fg, idx) in rewards {
-                        if let Some(icon) = art.datau_reward_icons[idx].clone() {
-                            col.spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                align_items: AlignItems::Center,
-                                column_gap: Val::Px(6.0),
-                                ..default()
-                            })
-                            .with_children(|r| {
-                                r.spawn((
-                                    Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
-                                    ImageNode::new(icon),
-                                ));
-                                spawn_btn(r, lbl, P0Btn::DaTauReward(idx as u8), bg, fg, 12.0);
-                            });
-                        } else {
-                            spawn_btn(col, lbl, P0Btn::DaTauReward(idx as u8), bg, fg, 12.0);
-                        }
-                    }
+                    notice.spawn(
+                        BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", 12.5, TEXT_GOLD)
+                            .wrapped(dt_layout.notice.w),
+                    );
                 } else {
+                    notice.spawn(
+                        BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", 11.5, TEXT_MUTED)
+                            .wrapped(dt_layout.notice.w),
+                    );
+                }
+            });
+
+            // Bottom action/reward area (y=192)
+            if dt.reward_ready {
+                let labels = ["Kinh nghiệm", "Ngân lượng", "Trang bị", "Tiềm năng", "May mắn"];
+                let xs = [34.0, 112.0, 190.0, 268.0, 346.0];
+                for idx in 0..5 {
+                    let x = xs[idx];
+                    let mut btn = col.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(x),
+                            top: Val::Px(192.0),
+                            width: Val::Px(50.0),
+                            height: Val::Px(50.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        P0Btn::DaTauReward(idx as u8),
+                    ));
+                    if let Some(icon) = art.datau_reward_icons[idx].clone() {
+                        btn.insert(ImageNode::new(icon));
+                    } else {
+                        btn.insert(BackgroundColor(BTN_GOLD));
+                        btn.with_children(|c| {
+                            c.spawn(BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(format!("{}", idx + 1), 13.0, TEXT_MAIN)
+                            });
+                        });
+                    }
                     col.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(8.0),
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(x - 10.0),
+                        top: Val::Px(246.0),
+                        width: Val::Px(70.0),
+                        height: Val::Px(16.0),
+                        justify_content: JustifyContent::Center,
                         ..default()
                     })
-                    .with_children(|r| {
-                        if dt.kind == 0 {
-                            spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
-                        } else {
-                            if can_complete {
-                                spawn_btn(r, "Hoàn Thành & Nhận Thưởng!", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
-                            }
-                            spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
-                        }
+                    .with_children(|l| {
+                        l.spawn(BitmapText {
+                            align: Align::Center,
+                            ..BitmapText::label(labels[idx], 10.5, TEXT_MAIN)
+                        });
                     });
                 }
-
-                col.spawn((
-                    BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim khi chọn mục 3!", 11.0, TEXT_MUTED).wrapped(inner_w),
-                ));
-            });
+            } else {
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(dt_layout.notice.x),
+                    top: Val::Px(204.0),
+                    width: Val::Px(dt_layout.notice.w),
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(12.0),
+                    ..default()
+                })
+                .with_children(|r| {
+                    if dt.kind == 0 {
+                        spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
+                    } else {
+                        if can_complete {
+                            spawn_btn(r, "Hoàn Thành & Nhận Thưởng", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
+                        }
+                        spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
+                    }
+                });
+            }
+        });
     }
     // 3. Tách Vật Phẩm Popup (Shift + Click chuột trái lên vật phẩm xếp chồng)
     if let Some(sp) = p0.split.clone() {
@@ -1010,6 +1059,14 @@ pub fn handle_p0_buttons_and_keys(
     if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         if keys.just_pressed(KeyCode::KeyZ) {
             toggle_auto(&mut p0, player.pos, &mut chat);
+        }
+        if keys.just_pressed(KeyCode::KeyU) {
+            if p0.datau.open {
+                p0.datau.open = false;
+                p0.ui_dirty = true;
+            } else {
+                let _ = net.tx.send("datau_open".into());
+            }
         }
     }
 
