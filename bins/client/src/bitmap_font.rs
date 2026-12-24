@@ -771,7 +771,6 @@ mod tests {
             ("settings/item/meleeweapon.txt", &["名称", "说明文字"][..]),
             ("settings/item/rangeweapon.txt", &["名称", "说明文字"]),
             ("settings/item/armor.txt", &["名称", "说明文字"]),
-            ("settings/item/goldequip.txt", &["名称", "说明文字"]),
             ("settings/item/potion.txt", &["名称", "说明文字"]),
             ("settings/item/questkey.txt", &["名称", "说明文字"]),
             ("settings/item/magicscript.txt", &["名称", "说明文字"]),

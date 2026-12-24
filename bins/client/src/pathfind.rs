@@ -871,15 +871,21 @@ mod tests {
         let map = ObstacleMap::load_dir(&dir);
         assert_eq!(
             map.regions.len(),
-            2376,
-            "expected all 72x33=2376 regions in rect(52..123, 72..104)"
+            955,
+            "expected all 955 Vu Di Son regions present in SHXT 2006 data"
         );
-        // Walk across the supplemented flat grass regions from (156, 170) through (152, 167)
-        let start = Vec2::new(156.0 * 256.0 + 128.0, 170.0 * 512.0 + 256.0);
-        let goal = Vec2::new(152.0 * 256.0 + 128.0, 167.0 * 512.0 + 256.0);
+        // Walk across real regions inside Vũ Di Sơn (`v_079`, x=73..107)
+        let start = map
+            .nearest_walkable((89 * 16 + 8, 79 * 32 + 16), 16, None)
+            .map(|c| map.cell_anchor(c, None))
+            .expect("walkable start in Vu Di Son");
+        let goal = map
+            .nearest_walkable((91 * 16 + 8, 79 * 32 + 16), 16, None)
+            .map(|c| map.cell_anchor(c, None))
+            .expect("walkable goal in Vu Di Son");
         let path = map
             .find_path_with_budget(start, goal, None, 35_000)
-            .expect("path across supplemented grass regions in Vu Di Son");
+            .expect("path across real regions in Vu Di Son");
         assert!(!path.is_empty());
         let end = simulate_walk_strict(&map, start, &path);
         assert!(end.distance(goal) <= 8.0, "ended at {end:?}, goal {goal:?}");

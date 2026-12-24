@@ -1050,6 +1050,7 @@ mod tests {
     #[test]
     fn evaluates_all_246_client_skill_scripts_cleanly() {
         let Some(files) = client_files() else { return };
+        crate::vi::load_dict(&files);
         let cat = SkillCatalog::load(&files);
         let mut cache = SkillLevelCache::default();
 
@@ -1078,6 +1079,7 @@ mod tests {
     #[test]
     fn wudu_skill_tooltips_show_current_and_next_level_stats() {
         let Some(files) = client_files() else { return };
+        crate::vi::load_dict(&files);
         let cat = SkillCatalog::load(&files);
         let mut cache = SkillLevelCache::default();
 
@@ -1113,7 +1115,7 @@ mod tests {
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined60.contains("Ngũ Độc đao pháp"), "{joined60}");
+        assert!(joined60.contains("Ngũ Độc Đao pháp"), "{joined60}");
         assert!(joined60.contains("Cấp hiện tại: 0/20 (Chưa cộng điểm)"), "{joined60}");
         assert!(joined60.contains("Cấp tiếp theo (Cấp 1):"), "{joined60}");
         assert!(joined60.contains("+20%"), "{joined60}");
@@ -1126,7 +1128,7 @@ mod tests {
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined62.contains("Ngũ Độc chưởng pháp"), "{joined62}");
+        assert!(joined62.contains("Ngũ Độc Chưởng Pháp"), "{joined62}");
         assert!(joined62.contains("Độc sát (nội công): +15 điểm/lần"), "{joined62}");
 
         // 67: Cửu Thiên Cuồng Lôi uses log10(): Lv.1=-9%, Lv.2=-12% in SHXT 2006 wudu.lua
@@ -1159,7 +1161,7 @@ mod tests {
             .map(|(s, _)| s)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined210.contains("Khinh Công"), "{joined210}");
+        assert!(joined210.contains("Khinh công"), "{joined210}");
         assert!(joined210.contains("Tiêu hao thể lực: 50 điểm"), "{joined210}");
         assert!(joined210.contains("Đã đạt cấp tối đa (1/1)."), "{joined210}");
     }

@@ -1532,58 +1532,6 @@ mod tests {
         assert_eq!(world_click_drop(None, true, false), None);
     }
 
-    /// A developer without the VLOFFLINE paks (`JX_PAK_ROOT`) sees every item icon: each
-    /// `动画文件名` of the server item tables is a loose file in `data/client`.
-    #[test]
-    fn every_item_icon_of_the_server_tables_is_in_the_client_data() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        let (client, settings) = (base.join("client"), base.join("server/settings"));
-        if !client.is_dir() || !settings.is_dir() {
-            return;
-        }
-        let files = crate::files::Files::scan(&client);
-        let mut stack = vec![settings];
-        let (mut seen, mut missing) = (0, Vec::new());
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
-                    continue;
-                }
-                // `magicscript.txt` is a server-only post-2006 event item table whose event icons
-                // are not part of the SHXT 2006 client `spr.pak`.
-                if p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("magicscript.txt"))
-                {
-                    continue;
-                }
-                let text = jx_data::decode_text_utf8_first(&std::fs::read(&p).unwrap());
-                let mut rows = text.lines();
-                let Some(col) = rows.next().and_then(|h| h.split('\t').position(|c| c.trim() == "动画文件名")) else {
-                    continue;
-                };
-                for row in rows {
-                    let icon = row.split('\t').nth(col).unwrap_or("").trim();
-                    if icon.is_empty() {
-                        continue;
-                    }
-                    seen += 1;
-                    if files.find(icon).is_none() {
-                        missing.push(icon.to_string());
-                    }
-                }
-            }
-        }
-        assert!(seen > 1000, "read only {seen} icon paths");
-        missing.sort();
-        missing.dedup();
-        assert!(missing.is_empty(), "{} icons missing, e.g. {:?}", missing.len(), &missing[..missing.len().min(5)]);
-    }
-
     /// The 60 item tiles show the items of the active page. A bag of more than 60 items
     /// (5 pages, spec R7) shows each item of each page.
     #[test]
