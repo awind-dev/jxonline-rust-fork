@@ -1518,6 +1518,152 @@ fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
     );
 }
 
+/// Open, obstacle-free 4x2 region area on map 53, with the caster at `FLY_ORIGIN`.
+const FLY_ORIGIN: (i32, i32) = (600, 1040);
+
+fn world_for_missiles() -> Option<World> {
+    let mut world = world_with_role("acc")?;
+    for rx in 0..4 {
+        for ry in 0..2 {
+            world
+                .obstacles
+                .insert((53, rx, ry), Box::new([0; 16 * 32]));
+        }
+    }
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        (role.world, role.x, role.y) = (53, FLY_ORIGIN.0, FLY_ORIGIN.1);
+    }
+    Some(world)
+}
+
+fn add_target(world: &World, id: u32, x: i32, y: i32) {
+    world
+        .npcs
+        .lock()
+        .unwrap()
+        .push(crate::aura::tests::make_test_npc(id, 53, x, y, 1_000_000));
+}
+
+fn cast_at(world: &World, skill_id: u16, lv: i32, aim: (i32, i32)) {
+    let sdef = {
+        let root = world.root.lock().unwrap();
+        world.player_tables.skill_def(skill_id).unwrap().resolved_at_level(&root, lv)
+    };
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    let (x, y) = FLY_ORIGIN;
+    spawn_skill_missiles(
+        world, "acc", 53, skill_id, x, y, x, y, aim.0, aim.1, None, lv, &sdef, 100, 7, false, 100, 0,
+        None, &eval, [0; 3], 0, 0,
+    );
+}
+
+/// Ticks until every missile is gone. Returns, for each tick, the live missile positions
+/// and the ids of the targets that lost life in that tick.
+fn fly_until_gone(world: &World) -> Vec<(Vec<(f64, f64)>, Vec<u32>)> {
+    let mut log = Vec::new();
+    for now in 1..=200 {
+        let before: Vec<i32> = world.npcs.lock().unwrap().iter().map(|n| n.hp).collect();
+        tick_missiles(world, now);
+        let hits = world
+            .npcs
+            .lock()
+            .unwrap()
+            .iter()
+            .zip(before)
+            .filter(|(n, hp)| n.hp < *hp)
+            .map(|(n, _)| n.id)
+            .collect();
+        let at: Vec<(f64, f64)> =
+            world.missiles.lock().unwrap().iter().map(|m| (m.x, m.y)).collect();
+        let done = at.is_empty();
+        log.push((at, hits));
+        if done {
+            return log;
+        }
+    }
+    panic!("missiles still alive after 200 ticks");
+}
+
+fn hit_count(log: &[(Vec<(f64, f64)>, Vec<u32>)], id: u32) -> usize {
+    log.iter().filter(|(_, hits)| hits.contains(&id)).count()
+}
+
+#[test]
+fn star_342_spreads_by_one_direction_step_and_rolls_back_6qlt() {
+    let Some(world) = world_for_missiles() else { return };
+    let (ox, oy) = (FLY_ORIGIN.0 as f64, FLY_ORIGIN.1 as f64);
+    cast_at(&world, 342, 20, (FLY_ORIGIN.0 + 300, FLY_ORIGIN.1));
+    let mut angles: Vec<f64> = world
+        .missiles
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.vy.atan2(m.vx).to_degrees())
+        .collect();
+    angles.sort_by(f64::total_cmp);
+    assert_eq!(angles.len(), 5);
+    for (angle, want) in angles.iter().zip([-11.25, -5.625, 0.0, 5.625, 11.25]) {
+        assert!((angle - want).abs() < 1e-6, "{angles:?}");
+    }
+
+    let log = fly_until_gone(&world);
+    let reach = |at: &[(f64, f64)]| at.iter().map(|p| (p.0 - ox).hypot(p.1 - oy)).fold(0.0, f64::max);
+    let farthest = log.iter().map(|(at, _)| reach(at)).fold(0.0, f64::max);
+    assert!((farthest - 16.0 * 32.0).abs() < 1e-6, "turns after 16 ticks of flight: {farthest}");
+    let last = &log[log.len() - 2].0;
+    assert!(reach(last) <= 2.0 * 32.0, "comes back to the cast point: {last:?}");
+}
+
+#[test]
+fn star_342_stops_at_its_first_target_6qlt() {
+    let Some(world) = world_for_missiles() else { return };
+    // On the line of the middle star, far enough out for the other four to pass at the sides.
+    add_target(&world, 1, FLY_ORIGIN.0 + 440, FLY_ORIGIN.1);
+    add_target(&world, 2, FLY_ORIGIN.0 + 500, FLY_ORIGIN.1);
+    cast_at(&world, 342, 20, (FLY_ORIGIN.0 + 440, FLY_ORIGIN.1));
+    let log = fly_until_gone(&world);
+    assert_eq!(hit_count(&log, 1), 1, "the middle star hits once, then vanishes");
+    assert_eq!(hit_count(&log, 2), 0, "nothing flies on behind the first target");
+}
+
+#[test]
+fn star_341_hits_again_on_the_way_back_6qlt() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 330, FLY_ORIGIN.1);
+    cast_at(&world, 341, 20, (FLY_ORIGIN.0 + 330, FLY_ORIGIN.1));
+    let log = fly_until_gone(&world);
+    let ticks: Vec<usize> =
+        log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
+    assert!(ticks.len() >= 2, "one pass out and one pass back: {ticks:?}");
+    assert!(ticks[ticks.len() - 1] - ticks[0] > 8, "{ticks:?}");
+}
+
+#[test]
+fn bomb_45_flies_an_arc_to_the_target_6qlt() {
+    for dist in [40, 200, 400] {
+        let Some(world) = world_for_missiles() else { return };
+        add_target(&world, 1, FLY_ORIGIN.0 + dist, FLY_ORIGIN.1);
+        cast_at(&world, 45, 20, (FLY_ORIGIN.0 + dist, FLY_ORIGIN.1));
+        let log = fly_until_gone(&world);
+        assert_eq!(hit_count(&log, 1), 1, "distance {dist}");
+        let xs: Vec<f64> = log.iter().flat_map(|(at, _)| at.iter().map(|p| p.0)).collect();
+        assert!(xs.windows(2).all(|w| w[1] >= w[0]), "never turns back at {dist}: {xs:?}");
+    }
+}
+
+#[test]
+fn bomb_45_passes_over_targets_and_ends_on_the_ground_6qlt() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
+    cast_at(&world, 45, 20, (FLY_ORIGIN.0 + 400, FLY_ORIGIN.1));
+    let log = fly_until_gone(&world);
+    assert_eq!(hit_count(&log, 1), 0, "the arc is above 20 at half range");
+    let end = log.iter().rev().find_map(|(at, _)| at.first()).unwrap();
+    assert!((end.0 - (FLY_ORIGIN.0 + 400) as f64).abs() <= 32.0, "lands at the aim point: {end:?}");
+}
+
 #[test]
 fn admin_card_tianren_stops_at_shxt_90_u33b() {
     // Include 715 deliberately: rejecting it must not depend on the installed era's tables.

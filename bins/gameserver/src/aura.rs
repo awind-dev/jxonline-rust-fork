@@ -618,7 +618,7 @@ pub(crate) fn apply_aura_buff_now(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::combat::NpcGoldTemplateTable;
     use crate::listen::Role;
@@ -626,7 +626,7 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    fn make_test_npc(id: u32, world: i32, x: i32, y: i32, hp: i32) -> NpcInstance {
+    pub(crate) fn make_test_npc(id: u32, world: i32, x: i32, y: i32, hp: i32) -> NpcInstance {
         NpcInstance {
             id,
             world,

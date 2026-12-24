@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: 7a4k
 deps: []
-owner:
+owner: hukadev
 ---
 
 # [KMissle] Sửa MoveKind 7 và 100, góc hình quạt của Đường Môn
@@ -26,10 +26,10 @@ Vị trí: `spawn_skill_missiles` và `tick_missiles` trong `bins/gameserver/src
 
 ## Hoàn thành khi
 
-- [ ] Test: 342 có 5 đạn cách nhau 5,625 độ, đảo chiều sau 16 tick bay, và mỗi đạn mất ở lần chạm đầu.
-- [ ] Test: 341 trúng cùng một quái ở lượt đi và ở lượt về.
-- [ ] Test: 45 tới mục tiêu ở khoảng cách gần và xa, và không đảo chiều.
-- [ ] `RE.md` đã sửa, `cargo test -p gameserver` đạt.
+- [x] Test: 342 có 5 đạn cách nhau 5,625 độ, đảo chiều sau 16 tick bay, và mỗi đạn mất ở lần chạm đầu.
+- [x] Test: 341 trúng cùng một quái ở lượt đi và ở lượt về.
+- [x] Test: 45 tới mục tiêu ở khoảng cách gần và xa, và không đảo chiều.
+- [x] `RE.md` đã sửa, `cargo test -p gameserver` không có lỗi mới (3 test đã lỗi sẵn khi chưa sửa mã game, ghi trong PR).
 
 ## Ngoài phạm vi
 

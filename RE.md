@@ -736,7 +736,11 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
 | `KMissle::OnFly()` | `0x0808d8e0` | Xử lý `m_nInteruptTypeWhenMove == 2` (dừng khi người bắn di chuyển), gia tốc trục Z, gating `m_ulDamageInterval`, gọi `StepFly` theo từng bước `MAX_MOVE_PERSTEP` cho `MISSLE_MMK_Line` và `DoCollision` / `DoVanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KMissle::StepFly(nMoveSpeed, bCheckColide)` | `0x0808cbd0` | Các `MoveKind` thực sự có nhánh riêng: `0` (`Stand`), `1` (`Line`), `3` (`Circle`), `4` (`Helix` — góc 64 hướng `0..=63`, bán kính mở rộng dần), `5` (`Follow`), `6` (`Parabola`), `7` (`RollBack`). `MoveKind=2` và `100` đi theo nhánh mặc định. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::StepFly(nMoveSpeed, bCheckColide)` | `0x0808cbd0` | Các `MoveKind` theo enum `eMissleMoveKind` (DWARF): `0` (`Stand`), `1` (`Line`), `3` (`Circle`), `4` (`Helix`, góc 64 hướng `0..=63`, bán kính mở rộng dần), `5` (`Follow`), `7` (`Parabola`), `100` (`RollBack`), `101` (`Toss`). | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::PrePareFly()` | `0x0808d470` | `RollBack`: tính mốc quay đầu `start + (life - start) / 2`; đạn đảo hướng đúng một lần tại mốc này. | `listen/combat_tick.rs` (`MOVE_ROLL_BACK`) |
+| `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | `Parabola`: `HeightSpeed = (khoảng cách / Speed - 1) * Zacc / 2`. Mỗi tick `Height += HeightSpeed`, `HeightSpeed -= Zacc`, `Z = Height >> 10`. | `listen/combat_tick.rs` (`spawn_skill_missiles`, `MOVE_PARABOLA`) |
+| `KMissle::CheckCollision()` | `0x0808ca60` | `Z > 20`: không va chạm. `Z < 1`: đạn biến mất, chỉ nổ khi `AutoExplode != 0`. Rust chỉ áp dụng cho `Parabola`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KSkill::CastSpread(...)` | `0x08105f00` | Đạn thứ `i` lệch `(i - ChildSkillNum / 2) * Param1` bước, một vòng có 64 bước. Rust áp dụng cho 341 và 342. | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
 | `KMissle::CheckBeyondRegion(dx, dy)` | `0x0808c1d0` | Kiểm tra vùng mới khi đạn bước qua ranh giới `16×32` ô; trả `0` khi `nNewRegion < 0` (xóa đạn sạch, không kích hoạt sát thương va chạm). | `listen/combat_tick.rs` (`is_in_loaded_region`) |
 
 ---

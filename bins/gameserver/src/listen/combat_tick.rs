@@ -18,6 +18,16 @@ pub(crate) struct PendingProjectile {
     pub prev_temps: [i32; 3],
 }
 
+/// `MISSLE_MMK_Parabola` in `eMissleMoveKind` (DWARF of `jx_linux_y`).
+const MOVE_PARABOLA: i32 = 7;
+/// `MISSLE_MMK_RollBack` in `eMissleMoveKind` (DWARF of `jx_linux_y`).
+const MOVE_ROLL_BACK: i32 = 100;
+
+/// Map cell of a scene position (32 x 32 px).
+fn cell_of(x: f64, y: f64) -> (i32, i32) {
+    ((x.round() as i32).div_euclid(32), (y.round() as i32).div_euclid(32))
+}
+
 /// Active missile simulated tick-by-tick at 18 FPS (mirrors `KMissle::Activate` / `CheckCollision`).
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveMissile {
@@ -38,6 +48,12 @@ pub(crate) struct ActiveMissile {
     pub angle: f64,
     pub orbit_radius: f64,
     pub rolled_back: bool,
+    /// Movement steps done since `start_life_time`.
+    pub flown: u32,
+    /// `m_nHeight`, `m_nHeightSpeed` and `m_nZAcceleration` (1/1024 units).
+    pub height: i32,
+    pub height_speed: i32,
+    pub z_acc: i32,
     pub target_npc_id: Option<u32>,
     pub stop_when_move: i32,
     pub start_life_time: u32,
@@ -757,6 +773,12 @@ pub(super) fn spawn_skill_missiles(
     let dmg_radius =
         crate::player::cell_range_to_scene_px(sdef.missle_dmg_range.max(1)).max(collid_radius);
     let dmg_interval = sdef.missle_dmg_interval;
+    // `KSkill::CastExtractiveLineMissle` (`0x08106c30`): the arc comes down at the aim point.
+    let height_speed = if sdef.missle_move_kind == MOVE_PARABOLA && sdef.missle_speed > 0 {
+        ((dx.hypot(dy).round() as i32) / sdef.missle_speed - 1) * sdef.missle_z_acc / 2
+    } else {
+        0
+    };
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
         let mseed = seed ^ (i as u64).wrapping_mul(0x9E37_79B9);
@@ -781,7 +803,10 @@ pub(super) fn spawn_skill_missiles(
             }
             // 2: SKILL_MF_Spread — fan spread around aim direction
             2 => {
-                let step_rad = if sdef.param1 > 0 {
+                let step_rad = if matches!(skill_id, 341 | 342) {
+                    // `KSkill::CastSpread` (`0x08105f00`): `Param1` counts steps of 1/64 turn.
+                    sdef.param1 as f64 * std::f64::consts::TAU / 64.0
+                } else if sdef.param1 > 0 {
                     (sdef.param1 as f64).to_radians().clamp(0.08, 0.45)
                 } else {
                     12.0_f64.to_radians()
@@ -870,6 +895,10 @@ pub(super) fn spawn_skill_missiles(
             angle,
             orbit_radius: orbit_r,
             rolled_back: false,
+            flown: 0,
+            height: sdef.missle_height << 10,
+            height_speed,
+            z_acc: sdef.missle_z_acc,
             target_npc_id,
             stop_when_move: sdef.stop_when_move,
             start_life_time,
@@ -1142,24 +1171,41 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.x += m.vx;
                     m.y += m.vy;
                 }
-                // 7: RollBack — reverse direction at midpoint
-                7 => {
-                    let mid = (m.start_life_time + m.life_time) / 2;
-                    if !m.rolled_back && m.age >= mid {
+                // `KMissle::StepFly` (`0x0808cbd0`): turns round once, halfway through its flight.
+                MOVE_ROLL_BACK => {
+                    let flight = m.life_time - m.start_life_time;
+                    if !m.rolled_back && m.flown >= flight / 2 {
                         m.vx = -m.vx;
                         m.vy = -m.vy;
                         m.rolled_back = true;
-                        m.hit_ids.clear();
+                        // A target in the cell of the turning point was hit on the way out, and
+                        // `m_nLastDamageMapX/Y` keeps that cell from counting twice in a row.
+                        let turn = cell_of(m.x, m.y);
+                        m.hit_ids.retain(|id| {
+                            npcs.iter()
+                                .any(|n| n.id == *id && cell_of(n.x as f64, n.y as f64) == turn)
+                        });
                     }
                     m.x += m.vx;
                     m.y += m.vy;
+                    if m.flown + 1 >= flight {
+                        m.life_left = 0;
+                    }
                 }
-                // 1: Line, 6: Parabola, default: straight motion
+                // `KMissle::OnFly` (`0x0808d8e0`): straight on the map, an arc in height.
+                MOVE_PARABOLA => {
+                    m.height = (m.height + m.height_speed).max(0);
+                    m.height_speed -= m.z_acc;
+                    m.x += m.vx;
+                    m.y += m.vy;
+                }
+                // 1: Line, default: straight motion
                 _ => {
                     m.x += m.vx;
                     m.y += m.vy;
                 }
             }
+            m.flown += 1;
 
             let mx = m.x.round() as i32;
             let my = m.y.round() as i32;
@@ -1171,12 +1217,19 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             // `TestBarrier`: moving non-orbit missiles stop on map obstacles.
-            if matches!(m.move_kind, 1 | 4 | 5 | 7)
+            if matches!(m.move_kind, 1 | 4 | 5 | MOVE_PARABOLA | MOVE_ROLL_BACK)
                 && m.speed > 0.0
                 && !is_walkable_pos(&world.obstacles, m.world_id, mx, my)
             {
                 vanished = true;
             }
+
+            // `KMissle::CheckCollision` (`0x0808ca60`): no collision above `Z = 20`; below `Z = 1`
+            // the missile is on the ground and ends, with an explosion only when `AutoExplode`.
+            let map_z = m.height >> 10;
+            let is_arc = m.move_kind == MOVE_PARABOLA;
+            let landed = is_arc && !vanished && map_z < 1;
+            let in_reach = !is_arc || (1..=20).contains(&map_z);
 
             // `KMissle::ProcessCollision` (`0x0808c950`): when `m_ulDamageInterval != 0`,
             // skip damage for the entire tick until `now >= m_ulNextCalDamageTime`.
@@ -1214,7 +1267,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let mut collided_pos: Option<(i32, i32)> = None;
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
             // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
-            if !vanished && !m.client_send && can_damage {
+            if !vanished && !m.client_send && can_damage && in_reach {
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;
@@ -1363,6 +1416,22 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     role_x,
                     role_y,
                 );
+            }
+
+            if landed {
+                m.life_left = 0;
+                if m.auto_explode {
+                    queue_event(
+                        &mut events,
+                        &m,
+                        crate::player::MissleEventKind::Collide,
+                        mx,
+                        my,
+                        None,
+                        role_x,
+                        role_y,
+                    );
+                }
             }
 
             // On vanish or expiry, trigger `ProcessCollision` around `(ex_x, ex_y)`.
