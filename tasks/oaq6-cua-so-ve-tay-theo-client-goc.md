@@ -14,23 +14,23 @@ github: 78
 
 Các cửa sổ đang vẽ tay trong client Rust dùng đúng hình ảnh và bố cục của client gốc.
 
-Epic này chưa có task con. Người nhận lập kế hoạch: đọc lại hàm gốc, chốt các điểm lệch, rồi tạo các task con.
+Đã đối chiếu với client SHXT 2006 (`Ui/ui3/`) và chia thành 7 task con:
 
-Nguồn bố cục là client SHXT 2006. Các tên file và kích thước dưới đây được ghi từ một bản client đời sau, nên phải kiểm tra lại với SHXT 2006. Nếu SHXT 2006 không có một cửa sổ, hỏi người dùng.
-
-| Cửa sổ | Bản Rust (`bins/client/src/`) | Bản client đời sau |
-|---|---|---|
-| Bản đồ nhỏ | khung vẽ tay (`minimap.rs:391`) | `UiMiniMapSmall.ini`, 130x145 |
-| Bản đồ lớn | khung vẽ tay ở giữa màn hình | `UiMiniMapBig.ini`, 372x315, góc trên bên phải |
-| Bản đồ thế giới | ô chữ vẽ tay, 960x560 (`jx_features.rs:39`) | `UiWorldMap.ini`, 754x578, hình `剑侠大地图2.spr` |
-| Nhiệm vụ | khung vẽ tay, rộng 540 (`quest_ui.rs:84`) | `UiTaskNote.ini`, 433x440, ba thẻ |
-| Dã Tẩu | khung vẽ tay, rộng 430 (`p0_ui.rs:621`) | `UiDaTau.ini`, 400x400 |
-| Cài đặt Auto | khung vẽ tay, rộng 370 (`p0_ui.rs:549`) | `UiAutoPlay.ini`, 320x444 |
-| Tách vật phẩm | khung vẽ tay, rộng 310 (`p0_ui.rs:721`) | `UiBreakItem.ini`, 180x111 |
+| Cửa sổ | Bản Rust (`bins/client/src/`) | Bố cục đối chiếu | Task con |
+|---|---|---|---|
+| Bản đồ nhỏ | khung vẽ tay (`minimap.rs`) | SHXT 2006 `小地图_小.ini`, `130×144` | `pd9b` |
+| Bản đồ lớn | khung vẽ tay ở giữa màn hình (`minimap.rs`) | SHXT 2006 `小地图_浏览版.ini`, `370×314`, góc trên bên phải | `ngaj` |
+| Bản đồ thế giới | ô chữ vẽ tay, `960×560` (`jx_features.rs`) | SHXT 2006 `小地图_世界地图版.ini`, `754×578`, `剑侠大地图2.spr` | `e4xe` |
+| Nhiệm vụ | khung vẽ tay, rộng `540` (`quest_ui.rs`) | SHXT 2006 `任务记事.ini`, `433×300`, 2 trang (`个人`/`系统`) + `BulletinBtn` | `ahro` |
+| Dã Tẩu | khung vẽ tay, rộng `430` (`p0_ui.rs`) | Không có trong SHXT 2006; dùng `UiDaTau.ini`, `400×400` (đời sau) | `69wj` |
+| Cài đặt Auto | khung vẽ tay, rộng `370` (`p0_ui.rs`) | Không có trong SHXT 2006; dùng `UiAutoPlay.ini`, `320×444` (đời sau) | `705i` |
+| Tách vật phẩm | khung vẽ tay, rộng `310` (`p0_ui.rs`) | Không có trong SHXT 2006; dùng `UiBreakItem.ini`, `180×111` (đời sau) | `yhke` |
 
 ## Việc cần làm
 
-Tạo một task con cho mỗi cửa sổ. Bản đồ thế giới giữ chức năng nhấp vào địa danh để dịch chuyển, và có mũi tên vị trí.
+- Triển khai lần lượt 7 task con: `pd9b`, `ngaj`, `e4xe`, `ahro`, `69wj`, `705i`, `yhke`.
+- Bản đồ thế giới (`e4xe`) giữ chức năng nhấp vào địa danh để dịch chuyển, và có mũi tên vị trí.
+- Khi cả 7 task con đã `done`, kiểm tra lại các điều kiện và đặt epic `oaq6` thành `done`.
 
 ## Hoàn thành khi
 
