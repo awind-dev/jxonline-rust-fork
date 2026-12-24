@@ -67,6 +67,15 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
 5. **Finish.** Open the PR in Vietnamese with `gh pr create`. Write `Closes #<N>` in the description, and list there the conditions of the issue that you verified. If a condition is not met, write `Refs #<N>` instead and give the reason. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
 6. **Stop.** If the work stops before a PR, comment `/unclaim`.
 
+**Shared PR.** Sometimes several people work on one large PR, for example #161. A PR is shared when its author or someone with write access says so in the PR, or when the user tells you to work on it. Then these rules replace the steps above:
+
+- Its issue stays with its assignee. Do not `/claim` it, and do not stop because it is taken.
+- Read the PR description, its comments and the open PRs into its branch, to see which parts others do. Choose a free part. If the part has its own issue, `/claim` that issue. Then comment on the PR which part you take.
+- Start from the newest commit of the PR branch, not from `main`, and take later updates from that branch. Work on your own branch and open a PR with the shared branch as its base: `gh pr create --base <shared branch>`. Push directly to the shared branch only with write access and when its owner allows it. Pull first.
+- `Closes #<N>` closes an issue only when a PR merges into `main`. In a PR into the shared branch, write `Refs #<N>`. When that PR merges, add `Closes #<N>` to the description of the shared PR, or ask its author to do it.
+
+If a PR is not shared, do not push to its branch. Pick another issue, or ask its author in a comment.
+
 **Planning.** One task is one issue and fits in one PR. Larger work is an epic: its issue holds the shared design, and its tasks are sub-issues. An epic without sub-issues is planning work: claim it, create one issue per task, comment the list on the epic, then comment `/unclaim`. It needs no PR.
 
 **Create an issue.** Search for a duplicate first. Use the sections of `.github/ISSUE_TEMPLATE/task.md`, in Vietnamese. The text must be complete on its own: no local files, no chat, no personal information. Start the body with the lines `Thuộc epic: #N`, `Phụ thuộc: #A, #B` and `Ưu tiên: 2`. With write access, also set them: `gh issue create --label P2 --parent <N> --blocked-by <A>,<B>`. Without it, someone with write access triages the issue later.

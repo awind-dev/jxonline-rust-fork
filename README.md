@@ -37,10 +37,11 @@ cargo test
 
 Công việc nằm ở [GitHub Issues](https://github.com/huynq55-v3/jxonline-rust/issues). Xem việc nào còn trống và ai đang làm gì trên [bảng công việc](https://github.com/users/hukadev/projects/2).
 
-Fork và clone repo, đăng nhập `gh auth login`, mở agent trong thư mục repo rồi gửi một trong hai câu:
+Fork và clone repo, đăng nhập `gh auth login`, mở agent trong thư mục repo rồi gửi một trong các câu:
 
 - `Làm issue này: <link issue>`
 - `Làm một task đang mở`
+- `Làm cùng PR này: <link PR>`, khi chủ PR cho phép nhiều người cùng làm, ví dụ [#161](https://github.com/huynq55-v3/jxonline-rust/pull/161)
 
 Agent đọc [AGENTS.md](AGENTS.md) để tự nhận issue, làm và mở PR. Nếu tự làm không dùng agent: bình luận `/claim` trên issue để nhận, ghi `Closes #<số issue>` trong mô tả PR, và bình luận `/unclaim` nếu dừng làm.
 
