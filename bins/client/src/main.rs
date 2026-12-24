@@ -2411,22 +2411,13 @@ fn resolve_hud_coord_target(
     best.map(|(_, pt)| pt).unwrap_or(center)
 }
 
-fn plan_path_to(
+fn apply_path_result(
     p: &mut Player,
-    goal: Vec2,
-    path_grid: &pathfind::PathGrid,
-    view: &world::MapView,
+    pts: Option<Vec<Vec2>>,
     chat: &mut chat_ui::ChatState,
     notify_on_fail: bool,
 ) -> bool {
-    let dist = p.pos.distance(goal);
-    // Keep local main-map clicks/holds snappy (<1ms) even on disconnected/blocked cliffs;
-    // allow larger A* budget for long-distance minimap clicks.
-    let budget = if dist > 1200.0 { 35_000 } else { 4_000 };
-    if let Some(pts) = path_grid
-        .map
-        .find_path_with_budget(p.pos, goal, Some(&view.obstacles), budget)
-    {
+    if let Some(pts) = pts {
         p.path = VecDeque::from(pts);
         p.path_goal = p.path.back().copied();
         p.target = p.path.pop_front();
@@ -2440,6 +2431,26 @@ fn plan_path_to(
         }
         false
     }
+}
+
+fn plan_path_to(
+    p: &mut Player,
+    goal: Vec2,
+    path_grid: &pathfind::PathGrid,
+    view: &world::MapView,
+    chat: &mut chat_ui::ChatState,
+    notify_on_fail: bool,
+) -> bool {
+    let dist = p.pos.distance(goal);
+    let (budget, weight) = if dist > pathfind::LONG_PATH_DIST {
+        (pathfind::LONG_PATH_BUDGET, pathfind::LONG_PATH_H_WEIGHT_X10)
+    } else {
+        (pathfind::SHORT_PATH_BUDGET, 10)
+    };
+    let pts = path_grid
+        .map
+        .find_path_with_options(p.pos, goal, Some(&view.obstacles), budget, weight, notify_on_fail);
+    apply_path_result(p, pts, chat, notify_on_fail)
 }
 
 fn step_along_target(p: &mut Player, cur_speed: i32, dt: f32) -> Vec2 {
@@ -2610,6 +2621,10 @@ fn walk(
         }
     }
 
+    if let Some((notify, pts)) = nav.path_grid.poll_path_task() {
+        apply_path_result(&mut p, pts, &mut nav.chat, notify);
+    }
+
     if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
         let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
         nav.minimap_state.pending_move_target = Some(mt);
@@ -2623,7 +2638,13 @@ fn walk(
         p.obj_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
-        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
+        if p.pos.distance(mt) > pathfind::LONG_PATH_DIST {
+            nav.path_grid
+                .spawn_long_path(p.pos, mt, view.obstacles.clone(), true);
+        } else {
+            nav.path_grid.cancel_path_task();
+            plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
+        }
     }
 
     let cursor_screen = win
@@ -3134,6 +3155,7 @@ fn walk(
                         p.sitting = false;
                         p.last_click_cell = Some(goal_cell);
                         p.hold_replan_cd = 0.15;
+                        nav.path_grid.cancel_path_task();
                         if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
                             p.path.clear();
                             p.path_goal = Some(goal);

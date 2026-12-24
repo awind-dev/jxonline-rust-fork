@@ -16,6 +16,10 @@ const SCENE_CELL: f32 = 32.0;
 const REGION_CELLS_W: i32 = 16;
 const REGION_CELLS_H: i32 = 32;
 const MAX_EXPANDED: usize = 65_000;
+pub const LONG_PATH_DIST: f32 = 1200.0;
+pub const SHORT_PATH_BUDGET: usize = 4_000;
+pub const LONG_PATH_BUDGET: usize = 350_000;
+pub const LONG_PATH_H_WEIGHT_X10: u32 = 13;
 const MAX_START_SNAP: i32 = 6;
 const MAX_GOAL_SNAP: i32 = 24;
 const MAX_SEGMENT_CELLS: i32 = 24;
@@ -360,6 +364,21 @@ impl ObstacleMap {
         fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
         max_expanded: usize,
     ) -> Option<Vec<Vec2>> {
+        self.find_path_with_options(start_scene, goal_scene, fallback, max_expanded, 10, false)
+    }
+
+    /// Weighted bounded A* pathfinding (`h_weight_x10 = 10` is exact A*; `13` is `w = 1.3`).
+    /// When `require_reached` is `true`, returns `None` if the goal cannot actually be reached
+    /// (instead of walking toward the closest cell on the wrong side of a wall/cliff).
+    pub fn find_path_with_options(
+        &self,
+        start_scene: Vec2,
+        goal_scene: Vec2,
+        fallback: Option<&HashMap<(i32, i32), jx_data::Obstacles>>,
+        max_expanded: usize,
+        h_weight_x10: u32,
+        require_reached: bool,
+    ) -> Option<Vec<Vec2>> {
         let raw_start = scene_to_cell(start_scene);
         let raw_goal = scene_to_cell(goal_scene);
         let start = self.nearest_walkable(raw_start, MAX_START_SNAP, fallback)?;
@@ -400,10 +419,11 @@ impl ObstacleMap {
         let mut closed: HashSet<(i32, i32)> = HashSet::new();
 
         g_score.insert(start, 0);
-        pq.push(Reverse((octile(start, goal), 0, start.0, start.1)));
+        let start_h = octile(start, goal);
+        pq.push(Reverse(((start_h * h_weight_x10) / 10, 0, start.0, start.1)));
 
         let mut best_node = start;
-        let mut best_h = octile(start, goal);
+        let mut best_h = start_h;
         let mut reached = false;
         let mut expanded = 0usize;
 
@@ -466,11 +486,15 @@ impl ObstacleMap {
                 if ng < g_score.get(&v).copied().unwrap_or(u32::MAX) {
                     g_score.insert(v, ng);
                     parent.insert(v, u);
-                    pq.push(Reverse((ng + octile(v, goal), ng, v.0, v.1)));
+                    let f = ng + (octile(v, goal) * h_weight_x10) / 10;
+                    pq.push(Reverse((f, ng, v.0, v.1)));
                 }
             }
         }
 
+        if require_reached && !reached {
+            return None;
+        }
         let end_cell = if reached { goal } else { best_node };
         if end_cell == start {
             return None;
@@ -493,9 +517,10 @@ impl ObstacleMap {
         // backtrack to `cell_anchor(start)` behind the player when a forward cell is clear.
         let mut pts: Vec<Vec2> = Vec::new();
         let mut idx = 0usize;
+        let seg_window = MAX_SEGMENT_CELLS as usize + 1;
         if cells.len() >= 2 {
             let mut first_clear: Option<usize> = None;
-            for cand in (1..cells.len()).rev() {
+            for cand in (1..cells.len().min(seg_window)).rev() {
                 let target_pt = self.cell_anchor(cells[cand], fallback);
                 if self.scene_line_clear(start_scene, target_pt, fallback) {
                     first_clear = Some(cand);
@@ -512,7 +537,7 @@ impl ObstacleMap {
                     pts.push(start_anchor);
                 }
                 let mut next = 1usize;
-                for cand in (2..cells.len()).rev() {
+                for cand in (2..cells.len().min(seg_window)).rev() {
                     if self.line_clear(cells[0], cells[cand], fallback) {
                         next = cand;
                         break;
@@ -524,7 +549,8 @@ impl ObstacleMap {
         }
         while idx + 1 < cells.len() {
             let mut next = idx + 1;
-            for cand in (idx + 2..cells.len()).rev() {
+            let limit = (idx + seg_window).min(cells.len());
+            for cand in (idx + 2..limit).rev() {
                 if self.line_clear(cells[idx], cells[cand], fallback) {
                     next = cand;
                     break;
@@ -559,7 +585,47 @@ impl ObstacleMap {
 pub struct PathGrid {
     pub loaded_dir: Option<PathBuf>,
     pending: Option<(PathBuf, Task<ObstacleMap>)>,
+    path_task: Option<(bool, Task<Option<Vec<Vec2>>>)>,
     pub map: ObstacleMap,
+}
+
+impl PathGrid {
+    pub fn cancel_path_task(&mut self) {
+        self.path_task = None;
+    }
+
+    /// Spawn a long-distance Weighted A* search on `AsyncComputeTaskPool` so the main thread never stalls.
+    pub fn spawn_long_path(
+        &mut self,
+        start: Vec2,
+        goal: Vec2,
+        fallback: HashMap<(i32, i32), jx_data::Obstacles>,
+        notify_on_fail: bool,
+    ) {
+        let map = self.map.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            map.find_path_with_options(
+                start,
+                goal,
+                Some(&fallback),
+                LONG_PATH_BUDGET,
+                LONG_PATH_H_WEIGHT_X10,
+                true,
+            )
+        });
+        self.path_task = Some((notify_on_fail, task));
+    }
+
+    /// Poll an in-flight async pathfinding task; returns `Some((notify_on_fail, result))` once done.
+    pub fn poll_path_task(&mut self) -> Option<(bool, Option<Vec<Vec2>>)> {
+        let (notify, mut task) = self.path_task.take()?;
+        if let Some(res) = block_on(future::poll_once(&mut task)) {
+            Some((notify, res))
+        } else {
+            self.path_task = Some((notify, task));
+            None
+        }
+    }
 }
 
 /// Async-load all `Region_C.dat` obstacle headers for the current map directory without blocking frames.
@@ -571,6 +637,7 @@ pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGri
         grid.loaded_dir = view.dir.clone();
         grid.map = ObstacleMap::default();
         grid.pending = None;
+        grid.path_task = None;
         if let Some(ref dir) = view.dir {
             let dir_bg = dir.clone();
             let dir_key = dir.clone();
@@ -856,5 +923,59 @@ mod tests {
             .expect("path across lower bridge");
         let end_lower = simulate_walk_strict(&map, nw_lower, &p_lower);
         assert!(end_lower.distance(se_lower) <= 8.0);
+    }
+
+    #[test]
+    fn weighted_astar_routes_around_long_wall_cleanly() {
+        let mut map = ObstacleMap::default();
+        // Open 16x10 region area (256 x 320 cells) with a 120-cell barrier blocking the direct line.
+        for ry in 0..8 {
+            for rx in 0..10 {
+                map.regions.insert((rx, ry), empty_region());
+            }
+        }
+        for gy in 20..140 {
+            set_blocked(&mut map.regions, 80, gy);
+        }
+
+        let start = cell_center((20, 80));
+        let goal = cell_center((140, 80));
+        let path = map
+            .find_path_with_options(start, goal, None, LONG_PATH_BUDGET, LONG_PATH_H_WEIGHT_X10, true)
+            .expect("weighted A* should route around 120-cell wall");
+        assert!(!path.is_empty());
+        assert!(
+            path.last().unwrap().distance(goal) <= 1.0,
+            "expected goal {:?}, got {:?}",
+            goal,
+            path.last()
+        );
+        let mut prev = start;
+        for wp in &path {
+            assert!(map.is_walkable_point(*wp, None), "blocked waypoint {wp:?}");
+            assert!(
+                map.scene_line_clear(prev, *wp, None),
+                "non-clear segment {prev:?}->{wp:?}"
+            );
+            prev = *wp;
+        }
+    }
+
+    #[test]
+    fn disconnected_island_returns_none_instead_of_partial_path() {
+        let mut map = ObstacleMap::default();
+        map.regions.insert((0, 0), empty_region());
+        // Full vertical wall at gx=8 cutting region (0,0) into two disconnected halves.
+        for gy in 0..32 {
+            set_blocked(&mut map.regions, 8, gy);
+        }
+
+        let west = cell_center((3, 10));
+        let east = cell_center((12, 10));
+        assert!(
+            map.find_path_with_options(west, east, None, LONG_PATH_BUDGET, LONG_PATH_H_WEIGHT_X10, true)
+                .is_none(),
+            "disconnected area must return None instead of leading into the wall"
+        );
     }
 }
