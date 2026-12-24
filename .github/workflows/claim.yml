@@ -1,0 +1,109 @@
+name: claim
+
+# "/claim" and "/unclaim" as the first line of an issue comment.
+# Contributors without write access cannot assign themselves, so this does it for them.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  claim:
+    if: >-
+      !github.event.issue.pull_request &&
+      (contains(github.event.comment.body, '/claim') || contains(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    # One run at a time per issue, so that two people cannot both get it.
+    concurrency:
+      group: claim-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Handle the comment
+        # The comment is untrusted text: read it only from the environment.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          LOGIN: ${{ github.event.comment.user.login }}
+          ROLE: ${{ github.event.comment.author_association }}
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+
+          command=$(tr -d '[:space:]' <<< "${BODY%%$'\n'*}")
+          api="repos/$REPO/issues/$ISSUE"
+
+          reply() {
+            gh api "$api/comments" -f body="@$LOGIN $1" --silent
+            printf '%s\n' "$1"
+          }
+
+          issue=$(gh api "$api")
+          holders=$(jq -r '.assignees[].login' <<< "$issue")
+          holds() { grep -qixF -- "$LOGIN" <<< "$holders"; }
+
+          case "$command" in
+          /claim)
+            if [ "$(jq -r .state <<< "$issue")" != open ]; then
+              reply "Issue này đã đóng, không nhận được."
+              exit 0
+            fi
+            if holds; then
+              reply "Bạn đang giữ issue này rồi."
+              exit 0
+            fi
+            if [ -n "$holders" ]; then
+              reply "Issue này đã có người nhận: $(paste -sd ' ' - <<< "$holders"). Hãy chọn issue khác."
+              exit 0
+            fi
+            if jq -e 'any(.labels[]; .name == "epic")' <<< "$issue" > /dev/null &&
+               [ "$(gh api "$api/sub_issues" --jq length)" -gt 0 ]; then
+              reply "Epic này đã có task con. Hãy nhận một task con."
+              exit 0
+            fi
+            if ! jq -e 'any(.labels[]; .name | test("^P[1-4]$"))' <<< "$issue" > /dev/null; then
+              reply "Issue này chưa được duyệt: người có quyền ghi cần gắn nhãn ưu tiên P1-P4 trước."
+              exit 0
+            fi
+            if jq -e 'any(.labels[]; .name == "blocked")' <<< "$issue" > /dev/null; then
+              reply "Issue này đang bị chặn (nhãn blocked). Xem nguyên nhân trong nội dung issue."
+              exit 0
+            fi
+            blockers=$(gh api "$api/dependencies/blocked_by?per_page=100" \
+              --jq '[.[] | select(.state == "open") | "#\(.number)"] | join(", ")')
+            if [ -n "$blockers" ]; then
+              reply "Issue này phải chờ $blockers xong trước."
+              exit 0
+            fi
+            # GitHub ignores a login that it cannot assign, so read the result.
+            if gh api "$api/assignees" -f "assignees[]=$LOGIN" |
+               jq -e --arg me "$LOGIN" 'any(.assignees[]; .login == $me)' > /dev/null; then
+              reply "Bạn đã nhận issue này. Khi mở PR, ghi \`Closes #$ISSUE\` trong mô tả. Nếu dừng làm, bình luận \`/unclaim\`."
+            else
+              reply "GitHub không cho gán issue này cho bạn. Hãy nhờ người có quyền ghi gán giúp."
+              exit 1
+            fi
+            ;;
+          /unclaim)
+            if [ -z "$holders" ]; then
+              reply "Issue này chưa có người nhận."
+            elif holds; then
+              gh api -X DELETE "$api/assignees" -f "assignees[]=$LOGIN" --silent
+              reply "Bạn đã trả lại issue này."
+            elif [ "$ROLE" = OWNER ] || [ "$ROLE" = COLLABORATOR ] || [ "$ROLE" = MEMBER ]; then
+              while read -r holder; do
+                gh api -X DELETE "$api/assignees" -f "assignees[]=$holder" --silent
+              done <<< "$holders"
+              reply "Đã trả lại issue này thay cho: $(paste -sd ' ' - <<< "$holders")."
+            else
+              reply "Chỉ người đang giữ hoặc người có quyền ghi mới trả lại được issue này."
+            fi
+            ;;
+          *)
+            echo "Not a command."
+            ;;
+          esac
