@@ -8,7 +8,7 @@ use crate::hud_ui::{SkillCatalog, GAME_FPS};
 use crate::jx_features::{
     dir_from_screen, position_spr_effect, spawn_impact_burst, AnimInfo, MissleCatalog, MissleDef,
 };
-use crate::{AnimCache, Files, Form, RemotePlayers};
+use crate::{AnimCache, Files, Form, NpcAction, NpcMark, RemotePlayers};
 
 /// A missile without a `mend` disappears this long after its last flying tick.
 const LOST_AFTER_SECS: f32 = 1.0;
@@ -31,12 +31,49 @@ pub(crate) struct NewMissile {
     /// Ticks before the flight starts, then ticks of flight.
     pub delay: f32,
     pub life: f32,
+    /// Id of the NPC to follow (`MOVE_FOLLOW`) or first height speed (`MOVE_PARABOLA`).
+    pub arg: i64,
 }
 
+/// `eMissleMoveKind` of the original, as in the gameserver.
+const MOVE_FOLLOW: i32 = 5;
+const MOVE_PARABOLA: i32 = 7;
+const MOVE_ROLL_BACK: i32 = 100;
+
 impl NewMissile {
-    /// Scene position `ticks` after the `mnew` line.
+    /// Ticks of flight done `ticks` after the `mnew` line.
+    fn flown(&self, ticks: f32) -> f32 {
+        (ticks - self.delay).clamp(0.0, self.life)
+    }
+
+    /// Flown ticks after which a `MOVE_ROLL_BACK` missile turns round.
+    fn turn(&self) -> f32 {
+        (self.life / 2.0).floor()
+    }
+
+    /// Scene position `ticks` after the `mnew` line, for all kinds but `MOVE_FOLLOW`.
     fn position(&self, ticks: f32) -> Vec2 {
-        self.start + self.vel * (ticks - self.delay).clamp(0.0, self.life)
+        let mut flown = self.flown(ticks);
+        if self.move_kind == MOVE_ROLL_BACK && flown > self.turn() {
+            flown = 2.0 * self.turn() - flown;
+        }
+        self.start + self.vel * flown
+    }
+
+    /// Velocity at that time: it turns the sprite.
+    fn heading(&self, ticks: f32) -> Vec2 {
+        let back = self.move_kind == MOVE_ROLL_BACK && self.flown(ticks) > self.turn();
+        if back { -self.vel } else { self.vel }
+    }
+
+    /// Height in px. An arc rises with `arg` and falls with `z_acc` (1/1024 px per tick).
+    fn height(&self, ticks: f32, base: i32, z_acc: i32) -> i32 {
+        if self.move_kind != MOVE_PARABOLA {
+            return base;
+        }
+        let n = self.flown(ticks);
+        let rise = (self.arg as f32 * n - z_acc as f32 * n * (n - 1.0) / 2.0) / 1024.0;
+        (base as f32 + rise).max(0.0).round() as i32
     }
 }
 
@@ -51,7 +88,7 @@ pub(crate) enum MissileOp {
 }
 
 impl MissileOp {
-    /// Reads `mnew <mid> <caster> <skill> <lv> <x> <y> <vx> <vy> <move_kind> <delay> <life>`
+    /// Reads `mnew <mid> <caster> <skill> <lv> <x> <y> <vx> <vy> <move_kind> <delay> <life> <arg>`
     /// or `mend <mid> <x> <y> <hit|expire|gone>` or `mhit <skill> <x> <y> srv`.
     pub(crate) fn parse(parts: &[&str]) -> Option<Self> {
         let num = |i: usize| parts.get(i)?.parse::<f32>().ok().filter(|v| v.is_finite());
@@ -64,6 +101,7 @@ impl MissileOp {
                 move_kind: parts.get(9)?.parse().ok()?,
                 delay: num(10)?.max(0.0),
                 life: num(11)?.max(0.0),
+                arg: parts.get(12)?.parse().ok()?,
             })),
             "mend" => Some(Self::End {
                 mid: parts.get(1)?.parse().ok()?,
@@ -90,6 +128,22 @@ pub(crate) struct ServerMissile {
     /// Seconds since the `mnew` line.
     t: f32,
     flying: bool,
+    /// Where a `MOVE_FOLLOW` missile is, and its velocity.
+    pos: Vec2,
+    vel: Vec2,
+}
+
+impl ServerMissile {
+    /// Flies `ticks` ticks towards `target`, or straight on without one.
+    fn follow(&mut self, ticks: f32, target: Option<Vec2>) {
+        let speed = self.new.vel.length();
+        let mut step = speed * ticks;
+        if let Some(to) = target.map(|t| t - self.pos).filter(|d| d.length() > 1.0) {
+            self.vel = to.normalize() * speed;
+            step = step.min(to.length());
+        }
+        self.pos += self.vel.normalize_or_zero() * step;
+    }
 }
 
 /// Applies the queued lines in order, then moves and draws every live missile.
@@ -108,6 +162,7 @@ pub(crate) fn tick_server_missiles(
     mut map: Local<Option<i32>>,
     // By `mid`: the entity and its skill.
     mut live: Local<std::collections::HashMap<u32, (Entity, u16)>>,
+    npcs: Query<&NpcMark>,
     mut missiles: Query<(&mut Transform, &mut Sprite, &mut Visibility, &mut ServerMissile)>,
 ) {
     if !form.in_game {
@@ -148,7 +203,7 @@ pub(crate) fn tick_server_missiles(
                         bevy::sprite::Anchor::TOP_LEFT,
                         Transform::default(),
                         Visibility::Hidden,
-                        ServerMissile { new, t: 0.0, flying: false },
+                        ServerMissile { new, t: 0.0, flying: false, pos: new.start, vel: new.vel },
                     ))
                     .id();
                 if let Some((old, _)) = live.insert(new.mid, (e, new.skill_id)) {
@@ -200,6 +255,17 @@ pub(crate) fn tick_server_missiles(
             commands.entity(*e).despawn();
             return false;
         }
+        let (mut at, mut heading) = (m.new.position(ticks), m.new.heading(ticks));
+        if m.new.move_kind == MOVE_FOLLOW {
+            let step = m.new.flown(ticks) - m.new.flown(ticks - dt * GAME_FPS);
+            let id = m.new.arg;
+            let target = npcs
+                .iter()
+                .find(|n| id != 0 && n.id as i64 == id && n.action != NpcAction::Dead)
+                .map(|n| n.render_pos);
+            m.follow(step, target);
+            (at, heading) = (m.pos, m.vel);
+        }
         let Some(def) = missles.for_skill(&skills, m.new.skill_id) else { return true };
         if !m.flying {
             m.flying = true;
@@ -210,15 +276,15 @@ pub(crate) fn tick_server_missiles(
         let per_dir = (spr.frames.len() / dirs).max(1);
         let shown = (flown / def.fly_info.interval.max(1) as f32) as usize;
         let frame = if def.loop_play { shown % per_dir } else { shown.min(per_dir - 1) };
-        let dir = dir_from_screen(m.new.vel.x, m.new.vel.y * 0.5, dirs);
+        let dir = dir_from_screen(heading.x, heading.y * 0.5, dirs);
         position_spr_effect(
             &files,
             &mut cache,
             &mut images,
             &def.fly_spr,
             dir * per_dir + frame,
-            m.new.position(ticks),
-            def.height,
+            at,
+            m.new.height(ticks, def.height, def.z_acc),
             0.05,
             &mut tf,
             &mut sp,
@@ -254,7 +320,7 @@ mod tests {
 
     #[test]
     fn reads_mnew_and_mend_afwf() {
-        let Some(MissileOp::New(m)) = parse("mnew 7 99 339 11 600 1040 29.50 -3.25 1 5 16") else {
+        let Some(MissileOp::New(m)) = parse("mnew 7 99 339 11 600 1040 29.50 -3.25 1 5 16 0") else {
             panic!("mnew");
         };
         assert_eq!((m.mid, m.skill_id, m.move_kind), (7, 339, 1));
@@ -269,14 +335,14 @@ mod tests {
         let pierce = MissileOp::Pierce { skill_id: 339, at: Vec2::new(10.0, 20.0) };
         assert_eq!(parse("mhit 339 10 20 srv"), Some(pierce));
         assert_eq!(parse("mhit 141 10 20"), None, "other skills keep the old path");
-        for bad in ["mnew 7 99 339", "mnew 7 99 339 11 600 1040 NaN 0 1 5 16", "mend 7 10 20 what"] {
+        for bad in ["mnew 7 99 339", "mnew 7 99 339 11 600 1040 NaN 0 1 5 16 0", "mend 7 10 20 what"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn a_straight_missile_moves_by_time_and_stops_at_its_life_afwf() {
-        let Some(MissileOp::New(m)) = parse("mnew 7 99 339 11 600 1040 30 0 1 5 16") else {
+        let Some(MissileOp::New(m)) = parse("mnew 7 99 339 11 600 1040 30 0 1 5 16 0") else {
             panic!("mnew");
         };
         assert_eq!(m.position(0.0), Vec2::new(600.0, 1040.0));
@@ -284,5 +350,44 @@ mod tests {
         assert_eq!(m.position(13.0), Vec2::new(840.0, 1040.0));
         assert_eq!(m.position(21.0), Vec2::new(1080.0, 1040.0));
         assert_eq!(m.position(40.0), Vec2::new(1080.0, 1040.0));
+    }
+
+    fn new(line: &str) -> NewMissile {
+        let Some(MissileOp::New(m)) = parse(line) else { panic!("{line}") };
+        m
+    }
+
+    #[test]
+    fn a_rollback_missile_turns_halfway_and_comes_back_e93c() {
+        let m = new("mnew 7 99 342 20 600 1040 32 0 100 5 32 0");
+        assert_eq!(m.position(5.0), Vec2::new(600.0, 1040.0));
+        assert_eq!(m.position(21.0), Vec2::new(600.0 + 16.0 * 32.0, 1040.0));
+        assert_eq!(m.position(29.0), Vec2::new(600.0 + 8.0 * 32.0, 1040.0));
+        assert_eq!(m.position(37.0), Vec2::new(600.0, 1040.0));
+        assert_eq!((m.heading(20.0).x, m.heading(22.0).x), (32.0, -32.0));
+    }
+
+    #[test]
+    fn an_arc_starts_low_peaks_halfway_and_lands_at_the_target_e93c() {
+        // 400 px at speed 16 is 25 ticks: (25 - 1) * 5120 / 2.
+        let m = new("mnew 7 99 45 20 600 1040 16 0 7 0 60 61440");
+        assert_eq!(m.height(0.0, 10, 5120), 10);
+        let peak = m.height(12.5, 10, 5120);
+        assert!(peak > 300 && peak > m.height(6.0, 10, 5120) && peak > m.height(19.0, 10, 5120));
+        assert_eq!(m.height(25.0, 10, 5120), 10);
+        assert_eq!(m.position(25.0), Vec2::new(1000.0, 1040.0));
+        assert_eq!(m.height(30.0, 10, 5120), 0, "never below the ground");
+    }
+
+    #[test]
+    fn a_homing_missile_follows_its_target_e93c() {
+        let new = new("mnew 7 99 58 20 0 0 16 0 5 0 36 3");
+        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel };
+        m.follow(2.0, Some(Vec2::new(0.0, 100.0)));
+        assert_eq!(m.pos, Vec2::new(0.0, 32.0));
+        m.follow(100.0, Some(Vec2::new(0.0, 100.0)));
+        assert_eq!(m.pos, Vec2::new(0.0, 100.0), "does not fly past it");
+        m.follow(1.0, None);
+        assert_eq!(m.pos, Vec2::new(0.0, 116.0), "straight on without a target");
     }
 }

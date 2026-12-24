@@ -2622,7 +2622,6 @@ pub enum MissileMotion {
     Straight,
     /// Cubic Bézier curve `P0 -> C1 -> C2 -> P3` with dynamic tangent orientation `B'(u)`.
     /// Used for authentic VLTK 1 converging trajectories:
-    /// - `MoveKind == 100`: Cửu Cung Phi Tinh (`342`) & Tán Hoa Tiêu (`341`) 5-star converging fan
     /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
     /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
     CubicBezier { c1: Vec2, c2: Vec2 },
@@ -3084,7 +3083,7 @@ fn spawn_skill_visuals(
     let aim_dist = aim.length().clamp(96.0, 440.0);
     let aim_unit = aim.normalize();
     let stationary = def.move_kind == 0 || (def.speed == 0 && def.move_kind != 3);
-    let is_homing = def.move_kind == 5 || def.move_kind == 100;
+    let is_homing = def.move_kind == 5;
 
     // Build authentic VLTK 1 missile trajectories: (start, target, delay, motion, duration_override).
     let mut trajectories: Vec<(Vec2, Vec2, f32, MissileMotion, Option<f32>)> = Vec::with_capacity(count);
@@ -3203,8 +3202,8 @@ fn spawn_skill_visuals(
                 }
             }
             // 2: Fan Spread
-            //    - MoveKind == 100 / 5 (342 Cửu Cung Phi Tinh, 341 Tán Hoa Tiêu): 5 stars fan out WIDE then CURVE INWARD & CONVERGE on target!
-            //    - MoveKind == 1 (336 Băng Tung Vô Ảnh, 128 Kháng Long Hữu Hối): crisp straight fan
+            //    - MoveKind == 5: fan out WIDE then CURVE INWARD & CONVERGE on target
+            //    - others (336 Băng Tung Vô Ảnh, 341 Tán Hoa Tiêu, 342 Cửu Cung Phi Tinh, 128 Kháng Long Hữu Hối): crisp straight fan
             2 if count > 1 => {
                 if is_homing {
                     let cone = 92.0_f32.to_radians();

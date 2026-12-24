@@ -18,6 +18,8 @@ pub(crate) struct PendingProjectile {
     pub prev_temps: [i32; 3],
 }
 
+/// `MISSLE_MMK_Follow` in `eMissleMoveKind` (DWARF of `jx_linux_y`).
+const MOVE_FOLLOW: i32 = 5;
 /// `MISSLE_MMK_Parabola` in `eMissleMoveKind` (DWARF of `jx_linux_y`).
 const MOVE_PARABOLA: i32 = 7;
 /// `MISSLE_MMK_RollBack` in `eMissleMoveKind` (DWARF of `jx_linux_y`).
@@ -50,7 +52,7 @@ pub(super) fn laid_trap_lines(world: &World, world_id: i32, now: u64) -> String 
         let delay = t.delay.saturating_sub(age);
         let life = t.life.saturating_sub(age.saturating_sub(t.delay));
         if life > 0 {
-            out.push_str(&format!("{} {delay} {life}\n", t.line));
+            out.push_str(&format!("{} {delay} {life} 0\n", t.line));
         }
     }
     out
@@ -942,7 +944,13 @@ pub(super) fn spawn_skill_missiles(
                 sa * speed,
                 sdef.missle_move_kind,
             );
-            announce.push(format!("{line} {start_life_time} {base_life}\n"));
+            // What the client needs to fly the same path: whom to follow, or how fast to rise.
+            let arg = match sdef.missle_move_kind {
+                MOVE_FOLLOW => target_npc_id.unwrap_or(0) as i64,
+                MOVE_PARABOLA => height_speed as i64,
+                _ => 0,
+            };
+            announce.push(format!("{line} {start_life_time} {base_life} {arg}\n"));
             if is_trap {
                 world.laid_traps.lock().expect("laid_traps").insert(
                     mid,
@@ -1253,7 +1261,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.y = m.center_y + sa * r;
                 }
                 // 5: Follow / homing toward `target_npc_id`
-                5 => {
+                MOVE_FOLLOW => {
                     if let Some(tid) = m.target_npc_id {
                         if let Some(tn) = npcs
                             .iter()

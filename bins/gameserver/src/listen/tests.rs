@@ -1931,7 +1931,7 @@ fn missile_lines(rx: &mpsc::Receiver<String>) -> (Vec<(u32, u16)>, Vec<(u32, Str
         let f: Vec<&str> = line.split_whitespace().collect();
         match f[0] {
             "mnew" => {
-                assert_eq!(f.len(), 12, "{line}");
+                assert_eq!(f.len(), 13, "{line}");
                 new.push((f[1].parse().unwrap(), f[3].parse().unwrap()));
             }
             "mend" => {
@@ -1994,7 +1994,7 @@ fn a_missile_that_stops_at_its_target_ends_as_hit_afwf() {
 fn skills_off_the_list_send_no_missile_lines_afwf() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
-    cast_at(&world, 342, 20, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    cast_at(&world, 357, 20, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
     fly_until_gone(&world);
     let (new, end) = missile_lines(&rx);
     assert!(new.is_empty() && end.is_empty());
@@ -2125,11 +2125,63 @@ fn a_late_player_gets_the_traps_with_the_time_left_90bg() {
     let mut shown = None;
     let lines = missed_traps(&world, Some("acc"), &mut shown);
     assert_eq!(lines.lines().count(), 1);
-    assert!(lines.starts_with("mnew ") && lines.ends_with(" 0 1000\n"), "{lines}");
-    assert_eq!(lines.split_whitespace().count(), 12);
+    assert!(lines.starts_with("mnew ") && lines.ends_with(" 0 1000 0\n"), "{lines}");
+    assert_eq!(lines.split_whitespace().count(), 13);
     assert_eq!(missed_traps(&world, Some("acc"), &mut shown), "", "only once for each map");
     world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().world = 54;
     assert_eq!(missed_traps(&world, Some("acc"), &mut shown), "", "no traps on the other map");
+}
+
+/// Fields of the `mnew` lines of `skill_id`.
+fn new_lines(rx: &mpsc::Receiver<String>, skill_id: u16) -> Vec<Vec<f64>> {
+    rx.try_iter()
+        .filter(|l| l.starts_with("mnew "))
+        .map(|l| l.split_whitespace().skip(1).map(|v| v.parse().unwrap()).collect::<Vec<f64>>())
+        .filter(|f| f[2] == skill_id as f64)
+        .collect()
+}
+
+#[test]
+fn an_arc_tells_the_client_its_height_speed_e93c() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    cast_at(&world, 45, 20, (FLY_ORIGIN.0 + 400, FLY_ORIGIN.1));
+    let hs = world.missiles.lock().unwrap()[0].height_speed;
+    assert!(hs > 0);
+    let new = new_lines(&rx, 45);
+    assert_eq!(new.len(), 1);
+    assert_eq!((new[0][8], new[0][11]), (7.0, hs as f64));
+}
+
+#[test]
+fn a_homing_knife_names_its_target_and_splits_in_three_e93c() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    let at = (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
+    add_target(&world, 7, at.0, at.1);
+    cast_at(&world, 58, 20, at);
+    let first = new_lines(&rx, 58);
+    assert_eq!(first.len(), 1, "one knife");
+    assert_eq!((first[0][8], first[0][11]), (5.0, 0.0), "cast without a target");
+    world.missiles.lock().unwrap().clear();
+
+    let sdef = {
+        let root = world.root.lock().unwrap();
+        world.player_tables.skill_def(58).unwrap().resolved_at_level(&root, 20)
+    };
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    let (x, y) = FLY_ORIGIN;
+    spawn_skill_missiles(
+        &world, "acc", 53, 58, x, y, x, y, at.0, at.1, Some(7), 20, &sdef, 100, 7, false, 100, 0,
+        None, &eval, [0; 3], 0, 0,
+    );
+    assert_eq!(new_lines(&rx, 58)[0][11], 7.0);
+    fly_until_gone(&world);
+    let split = new_lines(&rx, 227);
+    assert_eq!(split.len(), 3);
+    for f in &split {
+        assert!((f[4] - at.0 as f64).hypot(f[5] - at.1 as f64) <= 40.0, "splits at the target: {f:?}");
+    }
 }
 
 /// A Thúy Yên role in game that knows `skill` at `level`.
