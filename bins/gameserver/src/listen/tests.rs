@@ -737,6 +737,149 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
     );
 }
 
+fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
+    NpcInstance {
+        id,
+        world: pw,
+        template: 1,
+        name: name.into(),
+        base_name: name.into(),
+        script: String::new(),
+        kind: 0,
+        level: 1,
+        elite: 0,
+        can_be_gold: false,
+        gold_type: None,
+        series: 0,
+        treasure: 0,
+        base_treasure: 0,
+        cur_frame: 0,
+        spawn_x: x,
+        spawn_y: y,
+        x,
+        y,
+        hp: 100,
+        hp_max: 100,
+        exp: 10,
+        ar: 10,
+        def: 10,
+        min_dmg: 1,
+        max_dmg: 2,
+        walk_speed: 4,
+        run_speed: 10,
+        attack_frame: 18,
+        cast_frame: 20,
+        ai_mode: 5,
+        ai_params: [0; 9],
+        ai_max_time: 25,
+        vision_radius: 400,
+        active_radius: 400,
+        current_active_radius: 400,
+        skills: [(0, 0); 4],
+        aura_skill: (0, 0),
+        passive_skill: (0, 0),
+        phys_res: 0,
+        fire_res: 0,
+        cold_res: 0,
+        light_res: 0,
+        poison_res: 0,
+        phys_res_max: 0,
+        fire_res_max: 0,
+        cold_res_max: 0,
+        light_res_max: 0,
+        poison_res_max: 0,
+        life_replenish: 0,
+        hit_recover: 0,
+        hurt_frame: 10,
+        base_hp_max: 100,
+        base_exp: 10,
+        base_ar: 10,
+        base_def: 10,
+        base_min_dmg: 1,
+        base_max_dmg: 2,
+        base_walk_speed: 4,
+        base_has_drops: false,
+        base_phys_res: 0,
+        base_fire_res: 0,
+        base_cold_res: 0,
+        base_light_res: 0,
+        base_poison_res: 0,
+        base_phys_res_max: 0,
+        base_fire_res_max: 0,
+        base_cold_res_max: 0,
+        base_light_res_max: 0,
+        base_poison_res_max: 0,
+        base_life_replenish: 0,
+        revive_ticks: 100,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        state: NpcState::Stand,
+        aggro: None,
+        next_attack_tick: 0,
+        patrol_target: None,
+        next_patrol_tick: 0,
+        status: crate::combat::CombatStatus::default(),
+        death_calc_exp: Default::default(),
+        cur_camp: None,
+    }
+}
+
+#[test]
+fn o3fl_configured_areas_spawn_at_target_and_expire() {
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/o3fl")).unwrap();
+    let world = world_with_role_from_root("acc", root);
+    for (id, count, cells, life) in [(138, 10, 1, 5), (148, 1, 2, 9), (362, 1, 3, 4)] {
+        let skill = world.player_tables.skill_def(id).unwrap();
+        assert!(skill.uses_server_missiles());
+        spawn_skill_missiles(
+            &world, "acc", 53, id, 1, 1, 1, 1, 321, 1, None, 1, skill,
+            0, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
+        );
+        {
+            let missiles = world.missiles.lock().unwrap();
+            assert_eq!(missiles.len(), count);
+            for (index, missile) in missiles.iter().enumerate() {
+                assert_eq!(missile.stationary_area_cells, Some(cells));
+                assert_eq!(missile.life_left, life);
+                assert!((missile.x - 321.0).abs() < 0.001);
+                let offset = (index as f64 - (count - 1) as f64 / 2.0) * 32.0;
+                assert!((missile.y - (1.0 + offset)).abs() < 0.001);
+            }
+        }
+        for frame in 1..life {
+            tick_missiles(&world, u64::from(frame));
+            assert_eq!(world.missiles.lock().unwrap().len(), count);
+        }
+        tick_missiles(&world, u64::from(life));
+        assert!(world.missiles.lock().unwrap().is_empty());
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        // Missile center (321, 1) -> cell (10, 0), DmgRange = 3 (`GetNextNpcRound`: dx²+dy² <= 9).
+        npcs.push(test_npc(53, 1, 416, 1, "inside"));  // cell (13, 0) -> 3²+0² = 9 <= 9
+        npcs.push(test_npc(53, 2, 448, 1, "outside")); // cell (14, 0) -> 4²+0² = 16 > 9
+    }
+    let skill = world.player_tables.skill_def(362).unwrap();
+    spawn_skill_missiles(
+        &world, "acc", 53, 362, 1, 1, 1, 1, 321, 1, None, 1, skill,
+        0, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
+    );
+    for frame in 1..4 {
+        tick_missiles(&world, frame);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 100);
+    }
+    tick_missiles(&world, 4);
+    {
+        let npcs = world.npcs.lock().unwrap();
+        assert!(npcs[0].hp < 100);
+        assert_eq!(npcs[1].hp, 100);
+    }
+    assert!(!world.player_tables.skill_def(901).unwrap().uses_server_missiles());
+    assert!(crate::combat::in_missile_damage_cells((-1, 0), (-33, 0), 1, false));
+    assert!(!crate::combat::in_missile_damage_cells((-1, 0), (-33, 32), 1, false));
+    assert!(!crate::combat::in_missile_damage_cells((-1, 0), (0, 0), 0, false));
+}
+
 /// A server with the real item tables, no maps, and one role in game.
 pub(crate) fn world_with_role(acct: &str) -> Option<World> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
@@ -1173,97 +1316,13 @@ fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
         role.y = 1024 * 10 + 100;
         (role.world, role.x, role.y)
     };
-    let make_npc = |id: u32, x: i32, y: i32, name: &str| NpcInstance {
-        id,
-        world: pw,
-        template: 1,
-        name: name.into(),
-        base_name: name.into(),
-        script: String::new(),
-        kind: 0,
-        level: 1,
-        elite: 0,
-        can_be_gold: false,
-        gold_type: None,
-        series: 0,
-        treasure: 0,
-        base_treasure: 0,
-        cur_frame: 0,
-        spawn_x: x,
-        spawn_y: y,
-        x,
-        y,
-        hp: 100,
-        hp_max: 100,
-        exp: 10,
-        ar: 10,
-        def: 10,
-        min_dmg: 1,
-        max_dmg: 2,
-        walk_speed: 4,
-        run_speed: 10,
-        attack_frame: 18,
-        cast_frame: 20,
-        ai_mode: 5,
-        ai_params: [0; 9],
-        ai_max_time: 25,
-        vision_radius: 400,
-        active_radius: 400,
-        current_active_radius: 400,
-        skills: [(0, 0); 4],
-        aura_skill: (0, 0),
-        passive_skill: (0, 0),
-        phys_res: 0,
-        fire_res: 0,
-        cold_res: 0,
-        light_res: 0,
-        poison_res: 0,
-        phys_res_max: 0,
-        fire_res_max: 0,
-        cold_res_max: 0,
-        light_res_max: 0,
-        poison_res_max: 0,
-        life_replenish: 0,
-        hit_recover: 0,
-        hurt_frame: 10,
-        base_hp_max: 100,
-        base_exp: 10,
-        base_ar: 10,
-        base_def: 10,
-        base_min_dmg: 1,
-        base_max_dmg: 2,
-        base_walk_speed: 4,
-        base_has_drops: false,
-        base_phys_res: 0,
-        base_fire_res: 0,
-        base_cold_res: 0,
-        base_light_res: 0,
-        base_poison_res: 0,
-        base_phys_res_max: 0,
-        base_fire_res_max: 0,
-        base_cold_res_max: 0,
-        base_light_res_max: 0,
-        base_poison_res_max: 0,
-        base_life_replenish: 0,
-        revive_ticks: 100,
-        has_drops: false,
-        drop_rate_file: String::new(),
-        state: NpcState::Stand,
-        aggro: None,
-        next_attack_tick: 0,
-        patrol_target: None,
-        next_patrol_tick: 0,
-        status: crate::combat::CombatStatus::default(),
-        death_calc_exp: Default::default(),
-        cur_camp: None,
-    };
     let far_x = px + 512 * 3;
     let far_y = py;
     {
         let mut npcs = world.npcs.lock().unwrap();
-        npcs.push(make_npc(101, px + 50, py + 50, "NearNpc"));
-        npcs.push(make_npc(102, px + 512, py - 1024, "AdjRegionNpc"));
-        npcs.push(make_npc(103, far_x, far_y, "FarNpc"));
+        npcs.push(test_npc(pw, 101, px + 50, py + 50, "NearNpc"));
+        npcs.push(test_npc(pw, 102, px + 512, py - 1024, "AdjRegionNpc"));
+        npcs.push(test_npc(pw, 103, far_x, far_y, "FarNpc"));
     }
     // Client tries to snoop at far_x, far_y with max radius 4000x8000.
     let reply = command(

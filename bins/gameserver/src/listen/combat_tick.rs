@@ -67,6 +67,7 @@ fn missile_end(m: &ActiveMissile, x: i32, y: i32, reason: &str) -> Option<(u32, 
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveMissile {
     pub mid: u32,
+    pub stationary_area_cells: Option<i32>,
     pub acct: String,
     pub world_id: i32,
     pub skill_id: u16,
@@ -807,8 +808,8 @@ pub(super) fn spawn_skill_missiles(
     } else {
         0.0
     };
-    let dx = (aim_x - origin_x) as f64;
-    let dy = (aim_y - origin_y) as f64;
+    let dx = f64::from(aim_x) - f64::from(origin_x);
+    let dy = f64::from(aim_y) - f64::from(origin_y);
     let base_angle = if dx != 0.0 || dy != 0.0 {
         dy.atan2(dx)
     } else {
@@ -817,6 +818,7 @@ pub(super) fn spawn_skill_missiles(
     let collid_cells = sdef.missle_collid_range.max(0);
     let dmg_cells = sdef.missle_dmg_range.max(0);
     let dmg_interval = sdef.missle_dmg_interval;
+    let stationary_area_cells = sdef.is_stationary_area_missile().then_some(sdef.missle_dmg_range);
     // `KSkill::CastExtractiveLineMissle` (`0x08106c30`): the arc comes down at the aim point.
     let height_speed = if sdef.missle_move_kind == MOVE_PARABOLA && sdef.missle_speed > 0 {
         ((dx.hypot(dy).round() as i32) / sdef.missle_speed - 1) * sdef.missle_z_acc / 2
@@ -845,8 +847,13 @@ pub(super) fn spawn_skill_missiles(
                 let perp = base_angle + std::f64::consts::FRAC_PI_2;
                 let step = (sdef.param1.abs().max(24)) as f64;
                 let offset = (i as f64 - (count as f64 - 1.0) * 0.5) * step;
-                let px = origin_x as f64 + perp.cos() * offset;
-                let py = origin_y as f64 + perp.sin() * offset;
+                let (anchor_x, anchor_y) = if stationary_area_cells.is_some() {
+                    (aim_x, aim_y)
+                } else {
+                    (origin_x, origin_y)
+                };
+                let px = anchor_x as f64 + perp.cos() * offset;
+                let py = anchor_y as f64 + perp.sin() * offset;
                 (px, py, base_angle, px, py, 0.0)
             }
             // 1: SKILL_MF_Line — parallel/staggered along aim direction
@@ -964,6 +971,7 @@ pub(super) fn spawn_skill_missiles(
         }
         missiles.push(ActiveMissile {
             mid,
+            stationary_area_cells,
             acct: acct.to_string(),
             world_id,
             skill_id,
@@ -1390,7 +1398,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let mut steps: Vec<((i32, i32), (i32, i32), u32)> = Vec::new();
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
             // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
-            if !vanished && !m.client_send && can_damage && in_reach {
+            let expiry_only =
+                m.exact.is_none() && m.stationary_area_cells.is_some() && !m.is_range_dmg;
+            if !vanished && !m.client_send && can_damage && in_reach && !expiry_only {
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;
@@ -1573,8 +1583,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             // Explode on collision or expiry according to the projectile flags.
-            if (vanished && (m.is_range_dmg || collided_npc.is_some()))
-                || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready)
+            if !m.client_send
+                && ((vanished && (m.is_range_dmg || collided_npc.is_some()))
+                    || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready))
             {
                 let (ex_x, ex_y) = if m.dmg_cells == 1 {
                     collided_pos.unwrap_or((mx, my))

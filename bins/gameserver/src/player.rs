@@ -378,6 +378,19 @@ impl SkillDef {
         }
     }
 
+    pub fn is_stationary_area_missile(&self) -> bool {
+        self.missle_move_kind == 0
+            && self.missle_life_time > 0
+            && matches!(self.missles_form, 0 | 5 | 6)
+            && (self.missle_is_range_dmg || self.missle_auto_explode)
+    }
+
+    pub fn uses_server_missiles(&self) -> bool {
+        self.child_skill_id > 0
+            && !self.client_send
+            && (self.missle_move_kind != 0 || self.is_stationary_area_missile())
+    }
+
     /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
     /// `spawn_skill_visuals` (`(dist / (speed.max(12) * 18)).clamp(min_dur, 0.85)`).
     /// Returns `0` for melee or stationary/instant skills.

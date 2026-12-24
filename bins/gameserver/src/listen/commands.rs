@@ -3513,15 +3513,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
                     || sdef.is_some_and(|d| d.is_use_ar);
 
-                // Route moving missile skills (e.g. 357 Phi Long Tại Thiên, 359 Thiên Hạ Vô Cẩu)
-                // through `spawn_skill_missiles` so every missile flies, homes, collides, and
-                // triggers `CollideEvent` (e.g. 389 Long Chiến Ư Dã) independently.
+                // Persistent areas and moving missiles share the server tick path.
                 if let Some(d) = sdef.filter(|d| {
                     !CharacterStats::is_basic_attack(skill_id)
-                        && d.child_skill_id > 0
-                        && (d.missle_move_kind != 0
-                            || crate::player::is_target_zone_skill(skill_id))
-                        && !d.client_send
+                        && (d.uses_server_missiles()
+                            || (d.child_skill_id > 0
+                                && crate::player::is_target_zone_skill(skill_id)
+                                && !d.client_send))
                 }) {
                     drop(npcs);
                     let resolved = {

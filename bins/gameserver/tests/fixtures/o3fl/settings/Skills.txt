@@ -1,0 +1,5 @@
+SkillId	ChildSkillId	ChildSkillNum	MisslesForm	Param1	WaitTime	ClientSend
+138	55	10	0	32	0	0
+148	58	1	6	0	2	0
+362	171	1	6	0	0	0
+901	58	1	6	0	0	1
