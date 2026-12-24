@@ -312,7 +312,7 @@ lua_cb!(cb_tabfile_load, |ctx, lib, l| {
     };
     match ctx.root.read_text(&resolved) {
         Ok(text) => {
-            let data = TabFileData { rows: parse_tab_rows(&text) };
+            let data = Rc::new(TabFileData { rows: parse_tab_rows(&text) });
             ctx.tab_files.insert(key, data.clone());
             if let Some(a) = alias {
                 ctx.tab_files.insert(a, data);
@@ -372,7 +372,37 @@ lua_cb!(cb_tabfile_get_cell, |ctx, lib, l| {
         })
         .map(|s| s.as_str())
         .unwrap_or("");
-    push_str(lib, l, val);
+    // `KTabFile::GetString` answers the fourth argument for a missing or empty cell.
+    match read_str(lib, l, 4) {
+        Some(default) if val.is_empty() => push_str(lib, l, &default),
+        _ => push_str(lib, l, val),
+    }
+    1
+});
+
+// `TabFile_Search(file, column, value, first_row = 2)` (`0x0815f8b0`): the first row, or -1.
+lua_cb!(cb_tabfile_search, |ctx, lib, l| {
+    let key = read_str(lib, l, 1).unwrap_or_default().trim().replace('/', "\\").to_ascii_lowercase();
+    let want = read_str(lib, l, 3).unwrap_or_default();
+    let want_num = ((lib.lua_type)(l, 3) == LUA_TNUMBER).then(|| (lib.tonumberx)(l, 3, ptr::null_mut()) as i64);
+    let first = if (lib.gettop)(l) >= 4 { (lib.tointegerx)(l, 4, ptr::null_mut()).max(1) } else { 2 };
+    let row = ctx.tab_files.get(&key).and_then(|t| {
+        let col = if (lib.lua_type)(l, 2) == LUA_TNUMBER {
+            usize::try_from((lib.tointegerx)(l, 2, ptr::null_mut()) - 1).ok()?
+        } else {
+            let name = read_str(lib, l, 2)?;
+            t.rows.first()?.iter().position(|h| h.eq_ignore_ascii_case(name.trim()))?
+        };
+        t.rows.iter().enumerate().skip(first as usize - 1).find_map(|(i, r)| {
+            let cell = r.get(col)?;
+            let hit = match want_num {
+                Some(n) => cell.parse::<i64>() == Ok(n),
+                None => *cell == want,
+            };
+            hit.then_some(i as i64 + 1)
+        })
+    });
+    (lib.pushinteger)(l, row.unwrap_or(-1));
     1
 });
 

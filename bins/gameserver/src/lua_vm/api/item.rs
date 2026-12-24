@@ -266,6 +266,12 @@ lua_cb!(cb_sale, |ctx, lib, l| {
     0
 });
 
+// `LuaFoundryItem` (`0x08128450`): tells the client to open the window.
+lua_cb!(cb_foundry_item, |ctx, _lib, _l| {
+    ctx.outcome.open_enchase = true;
+    0
+});
+
 lua_cb!(cb_open_box, |ctx, _lib, _l| {
     ctx.outcome.open_box = true;
     0

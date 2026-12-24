@@ -89,6 +89,7 @@ pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
         grid_y: 0,
         grid_tab: 0,
         gold_id: 0,
+        ma_levels: [0; 6],
         gold_set_id: 0,
         gold_set_total: 0,
         magic: Vec::new(),

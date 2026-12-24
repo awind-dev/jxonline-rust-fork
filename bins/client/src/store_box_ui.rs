@@ -13,7 +13,7 @@ use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{
     page_items, place_item_tile, rgb, spawn_ini_text, spawn_item_grid, stack_text,
-    sync_item_icon, HeldItem, HeldOrigin, InventoryState, BAG_TABS,
+    sync_item_icon, HeldItem, HeldOrigin, InventoryState, BAG_GRID_H, BAG_GRID_W, BAG_TABS,
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::{
@@ -269,10 +269,10 @@ pub fn update_store_box(
         pointer.consume_left();
         // Between the cells the item stays on the mouse.
         let Some(cell) = p0.hovered_box_cell else { return };
-        let (gx, gy) = inv.find_held_item(&p0.box_items).map_or(cell, |it| put_down_cell(it, cell));
+        let (gx, gy) = inv.find_held_item(&p0).map_or(cell, |it| put_down_cell(it, cell));
         match held.origin {
             // A worn item goes to the bag only, so it stays on the mouse.
-            HeldOrigin::Worn => return,
+            HeldOrigin::Worn | HeldOrigin::Trade => return,
             HeldOrigin::StoreBox => {
                 let same_place = p0
                     .box_items
@@ -383,7 +383,7 @@ pub fn sync_store_box(
     }
 
     let page = p0.box_active_tab;
-    let held_preview = inv.find_held_item(&p0.box_items).zip(p0.hovered_box_cell).map(|(it, cell)| {
+    let held_preview = inv.find_held_item(&p0).zip(p0.hovered_box_cell).map(|(it, cell)| {
         let in_bag = inv.held.is_some_and(|h| h.origin == HeldOrigin::Bag);
         let from = in_bag.then_some((inv.bag.as_slice(), BAG_TABS));
         let mut place = DropPreview::new(it, (&p0.box_items, PAGE_COUNT), page, cell, from);
@@ -403,7 +403,7 @@ pub fn sync_store_box(
             show(&mut node, false);
             continue;
         };
-        let (x, y, w, h) = place_item_tile(&mut node, it, idx);
+        let (x, y, w, h) = place_item_tile(&mut node, it, idx, (BAG_GRID_W, BAG_GRID_H));
         let hot = p0.hovered_box_uid == Some(it.uid);
         let back = held_preview
             .and_then(|p| p.color_over(x, y, w, h))

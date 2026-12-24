@@ -54,7 +54,15 @@ const BLUE: Color = Color::srgb(100.0 / 255.0, 100.0 / 255.0, 1.0);
 /// Name colours of the VLOFFLINE `KItem::GetDesc` (`CoreClient.dll` `0x10055640`).
 const PURPLE: Color = Color::srgb(170.0 / 255.0, 30.0 / 255.0, 1.0);
 const BROKEN: Color = Color::srgb(1.0, 0.0, 66.0 / 255.0);
-const DARK_BLUE: Color = Color::srgb(120.0 / 255.0, 120.0 / 255.0, 120.0 / 255.0);
+
+/// Colours of a line that works and of a hidden line that sleeps, by quality (`0x10056779`).
+fn magic_colors(quality: u8) -> (Color, Color) {
+    match quality {
+        2 => (YELLOW, Color::srgb_u8(123, 125, 90)),
+        3 => (PURPLE, Color::srgb_u8(170, 135, 184)),
+        _ => (BLUE, Color::srgb_u8(120, 120, 120)),
+    }
+}
 
 fn series_text_color(series: u8) -> Color {
     match series {
@@ -131,7 +139,7 @@ impl ItemStories {
             self.named.get(&key(Some(item.level))).or_else(|| self.named.get(&key(None)))
         };
         // A golden item shares its numbers with a plain one.
-        let story = if item.genre == 0 && item.quality < 2 { plain() } else { named() };
+        let story = if item.genre == 0 && item.quality != 2 { plain() } else { named() };
         story.map(String::as_str)
     }
 }
@@ -271,13 +279,17 @@ pub fn item_lines(
         out.push(line(format!("Yêu cầu môn phái: {}", faction_label(faction)), need(meets.faction)));
     }
 
+    let (awake, asleep) = magic_colors(item.quality);
     let hidden = item.magic.len() / 2;
     let active = if worn.is_some() { (item.active_count as usize).min(hidden) } else { 0 };
     for (i, &(attr, value)) in item.magic.iter().enumerate() {
         // Every second line is hidden until a worn item of the right element wakes it.
         let on = i % 2 == 0 || i / 2 < active;
         let param3 = item.magic_times.get(i).copied().unwrap_or(0);
-        out.push(line(format_magic_line_with_param3(attr, value, param3), if on { BLUE } else { DARK_BLUE }));
+        out.push(line(format_magic_line_with_param3(attr, value, param3), if on { awake } else { asleep }));
+    }
+    for _ in item.magic.len()..item.enchase_slots as usize {
+        out.push(line("Chưa khảm nạm", YELLOW));
     }
     if hidden > 0 {
         let [a, b] = activators(worn.unwrap_or_else(|| equip_slot_for_detail(item.detail)));
@@ -339,9 +351,13 @@ pub fn popup_position(cursor: Vec2, size: Vec2, screen: Vec2) -> Vec2 {
 /// `KWndObjectMatrix::DropObject`: the item is centred on the cell under the cursor, then
 /// kept inside the grid. Returns its top left cell.
 pub fn put_down_cell(item: &ClientItem, cell: (u8, u8)) -> (u8, u8) {
+    put_down_cell_in(item, cell, (BAG_GRID_W, BAG_GRID_H))
+}
+
+fn put_down_cell_in(item: &ClientItem, cell: (u8, u8), (cols, rows): (usize, usize)) -> (u8, u8) {
     let (w, h) = item.dims();
     let first = |at: u8, size: usize, grid: usize| (at as usize + size.div_ceil(2)).min(grid).saturating_sub(size) as u8;
-    (first(cell.0, w, BAG_GRID_W), first(cell.1, h, BAG_GRID_H))
+    (first(cell.0, w, cols), first(cell.1, h, rows))
 }
 
 /// The cells that a carried item would take in a grid.
@@ -420,6 +436,20 @@ impl DropPreview {
         Self::new(item, (bag, BAG_TABS), tab, cell, Some((&[], 0)))
     }
 
+    /// The free cells for an item in a box of `cols` x `rows` cells that has one page.
+    pub fn in_room(item: &ClientItem, items: &[ClientItem], cell: (u8, u8), (cols, rows): (usize, usize)) -> Self {
+        let cell = put_down_cell_in(item, cell, (cols, rows));
+        let (x, y) = (cell.0 as usize, cell.1 as usize);
+        let (w, h) = item.dims();
+        let ok = x + w <= cols
+            && y + h <= rows
+            && items.iter().filter(|it| it.uid != item.uid).all(|it| {
+                let (ix, iy, (iw, ih)) = (it.grid_x as usize, it.grid_y as usize, it.dims());
+                x + w <= ix || ix + iw <= x || y + h <= iy || iy + ih <= y
+            });
+        Self { x, y, w, h, ok }
+    }
+
     /// Top left cell of the place.
     pub fn place(&self) -> (u8, u8) {
         (self.x as u8, self.y as u8)
@@ -434,7 +464,7 @@ impl DropPreview {
 
 /// The item on the mouse. While there is one, it is drawn and the cursor is hidden.
 pub fn carried_item<'a>(f: &Form, inv: &'a InventoryState, p0: &'a P0State) -> Option<&'a ClientItem> {
-    inv.find_held_item(&p0.box_items).filter(|_| f.in_game)
+    inv.find_held_item(p0).filter(|_| f.in_game)
 }
 
 /// Lets go of the carried item when its window closes, a shop opens, the player dies or talks,
@@ -459,7 +489,7 @@ pub fn release_held_item(
         || dialog.open
         || dialog.dead
         || mouse.just_released(MouseButton::Right)
-        || inv.find_held_item(&p0.box_items).is_none()
+        || inv.find_held_item(&p0).is_none()
     {
         inv.held = None;
         p0.ui_dirty = true;
@@ -559,7 +589,9 @@ pub struct HoverSources<'w, 's> {
 impl HoverSources<'_, '_> {
     fn describe(&self, item: &ClientItem, worn: Option<usize>) -> ItemTip {
         let trading = self.shop.open && worn.is_none();
-        let lines = item_lines(item, self.stories.of(item), worn, &self.stats, trading);
+        let mut lines = item_lines(item, self.stories.of(item), worn, &self.stats, trading);
+        let desc = self.p0.enchase.desc(item.uid).unwrap_or_default();
+        lines.extend(desc.iter().map(|(text, color)| line(text.clone(), *color)));
         ItemTip { icon: item.icon.clone(), cells: item.dims(), lines: wrap_lines(lines) }
     }
 
@@ -578,14 +610,15 @@ impl HoverSources<'_, '_> {
                 None => {}
             }
         }
-        if self.shop.open && self.pointer.allows(UiSurfaceKind::ShopModal) {
-            if let Some((shop_id, idx)) = self.shop.hovered_entry {
+        let on_ktc = [UiSurfaceKind::KtcPanel, UiSurfaceKind::KtcCart].into_iter().any(|s| self.pointer.allows(s));
+        if self.shop.open && (on_ktc || self.pointer.allows(UiSurfaceKind::ShopModal)) {
+            let ktc = || self.p0.ktc.hovered_good(&self.catalog).map(|i| (0, i));
+            if let Some((shop_id, idx)) = if on_ktc { ktc() } else { self.shop.hovered_entry } {
                 if let Some(entry) = self.catalog.shops.get(&shop_id).and_then(|v| v.get(idx)) {
                     let item = &entry.preview;
                     let mut lines = item_lines(item, self.stories.of(item), None, &self.stats, false);
-                    let unit = if shop_id == 0 { "Xu" } else { "lượng" };
                     let insert_at = usize::from(!lines.is_empty());
-                    lines.insert(insert_at, line(format!("Giá: {} {unit}", entry.price), YELLOW));
+                    lines.insert(insert_at, line(format!("Giá: {} lượng", entry.price), YELLOW));
                     let tip = ItemTip {
                         icon: item.icon.clone(),
                         cells: item.dims(),
@@ -594,6 +627,13 @@ impl HoverSources<'_, '_> {
                     return Some((HoverTarget::Shop(shop_id, idx), tip));
                 }
             }
+        }
+        if self.pointer.allows(UiSurfaceKind::EnchasePanel) {
+            let uid = self.p0.enchase.hovered_uid()?;
+            return of_item(self.inv.bag.iter().find(|it| it.uid == uid)?);
+        }
+        if self.pointer.allows(UiSurfaceKind::TradePanel) {
+            return of_item(self.p0.trade.hovered_item(&self.inv.bag)?);
         }
         if self.p0.box_open && self.pointer.allows(UiSurfaceKind::StoreBoxPanel) {
             let uid = self.p0.hovered_box_uid?;
@@ -890,8 +930,25 @@ mod tests {
             let lines = item_lines(&it, None, worn, &stats, false);
             ["Sinh lực", "Nội lực", "Sức mạnh", "Thân pháp"].map(|t| find(&lines, t).color)
         };
-        assert_eq!(colors(Some(2)), [BLUE, BLUE, BLUE, DARK_BLUE]);
-        assert_eq!(colors(None), [BLUE, DARK_BLUE, BLUE, DARK_BLUE]);
+        let asleep = magic_colors(1).1;
+        assert_eq!(colors(Some(2)), [BLUE, BLUE, BLUE, asleep]);
+        assert_eq!(colors(None), [BLUE, asleep, BLUE, asleep]);
+    }
+
+    #[test]
+    fn a_purple_item_shows_its_lines_and_its_empty_slots() {
+        let it = item("7 0 1 0 3 20 1 3 0 5 10 0 80 85:10,101:4 a.spr g0:1:25:25:1:3:0:0:0:0:0:-1:0:0:0:3:80:0:6 Kiem");
+        assert_eq!(it.enchase_slots, 6);
+        let lines = item_lines(&it, None, None, &PlayerStats::default(), false);
+        assert_eq!(find(&lines, "Sinh lực").color, PURPLE);
+        assert_eq!(find(&lines, "độc").color, Color::srgb_u8(170, 135, 184));
+        let empty: Vec<_> = lines.iter().filter(|l| l.text == "Chưa khảm nạm").collect();
+        assert_eq!(empty.len(), 4);
+        assert!(empty.iter().all(|l| l.color == YELLOW));
+        let gold = item_lines(&sword(2, 0, 25, "85:10,101:4"), None, None, &PlayerStats::default(), false);
+        assert_eq!(find(&gold, "Sinh lực").color, YELLOW);
+        assert_eq!(find(&gold, "độc").color, Color::srgb_u8(123, 125, 90));
+        assert!(!gold.iter().any(|l| l.text == "Chưa khảm nạm"));
     }
 
     #[test]

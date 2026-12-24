@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: epic
 priority: 2
 parent: 0uix
 deps: []
-owner:
+owner: hukadev
 ---
 
 # [Epic] Giao diện vật phẩm, đồ tím và khảm nạm theo client VLOFFLINE
@@ -33,9 +33,9 @@ Chủ dự án đã chốt: vật phẩm trắng, xanh, tím và Hoàng Kim nhì
 
 ## Hoàn thành khi
 
-- [ ] Vật phẩm trắng, xanh, tím và Hoàng Kim hiển thị giống VLOFFLINE ở mọi cửa sổ có vật phẩm.
-- [ ] Người chơi khảm được một món tím từ ô trống đến đủ 6 dòng.
-- [ ] Mọi task con đã `done`.
+- [x] Vật phẩm trắng, xanh, tím và Hoàng Kim hiển thị giống VLOFFLINE ở mọi cửa sổ có vật phẩm.
+- [x] Người chơi khảm được một món tím từ ô trống đến đủ 6 dòng.
+- [x] Mọi task con đã `done`.
 
 ## Ngoài phạm vi
 

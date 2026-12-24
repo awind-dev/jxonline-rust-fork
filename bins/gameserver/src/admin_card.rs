@@ -88,6 +88,9 @@ const BLUE_SLOTS: [&str; 10] = [
     "Ngọc bội",
 ];
 
+/// The kinds of `BLUE_SLOTS` that `magicattriblevel.txt` has lines for.
+const PURPLE_KINDS: [u8; 7] = [0, 1, 2, 5, 6, 7, 8];
+
 const LEVELS: [i32; 8] = [60, 80, 90, 100, 120, 150, 180, 200];
 const REPUTE_GAINS: [i32; 5] = [1, 10, 50, 100, 500];
 const SILVER_PER_VAN: i64 = 10_000;
@@ -142,6 +145,9 @@ enum Page {
     Gold,
     Horses(usize),
     Blue(usize),
+    Purple { filled: bool },
+    Ores,
+    AttributeOres,
     Levels,
     Points,
     Repute,
@@ -163,6 +169,13 @@ enum Action {
     SectGold(u16),
     Horse { particular: u16, level: i32 },
     Blue(u8),
+    Purple { detail: u8, filled: bool },
+    /// Three Huyền Tinh of one level.
+    Stones(i32),
+    /// One empty ore for each slot.
+    EmptyOres,
+    /// One level-10 ore for each slot, for one kind of item.
+    AttributeOres(u8),
     SetLevel(i32),
     AddLevels(i32),
     Ask(Points),
@@ -234,6 +247,7 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
             magic_times: Vec::new(),
             base_price: 0,
             magic: Vec::new(),
+            ma_levels: [0; 6],
         });
     match role.stats.add_to_bag(card) {
         Ok((tab, _, _)) => {
@@ -340,6 +354,9 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 ("Bộ trang bị Hoàng Kim".into(), Action::Open(Page::Gold)),
                 ("Ngựa yêu cầu cấp 80 trở lên".into(), Action::Open(Page::Horses(0))),
                 ("Trang bị xanh ngẫu nhiên".into(), Action::Open(Page::Blue(0))),
+                ("Trang bị tím ngẫu nhiên".into(), Action::Open(Page::Purple { filled: true })),
+                ("Trang bị tím 6 ô trống".into(), Action::Open(Page::Purple { filled: false })),
+                ("Huyền Tinh và khoáng thạch".into(), Action::Open(Page::Ores)),
                 ("Chọn cấp".into(), Action::Open(Page::Levels)),
                 ("Nhận điểm".into(), Action::Open(Page::Points)),
                 ("Đổi hệ & Môn phái".into(), Action::Open(Page::Series)),
@@ -473,6 +490,27 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 paginated(page, options, Page::Blue),
             )
         }
+        Page::Ores => (
+            "Chọn nguyên liệu khảm nạm (khoáng thạch theo hệ nhân vật)",
+            (1..=10)
+                .map(|lv| (format!("3 Huyền Tinh cấp {lv}"), Action::Stones(lv)))
+                .chain([
+                    ("6 khoáng thạch trống".into(), Action::EmptyOres),
+                    ("Khoáng thạch có thuộc tính cấp 10".into(), Action::Open(Page::AttributeOres)),
+                ])
+                .collect(),
+        ),
+        Page::AttributeOres => (
+            "Chọn loại trang bị sẽ khảm",
+            PURPLE_KINDS.map(|detail| (BLUE_SLOTS[detail as usize].into(), Action::AttributeOres(detail))).into(),
+        ),
+        Page::Purple { filled } => (
+            if filled { "Chọn loại trang bị tím" } else { "Chọn loại trang bị tím 6 ô trống" },
+            PURPLE_KINDS
+                .iter()
+                .map(|&detail| (BLUE_SLOTS[detail as usize].into(), Action::Purple { detail, filled }))
+                .collect(),
+        ),
     };
     if !matches!(page, Page::Main) {
         out.push_str("\\n");
@@ -831,12 +869,25 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
         Action::Blue(detail) => catalog
             .make_card_blue(detail, role.stats.series, next_uid(world))
             .map(|item| vec![item]),
+        Action::Purple { detail, filled } => catalog
+            .make_card_purple(detail, role.stats.series, filled, next_uid(world))
+            .map(|item| vec![item]),
+        Action::Stones(level) => {
+            (0..3).map(|_| catalog.make_ore(1, 147, level, 0, 0, next_uid(world))).collect()
+        }
+        Action::EmptyOres => {
+            (149..=154).map(|kind| catalog.make_ore(1, kind, 1, role.stats.series, 0, next_uid(world))).collect()
+        }
+        Action::AttributeOres(detail) => {
+            Some(catalog.make_card_ores(detail, role.stats.series, || next_uid(world)))
+        }
         _ => unreachable!(),
     };
     let Some(items) = items.filter(|items| !items.is_empty()) else {
         return ("dlg_close\nmsg Thiếu dữ liệu trang bị.\n".into(), false);
     };
     let count = items.len();
+    let what = if items[0].is_ore() { "nguyên liệu" } else { "trang bị" };
     // Stage placement so an interrupted grant or a full bag cannot leave part of a set behind.
     let mut staged = role.stats.clone();
     for item in items {
@@ -850,7 +901,7 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
     role.stats.bag = staged.bag;
     (
         format!(
-            "dlg_close\nmsg Đã nhận {count} trang bị.\n{}",
+            "dlg_close\nmsg Đã nhận {count} {what}.\n{}",
             role.stats.inv_lines()
         ),
         true,

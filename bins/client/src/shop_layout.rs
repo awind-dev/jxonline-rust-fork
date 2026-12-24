@@ -1,16 +1,20 @@
-//! Authentic NPC Shop window ("Cửa Hàng") layout from SHXT 2006 `Ui/ui3/npc买卖界面.ini`.
-//! Values are in original 800x600 UI pixels and scaled by `bag_layout::SCALE`.
+//! NPC shop window ("Cửa hàng") from the VLOFFLINE `UiShop.ini`, and its buy box from
+//! `UiTradeConfirmWnd.ini`. Values are in original pixels (800x600 UI); the windows scale them
+//! by `bag_layout::SCALE`. The art lives in `vltk_vi`, because Chinese art with the same names
+//! exists in the original folders.
 
 use crate::bag_layout::BtnSpec;
 
 pub type Rect4 = (f32, f32, f32, f32);
 
-/// `[Main]` from SHXT 2006 `npc买卖界面.ini` (`买卖面板.spr` native size is `214x430`).
-pub const SHOP_IMG: &str = r"\spr\Ui3\买卖\买卖面板.spr";
-pub const SHOP_W: f32 = 214.0;
+/// `[Main]`: the part that takes the mouse. The art is 214 wide and has the cells drawn in.
+pub const SHOP_IMG: &str = r"\Spr\Ui3\vltk_vi\npcshop_panel.spr";
+pub const SHOP_LEFT: f32 = 40.0;
+pub const SHOP_TOP: f32 = 40.0;
+pub const SHOP_W: f32 = 211.0;
 pub const SHOP_H: f32 = 430.0;
 
-/// `[ItemBox]`: 6×10 item grid inside `买卖面板.spr`.
+/// `[ItemBox]`: 6x10 units of 28 px, `UnitBorder=2`.
 pub const ITEM_BOX_LEFT: f32 = 24.0;
 pub const ITEM_BOX_TOP: f32 = 72.0;
 pub const GRID_COLS: usize = 6;
@@ -20,9 +24,11 @@ pub const ITEM_BOX_W: f32 = GRID_COLS as f32 * CELL; // 168.0
 pub const ITEM_BOX_H: f32 = GRID_ROWS as f32 * CELL; // 280.0
 pub const PAGE_CAP: usize = GRID_COLS * GRID_ROWS; // 60 items per page (1x1)
 
-/// `[Main]` and child widgets from SHXT 2006 `Ui/ui3/买卖确认.ini` (Trade Confirm popup).
-pub const CONFIRM_IMG: &str = r"\Spr\Ui3\特殊对话条\输入文字条.spr";
-pub const CONFIRM_BUY_IMG: &str = r"\Spr\Ui3\特殊对话条\输入文字条－买进.spr";
+/// `[Main]` and `[BuyImg]` of `UiTradeConfirmWnd.ini`. All its texts have `Font=12`.
+pub const CONFIRM_IMG: &str = r"\Spr\Ui3\vltk_vi\confirm_panel.spr";
+pub const CONFIRM_BUY_IMG: &str = r"\Spr\Ui3\vltk_vi\confirm_buy.spr";
+pub const CONFIRM_FONT: f32 = 12.0;
+pub const CONFIRM_NAME_BORDER_RGB: (u8, u8, u8) = (255, 0, 0);
 pub const CONFIRM_W: f32 = 122.0;
 pub const CONFIRM_H: f32 = 115.0;
 pub const CONFIRM_BUY_POS: (f32, f32) = (4.0, 4.0);
@@ -65,10 +71,10 @@ impl ConfirmBtn {
             disable: None,
         };
         match self {
-            ConfirmBtn::Inc => b(r"\Spr\Ui3\特殊对话条\输入文字条－加数量.spr", (83.0, 49.0, 17.0, 17.0)),
-            ConfirmBtn::Dec => b(r"\Spr\Ui3\特殊对话条\输入文字条－减数量.spr", (101.0, 49.0, 17.0, 17.0)),
-            ConfirmBtn::Ok => b(r"\Spr\Ui3\特殊对话条\输入文字条－确定.spr", (5.0, 92.0, 56.0, 18.0)),
-            ConfirmBtn::Cancel => b(r"\Spr\Ui3\特殊对话条\输入文字条－取消.spr", (61.0, 92.0, 56.0, 18.0)),
+            ConfirmBtn::Inc => b(r"\Spr\Ui3\vltk_vi\confirm_inc.spr", (83.0, 49.0, 17.0, 17.0)),
+            ConfirmBtn::Dec => b(r"\Spr\Ui3\vltk_vi\confirm_dec.spr", (101.0, 49.0, 17.0, 17.0)),
+            ConfirmBtn::Ok => b(r"\Spr\Ui3\vltk_vi\money_ok.spr", (5.0, 92.0, 56.0, 18.0)),
+            ConfirmBtn::Cancel => b(r"\Spr\Ui3\vltk_vi\money_cancel.spr", (61.0, 92.0, 56.0, 18.0)),
         }
     }
 }
@@ -93,7 +99,7 @@ impl ShopBtn {
         ShopBtn::Close,
     ];
 
-    /// Exact coordinates and Vietnamese SPR sizes from SHXT 2006 `Ui/ui3/npc买卖界面.ini`.
+    /// The ini section.
     pub fn spec(self) -> BtnSpec {
         let b = |path, (left, top, w, h): Rect4, over| BtnSpec {
             path,
@@ -107,12 +113,12 @@ impl ShopBtn {
             disable: None,
         };
         match self {
-            ShopBtn::Buy => b(r"\Spr\Ui3\买卖\买卖面板买.spr", (7.0, 370.0, 57.0, 28.0), None),
-            ShopBtn::Sell => b(r"\Spr\Ui3\买卖\买卖面板卖.spr", (63.0, 370.0, 36.0, 28.0), None),
-            ShopBtn::Repair => b(r"\Spr\Ui3\买卖\买卖面板修.spr", (99.0, 370.0, 43.0, 28.0), None),
-            ShopBtn::PrevPage => b(r"\Spr\Ui3\买卖\买卖面板－左.spr", (43.0, 353.0, 10.0, 16.0), Some(2)),
-            ShopBtn::NextPage => b(r"\Spr\Ui3\买卖\买卖面板－右.spr", (165.0, 353.0, 10.0, 16.0), Some(2)),
-            ShopBtn::Close => b(r"\spr\Ui3\道具\道具－关闭.spr", (142.0, 370.0, 65.0, 28.0), Some(2)),
+            ShopBtn::Buy => b(r"\Spr\Ui3\vltk_vi\npcshop_buy.spr", (7.0, 370.0, 57.0, 28.0), None),
+            ShopBtn::Sell => b(r"\Spr\Ui3\vltk_vi\npcshop_sell.spr", (63.0, 370.0, 36.0, 28.0), None),
+            ShopBtn::Repair => b(r"\Spr\Ui3\vltk_vi\npcshop_repair.spr", (99.0, 370.0, 43.0, 28.0), None),
+            ShopBtn::PrevPage => b(r"\Spr\Ui3\买卖\买卖面板－左.spr", (43.0, 353.0, 10.0, 16.0), None),
+            ShopBtn::NextPage => b(r"\Spr\Ui3\买卖\买卖面板－右.spr", (165.0, 353.0, 10.0, 16.0), None),
+            ShopBtn::Close => b(r"\Spr\Ui3\vltk_vi\bag_close.spr", (142.0, 370.0, 65.0, 28.0), Some(2)),
         }
     }
 }
@@ -189,16 +195,52 @@ fn mark_fit(grid: &mut [[bool; GRID_COLS]; GRID_ROWS], gx: usize, gy: usize, w: 
 mod tests {
     use super::*;
     use crate::files::Files;
+    use crate::ui::Ini;
 
     #[test]
-    fn shop_shxt_2006_art_exists_and_matches_dimensions() {
+    fn the_layout_is_the_one_of_the_ini_files() {
         let root = std::path::Path::new("../../data/client");
         if !root.is_dir() {
             return;
         }
         let files = Files::scan(root);
-        let bg = files.spr(SHOP_IMG).expect("买卖面板.spr missing");
-        assert_eq!((bg.width as f32, bg.height as f32), (SHOP_W, SHOP_H));
+        let (shop, confirm) = (Ini::load(&files, "UiShop"), Ini::load(&files, "UiTradeConfirmWnd"));
+        let rect = |ini: &Ini, s: &str| {
+            let r = ini.rect(s);
+            (r.x, r.y, r.w, r.h)
+        };
+        assert_eq!(rect(&shop, "Main"), (SHOP_LEFT, SHOP_TOP, SHOP_W, SHOP_H));
+        assert_eq!(rect(&shop, "ItemBox"), (ITEM_BOX_LEFT, ITEM_BOX_TOP, ITEM_BOX_W, ITEM_BOX_H));
+        assert_eq!((shop.num("ItemBox", "HUnits"), shop.num("ItemBox", "VUnits")), (GRID_COLS as f32, GRID_ROWS as f32));
+        let check = |ini: &Ini, section: &str, s: BtnSpec| {
+            assert_eq!((s.left, s.top, s.w, s.h), rect(ini, section), "{section}");
+            assert_eq!(s.over.is_some(), ini.num(section, "Over") > 0.0, "{section}");
+        };
+        let sections = ["BuyBtn", "SellBtn", "RepairBtn", "LeftBtn", "RightBtn", "CloseBtn"];
+        ShopBtn::ALL.into_iter().zip(sections).for_each(|(b, s)| check(&shop, s, b.spec()));
+        let sections = ["Increase", "Decrease", "OkBtn", "CancelBtn"];
+        ConfirmBtn::ALL.into_iter().zip(sections).for_each(|(b, s)| check(&confirm, s, b.spec()));
+        assert_eq!(rect(&confirm, "Main"), (0.0, 0.0, CONFIRM_W, CONFIRM_H));
+        assert_eq!((confirm.num("BuyImg", "Left"), confirm.num("BuyImg", "Top")), CONFIRM_BUY_POS);
+        for (section, r) in [
+            ("ItemName", CONFIRM_NAME_RECT),
+            ("BuyNumber", CONFIRM_QTY_RECT),
+            ("Price", CONFIRM_PRICE_RECT),
+            ("MoneyUnit", CONFIRM_CURRENCY_RECT),
+        ] {
+            assert_eq!(rect(&confirm, section), r, "{section}");
+        }
+    }
+
+    #[test]
+    fn the_art_is_in_the_client_data_at_its_size() {
+        let root = std::path::Path::new("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(root);
+        let bg = files.spr(SHOP_IMG).expect("npcshop_panel.spr missing");
+        assert_eq!((bg.width, bg.height), (214, 430));
 
         for btn in ShopBtn::ALL {
             let spec = btn.spec();

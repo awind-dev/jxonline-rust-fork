@@ -309,6 +309,7 @@ pub(super) fn emit_script_outcome(
                     grid_y: u8::MAX,
                     grid_tab: 0,
                     gold_id: 0,
+                    ma_levels: [0; 6],
                     gold_set_id: 0,
                     gold_set_total: 0,
             magic_level_sum: 0,
@@ -368,6 +369,9 @@ pub(super) fn emit_script_outcome(
         role.open_box_at = Some((role.world, role.x, role.y));
         role.stats.ensure_grids_placed();
         emit_store_box_lines(role, out);
+    }
+    if outcome.open_enchase {
+        out.push_str("enchase_open\n");
     }
     if outcome.open_datau {
         emit_datau_lines(role, true, out);
@@ -1359,10 +1363,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             .equipped
             .iter()
             .flatten()
-            .any(|i| i.quality >= 2 && i.detail != 10);
+            .any(|i| i.quality == 2 && i.detail != 10);
         let needs_sect_weapons = !required_weapon_codes.iter().all(|&wc| {
             s.equipped[2].as_ref().is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
-                || s.bag.iter().any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc)
+                || s.bag.iter().any(|it| it.quality == 2 && (it.detail as i32) * 100 + it.particular as i32 == wc)
         });
         let needs_vip_stats = s.strength < 150 || s.dexterity < 150 || s.vitality < 150 || s.energy < 100 || s.equipped[10].is_none();
         if is_vip && (s.level < 150 || s.series != vip_series || !has_gold || !has_canonical_skills || needs_sect_weapons || needs_vip_stats) {
@@ -1459,7 +1463,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     .is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
                     || s.bag
                         .iter()
-                        .any(|it| it.quality >= 2 && (it.detail as i32) * 100 + it.particular as i32 == wc);
+                        .any(|it| it.quality == 2 && (it.detail as i32) * 100 + it.particular as i32 == wc);
                 if !already {
                     let uid = wp.uid;
                     if s.add_to_bag(wp).is_ok() && idx == 0 {
@@ -4051,7 +4055,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             crate::team::command(world, &name, verb, &mut parts)
         }
-        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_remove"
+        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_move" | "trade_remove"
         | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"
         | "trade_cancel" => {
             let Some(name) = account.clone() else {
@@ -4321,6 +4325,26 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             save_account_snapshot(world, &name);
             reply
+        }
+        "enchase" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let reply = crate::enchase::request(world, &name, parts);
+            save_account_snapshot(world, &name);
+            reply
+        }
+        "enchase_preview" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            crate::enchase::preview(world, &name, parts)
+        }
+        "itemdesc" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            crate::enchase::describe(world, &name, parts.next())
         }
         "dropitem" => {
             let Some(name) = account.clone() else {

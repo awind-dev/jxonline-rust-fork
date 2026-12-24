@@ -10,8 +10,8 @@ use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{load_icon, InGameUiState, PlayerStats, UiBlocker};
 use crate::bag_layout::{
-    cell_rect, item_rect, money_text, tab_colors, tab_rect, xu_text, BagBtn, BAG_IMG, CELL, GOLD_ICON, GOLD_RECT, GOLD_RGB,
-    GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
+    item_rect, money_text, tab_colors, tab_rect, xu_text, BagBtn, BAG_IMG, CELL, GOLD_ICON, GOLD_RECT, GOLD_RGB,
+    GRID_LEFT, GRID_TOP, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
     TAB_FONT, TAB_TEXT_RGB, TITLE_IMG, TITLE_LEFT, TITLE_TOP,
 };
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
@@ -204,7 +204,7 @@ pub fn client_faction_id(faction: &str) -> Option<u8> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ClientItem {
     pub uid: u32,
     pub genre: u8,
@@ -232,9 +232,12 @@ pub struct ClientItem {
     pub grid_x: u8,
     pub grid_y: u8,
     pub grid_tab: u8,
+    /// 1-based row of `goldequip.txt`; 0 is not Hoàng Kim.
+    pub gold_id: u16,
+    /// Enchasing slots of a purple item. `magic` holds the filled ones, in order.
+    pub enchase_slots: u8,
     pub gold_set_id: u16,
     pub gold_set_total: u8,
-    pub gold_id: u16,
     pub magic_level_sum: i32,
     pub base_price: i32,
     pub magic: Vec<(u16, i32)>,
@@ -353,6 +356,7 @@ impl ClientItem {
             magic_level_sum,
             base_price,
             gold_id,
+            enchase_slots,
             name_start,
         ) = if let Some(rest) = p[15].strip_prefix('g') {
             let segs: Vec<&str> = rest.split(':').collect();
@@ -404,16 +408,17 @@ impl ClientItem {
                         m_lv_sum,
                         b_price,
                         g_id,
+                        segs.get(18).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0).min(6),
                         16usize,
                     )
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, 15usize)
             }
         } else {
-            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 15usize)
+            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, 15usize)
         };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -447,9 +452,10 @@ impl ClientItem {
             grid_x,
             grid_y,
             grid_tab,
+            gold_id,
+            enchase_slots,
             gold_set_id,
             gold_set_total,
-            gold_id,
             magic_level_sum,
             base_price,
             magic,
@@ -589,15 +595,18 @@ pub enum HeldOrigin {
     StoreBox,
     /// An equipment slot of the status window. The item stays worn until it is put in the bag.
     Worn,
+    /// My box of the trade window.
+    Trade,
 }
 
 impl HeldOrigin {
     /// The window that the item comes from is open.
     pub fn window_open(self, ui_state: &InGameUiState, p0: &P0State) -> bool {
         match self {
-            HeldOrigin::Bag => ui_state.inventory_open,
+            HeldOrigin::Bag => ui_state.inventory_open || p0.trade.open,
             HeldOrigin::StoreBox => p0.box_open,
             HeldOrigin::Worn => ui_state.status_open,
+            HeldOrigin::Trade => p0.trade.open,
         }
     }
 }
@@ -640,11 +649,12 @@ pub struct InventoryState {
 }
 
 impl InventoryState {
-    pub fn find_held_item<'a>(&'a self, box_items: &'a [ClientItem]) -> Option<&'a ClientItem> {
+    pub fn find_held_item<'a>(&'a self, p0: &'a P0State) -> Option<&'a ClientItem> {
         let held = self.held?;
         match held.origin {
             HeldOrigin::Bag => self.bag.iter().find(|i| i.uid == held.uid),
-            HeldOrigin::StoreBox => box_items.iter().find(|i| i.uid == held.uid),
+            HeldOrigin::StoreBox => p0.box_items.iter().find(|i| i.uid == held.uid),
+            HeldOrigin::Trade => p0.trade.mine.items.iter().find(|i| i.uid == held.uid),
             HeldOrigin::Worn => self.equipped[self.held_worn_slot()?].as_ref(),
         }
     }
@@ -757,8 +767,7 @@ pub(crate) fn spawn_ini_text(
     });
 }
 
-/// `[ItemBox]` of the bag and the chest, which have the same place and size. The art draws
-/// the cells; the nodes take the hover, the held-item preview and a pool of item tiles.
+/// `[ItemBox]` of the bag and the chest, which have the same place and size.
 pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
     w: &mut ChildSpawnerCommands,
     cell: impl Fn(u8, u8) -> C,
@@ -766,23 +775,37 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
     icon: impl Fn(usize) -> I,
     count: impl Fn(usize) -> N,
 ) {
+    spawn_item_grid_at(w, (GRID_LEFT, GRID_TOP), (BAG_GRID_W, BAG_GRID_H), cell, tile, icon, count);
+}
+
+/// A box of `cols` x `rows` cells at an ini place. The art draws the cells; the nodes take the
+/// hover, the held-item preview and a pool of item tiles.
+pub(crate) fn spawn_item_grid_at<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
+    w: &mut ChildSpawnerCommands,
+    (left, top): (f32, f32),
+    (cols, rows): (usize, usize),
+    cell: impl Fn(u8, u8) -> C,
+    tile: impl Fn(usize) -> T,
+    icon: impl Fn(usize) -> I,
+    count: impl Fn(usize) -> N,
+) {
     w.spawn(Node {
         position_type: PositionType::Absolute,
-        left: Val::Px(GRID_LEFT * SCALE),
-        top: Val::Px(GRID_TOP * SCALE),
-        width: Val::Px(GRID_W * SCALE),
-        height: Val::Px(GRID_ROWS as f32 * CELL * SCALE),
+        left: Val::Px(left * SCALE),
+        top: Val::Px(top * SCALE),
+        width: Val::Px(cols as f32 * CELL * SCALE),
+        height: Val::Px(rows as f32 * CELL * SCALE),
         ..default()
     })
     .with_children(|grid| {
-        for gy in 0..BAG_GRID_H {
-            for gx in 0..BAG_GRID_W {
-                let (l, t, cw, ch) = cell_rect(gx, gy);
+        for gy in 0..rows {
+            for gx in 0..cols {
+                let (l, t, cw, ch) = item_rect(gx, gy, 1, 1);
                 grid.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px((l - GRID_LEFT) * SCALE),
-                        top: Val::Px((t - GRID_TOP) * SCALE),
+                        left: Val::Px(l * SCALE),
+                        top: Val::Px(t * SCALE),
                         width: Val::Px(cw * SCALE),
                         height: Val::Px(ch * SCALE),
                         border: UiRect::all(Val::Px(1.0)),
@@ -794,7 +817,7 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
                 ));
             }
         }
-        for idx in 0..BAG_CAPACITY {
+        for idx in 0..cols * rows {
             grid.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -828,9 +851,14 @@ pub(crate) fn spawn_item_grid<C: Bundle, T: Bundle, I: Bundle, N: Bundle>(
     });
 }
 
-/// Puts the tile of `it` on its grid cells. Returns its `(x, y, w, h)` in cells.
-pub(crate) fn place_item_tile(node: &mut Node, it: &ClientItem, idx: usize) -> (usize, usize, usize, usize) {
-    let (gx, gy) = item_grid_pos(it, idx, BAG_GRID_W, BAG_GRID_H);
+/// Puts the tile of `it` on its cells of a grid of `cols` x `rows`. Returns its `(x, y, w, h)` in cells.
+pub(crate) fn place_item_tile(
+    node: &mut Node,
+    it: &ClientItem,
+    idx: usize,
+    (cols, rows): (usize, usize),
+) -> (usize, usize, usize, usize) {
+    let (gx, gy) = item_grid_pos(it, idx, cols, rows);
     let (w, h) = it.dims();
     let (l, t, px_w, px_h) = item_rect(gx, gy, w, h);
     node.display = Display::Flex;
@@ -982,13 +1010,14 @@ pub fn update_inventory_ui(
     inv.click_consumed = false;
 
     if let Some(held) = inv.held {
-        if !held.origin.window_open(&ui_state, &p0) || inv.find_held_item(&p0.box_items).is_none() {
+        if !held.origin.window_open(&ui_state, &p0) || inv.find_held_item(&p0).is_none() {
             inv.held = None;
         }
     }
 
     if f.in_game && !dialog.open && !dialog.dead {
-        let pressed = mouse.just_pressed(MouseButton::Left);
+        // The server refuses to drop an item during a trade.
+        let pressed = mouse.just_pressed(MouseButton::Left) && !p0.trade.open;
         if let Some(uid) = world_click_drop(inv.held, pressed, ui_pointer.pointer_over_ui) {
             inv.pending_drop = Some(uid);
             inv.held = None;
@@ -1002,7 +1031,7 @@ pub fn update_inventory_ui(
     if !f.in_game || !equip_slots_live(ui_state.inventory_open, ui_state.status_open) || dialog.open || dialog.dead {
         inv.hovered = None;
         inv.hovered_bag_cell = None;
-        if !p0.box_open {
+        if !p0.box_open && !p0.trade.open {
             inv.held = None;
         }
         return;
@@ -1032,7 +1061,7 @@ pub fn update_inventory_ui(
         if new_hover.is_none() {
             let page = page_items(&inv.bag, inv.active_tab);
             for (tile, cn, tf) in &bag_q {
-                if let Some(&idx) = page.get(tile.0) {
+                if let Some(&idx) = page.get(tile.0).filter(|&&i| !p0.enchase.holds(inv.bag[i].uid)) {
                     if cn.size.x > 0.0 && bag_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)) {
                         new_hover = Some(InvSlotRef::Bag(idx));
                         break;
@@ -1075,6 +1104,7 @@ pub fn update_inventory_ui(
                         inv.pending_box_equip = Some((held.uid, Some(slot)));
                     }
                     // Only its own slot takes it back.
+                    HeldOrigin::Trade => return,
                     HeldOrigin::Worn if inv.held_worn_slot() != Some(slot) => {
                         ui_pointer.consume_left();
                         return;
@@ -1087,7 +1117,7 @@ pub fn update_inventory_ui(
                 p0.ui_dirty = true;
                 audio.play_ui(UiSound::PickPutItem);
             } else if let Some(cell) = inv.hovered_bag_cell {
-                let (gx, gy) = inv.find_held_item(&p0.box_items).map_or(cell, |it| put_down_cell(it, cell));
+                let (gx, gy) = inv.find_held_item(&p0).map_or(cell, |it| put_down_cell(it, cell));
                 let dst_tab = inv.active_tab;
                 match held.origin {
                     HeldOrigin::Bag => {
@@ -1103,9 +1133,10 @@ pub fn update_inventory_ui(
                     HeldOrigin::StoreBox => {
                         inv.pending_box_take = Some((held.uid, Some((dst_tab, gx, gy))));
                     }
+                    HeldOrigin::Trade => return,
                     HeldOrigin::Worn => {
                         let free = inv
-                            .find_held_item(&p0.box_items)
+                            .find_held_item(&p0)
                             .is_some_and(|it| DropPreview::of_worn(it, &inv.bag, dst_tab, cell).ok);
                         let Some(slot) = inv.held_worn_slot().filter(|_| free) else {
                             ui_pointer.consume_left();
@@ -1338,7 +1369,7 @@ pub fn sync_inventory_ui(
         face.set_if_neq(ItemFace { back, glow });
     }
 
-    let held_preview = inv.find_held_item(&p0.box_items).zip(inv.hovered_bag_cell).map(|(it, cell)| {
+    let held_preview = inv.find_held_item(&p0).zip(inv.hovered_bag_cell).map(|(it, cell)| {
         if inv.held_worn_slot().is_some() {
             return DropPreview::of_worn(it, &inv.bag, inv.active_tab, cell);
         }
@@ -1354,15 +1385,15 @@ pub fn sync_inventory_ui(
 
     let page = page_items(&inv.bag, inv.active_tab);
     for (btn, mut node, mut face) in &mut bag_btns {
-        // The carried item is on the mouse, not in its cells.
-        let carried = |it: &ClientItem| inv.held == Some(HeldItem { origin: HeldOrigin::Bag, uid: it.uid });
+        // The carried item is on the mouse and a material in the khảm nạm window.
+        let carried = |it: &ClientItem| p0.enchase.holds(it.uid) || inv.held == Some(HeldItem { origin: HeldOrigin::Bag, uid: it.uid });
         let Some((idx, it)) = page.get(btn.0).map(|&i| (i, &inv.bag[i])).filter(|(_, it)| !carried(it)) else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
             continue;
         };
-        let (gx, gy, w, h) = place_item_tile(&mut node, it, idx);
+        let (gx, gy, w, h) = place_item_tile(&mut node, it, idx, (BAG_GRID_W, BAG_GRID_H));
         let hot = inv.hovered == Some(InvSlotRef::Bag(idx));
         let back = held_preview
             .and_then(|p| p.color_over(gx, gy, w, h))
@@ -1642,7 +1673,7 @@ mod tests {
         let mut world = wearing(UiSurfaceKind::StatusPanel, InvEquipSlotBtn(2));
         assert_eq!(release(&mut world, MouseButton::Left), None, "nothing goes to the server yet");
         let inv = world.resource::<InventoryState>();
-        assert_eq!((inv.held, inv.find_held_item(&[]).map(|i| i.uid)), (WORN, Some(7)));
+        assert_eq!((inv.held, inv.find_held_item(&P0State::default()).map(|i| i.uid)), (WORN, Some(7)));
         assert!(inv.equipped_in_slot(2).is_none() && inv.equipped[2].is_some(), "the slot looks empty");
         assert_eq!(world_click_drop(inv.held, true, false), None, "a click on the ground does not drop it");
         assert_eq!(release(&mut world, MouseButton::Left), None);

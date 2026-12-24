@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 3
 parent: sh4n
 deps: [fyee]
-owner:
+owner: hukadev
 ---
 
 # [Client] Bố cục hành trang, rương, nhân vật và cửa hàng theo VLOFFLINE
@@ -21,9 +21,15 @@ Hành trang, rương và cửa sổ nhân vật đã dựng từ ini của VLOFF
 
 ## Hoàn thành khi
 
-- [ ] Mỗi cửa sổ có test so vị trí và kích thước với ini.
-- [ ] Mua, bán và sửa vẫn chạy như trước.
+- [x] Mỗi cửa sổ có test so vị trí và kích thước với ini.
+- [x] Mua, bán và sửa vẫn chạy như trước.
 
 ## Ngoài phạm vi
 
 Kỳ Trân Các (`yfwc`). Các cửa sổ không có vật phẩm.
+
+## Kết quả
+
+- Hành trang, rương và nhân vật đã khớp ini. Test đọc trực tiếp các file ini.
+- Cửa hàng theo `UiShop.ini`, ô đồ vẽ như hành trang và kéo được bằng chuột (`Moveable=1`).
+- Hộp mua theo `UiTradeConfirmWnd.ini`.

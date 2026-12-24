@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: sh4n
@@ -24,14 +24,9 @@ owner: huynq55-v3
 
 ## Hoàn thành khi
 
-- [x] Mặc đồ Hoàng Kim không còn vòng sáng, ở cả nhân vật mình và người khác. (Giữ `GOLDEN_HALO_SPR` cho fallback vòng sáng boss/tinh anh trong `p0_ui.rs` và giữ kỹ năng La Hán Trận.)
-- [x] Món có dòng trong `GoldEquipRes.txt` hiện đúng bộ phận của bảng, có test. *(Đã đồng bộ `goldequipres.txt` từ SHXT 2006 `update01.pak` sang cả `data/client/` và `data/server/` (kèm `004/`), truyền `gold_id` qua giao thức item và `player` cho người chơi khác, gọi `gold_equip_res` trong `appearance_from_equipped_with_gold` kèm unit test.)*
-- [ ] Màu tên đồ rơi có địa chỉ hàm gốc ghi trong `RE.md`. *(Máy hiện tại không có `CoreClient.dll` của VLOFFLINE để đọc địa chỉ màu tên đồ rơi. Đã tìm thấy `data/client/settings/obj/objnamecolor.ini` của SHXT 2006.)*
-
-## Ghi chú tiến độ
-
-- Giữ `status: open` theo `tasks/README.md` vì còn mục màu tên đồ rơi (`drop_label_color`) cần đối chiếu `CoreClient.dll` của VLOFFLINE.
-- Đã kiểm chứng từ `re/dump/jx_linux_y`: khi cột 2 (`nResIndex`) trống, `KItemChangeRes::LoadEquipRes` (`0x080710b0`) dùng giá trị mặc định `2` (chỉ số 0-based là `0`). Khi không tìm thấy `nPartPos != 0`, `GetEquipRes` (`0x08070cf0`) fallback về `nPartPos = 0`.
+- [x] Mặc đồ Hoàng Kim không còn vòng sáng, ở cả nhân vật mình và người khác.
+- [x] Món có dòng trong `GoldEquipRes.txt` hiện đúng bộ phận của bảng, có test.
+- [x] Màu tên đồ rơi có địa chỉ hàm gốc ghi trong `RE.md`.
 
 ## Ngoài phạm vi
 

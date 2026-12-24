@@ -334,6 +334,7 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         grid_y: it.grid_y,
         grid_tab: it.grid_tab,
         gold_id: it.gold_id,
+        ma_levels: it.ma_levels,
         gold_set_id: it.gold_set_id,
         gold_set_total: it.gold_set_total,
         magic_level_sum: it.magic_level_sum,
@@ -390,6 +391,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         grid_y: d.grid_y,
         grid_tab: d.grid_tab,
         gold_id: d.gold_id,
+        ma_levels: d.ma_levels,
         gold_set_id: d.gold_set_id,
         gold_set_total: d.gold_set_total,
         magic_level_sum: d.magic_level_sum,
@@ -1315,4 +1317,4 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
 
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

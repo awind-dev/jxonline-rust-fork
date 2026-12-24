@@ -181,7 +181,7 @@ pub struct ItemTemplate {
     pub height: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ItemInstance {
     pub uid: u32,
     pub name: String,
@@ -200,7 +200,7 @@ pub struct ItemInstance {
     pub req_dex: i32,
     /// `magic_requiremenpai` (39): `Some(0..=9)` for sect-restricted Hoàng Kim gear.
     pub req_faction: Option<u8>,
-    pub quality: u8, // 0 = normal (white), 1 = magic (blue), 2 = gold (Hoàng Kim)
+    pub quality: u8, // 0 = normal (white), 1 = magic (blue), 2 = gold (Hoàng Kim), 3 = purple (enchasable)
     pub price: i32,
     pub icon: String,
     pub obj_idx: i32,
@@ -223,6 +223,10 @@ pub struct ItemInstance {
     pub grid_tab: u8,
     /// 1-based `004/goldequip.txt` ID (`0` for non-table items).
     pub gold_id: u16,
+    /// `nGeneratorLevel[0..6]` of a purple item: `0` = no slot, `-1` = empty slot, otherwise the
+    /// 1-based row of `004/magicattriblevel.txt`. Slots fill in order, so `magic[i]` is slot `i`.
+    /// An ore with an attribute keeps the attribute ID in the first entry.
+    pub ma_levels: [i16; 6],
     /// `所在套装` set ID from `004/goldequip.txt` (`0` if not part of a set).
     pub gold_set_id: u16,
     /// Total distinct pieces in `gold_set_id` required to unlock all hidden attributes on the set.
@@ -288,6 +292,11 @@ impl RepairParams {
 }
 
 impl ItemInstance {
+    /// Number of enchasing slots of a purple item, filled or empty.
+    pub fn enchase_slots(&self) -> usize {
+        self.ma_levels.iter().take_while(|&&lv| lv != 0).count()
+    }
+
     pub fn is_stackable(&self) -> bool {
         matches!(
             self.genre,
@@ -340,10 +349,17 @@ impl ItemInstance {
 
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
         self.is_stackable()
+            && !self.is_ore()
             && self.genre == other.genre
             && self.detail == other.detail
             && self.particular == other.particular
             && self.level == other.level
+    }
+
+    /// Huyền Tinh and the ores of the enchasing system. `magicscript.txt` gives them no stacks
+    /// (`是否叠放` = 0), because every stone has its own element and attribute.
+    pub fn is_ore(&self) -> bool {
+        self.genre == ITEM_GENRE_MAGIC && self.detail == 1 && matches!(self.particular, 147 | 149..=154 | 200..=205)
     }
 
     pub fn is_indestructible(&self) -> bool {
@@ -392,7 +408,7 @@ impl ItemInstance {
         let w = self.width.max(1);
         let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -426,6 +442,7 @@ impl ItemInstance {
             self.magic_level_sum,
             self.base_price,
             self.gold_id,
+            self.enchase_slots(),
             name
         )
     }
@@ -841,6 +858,53 @@ impl DropRateTable {
     }
 }
 
+pub const QUALITY_PURPLE: u8 = 3;
+
+/// One row of `settings/item/004/magicattriblevel.txt`: one level of one enchasable attribute.
+#[derive(Clone, Copy, Debug)]
+pub struct EnchaseRow {
+    pub attr_id: u16,
+    /// Visible attributes go in slots 0, 2, 4 and hidden ones in slots 1, 3, 5.
+    pub is_prefix: bool,
+    pub level: i32,
+    pub p1: (i32, i32),
+    p3: (i32, i32),
+    /// `SWORD`..`PENDANT`: the value on each equipment kind, `0` = does not fit.
+    equip_value: [i64; 19],
+    /// `METAL`..`EARTH`: the value in percent on each element, `0` = does not fit.
+    series_value: [i32; 5],
+}
+
+impl EnchaseRow {
+    fn parse(line: &str) -> Option<Self> {
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let num = |i: usize| cols.get(i).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        Some(Self {
+            attr_id: cols.get(4)?.parse().ok()?,
+            is_prefix: num(1) == 1,
+            level: num(3) as i32,
+            p1: (num(5) as i32, num(6) as i32),
+            p3: (num(9) as i32, num(10) as i32),
+            equip_value: std::array::from_fn(|i| num(12 + i)),
+            series_value: std::array::from_fn(|i| num(31 + i) as i32),
+        })
+    }
+
+    /// `isMagicMatchEquip` + `isMagicMatchSeries` of `equip_enchase.lua`.
+    pub fn fits(&self, detail: u16, particular: u16, series: u8) -> bool {
+        // `EQUIP_COLUMNS`: first column and number of columns of each `detail`. A `particular`
+        // that is out of range uses the first column.
+        const COLUMNS: [(usize, usize); 10] =
+            [(0, 6), (6, 3), (9, 1), (10, 1), (11, 2), (13, 1), (14, 1), (15, 1), (16, 1), (17, 2)];
+        let Some(&(first, count)) = COLUMNS.get(detail as usize) else {
+            return false;
+        };
+        let particular = particular as usize;
+        let column = first + if particular < count { particular } else { 0 };
+        self.equip_value[column] > 0 && self.series_value.get(series as usize).is_some_and(|&v| v > 0)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GoldMagicRow {
     pub attr_id: u16,
@@ -885,6 +949,8 @@ pub struct ItemCatalog {
     pub magic_rows: Vec<MagicAttrRow>,
     /// 1-based rows from `settings/item/004/magicattrib_ge.txt` (index `id - 1`).
     pub gold_magic_rows: Vec<GoldMagicRow>,
+    /// `004/magicattriblevel.txt`, indexed by `ma_levels - 1`.
+    pub enchase_rows: Vec<EnchaseRow>,
     /// 1-based rows from `settings/item/004/goldequip.txt` (index `gold_id - 1`).
     pub gold_equips: Vec<GoldEquipTemplate>,
     pub potions: Vec<PotionTemplate>,
@@ -1470,6 +1536,15 @@ impl ItemCatalog {
             }
         }
 
+        // `ma_levels` is a row number, so a bad row makes the whole table unusable.
+        let enchase_rows: Vec<EnchaseRow> = root
+            .read_text(r"\settings\item\004\magicattriblevel.txt")
+            .ok()
+            .and_then(|txt| {
+                txt.lines().skip(1).filter(|l| !l.trim().is_empty()).map(EnchaseRow::parse).collect()
+            })
+            .unwrap_or_default();
+
         let mut gold_equips = Vec::new();
         if let Ok(txt) = root.read_text(r"\settings\item\004\goldequip.txt") {
             for raw in txt.lines().skip(1) {
@@ -1609,6 +1684,7 @@ impl ItemCatalog {
             templates,
             magic_rows,
             gold_magic_rows,
+            enchase_rows,
             gold_equips,
             potions,
             simple_items,
@@ -1740,6 +1816,7 @@ impl ItemCatalog {
                         grid_y: u8::MAX,
                         grid_tab: 0,
                         gold_id: 0,
+                        ma_levels: [0; 6],
                         gold_set_id: 0,
                         gold_set_total: 0,
             magic_level_sum: 0,
@@ -1784,6 +1861,7 @@ impl ItemCatalog {
                         grid_y: u8::MAX,
                         grid_tab: 0,
                         gold_id: 0,
+                        ma_levels: [0; 6],
                         gold_set_id: 0,
                         gold_set_total: 0,
             magic_level_sum: 0,
@@ -1919,6 +1997,15 @@ impl ItemCatalog {
         magic
     }
 
+    /// Required level after the visible lines that lower it.
+    fn reduced_req_level(base: i32, magic: &[MagicLine]) -> i32 {
+        magic
+            .iter()
+            .step_by(2)
+            .filter(|line| line.attr_id == 42)
+            .fold(base, |req, line| (req * (100 - line.val).max(10) / 100).max(1))
+    }
+
     fn build_equip_instance(
         tpl: &ItemTemplate,
         series: u8,
@@ -1943,12 +2030,7 @@ impl ItemCatalog {
                 magic.push(MagicLine { attr_id, val, param3: 0 });
             }
         }
-        let mut req_level = tpl.req_level;
-        for (idx, line) in magic.iter().enumerate() {
-            if idx % 2 == 0 && line.attr_id == 42 {
-                req_level = (req_level * (100 - line.val).max(10) / 100).max(1);
-            }
-        }
+        let req_level = Self::reduced_req_level(tpl.req_level, &magic);
         let quality = if tpl.detail == 10 || magic.is_empty() { 0 } else { 1 };
         // Mirrors `KItemGenerator::Gen_Equipment` (`jx_linux_y` `0x08072df0`): keep template base price.
         let price = tpl.price;
@@ -1994,6 +2076,7 @@ impl ItemCatalog {
             grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum,
@@ -2012,6 +2095,133 @@ impl ItemCatalog {
         let series = series.min(4);
         let magic = self.roll_equip_magic_with_levels(tpl, series, 0, 0, Some([10; 6]), seed);
         (!magic.is_empty()).then(|| Self::build_equip_instance(tpl, series, magic, uid))
+    }
+
+    /// The line of one row of `magicattriblevel.txt`, and the level of that row.
+    fn roll_enchase_line(&self, lv: i16, slot: usize, seed: u64) -> Option<(MagicLine, i32)> {
+        let row = self.enchase_rows.get(usize::try_from(lv).ok()?.checked_sub(1)?)?;
+        let roll = |tag: u64, (min, max): (i32, i32)| {
+            let span = (i64::from(max) - i64::from(min)).max(0) as u64 + 1;
+            min + (splitmix(seed ^ tag ^ (slot as u64 + 1).wrapping_mul(0x94D0_49BB)) % span) as i32
+        };
+        let line =
+            MagicLine { attr_id: row.attr_id, val: roll(0x5641_4C55, row.p1), param3: roll(0x5641_4C33, row.p3) };
+        Some((line, row.level))
+    }
+
+    /// Huyền Tinh or an ore of the enchasing system; `attr` is the attribute ID that it carries.
+    pub(crate) fn make_ore(&self, detail: u16, particular: u16, level: i32, series: u8, attr: i16, uid: u32) -> Option<ItemInstance> {
+        let mut item = self.make_lua_item(ITEM_GENRE_MAGIC, detail, particular, level, 0, uid)?;
+        item.series = series.min(4);
+        item.ma_levels[0] = attr;
+        Some(item)
+    }
+
+    /// The purple item that `src` becomes with `levels`. The original makes it again from the
+    /// random seed of `src`, so the base values and the lines that were there stay the same.
+    pub(crate) fn enchase_from(&self, src: &ItemInstance, levels: [i16; 6], uid: u32) -> Option<ItemInstance> {
+        let tpl = self.find_equip_template(src.detail, src.particular, src.level)?;
+        let mut item = self.build_purple(tpl, src.series, levels, splitmix(u64::from(uid) ^ 0x454E_4348), uid)?;
+        item.min_dmg = src.min_dmg;
+        item.max_dmg = src.max_dmg;
+        item.defense = src.defense;
+        item.attack_rating_pct = src.attack_rating_pct;
+        item.max_durability = src.max_durability;
+        if item.durability >= 0 {
+            item.durability = item.max_durability;
+        }
+        if src.quality == QUALITY_PURPLE {
+            for (slot, line) in item.magic.iter_mut().enumerate() {
+                if let Some(old) = src.magic.get(slot).filter(|_| src.ma_levels[slot] == levels[slot]) {
+                    *line = *old;
+                }
+            }
+            item.req_level = Self::reduced_req_level(tpl.req_level, &item.magic);
+        }
+        Some(item)
+    }
+
+    /// `KItemGenerator::Gen_EnchasableEquipment` (`jx_linux_y` `0x08073120`): a plain item whose
+    /// lines are the rows named by `levels`. The first empty slot ends the lines.
+    fn build_purple(
+        &self,
+        tpl: &ItemTemplate,
+        series: u8,
+        levels: [i16; 6],
+        seed: u64,
+        uid: u32,
+    ) -> Option<ItemInstance> {
+        if tpl.detail >= 10 {
+            return None;
+        }
+        let mut magic = Vec::new();
+        let mut level_sum = 0;
+        for (slot, &lv) in levels.iter().enumerate().take_while(|(_, lv)| **lv > 0) {
+            let (line, level) = self.roll_enchase_line(lv, slot, seed)?;
+            magic.push(line);
+            level_sum += level;
+        }
+        let mut item = Self::build_equip_instance(tpl, series, magic, uid);
+        item.quality = QUALITY_PURPLE;
+        item.ma_levels = levels;
+        item.magic_level_sum = level_sum;
+        Some(item)
+    }
+
+    /// Different rows for the six slots, visible and hidden in turn, each of a random level.
+    /// Fewer than six when no row is left for a slot.
+    fn pick_enchase_rows(&self, seed: u64, fits: impl Fn(&EnchaseRow) -> bool) -> Vec<(i16, u16)> {
+        let mut picked: Vec<(i16, u16)> = Vec::new();
+        for slot in 0..6 {
+            let rows: Vec<(i16, u16)> = (1..)
+                .zip(&self.enchase_rows)
+                .filter(|(_, r)| {
+                    r.is_prefix == (slot % 2 == 0) && picked.iter().all(|(_, used)| *used != r.attr_id) && fits(r)
+                })
+                .map(|(row, r)| (row, r.attr_id))
+                .collect();
+            let pick = splitmix(seed ^ (slot as u64 + 1).wrapping_mul(0x517C_C1B7)) as usize;
+            // Every attribute has the same number of rows, so this is fair between attributes.
+            let Some(n) = pick.checked_rem(rows.len()) else {
+                break;
+            };
+            picked.push(rows[n]);
+        }
+        picked
+    }
+
+    fn random_enchase_levels(&self, tpl: &ItemTemplate, series: u8, seed: u64) -> Option<[i16; 6]> {
+        let rows = self.pick_enchase_rows(seed, |r| r.fits(tpl.detail.into(), tpl.particular.into(), series));
+        let levels: Vec<i16> = rows.into_iter().map(|(row, _)| row).collect();
+        levels.try_into().ok()
+    }
+
+    /// Level-10 ores for the slots of any item of one kind, first slot first.
+    pub(crate) fn make_card_ores(&self, detail: u8, series: u8, mut next_uid: impl FnMut() -> u32) -> Vec<ItemInstance> {
+        let kinds: std::collections::BTreeSet<u8> =
+            self.templates.iter().filter(|t| t.detail == detail).map(|t| t.particular).collect();
+        let seed = splitmix(u64::from(next_uid()) ^ 0x4F52_4553);
+        let rows = self.pick_enchase_rows(seed, |r| kinds.iter().all(|p| r.fits(detail.into(), (*p).into(), series)));
+        (200..).zip(rows).filter_map(|(kind, (_, attr))| self.make_ore(1, kind, 10, series, attr as i16, next_uid())).collect()
+    }
+
+    /// A random level-10 purple item of one kind: six lines, or six empty slots.
+    /// Kim and Mộc armour have only two hidden lines, so a full item takes the asked
+    /// element when it can and another one when it cannot.
+    pub(crate) fn make_card_purple(&self, detail: u8, series: u8, filled: bool, uid: u32) -> Option<ItemInstance> {
+        let templates: Vec<_> =
+            self.templates.iter().filter(|tpl| tpl.detail == detail && tpl.level == 10).collect();
+        let seed = splitmix(u64::from(uid) ^ 0x5055_5250);
+        let tpl = templates.get((seed as usize).checked_rem(templates.len())?)?;
+        let series = series.min(4);
+        if !filled {
+            return self.build_purple(tpl, series, [-1; 6], seed, uid);
+        }
+        let turn = (splitmix(seed) % 5) as u8;
+        std::iter::once(series).chain((0..5).map(|i| (turn + i) % 5)).find_map(|series| {
+            let levels = self.random_enchase_levels(tpl, series, seed)?;
+            self.build_purple(tpl, series, levels, seed, uid)
+        })
     }
 
     /// Builds an `ItemInstance` from Lua `AddItem(genre, detail, particular, level, series, luck)` parameters.
@@ -2107,6 +2317,7 @@ impl ItemCatalog {
                     grid_y: u8::MAX,
                     grid_tab: 0,
                     gold_id: 0,
+                    ma_levels: [0; 6],
                     gold_set_id: 0,
                     gold_set_total: 0,
             magic_level_sum: 0,
@@ -2151,6 +2362,7 @@ impl ItemCatalog {
             grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2248,6 +2460,7 @@ impl ItemCatalog {
             grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: tpl.gold_id,
+            ma_levels: [0; 6],
             gold_set_id: tpl.set_id,
             gold_set_total: tpl.set_total,
             magic_level_sum: 0,
@@ -2398,6 +2611,7 @@ impl ItemCatalog {
             grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2457,6 +2671,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2499,6 +2714,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2541,6 +2757,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2585,6 +2802,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2627,6 +2845,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2669,6 +2888,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -2718,6 +2938,7 @@ impl ItemCatalog {
                 grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -3018,6 +3239,7 @@ impl ItemCatalog {
                     grid_y: u8::MAX,
                     grid_tab: 0,
                     gold_id: 0,
+                    ma_levels: [0; 6],
                     gold_set_id: 0,
                     gold_set_total: 0,
             magic_level_sum: 0,
@@ -3397,6 +3619,7 @@ mod tests {
             grid_y: 0,
             grid_tab: tab,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 0,
@@ -3495,12 +3718,67 @@ mod tests {
         assert_eq!(staff.req_faction, Some(0)); // Shaolin
         assert!(staff.req_str > 0);
         assert_eq!(staff.gold_set_id, 2);
+        let fields = staff.protocol_fields(0);
+        let own = fields.split(' ').nth(15).unwrap();
+        assert_eq!(own.split(':').nth(17), Some("6"), "the client gets the gold id");
         assert_eq!(staff.gold_set_total, 5);
         assert!(
             staff.magic.iter().any(|m| m.attr_id == 139 && m.param3 > 0),
             "expected specific skill bonus (139 with param3 > 0) on gold_id 6: {:?}",
             staff.magic
         );
+    }
+
+    #[test]
+    fn purple_items_have_six_different_lines_that_fit() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        assert_eq!(cat.enchase_rows.len(), 480);
+        for detail in [0u8, 1, 2, 5, 6, 7, 8] {
+            for series in 0..5u8 {
+                for uid in 1..40u32 {
+                    let it = cat.make_card_purple(detail, series, true, uid).unwrap();
+                    assert_eq!((it.quality, it.magic.len(), it.enchase_slots()), (QUALITY_PURPLE, 6, 6));
+                    let attrs: std::collections::HashSet<u16> = it.magic.iter().map(|m| m.attr_id).collect();
+                    assert_eq!(attrs.len(), 6, "{:?}", it.magic);
+                    for (slot, (line, &lv)) in it.magic.iter().zip(&it.ma_levels).enumerate() {
+                        let row = &cat.enchase_rows[lv as usize - 1];
+                        assert_eq!(line.attr_id, row.attr_id);
+                        assert_eq!(row.is_prefix, slot % 2 == 0);
+                        assert!(row.fits(it.detail, it.particular, it.series));
+                        assert!((row.p1.0..=row.p1.1).contains(&line.val), "{line:?} {row:?}");
+                    }
+                    // Only Kim and Mộc armour have fewer than three hidden lines.
+                    if detail < 2 || series >= 2 {
+                        assert_eq!(it.series, series);
+                    } else {
+                        assert!(it.series >= 2);
+                    }
+                }
+                let empty = cat.make_card_purple(detail, series, false, 7).unwrap();
+                assert_eq!((empty.quality, empty.series, empty.ma_levels), (QUALITY_PURPLE, series, [-1; 6]));
+                assert!(empty.magic.is_empty());
+                let fields = empty.protocol_fields(0);
+                assert_eq!(fields.split(' ').nth(15).unwrap().split(':').nth(18), Some("6"));
+            }
+        }
+        // Rings, necklaces, pendants and horses have no lines.
+        for detail in [3u8, 4, 9, 10] {
+            assert!(cat.make_card_purple(detail, 2, true, 1).is_none());
+        }
+        assert!(cat.make_card_purple(10, 2, false, 1).is_none());
+    }
+
+    #[test]
+    fn the_first_empty_slot_ends_the_lines_of_a_purple_item() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        let tpl = cat.templates.iter().find(|t| t.detail == 2).unwrap();
+        let it = cat.build_purple(tpl, 2, [150, -1, 141, -1, 0, 0], 9, 1).unwrap();
+        assert_eq!((it.magic.len(), it.enchase_slots()), (1, 4));
+        assert_eq!(it.magic[0].attr_id, 85);
+        assert!((180..=200).contains(&it.magic[0].val));
+        assert!(cat.build_purple(tpl, 2, [481, 0, 0, 0, 0, 0], 9, 1).is_none(), "no such row");
     }
 
     #[test]
@@ -3598,6 +3876,7 @@ mod tests {
             grid_y: u8::MAX,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic_level_sum: 8,

@@ -8,6 +8,7 @@ mod boot;
 mod combat;
 #[cfg(test)]
 mod cuiyan_quest_tests;
+mod enchase;
 mod item;
 mod listen;
 mod lua_vm;

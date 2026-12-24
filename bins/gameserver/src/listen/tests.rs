@@ -131,30 +131,30 @@ fail admin_card_denied
         assert_eq!(run("inv"), before);
     };
     leave(run(&use_card));
-    for page in 0..7 {
+    for page in 0..10 {
         leave(open_page(page));
     }
     for option in [3, 4] {
-        open_page(6);
+        open_page(9);
         leave(run(&format!("choose {option}")));
     }
 
-    assert!(open_page(5).contains("cấp hiện tại: 1)"));
+    assert!(open_page(8).contains("cấp hiện tại: 1)"));
     assert!(run("choose 7").contains("stat series=1 level=200 "));
-    open_page(5);
+    open_page(8);
     assert!(run("choose 8").contains("đang ở cấp 200"), "+10 at the highest level");
     assert_eq!((stats().level, stats().skill_points, stats().attr_points), (200, 199, 995));
-    open_page(5);
+    open_page(8);
     let down = run("choose 0");
     // Skill 710 is post-SHXT (120); verify level-down resets 9x skill 339 instead.
     assert!(down.contains("level=60 ") && down.contains("skill 339 0 20"), "{down}");
-    open_page(5);
+    open_page(8);
     run("choose 9");
     assert_eq!(stats().level, 61);
 
     // Points with a typed amount: only one good number from the right session counts.
     let ask = |option: usize| {
-        assert!(open_page(6).contains("Điểm tiềm năng"));
+        assert!(open_page(9).contains("Điểm tiềm năng"));
         run(&format!("choose {option}"))
     };
     assert!(ask(0).contains("num_input 100000\n"));
@@ -183,13 +183,13 @@ fail admin_card_denied
     assert!(run("dlg_number 1").contains("Vượt quá"));
     assert_eq!(stats().cash, 2_000_000_000);
 
-    assert!(open_page(6).contains("Danh vọng"));
+    assert!(open_page(9).contains("Danh vọng"));
     run("choose 3");
     assert!(run("choose 4").contains("repute=500 "));
-    open_page(6);
+    open_page(9);
     run("choose 4");
     assert!(run("choose 0").contains("lead 2 100 "));
-    open_page(6);
+    open_page(9);
     run("choose 4");
     assert!(run("choose 1").contains("num_input 1000000000\n"));
     assert!(run("dlg_number 1000000000").contains("kinh nghiệm lãnh đạo"));
@@ -232,7 +232,7 @@ fail admin_card_denied
     assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
 
     world.admin_card_accounts.insert("cardtest".into());
-    for cmd in [use_card.as_str(), "choose 6", "choose 0"] {
+    for cmd in [use_card.as_str(), "choose 9", "choose 0"] {
         command(cmd, &mut account, 1, &world);
     }
     world.admin_card_accounts.clear();
@@ -445,6 +445,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         grid_y: 0,
         grid_tab: 0,
         gold_id: 0,
+        ma_levels: [0; 6],
         gold_set_id: 0,
         gold_set_total: 0,
         magic_level_sum: 0,
@@ -534,6 +535,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         grid_y: 0,
         grid_tab: 0,
         gold_id: 0,
+        ma_levels: [0; 6],
         gold_set_id: 0,
         gold_set_total: 0,
         magic_level_sum: 0,
@@ -725,7 +727,7 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
 }
 
 /// A server with the real item tables, no maps, and one role in game.
-fn world_with_role(acct: &str) -> Option<World> {
+pub(crate) fn world_with_role(acct: &str) -> Option<World> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).ok()?;
     Some(world_with_role_from_root(acct, root))
@@ -1705,7 +1707,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
         run("choose 0");
         assert!(run("choose 1").contains("skill 391 20"));
         run(&use_card);
-        assert!(run("choose 8").contains("Đã mở khóa"));
+        assert!(run("choose 11").contains("Đã mở khóa"));
         let accounts = world.accounts.lock().unwrap();
         let stats = &accounts["u33b"].role.as_ref().unwrap().stats;
         assert_eq!(stats.have_magic(715), -1);

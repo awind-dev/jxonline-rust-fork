@@ -685,11 +685,9 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `~
 
 ---
 
-## Phần 11 - Ngoại hình đồ Hoàng Kim (`GoldEquipRes.txt`, `9mch`)
+## Phần 11 - Ngoại hình đồ Hoàng Kim và màu tên đồ rơi (`jx_linux_y`, client VLOFFLINE, `9mch`)
 
-Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
-
-| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
 | `KItemChangeRes::LoadGoldEquipRes()` | `0x08071260` | Gọi `LoadEquipRes("\\settings\\item\\GoldEquipRes.txt", &m_GoldEquipMap)` | `npcres.rs` (`load_gold_equip_res_table`) |
 | `KItemChangeRes::LoadEquipRes(...)` | `0x080710b0` | Đọc từ dòng 2: cột 1 `nItemIndex` (default 0), cột 2 `nResIndex` (**default `2` khi trống**), cột 3 `nPartPos` (default 0); key `(nPartPos << 16) \| (nItemIndex & 0xffff)` | `npcres.rs` (`parse_gold_equip_res`) |
@@ -840,3 +838,91 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `LuaHaveItem` | `0x0812c7b0` | Gọi `KItemList::IsTaskItemExist` (`0x08078160`) và trả về đúng `1` hoặc `0`, không trả về số lượng. Script so sánh `HaveItem(x) == 1`, nên trả về số lượng sẽ làm kẹt nhiệm vụ khi người chơi có 2 vật phẩm. |
 | `LuaGetTaskItemCount` | `0x0812cc30` | Tên Lua là `GetItemCount`. Gọi `KItemList::GetTaskItemNum` (`0x080780e0`) và trả về số lượng. |
 | `LuaSetObjPropState` | `0x0811cfc0` | Tên Lua là `SetPropState`. Không có tham số thì trạng thái là `1`; có tham số thì là `tham số != 0`. Gọi `KObj::SetState(state, 0)` (`0x080bc8d0`) trên vật thể đang chạy script. **Rust còn là stub**: vật thể đã nhặt không biến mất. |
+
+---
+
+## Ghi chú bổ sung từ sh4n (`9mch`, `lfn4`, `1r6q`, `9hqy`, `tozz`, `yaia`, `yfwc`)
+
+| `KItemList::GetFeatureType(...)` | `0x08077410` | Đồ Hoàng Kim chỉ lấy bộ phận từ `GetGoldEquipRes`, không theo loại và cấp của món | `npcres.rs` (`appearance_from_equipped_with_gold`) |
+| `KItemChangeRes::GetGoldEquipRes(...)`, `GetEquipRes(...)` | `0x08070dc0`, `0x08070cf0` | Khóa là `nRecordIndex + 1`, tức số dòng tính từ 1 của `goldequip.txt`. Kết quả là mã bộ phận trừ 2. Không có dòng cho vị trí bộ phận thì dùng dòng vị trí 0 | `npcres.rs` (`gold_equip_res`) |
+| `KItemChangeRes::LoadEquipRes(...)` | `0x080710b0` | Dòng không có mã bộ phận được đọc là 2, tức bộ phận 0. Mũ, áo và vũ khí trong 207 món SHXT đều có mã. Cột 3 là vị trí bộ phận, bảng của VLOFFLINE chỉ dùng vị trí 0 | `npcres.rs` (`parse_gold_equip_res`) |
+| `KObjSet::MakeObjItemInfo(...)` | `0x080be550` | Màu tên trong `ObjNameColor.ini`: Hoàng Kim 2, tím 4, có dòng ma pháp 3, còn lại 0. Tiền là 0 | `main.rs` (`drop_label_color`) |
+| Nạp và vẽ màu tên đồ rơi | `CoreClient.dll` `0x100624da`, `0x10062410`, `0x10060a89` | Tên vẽ bằng màu đã lưu, không đổi khi trỏ chuột | `main.rs` |
+
+---
+
+## Phần 12 - Đồ tím (`jx_linux_y`, client VLOFFLINE, `lfn4`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemGenerator::Gen_EnchasableEquipment(...)` | `0x08073120` | Đồ gốc không dòng, chép 6 `nGeneratorLevel`. Giá trị dương là số dòng (tính từ 1) của `magicattriblevel.txt`. Dừng ở ô đầu tiên nhỏ hơn 1. `detail = 11` không có ô | `item.rs` (`build_purple`) |
+| `isMagicMatchEquip`, `isMagicMatchSeries` (`equip_enchase.lua`, server 6.0) | - | Dòng hợp khi cột loại trang bị và cột ngũ hành đều lớn hơn 0. Nhẫn, dây chuyền, ngọc bội không có dòng nào. Phòng cụ hệ Kim và Mộc chỉ có 2 dòng ẩn | `item.rs` (`EnchaseRow::fits`) |
+| Màu dòng trong bảng gợi ý | `CoreClient.dll` `0x10056779`-`0x10056bc7` | Dòng hiện và dòng ẩn đã kích: xanh 100,100,255 (đồ xanh), 170,30,255 (tím), 255,255,0 (Hoàng Kim). Dòng ẩn chưa kích: 120,120,120, 170,135,184, 123,125,90 | `item_hover.rs` (`magic_colors`) |
+| Ô trống | `CoreClient.dll` `0x100566a8` | Mỗi ô trống hiện "Chưa khảm nạm" màu 255,255,0 | `item_hover.rs` (`item_lines`) |
+| `KItem::Script_GetRepairPrice(...)` | `0x0806ef10` | Giá sửa đồ tím nằm trong `script/item/repairitem.lua` của server 6.0. Chưa làm: server Rust còn dùng công thức của đồ xanh | - |
+
+## Phần 13 - Luật khảm nạm (`jx_linux_y`, `1r6q`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KProtocolProcess::c2sFoundryRequest(int, BYTE*)` | `0x080f5b30` | Gói tin: loại thao tác 0-6, nguyên liệu chính theo thứ tự ô, tối đa 8 nguyên liệu phụ, cờ xem trước, cấu hình nguyên liệu. Số nguyên liệu chính (`0x08251880`): 3, 3, 3, 3, 2, 3, 8. Gọi `MatchRule`, đúng (9) thì gọi `KScriptEnchaser::EnchaseItem`. Trả về loại, mã kết quả, vật phẩm mới | `enchase.rs` (`request`) |
+| `KFoundryTollgate::MatchRule` và các hàm luật | `0x08164e30`; bảng `0x08258100` | 0 tinh luyện `0x08165420`, 1 nâng Huyền Tinh `0x081673b0`, 2 nâng khoáng thạch `0x081671e0`, 3 trích `0x08166d20`, 4 tạo phôi `0x08166a30`, 5 khảm `0x08166580`, 6 Hoàng Kim (ngoài phạm vi). Thiếu ô: 4. Sai loại: 8. Khác cấp: 5. Khoáng thạch ẩn khác hệ với trang bị: 7. Bản gốc không kiểm tra nguyên liệu phụ ở server; Rust từ chối nguyên liệu phụ sai để người chơi không mất đồ | `lua_vm/enchase.rs` (`EnchaseRules::check`) |
+| `KFoundryTollgate::IsAccord` | `0x08164d30` | So `Genre`, `Quality`, `DetailType`, `PtcType` trong `foundryresdemand.ini` (-1 hoặc bỏ trống là bất kỳ). Chồng nhiều hơn 1 chỉ hợp khi `Stackable=1` | `EnchaseRules::fits` |
+| `KScriptEnchaser::EnchaseItem` | `0x08168680`, `0x08168b30` | Gọi `Compound(chính, phụ, xem trước)` của script trong `compoundscript.txt`, nhận về vật phẩm và mã kết quả | `run_enchase` |
+| `KItemValuator::CalcItemValue` | `0x08169900`, `0x08169d30` | Chọn dòng của `itemvaluescript.txt`, gọi `CalcItemValue(phiên bản, phẩm chất, genre, detail, particular, cấp, hệ, may mắn, 6 cấp dòng, 24 số dòng, tham số)`. Vật phẩm xếp chồng nhân theo số lượng | `item_value` |
+| `ITEM_CalcItemValue`, `AddItemEx`, `RemoveItemByIndex` | `0x0816b470`, `0x0812dd20`, `0x081270e0` | Chỉ sửa bàn khảm nạm tạm, `enchase.rs` chuyển kết quả vào hành trang trong một bước | `lua_vm/enchase.rs` |
+| `GetItemProp`, `GetItemAllParams`, `GetItemParam`, `GetItemMagicAttrib` | `0x081399a0`, `0x0811a1a0`, `0x08117530`, `0x08138770` | Khoáng thạch có thuộc tính giữ mã thuộc tính ở `nGeneratorLevel[0]` | `lua_vm/enchase.rs` |
+| `TabFile_Search` | `0x0815f8b0` | `(file, cột, giá trị, dòng đầu = 2)`, trả về dòng đầu tiên khớp hoặc -1. Cột là tên hoặc số | `lua_vm/api/misc.rs` |
+
+- Mã vật phẩm của server 6.0 và client SHXT 2006 (`6,1,x`): Huyền Tinh 147, khoáng thạch trống 149-154, khoáng thạch có thuộc tính 200-205. VLOFFLINE dùng mã nhỏ hơn 1.
+- Phí và tỉ lệ nằm trong script. Trong script, phẩm chất 0 là đồ trắng hoặc xanh, 1 là Hoàng Kim, 2 là đồ tím.
+- Trích thuộc tính và tinh luyện luôn thành công: nguyên liệu rẻ nhất cũng đủ giá trị của cấp 1.
+- Bản gốc tạo lại đồ tím từ số ngẫu nhiên cũ nên chỉ số gốc và các dòng cũ không đổi. Rust chép các giá trị đó sang.
+- Giới hạn giá trị mỗi ngày (`GetGlbValue` 32-34) giữ trong bộ nhớ của server.
+- Công tắc `AllowCheTaoDoTim` nằm trong file cấu hình riêng của server 6.0. Rust đặt giá trị 1.
+
+## Phần 14 - Cửa sổ khảm nạm (`Game.exe` của VLOFFLINE, `9hqy`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaFoundryItem` (`FoundryItem()`), `jx_linux_y` | `0x08128450` | Báo client mở cửa sổ. Thợ rèn gọi qua `onFoundryItem` | `lua_vm/api/item.rs` (`cb_foundry_item`), dòng `enchase_open` |
+| Nạp 5 trang | `0x47a350`-`0x47b850` | `分页图谱` (Nâng cấp), `分页合成` (Tinh luyện), `分页提取` (Lấy), `分页打造` (Chế tạo), `分页镶嵌` (Khảm nạm). `UiCompoundItem_*.ini` không được dùng | `enchase_ui.rs` (`Page::load`) |
+| Menu của thẻ Tinh luyện | `0x47c600` | Ba mục: luyện Huyền Tinh (thao tác 0), nâng Huyền Tinh (1), nâng khoáng thạch (2) | `enchase_ui.rs` (`MENU`) |
+| Xem tỷ lệ | `0x47d100` | Gửi `preview%d`; server trả phí và tỉ lệ bằng tin chat, không trừ gì | `enchase_preview`, `lua_vm/enchase.rs` (`preview_enchase`) |
+
+- Trong script 6.0, `previewProb` trả về ngay nên không có số liệu. Rust chạy chính `Compound`, thay bước cuối `finalCompound` bằng phần đọc tỉ lệ mà script đã tính.
+- Thẻ Nâng cấp của VLOFFLINE nâng cấp trang bị, là hệ thống đời sau. Ở đây thẻ này nâng 3 Huyền Tinh hoặc 3 khoáng thạch: hai viên ở ô lớn, một viên ở ô nhỏ.
+- Nguyên liệu vẫn nằm trong hành trang trên server cho đến khi thao tác xong. Client chỉ ẩn chúng khỏi hành trang.
+
+## Phần 15 - Cửa sổ giao dịch (`Game.exe` của VLOFFLINE, `yaia`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KUiTrade::LoadScheme` | `0x45e5b0` | Đọc `UiTrade.ini`. 5 thẻ hành trang rộng 30x22, cách nhau 34 px, nằm trên ô hành trang 23 px | `trade_ui.rs` (hằng số, có test so với ini) |
+| `KUiTrade::UpdateOperData` | `0x45f050` | Chọn dòng trạng thái và nút được bấm, xem bên dưới | `trade_ui.rs` |
+| Nút thêm và bớt tiền | `0x45e930` | Mỗi bước 1 lượng, lặp lại khi giữ nút | `trade_ui.rs` |
+| Lời mời giao dịch | `0x4ac9f4` | "... mời được giao dịch với bạn." | `team_ui/mod.rs` |
+| `KItemList::Init`, `jx_linux_y` | `0x080778f0` | Khung giao dịch của mỗi bên rộng 8x4 ô | `trade.rs` (`room_cell`) |
+
+- Dòng trạng thái theo thứ tự: mình đã xác nhận là "Chờ xác nhận"; đối phương đã xác nhận là "Đối phương đã xác nhận"; đối phương đã khóa là "Đối phương đã khóa giao dịch"; còn lại là "Chờ đối phương khóa giao dịch".
+- Nút Xác nhận chỉ bấm được khi hai bên đã khóa. Sau khi mình khóa, hành trang, khung đồ và tiền của mình không đổi được.
+- Hình nền có sẵn chữ "Chờ xác nhận" trên thanh trạng thái. Rust xóa chữ này khi nạp hình để dòng trạng thái đọc được.
+- `UiTradeConfirmWnd.ini` là hộp mua, bán và sửa của cửa hàng, không thuộc cửa sổ giao dịch.
+
+## Phần 16 - Cửa sổ Kỳ Trân Các (`Game.exe` và `CoreClient.dll` của VLOFFLINE, `yfwc`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KUiSuperShop::LoadScheme` | `0x45c0d0`, `0x45c4e0` | Đọc `UiSuperShop.ini`. Có tối đa 8 thẻ, thẻ sau cách thẻ trước 1 px. Mỗi trang 15 món: 3 cột, 5 hàng | `ktc_ui.rs` (hằng số, có test so với ini) |
+| Mở cửa sổ | `0x45ccb0` | Mở hành trang, rồi đưa Kỳ Trân Các lên trên | `window_drag.rs` |
+| Trang và nút | `0x45cd90`, `0x45cfd0` | Chữ `%d/%d`, hoặc `_/_` khi không có hàng. Chọn thẻ thì về trang đầu | `ktc_ui.rs` |
+| Điền một món | `0x45d6e0` | "Giá gốc:" và "Giá thực:". Hình giảm giá chỉ hiện khi giá thực thấp hơn giá gốc | `ktc_ui.rs` |
+| Nút Mua | `0x45dfa0` | Mở hộp mua cho món đó. Nút Giỏ hàng mở lại hộp này | `ktc_ui.rs` |
+| `KUiShoppingCart` | `0x45cb60`, `0x45dbb0` | Chỉ giữ một món. Món khác thì số lượng về 1. Enter xác nhận, Esc đóng | `ktc_ui.rs` |
+| Tính tiền | `0x45b2a0` | Nút Xác nhận chỉ bấm được khi đủ tiền và số lượng lớn hơn 0. Tiền còn lại âm thì đổi màu | `ktc_ui.rs` |
+| Chữ số tiền | `0x413e60` | Đơn vị theo loại tiền: 1 Xu, 2 p.duyên, 3 d.vọng, 4 t.lũy, 5 vinh dự, 6 uy danh, còn lại lượng | `ktc_ui.rs` (server trừ lượng) |
+| Vẽ hàng trong ô 22x22 | `CoreClient.dll` `0x10093ab9`, `0x10093f10` | Hình không quá 20 px thì đặt giữa ô, lớn hơn thì thu nhỏ | `ktc_ui.rs` (`icon_size`) |
+
+- Tên thẻ là cột đầu của `buysell.txt` trong VLOFFLINE. Bảng của SHXT 2006 không có tên.
+- Server bán tối đa 20 món cho mỗi lệnh `buy`, trang bị chỉ 1 món. Hộp mua chia số lượng thành nhiều lệnh.
+- Chưa đọc cách `0x10093f10` giữ tỉ lệ khi thu nhỏ. Rust giữ đúng tỉ lệ của hình.

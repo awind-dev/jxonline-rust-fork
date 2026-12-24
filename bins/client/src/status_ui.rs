@@ -367,6 +367,66 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_is_the_one_of_the_ini_file() {
+        if art().is_none() {
+            return;
+        }
+        let ini = crate::ui::Ini::load(&files(), "UiStatus");
+        let rect = |s: &str| {
+            let r = ini.rect(s);
+            (r.x, r.y, r.w, r.h)
+        };
+        assert_eq!((ini.num("Male", "Width"), ini.num("Male", "Height")), (STATUS_W, STATUS_H));
+        assert_eq!(rect("Face"), FACE_RECT);
+        let fields = [
+            (StatusField::Name, "Name"),
+            (StatusField::Title, "Title"),
+            (StatusField::Lucky, "FuYuan"),
+            (StatusField::Repute, "Prestige"),
+            (StatusField::Level, "Level"),
+            (StatusField::Rank, "WorldRank"),
+            (StatusField::Life, "Life"),
+            (StatusField::Mana, "Mana"),
+            (StatusField::Stamina, "Stamina"),
+            (StatusField::Series, "Status"),
+            (StatusField::Exp, "Exp"),
+            (StatusField::Strength, "Strength"),
+            (StatusField::Dexterity, "Dexterity"),
+            (StatusField::Vitality, "Vitality"),
+            (StatusField::Energy, "Energy"),
+            (StatusField::LeftDmg, "LeftDamage"),
+            (StatusField::RightDmg, "RightDamage"),
+            (StatusField::Accuracy, "Attack"),
+            (StatusField::Defense, "Defense"),
+            (StatusField::RunSpeed, "MoveSpeed"),
+            (StatusField::AtkSpeed, "AttackSpeed"),
+            (StatusField::AttrPts, "RemainPoint"),
+            (StatusField::RPhy, "ResistPhy"),
+            (StatusField::RCold, "ResistCold"),
+            (StatusField::RLight, "ResistLighting"),
+            (StatusField::RFire, "ResistFire"),
+            (StatusField::RPois, "ResistPoison"),
+            (StatusField::PkValue, "PKValue"),
+        ];
+        for (f, section) in fields {
+            let s = field_spec(f);
+            assert_eq!((s.rect, s.font), (rect(section), ini.num(section, "Font")), "{section}");
+            let (r, g, b) = s.rgb;
+            assert_eq!(ini.color(section, "Color"), Color::srgb_u8(r, g, b), "{section}");
+        }
+        // Mặt nạ, phi phong, ấn and trang sức are of a later time: the window has no such slot.
+        let slots = ["Cap", "Necklace", "Weapon", "Cloth", "Sash", "Bangle", "Ring1", "Ring2", "Pendant", "Shoes", "Horse"];
+        for (i, section) in slots.into_iter().enumerate() {
+            assert_eq!(slot_rect(i), rect(section), "{section}");
+        }
+        let sections = ["Item", "Close", "AddStrength", "AddDexterity", "AddVitality", "AddEnergy"];
+        for (b, section) in StatusBtn::ALL.into_iter().zip(sections) {
+            let s = b.spec();
+            assert_eq!((s.left, s.top, s.w, s.h), rect(section), "{section}");
+        }
+    }
+
+    #[test]
     fn background_follows_the_character_sex() {
         assert_eq!(status_bg(false), MALE_IMG);
         assert_eq!(status_bg(true), FEMALE_IMG);

@@ -15,17 +15,17 @@ use std::str::SplitWhitespace;
 use std::sync::atomic::Ordering;
 
 use crate::combat::scene_dist;
-use crate::item::{GroundItem, GroundKind, ItemInstance, ITEM_GENRE_QUEST};
+use crate::item::{grid_can_place, BAG_GRID_H, BAG_GRID_W, BAG_TABS, GroundItem, GroundKind, ItemInstance, ITEM_GENRE_QUEST};
 use crate::listen::{Account, Role, World};
 use crate::team::fnv1a;
 
 const MAX_TRADE_DIST: f64 = 520.0;
 const INVITE_TTL_TICKS: u64 = 18 * 30;
 const SESSION_TTL_TICKS: u64 = 18 * 120;
-/// `GameDataDef.h:94-96`: `TRADE_ROOM_WIDTH = 10`, `TRADE_ROOM_HEIGHT = 4`, `MAX_TRADE_ITEM = 40`.
-pub const TRADE_ROOM_WIDTH: usize = 10;
+/// `KItemList::Init` (`0x080778f0`): `KInventory::Init(m_Room + 2, 8, 4)`. `[SelfItemsBox]` of
+/// `UiTrade.ini` has the same 8x4 cells.
+pub const TRADE_ROOM_WIDTH: usize = 8;
 pub const TRADE_ROOM_HEIGHT: usize = 4;
-pub const MAX_OFFER_ITEMS: usize = TRADE_ROOM_WIDTH * TRADE_ROOM_HEIGHT;
 
 /// Exact match to `jx_linux_y::KInventory::AddMoney` (`0x08203a70`):
 /// rejects `i32` overflow/underflow or negative totals instead of saturating.
@@ -33,50 +33,29 @@ pub fn checked_add_cash(cur: i32, delta: i32) -> Option<i32> {
     cur.checked_add(delta).filter(|&v| v >= 0)
 }
 
-/// First-fit placement check on a `TRADE_ROOM_WIDTH x TRADE_ROOM_HEIGHT` (10x4) grid.
-fn can_fit_trade_room(items: &[ItemInstance], extra: Option<&ItemInstance>) -> bool {
-    let total = items.len() + usize::from(extra.is_some());
-    if total > MAX_OFFER_ITEMS {
-        return false;
-    }
-    let mut grid = [false; TRADE_ROOM_WIDTH * TRADE_ROOM_HEIGHT];
-    let try_place = |grid: &mut [bool; TRADE_ROOM_WIDTH * TRADE_ROOM_HEIGHT], it: &ItemInstance| -> bool {
-        let w = (it.width.max(1) as usize).min(TRADE_ROOM_WIDTH);
-        let h = (it.height.max(1) as usize).min(TRADE_ROOM_HEIGHT);
-        for y in 0..=(TRADE_ROOM_HEIGHT - h) {
-            for x in 0..=(TRADE_ROOM_WIDTH - w) {
-                let mut fits = true;
-                'cell: for dy in 0..h {
-                    for dx in 0..w {
-                        if grid[(y + dy) * TRADE_ROOM_WIDTH + (x + dx)] {
-                            fits = false;
-                            break 'cell;
-                        }
-                    }
-                }
-                if fits {
-                    for dy in 0..h {
-                        for dx in 0..w {
-                            grid[(y + dy) * TRADE_ROOM_WIDTH + (x + dx)] = true;
-                        }
-                    }
-                    return true;
-                }
-            }
-        }
-        false
+/// The cell of the trade room for an item of `w` x `h` cells: `want` when it is free, or the
+/// first free one. `items` have their place in the room in `grid_x` and `grid_y`.
+fn room_cell(items: &[ItemInstance], (w, h): (usize, usize), want: Option<(u8, u8)>) -> Option<(u8, u8)> {
+    let free = |&(x, y): &(u8, u8)| {
+        let (x, y) = (x as usize, y as usize);
+        x + w <= TRADE_ROOM_WIDTH
+            && y + h <= TRADE_ROOM_HEIGHT
+            && items.iter().all(|it| {
+                let (ix, iy, (iw, ih)) = (it.grid_x as usize, it.grid_y as usize, it.dims());
+                x + w <= ix || ix + iw <= x || y + h <= iy || iy + ih <= y
+            })
     };
-    for it in items {
-        if !try_place(&mut grid, it) {
-            return false;
-        }
+    match want {
+        Some(cell) => Some(cell).filter(free),
+        None => (0..TRADE_ROOM_HEIGHT as u8)
+            .flat_map(|y| (0..TRADE_ROOM_WIDTH as u8).map(move |x| (x, y)))
+            .find(free),
     }
-    if let Some(it) = extra {
-        if !try_place(&mut grid, it) {
-            return false;
-        }
-    }
-    true
+}
+
+/// `trade_item <me|them> <item>`, with the item as in the bag lines.
+fn item_line(side: &str, it: &ItemInstance) -> String {
+    format!("trade_item {side} {}\n", it.protocol_fields(0))
 }
 
 #[derive(Clone, Default)]
@@ -190,16 +169,14 @@ fn clean_name(s: &str) -> String {
 fn describe_offer(side: &str, offer: &Offer, uid_side: &str) -> String {
     let mut out = String::new();
     for it in &offer.items {
-        out.push_str(&format!(
-            "trade_item {side} {} {} {} {}\n",
-            it.uid,
-            it.count,
-            it.sell_price(),
-            clean_name(&it.name)
-        ));
+        out.push_str(&item_line(side, it));
     }
     out.push_str(&format!("trade_cash {uid_side} {}\n", offer.cash));
     out
+}
+
+fn parse_cell(parts: &mut SplitWhitespace) -> Option<(u8, u8)> {
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 fn push_role_events(role: &mut Role, lines: &str) {
@@ -435,9 +412,10 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
         }
         "trade_offer" => {
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return ("fail trade_offer <item_uid> [qty]\n".to_string(), Vec::new());
+                return ("fail trade_offer <item_uid> [qty] [gx gy]\n".to_string(), Vec::new());
             };
             let qty = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
+            let want = parse_cell(parts);
             let Some(idx) = trades.sessions.iter().position(|s| s.accepted && side_of(s, name).is_some()) else {
                 return ("fail no_trade\n".to_string(), Vec::new());
             };
@@ -475,10 +453,10 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
                 if qty > avail {
                     return ("fail not_enough\n".to_string(), Vec::new());
                 }
-                if !can_fit_trade_room(&trades.sessions[idx].offers[side].items, Some(&role.stats.bag[bi])) {
-                    return ("msg Khung giao dịch (10x4) không đủ chỗ trống!\nfail offer_full\n".to_string(), Vec::new());
-                }
-                if role.stats.bag[bi].count > qty as u16 {
+                let Some(cell) = room_cell(&trades.sessions[idx].offers[side].items, role.stats.bag[bi].dims(), want) else {
+                    return ("msg Khung giao dịch (8x4) không đủ chỗ trống!\nfail offer_full\n".to_string(), Vec::new());
+                };
+                let mut taken = if role.stats.bag[bi].count > qty as u16 {
                     role.stats.bag[bi].count -= qty as u16;
                     let mut part = role.stats.bag[bi].clone();
                     part.uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
@@ -486,26 +464,15 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
                     part
                 } else {
                     role.stats.bag.remove(bi)
-                }
+                };
+                (taken.grid_x, taken.grid_y) = cell;
+                taken
             };
             let entry = &mut trades.sessions[idx];
             entry.offers[side].items.push(taken.clone());
             entry.locked = [false, false];
             entry.confirmed = [false, false];
-            let line = format!(
-                "trade_item me {} {} {} {}\n",
-                taken.uid,
-                taken.count,
-                taken.sell_price(),
-                clean_name(&taken.name)
-            );
-            let other_line = format!(
-                "trade_item them {} {} {} {}\n",
-                taken.uid,
-                taken.count,
-                taken.sell_price(),
-                clean_name(&taken.name)
-            );
+            let (line, other_line) = (item_line("me", &taken), item_line("them", &taken));
             if let Some(r) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) {
                 r.inv_dirty = true;
             }
@@ -516,10 +483,43 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             );
             format!("{line}trade_locked me 0\ntrade_locked them 0\ntrade_confirmed me 0\ntrade_confirmed them 0\nok trade_offer {sess_id}\n")
         }
+        // The offer stays the same, so nobody is unlocked.
+        "trade_move" => {
+            let (Some(uid), Some(want)) = (parts.next().and_then(|v| v.parse::<u32>().ok()), parse_cell(parts)) else {
+                return ("fail trade_move <item_uid> <gx> <gy>\n".to_string(), Vec::new());
+            };
+            let Some(sess) = trades.sessions.iter_mut().find(|s| s.accepted && side_of(s, name).is_some()) else {
+                return ("fail no_trade\n".to_string(), Vec::new());
+            };
+            let side = side_of(sess, name).unwrap();
+            if sess.locked[side] {
+                return ("msg Hãy mở khóa trước khi thay đổi vật phẩm giao dịch!\nfail trade_locked\n".to_string(), Vec::new());
+            }
+            let items = &mut sess.offers[side].items;
+            let Some(ii) = items.iter().position(|i| i.uid == uid) else {
+                return ("fail no_offer\n".to_string(), Vec::new());
+            };
+            let mut item = items.remove(ii);
+            let cell = room_cell(items, item.dims(), Some(want));
+            if let Some(cell) = cell {
+                (item.grid_x, item.grid_y) = cell;
+            }
+            let (line, other_line) = (item_line("me", &item), item_line("them", &item));
+            items.insert(ii, item);
+            if cell.is_none() {
+                return ("fail offer_full\n".to_string(), Vec::new());
+            }
+            let sess_id = sess.id;
+            let other_party = if side == 0 { sess.target.clone() } else { sess.requester.clone() };
+            send_to_player(&other_party, &mut accounts, &other_line);
+            format!("{line}ok trade_move {sess_id}\n")
+        }
         "trade_remove" => {
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return ("fail trade_remove <item_uid>\n".to_string(), Vec::new());
+                return ("fail trade_remove <item_uid> [tab gx gy]\n".to_string(), Vec::new());
             };
+            let tab = parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|t| *t < BAG_TABS);
+            let bag_cell = tab.zip(parse_cell(parts));
             let Some(idx) = trades.sessions.iter().position(|s| s.accepted && side_of(s, name).is_some()) else {
                 return ("fail no_trade\n".to_string(), Vec::new());
             };
@@ -531,7 +531,7 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             let Some(ii) = trades.sessions[idx].offers[side].items.iter().position(|i| i.uid == uid) else {
                 return ("fail no_offer\n".to_string(), Vec::new());
             };
-            let item = trades.sessions[idx].offers[side].items.remove(ii);
+            let mut item = trades.sessions[idx].offers[side].items.remove(ii);
             let other_party = if side == 0 {
                 trades.sessions[idx].target.clone()
             } else {
@@ -540,7 +540,16 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             trades.sessions[idx].locked = [false, false];
             trades.sessions[idx].confirmed = [false, false];
             if let Some(r) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) {
-                return_items(world, r, vec![item]);
+                let (w, h) = item.dims();
+                let free = |&(tab, (x, y)): &(u8, (u8, u8))| {
+                    grid_can_place(&r.stats.bag, tab, BAG_GRID_W, BAG_GRID_H, x as usize, y as usize, w, h, None)
+                };
+                if let Some((tab, (x, y))) = bag_cell.filter(free) {
+                    (item.grid_tab, item.grid_x, item.grid_y) = (tab, x, y);
+                    r.stats.bag.push(item);
+                } else {
+                    return_items(world, r, vec![item]);
+                }
                 r.inv_dirty = true;
                 r.stat_dirty = false;
             }
@@ -826,6 +835,7 @@ mod tests {
             grid_y: 0,
             grid_tab: 0,
             gold_id: 0,
+            ma_levels: [0; 6],
             gold_set_id: 0,
             gold_set_total: 0,
             magic: Vec::new(),
@@ -882,29 +892,30 @@ mod tests {
         assert_eq!(checked_add_cash(i32::MAX - 5, 6), None);
     }
 
-    #[test]
-    fn trade_room_grid_is_10x4() {
-        assert_eq!(TRADE_ROOM_WIDTH, 10);
-        assert_eq!(TRADE_ROOM_HEIGHT, 4);
-        assert_eq!(MAX_OFFER_ITEMS, 40);
-
-        let items: Vec<ItemInstance> = (0..39).map(|i| make_item(i + 1, 1, 1, 0)).collect();
-        let extra = make_item(40, 1, 1, 0);
-        assert!(can_fit_trade_room(&items, Some(&extra)));
-
-        let full: Vec<ItemInstance> = (0..40).map(|i| make_item(i + 1, 1, 1, 0)).collect();
-        assert!(!can_fit_trade_room(&full, Some(&make_item(41, 1, 1, 0))));
+    fn placed(uid: u32, (x, y): (u8, u8), w: u8, h: u8) -> ItemInstance {
+        ItemInstance { grid_x: x, grid_y: y, ..make_item(uid, w, h, 0) }
     }
 
     #[test]
-    fn trade_room_rejects_oversized_layout() {
-        // Fill two rows across width 10 with 2x2 blocks (5 * 2x2 = 10x2), leaving 10x2.
-        let mut items: Vec<ItemInstance> = (0..10).map(|i| make_item(i + 1, 2, 2, 0)).collect();
-        assert!(can_fit_trade_room(&items, None));
-        assert!(!can_fit_trade_room(&items, Some(&make_item(99, 1, 1, 0))));
-        items.pop();
-        assert!(can_fit_trade_room(&items, Some(&make_item(99, 2, 2, 0))));
-        assert!(!can_fit_trade_room(&items, Some(&make_item(99, 3, 2, 0))));
+    fn the_trade_room_has_8x4_cells() {
+        let mut items = Vec::new();
+        for uid in 1..=32 {
+            let cell = room_cell(&items, (1, 1), None).expect("a free cell");
+            items.push(placed(uid, cell, 1, 1));
+        }
+        assert_eq!((items[8].grid_x, items[8].grid_y), (0, 1), "row by row");
+        assert_eq!(room_cell(&items, (1, 1), None), None);
+    }
+
+    #[test]
+    fn an_item_takes_the_wanted_cell_of_the_trade_room_when_it_is_free() {
+        let items = [placed(1, (2, 0), 2, 2)];
+        assert_eq!(room_cell(&items, (2, 2), Some((4, 1))), Some((4, 1)));
+        assert_eq!(room_cell(&items, (2, 2), Some((1, 1))), None, "on the other item");
+        assert_eq!(room_cell(&items, (2, 2), Some((7, 0))), None, "over the right edge");
+        assert_eq!(room_cell(&items, (1, 2), Some((0, 3))), None, "over the lower edge");
+        assert_eq!(room_cell(&items, (2, 4), None), Some((0, 0)));
+        assert_eq!(room_cell(&items, (3, 1), None), Some((4, 0)));
     }
 
     #[test]
@@ -1006,5 +1017,60 @@ mod tests {
         assert_eq!(rb.stats.cash, 650);
         assert!(ra.stats.bag.iter().any(|i| i.uid == 20));
         assert!(rb.stats.bag.iter().any(|i| i.uid == 10));
+    }
+
+    /// Two players do the whole trade with the commands of the window.
+    #[test]
+    fn a_trade_keeps_the_cells_and_unlocks_after_a_change() {
+        let Some(world) = crate::listen::tests::world_with_role("a") else { return };
+        let Some(tables) = load_tables() else { return };
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let a = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+            (a.world, a.x, a.y) = (53, 50000, 100000);
+            a.stats.bag = vec![ItemInstance { count: 5, ..make_item(10, 1, 1, 1) }, placed(11, (3, 0), 2, 2)];
+            a.stats.cash = 100;
+            let b = Account { password: String::new(), role: Some(make_role("B", &tables)), active_session: None };
+            accounts.insert("b".into(), b);
+        }
+        let run = |who: &str, line: &str| {
+            let mut parts = line.split_whitespace();
+            let verb = parts.next().unwrap();
+            command(&world, who, verb, &mut parts).0
+        };
+        let events = |who: &str| {
+            let mut accounts = world.accounts.lock().unwrap();
+            std::mem::take(&mut accounts.get_mut(who).unwrap().role.as_mut().unwrap().pending_events)
+        };
+        assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
+        assert!(run("b", "trade_accept").contains("trade_open"));
+        events("b");
+
+        assert!(run("a", "trade_offer 11 1 6 1").starts_with("trade_item me 11 "));
+        let line = events("b").into_iter().find(|l| l.starts_with("trade_item them 11 ")).expect("the item line");
+        assert!(line.contains(":2:2:6:1"), "size and cell: {line}");
+        assert!(run("a", "trade_offer 10 2 7 2").contains("fail offer_full"), "on the other item");
+        run("a", "trade_offer 10 2 0 0");
+        run("b", "trade_lock");
+        assert!(run("a", "trade_move 11 2 1").contains("ok trade_move"));
+        assert!(world.trades.lock().unwrap().sessions[0].locked[1], "the offer is the same");
+        assert!(run("a", "trade_cash 40").contains("trade_locked them 0"));
+        assert!(!world.trades.lock().unwrap().sessions[0].locked[1], "the offer changed");
+
+        run("a", "trade_remove 11 2 4 5");
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bag = &accounts["a"].role.as_ref().unwrap().stats.bag;
+            let it = bag.iter().find(|i| i.uid == 11).unwrap();
+            assert_eq!((it.grid_tab, it.grid_x, it.grid_y), (2, 4, 5));
+        }
+        for (who, line) in [("a", "trade_lock"), ("b", "trade_lock"), ("a", "trade_confirm"), ("b", "trade_confirm")] {
+            assert!(run(who, line).contains("ok trade"), "{who} {line}");
+        }
+        let accounts = world.accounts.lock().unwrap();
+        let stats = |who: &str| &accounts[who].role.as_ref().unwrap().stats;
+        assert_eq!(stats("a").cash, 60);
+        assert_eq!(stats("a").bag.iter().find(|i| i.uid == 10).unwrap().count, 3);
+        assert!(stats("b").bag.iter().any(|i| i.genre == 1 && i.count == 2));
     }
 }

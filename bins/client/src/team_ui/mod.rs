@@ -70,10 +70,11 @@ pub struct PeopleMenu {
     pub invite: bool,
 }
 
-/// Items of the player menu (`ACTION_INVITETEAM`, `ACTION_REVENGE`).
+/// Items of the player menu (`ACTION_INVITETEAM`, `ACTION_TRADE`, `ACTION_REVENGE`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeopleItem {
     Invite,
+    Trade,
     Revenge,
 }
 
@@ -81,6 +82,7 @@ impl PeopleItem {
     fn label(self) -> &'static str {
         match self {
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Trade => "Giao dịch",
             PeopleItem::Revenge => "Cừu sát",
         }
     }
@@ -88,6 +90,7 @@ impl PeopleItem {
     fn command(self, target: u32) -> String {
         match self {
             PeopleItem::Invite => format!("team_invite {target}"),
+            PeopleItem::Trade => format!("trade {target}"),
             PeopleItem::Revenge => format!("pk_revenge {target}"),
         }
     }
@@ -109,6 +112,8 @@ pub struct TeamState {
     pub lead_next: i64,
     /// Open invite prompt: (leader id, display name).
     pub invite: Option<(u32, String)>,
+    /// Open trade invite: the display name. The same prompt shows it after a party invite.
+    pub trade_invite: Option<String>,
     pub menu: Option<PeopleMenu>,
     menu_hovered: Option<PeopleItem>,
     /// Hovered invite button: `true` = "Đồng ý".
@@ -216,6 +221,21 @@ impl TeamState {
         self.id != 0 && self.members.iter().any(|m| m.id == id)
     }
 
+    /// The line of the invite prompt.
+    fn invite_text(&self) -> Option<String> {
+        let party = self.invite.as_ref().map(|(_, name)| format!("[{name}] mời bạn gia nhập đội ngũ."));
+        party.or_else(|| self.trade_invite.as_ref().map(|name| format!("{name} mời được giao dịch với bạn.")))
+    }
+
+    /// Answers the shown invite. Returns the command.
+    fn answer_invite(&mut self, accept: bool) -> Option<String> {
+        if let Some((leader, _)) = self.invite.take() {
+            return Some(format!("team_reply {leader} {}", u8::from(accept)));
+        }
+        self.trade_invite.take()?;
+        Some(if accept { "trade_accept" } else { "trade_decline" }.into())
+    }
+
     /// The "Mời vào nhóm" item shows with no party, or for the leader of a party that is not full.
     pub fn can_invite(&self, my_name: &str) -> bool {
         self.id == 0 || (self.is_leader(my_name) && (self.members.len() as i32 - 1) < self.cap)
@@ -254,7 +274,7 @@ pub fn spawn_team_ui(commands: &mut Commands) {
             TeamMenuRoot,
         ))
         .with_children(|menu| {
-            for item in [PeopleItem::Invite, PeopleItem::Revenge] {
+            for item in [PeopleItem::Invite, PeopleItem::Trade, PeopleItem::Revenge] {
                 menu.spawn((
                     Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), ..default() },
                     BackgroundColor(Color::NONE),
@@ -360,10 +380,10 @@ pub fn update_team_ui(
         team.menu_hovered = None;
     }
 
-    let Some((leader, _)) = team.invite.clone() else {
+    if team.invite_text().is_none() {
         team.invite_hovered = None;
         return;
-    };
+    }
     let hovered = if pointer.allows(UiSurfaceKind::TeamInvite) {
         btn_q.iter().find_map(|(b, cn, tf)| under_cursor(&pointer, cn, tf).then_some(b.0))
     } else {
@@ -376,9 +396,10 @@ pub fn update_team_ui(
     if let Some(accept) = hovered {
         if mouse.just_released(MouseButton::Left) && pointer.allows_left(UiSurfaceKind::TeamInvite) {
             pointer.consume_left();
-            let _ = net.tx.send(format!("team_reply {leader} {}", u8::from(accept)));
+            if let Some(cmd) = team.answer_invite(accept) {
+                let _ = net.tx.send(cmd);
+            }
             audio.play_ui(UiSound::WndOpenClose);
-            team.invite = None;
             team.invite_hovered = None;
         }
     }
@@ -408,10 +429,9 @@ pub fn sync_team_ui(
         set_if_neq!(bg.0, if team.menu_hovered == Some(*item) { HOVER_BG } else { Color::NONE });
     }
     for mut n in &mut invite_q {
-        set_if_neq!(n.display, if team.invite.is_some() { Display::Flex } else { Display::None });
+        set_if_neq!(n.display, if team.invite_text().is_some() { Display::Flex } else { Display::None });
     }
-    if let Some((_, name)) = &team.invite {
-        let want = format!("[{name}] mời bạn gia nhập đội ngũ.");
+    if let Some(want) = team.invite_text() {
         for mut t in &mut text_q {
             if t.text != want {
                 t.text = want.clone();
@@ -453,7 +473,18 @@ mod tests {
     #[test]
     fn people_menu_items_send_their_command() {
         assert_eq!(PeopleItem::Invite.command(7), "team_invite 7");
+        assert_eq!(PeopleItem::Trade.command(7), "trade 7");
         assert_eq!(PeopleItem::Revenge.command(7), "pk_revenge 7");
+    }
+
+    #[test]
+    fn the_prompt_asks_for_the_party_first_and_then_for_the_trade() {
+        let mut t = TeamState { trade_invite: Some("Nhac".into()), ..Default::default() };
+        feed(&mut t, &["team_invited 11 Tieu_Phong"]);
+        assert_eq!(t.answer_invite(false).as_deref(), Some("team_reply 11 0"));
+        assert_eq!(t.invite_text().as_deref(), Some("Nhac mời được giao dịch với bạn."));
+        assert_eq!(t.answer_invite(true).as_deref(), Some("trade_accept"));
+        assert_eq!((t.invite_text(), t.answer_invite(true)), (None, None));
     }
 
     #[test]

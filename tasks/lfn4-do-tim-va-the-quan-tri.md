@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: sh4n
 deps: [fyee]
-owner:
+owner: hukadev
 ---
 
 # [Server] Đồ tím và lệnh nhận đồ tím trong thẻ quản trị
@@ -29,9 +29,9 @@ Trong server Rust, `quality = 2` đang là Hoàng Kim (`bins/gameserver/src/item
 
 ## Hoàn thành khi
 
-- [ ] Hai mục mới cho ra đúng món, có test cho dòng không trùng và hợp loại trang bị.
-- [ ] Đồ tím giữ nguyên các dòng và ô trống sau khi đăng nhập lại.
-- [ ] Đồ tím hiện viền tím và tên tím.
+- [x] Hai mục mới cho ra đúng món, có test cho dòng không trùng và hợp loại trang bị.
+- [x] Đồ tím giữ nguyên các dòng và ô trống sau khi đăng nhập lại.
+- [x] Đồ tím hiện viền tím và tên tím.
 
 ## Ngoài phạm vi
 

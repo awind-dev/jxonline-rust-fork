@@ -109,6 +109,9 @@ pub struct ItemData {
     pub grid_tab: u8,
     #[serde(default)]
     pub gold_id: u16,
+    /// `nGeneratorLevel[0..6]` of a purple item (`0` = no slot, `-1` = empty slot).
+    #[serde(default)]
+    pub ma_levels: [i16; 6],
     #[serde(default)]
     pub gold_set_id: u16,
     #[serde(default)]

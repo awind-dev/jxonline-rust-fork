@@ -732,6 +732,7 @@ mod tests {
                 grid_y: u8::MAX,
                 grid_tab: 0,
                 gold_id: 0,
+                ma_levels: [0; 6],
                 gold_set_id: 0,
                 gold_set_total: 0,
                 magic: vec![MagicLineData { attr_id: 85, val: 20, param3: 0 }],

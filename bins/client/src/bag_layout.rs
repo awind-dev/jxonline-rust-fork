@@ -270,6 +270,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_layout_is_the_one_of_the_ini_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let ini = crate::ui::Ini::load(&crate::files::Files::scan(&root), "UiItem");
+        let rect = |s: &str| {
+            let r = ini.rect(s);
+            (r.x, r.y, r.w, r.h)
+        };
+        let at = |s: &str| (ini.num(s, "Left"), ini.num(s, "Top"));
+        assert_eq!((ini.num("Main", "Width"), ini.num("Main", "Height")), (MAIN_W, MAIN_H));
+        assert_eq!(rect("ItemBox"), (GRID_LEFT, GRID_TOP, GRID_W, GRID_ROWS as f32 * CELL));
+        assert_eq!((ini.num("ItemBox", "HUnits"), ini.num("ItemBox", "VUnits")), (GRID_COLS as f32, GRID_ROWS as f32));
+        assert_eq!((rect("Money"), rect("Gold")), (MONEY_RECT, GOLD_RECT));
+        assert_eq!(at("TitleIcon"), (TITLE_LEFT, TITLE_TOP));
+        assert_eq!((at("MoneyIcon"), at("GoldIcon")), ((MONEY_ICON.1, MONEY_ICON.2), (GOLD_ICON.1, GOLD_ICON.2)));
+        assert_eq!((ini.num("BagTab", "Width"), ini.num("BagTab", "Height")), (TAB_W, TAB_H));
+        let sections = ["GetMoneyBtn", "OpenStatus", "CloseBtn", "MakeAdvBtn", "MarkPriceBtn", "MakeStallBtn"];
+        for (b, section) in BagBtn::ALL.into_iter().zip(sections) {
+            let s = b.spec();
+            assert_eq!((s.left, s.top, s.w, s.h), rect(section), "{section}");
+            assert_eq!(s.over.is_some(), ini.num(section, "Over") > 0.0, "{section}");
+        }
+    }
+
     /// Mean grey level of the art in a rect.
     fn mean(bg: &jx_spr::SprFrame, (l, t, w, h): (f32, f32, f32, f32)) -> u32 {
         let (mut s, mut n) = (0u32, 0u32);
