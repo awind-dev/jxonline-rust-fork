@@ -149,6 +149,47 @@ fn cxxc_ladder_validates_board_ids_in_lua() {
 }
 
 #[test]
+fn rpek_fire_sources_and_enhancement_are_separate() {
+    use crate::player::{AuraStateBonus, PlayerSkill, SkillDef};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpek")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let mut weapon = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.magic = vec![crate::item::MagicLine { attr_id: 162, val: 20, param3: 0 }];
+    stats.equipped[2] = Some(weapon);
+    stats.set_aura_bonus(913, AuraStateBonus {
+        add_fire_dmg: 10,
+        add_fire_magic: 5,
+        fire_enhance_p: 20,
+        ..Default::default()
+    });
+    let learned = [910, 912].map(|id| PlayerSkill { id, level: 1, exp: 0 });
+    let evaluate = |id, level| {
+        let mut hit = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &learned, tables.skill_def(id), id, 100, level, 15, 42,
+        );
+        stats.snapshot_equip_elem_damage(&mut hit);
+        hit
+    };
+    for level in [1, 10, 20] {
+        // `CalcFireAttribDamage` (`0x08092c10`): `fire_enh` (10+20+20=50%) boosts only the
+        // skill's own `firedamage_v` `max` (after `synergy_pct` 50% for 145), NOT `addfiremagic_v` (20),
+        // Energy (15), aura `add_fire_magic` (5), `addfiredamage_v` (30), or aura `add_fire_dmg` (10).
+        let inner = evaluate(145, level);
+        let inner_skill = 15 * level;
+        assert_eq!((inner.elem_dmg, inner.eq_fire), (inner_skill + inner_skill * 50 / 100 + 40, 0));
+        let outer = evaluate(135, level);
+        let outer_skill = 10 * level;
+        assert_eq!((outer.elem_dmg, outer.eq_fire), (outer_skill + outer_skill * 50 / 100, 40));
+    }
+    let unrelated = evaluate(911, 1);
+    assert_eq!((unrelated.elem_dmg, unrelated.eq_fire), (5, 0));
+}
+
+#[test]
 fn team_view_values_match_spec_r9() {
     let none = ScriptTeamView::default();
     assert_eq!((none.size(), none.member(1)), (0, 0));

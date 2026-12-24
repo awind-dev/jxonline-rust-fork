@@ -200,6 +200,9 @@ pub struct EvaluatedSkillDamage {
     pub ignore_def: i32,
     /// Equipment elemental damage (attrs 122..125) snapshotted at cast time (`KNpc::AppendSkillEffect`, physical skills only).
     pub eq_fire: i32,
+    pub fire_enh: i32,
+    /// Skill's own `firedamage_v` max (after `synergy_pct`), used by `CalcFireAttribDamage` (`0x08092c10`).
+    pub fire_max: i32,
     pub eq_cold: i32,
     pub eq_light: i32,
     pub eq_poison: i32,
@@ -831,7 +834,9 @@ impl SkillDef {
         let mut weapon_enh_phys = 0i32;
         let mut elem_dmg = 0i32;
         let mut passive_elem_dmg = 0i32;
+        let mut weapon_fire = 0i32;
         let mut light_gap = 0i32;
+        let mut fire_max = 0i32;
 
         if is_outer {
             let enh_pct = attrs
@@ -879,25 +884,24 @@ impl SkillDef {
                 if key == "lightingdamage_v" {
                     light_gap = (t.2 - rolled).max(0);
                 }
+                if key == "firedamage_v" && t.0 > 0 {
+                    fire_max = t.2.max(t.0);
+                }
             }
         }
-        // Mirrors `KNpc::CalcColdAttribDamage` (`0x08092810`) and `KNpc::CalcFireAttribDamage` (`0x08092c10`):
-        // - Outer (`is_outer`): add `add*damage_v` only (never `add*magic_v` or Energy).
-        // - Inner (`!is_outer`): add `add*magic_v` only (plus `GetEngergyDamage` for each of cold and fire that the skill has).
         if is_outer {
             for (key, salt) in [
                 ("addcolddamage_v", 0x3302u64),
-                ("addfiredamage_v", 0x3305),
                 ("addlightingdamage_v", 0x3308),
             ] {
                 if let Some(&t) = attrs.get(key) {
                     passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
                 }
             }
+            weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
         } else {
             for (key, salt) in [
                 ("addcoldmagic_v", 0x3303u64),
-                ("addfiremagic_v", 0x3306),
                 ("addlightingmagic_v", 0x3309),
             ] {
                 if let Some(&t) = attrs.get(key) {
@@ -910,6 +914,11 @@ impl SkillDef {
                 if attrs.get(key).is_some_and(|(v1, _, _)| *v1 > 0) {
                     passive_elem_dmg += energy.max(0);
                 }
+            }
+            if attrs.get("firedamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
+                passive_elem_dmg += attrs
+                    .get("addfiremagic_v")
+                    .map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3306));
             }
         }
 
@@ -1004,6 +1013,7 @@ impl SkillDef {
                 elem_dmg = (elem_dmg * mult / 100).max(1);
             }
             light_gap = light_gap * mult / 100;
+            fire_max = fire_max * mult / 100;
             if poison_dmg > 0 {
                 poison_dmg = (poison_dmg * mult / 100).max(1);
             }
@@ -1032,6 +1042,9 @@ impl SkillDef {
             has_skill_cold,
             cold_enh,
             add_cold_time: passive_add_cold_time,
+            eq_fire: weapon_fire,
+            fire_enh: attrs.get("fireenhance_p").map_or(0, |&(value, _, _)| value),
+            fire_max,
             ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
             // Mirrors `jx_linux_y`: deadly strike only applies to physical/outer attacks.
             deadly_pct: if is_outer {
@@ -2398,8 +2411,17 @@ impl CharacterStats {
         eval.stun_pct += eb.stun_pct.max(0);
         eval.knockback_pct += eb.knockback_pct.max(0);
         eval.fatally_strike_pct += eb.fatally_strike.max(0);
-        let fire_enh: i32 =
-            eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
+        // `KNpc::CalcFireAttribDamage` (`0x08092c10`): `m_CurrentFireEnhance` boosts ONLY the
+        // skill's own `firedamage_v` `max` (`nValue[2]`), NOT `min`, `addfiremagic_v`, Energy,
+        // `addfiredamage_v`, or equipment fire damage.
+        let fire_enh = i64::from(eval.fire_enh)
+            + i64::from(eb.fire_enhance)
+            + self.aura_bonuses.iter().map(|(_, ab)| i64::from(ab.fire_enhance_p)).sum::<i64>();
+        if fire_enh > 0 && eval.fire_max > 0 {
+            let bonus = i64::from(eval.fire_max).saturating_mul(fire_enh) / 100;
+            eval.elem_dmg = (i64::from(eval.elem_dmg).saturating_add(bonus))
+                .min(i64::from(i32::MAX)) as i32;
+        }
         let eq_cold_enh: i32 = eb.cold_enhance.max(0);
         let total_cold_enh: i32 = (eq_cold_enh + eval.cold_enh).max(0);
         // `KNpc::CalcLightAttribDamage` (`0x08092960`): `min += (max - min) * enhance / 100`.
@@ -2415,17 +2437,14 @@ impl CharacterStats {
                 let add = match eval.elem {
                     None => eb.in_phys_dmg,
                     Some(SkillElement::Cold) => eb.in_cold_dmg,
-                    Some(SkillElement::Fire) => eb.in_fire_dmg,
+                    Some(SkillElement::Fire) if eval.fire_max > 0 => eb.in_fire_dmg,
+                    Some(SkillElement::Fire) => 0,
                     Some(SkillElement::Light) => eb.in_light_dmg,
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
-                // `CalcFireAttribDamage` (`0x08092c10`): `fire_enhance` boosts fire damage %.
                 // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
                 // `CalcLightAttribDamage` (`0x08092960`): `light_enhance` pulls min toward max (`apply_light_enhance`), NOT flat %.
-                if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
-                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
-                }
             }
             if eq_cold_enh > 0 && eval.has_skill_cold {
                 eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
@@ -2441,15 +2460,7 @@ impl CharacterStats {
             }
             return;
         }
-        eval.eq_fire = eb.fire_dmg.max(0);
-        if fire_enh > 0 {
-            if eval.eq_fire > 0 {
-                eval.eq_fire = (eval.eq_fire as i64 * (100 + fire_enh as i64) / 100) as i32;
-            }
-            if eval.elem == Some(SkillElement::Fire) && eval.elem_dmg > 0 {
-                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
-            }
-        }
+        eval.eq_fire = eval.eq_fire.saturating_add(eb.fire_dmg.max(0));
         eval.eq_cold = eb.cold_dmg.max(0);
         // `CalcColdAttribDamage` (`0x08092810`):
         // - Skill part: `nValue[1] = skill.nValue[1] + m_CurrentColdEnhance`.
