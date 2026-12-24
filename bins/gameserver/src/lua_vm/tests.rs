@@ -1,6 +1,40 @@
 use super::*;
 use std::path::Path;
 
+#[test]
+fn uk2n_passive_speed_applies_once_without_weapon_gate() {
+    use crate::player::{action_total_frames, PlayerSkill};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let run_speed = stats.run_speed;
+    assert!(tables.skill_def(252).unwrap().check_weapon(-1).is_err());
+    for (level, speed) in [(1, 12), (10, 28), (20, 46), (30, 65)] {
+        stats.skills = vec![PlayerSkill { id: 252, level, exp: 0 }, PlayerSkill { id: 86, level, exp: 0 }];
+        assert!(stats.refresh_passives(&tables, || &root));
+        assert!(!stats.refresh_passives(&tables, || &root));
+        assert!(stats.stat_line(&tables).contains(&format!(" as={speed} cs={speed} ")));
+        for (skill, base) in [(1, tables.attack_frame), (912, tables.cast_frame)] {
+            assert_eq!(stats.attack_interval_ms(&tables, skill), action_total_frames(base, speed) as u128 * 1000 / 18);
+        }
+        assert_eq!(stats.run_speed, run_speed, "learning aura 86 does not activate it");
+    }
+    stats.skills.clear();
+    assert!(stats.refresh_passives(&tables, || &root));
+    assert!(stats.stat_line(&tables).contains(" as=0 cs=0 "));
+}
+
+#[test]
+fn uk2n_action_frames_clamp_at_integer_limits() {
+    use crate::player::action_total_frames;
+    assert_eq!(action_total_frames(i32::MAX, i32::MIN), i32::MAX);
+    assert_eq!(action_total_frames(18, i32::MAX), 1);
+    assert_eq!(action_total_frames(18, 28), 14);
+}
+
 mod emei;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {

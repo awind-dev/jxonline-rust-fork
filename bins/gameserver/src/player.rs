@@ -1105,9 +1105,9 @@ pub const MAX_LEAD_LEVEL: i32 = 100;
 /// Authentic JX1 `KNpc::DoSkill` / `KNpc::DoAttack` frame duration formula:
 /// `nTotalFrame = base_frame * 100 / (100 + speed)` at 18 FPS.
 pub fn action_total_frames(base_frame: i32, speed: i32) -> i32 {
-    let base = base_frame.max(1);
-    let denom = (100 + speed).max(10);
-    (base * 100 / denom).max(1)
+    let base = i64::from(base_frame.max(1));
+    let denom = (100 + i64::from(speed)).max(10);
+    (base * 100 / denom).clamp(1, i64::from(i32::MAX)) as i32
 }
 
 impl PlayerTables {

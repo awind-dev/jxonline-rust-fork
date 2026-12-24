@@ -630,6 +630,33 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     #[test]
+    fn uk2n_aura_86_run_speed_comes_from_aura_state() {
+        if std::env::var_os("JX_LUA_LIB").is_none() {
+            return;
+        }
+        let root = jx_data::DataRoot::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n"),
+        ).unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut role = make_test_role("Nga My", &tables, 1, 0, 0);
+        let base = role.stats.run_speed;
+        role.stats.learn_magic(86, 20);
+        role.stats.refresh_passives(&tables, || &root);
+        assert_eq!(role.stats.run_speed, base);
+        role.active_aura = Some((86, 20));
+        let spec = resolve_aura_spec(&tables, &root, &role.stats, 86, 20).unwrap();
+        assert_eq!(spec.speed_pct, 66);
+        apply_aura_self_spec(&spec, &mut role, &tables, false);
+        assert!(role.stats.run_speed > base);
+        role.active_aura = None;
+        for _ in 0..spec.speed_frames.max(spec.timed_frames).max(18) {
+            role.stats.tick_skill_states();
+        }
+        role.stats.recalc_equip_bonuses(&tables);
+        assert_eq!(role.stats.run_speed, base);
+    }
+
+    #[test]
     fn aura_and_other_sect_area_85l6_use_configured_cell_range() {
         let path = std::env::temp_dir().join(format!("jx-85l6-{}", std::process::id()));
         std::fs::create_dir_all(path.join("settings")).unwrap();
