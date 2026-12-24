@@ -66,6 +66,13 @@ impl NewMissile {
         if back { -self.vel } else { self.vel }
     }
 
+    /// Frame of a sprite that plays once: its frames share the whole flight, whatever the
+    /// interval in `AnimFileInfo2` (54 has 40 frames, interval 3 and 39 ticks).
+    fn frame_once(&self, ticks: f32, frames: usize) -> usize {
+        let done = self.flown(ticks) / self.life.max(1.0);
+        ((done * frames as f32) as usize).min(frames.saturating_sub(1))
+    }
+
     /// Height in px. An arc rises with `arg` and falls with `z_acc` (1/1024 px per tick).
     fn height(&self, ticks: f32, base: i32, z_acc: i32) -> i32 {
         if self.move_kind != MOVE_PARABOLA {
@@ -168,8 +175,9 @@ pub(crate) fn tick_server_missiles(
     if !form.in_game {
         // Lines that come with the reply to `enter` wait here until the game starts.
         if map.take().is_some() {
+            // The return to the login screen may have removed them already.
             for (_, (e, _)) in live.drain() {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
             remote.missile_ops.clear();
         }
@@ -274,8 +282,11 @@ pub(crate) fn tick_server_missiles(
         let Some(spr) = files.spr(&def.fly_spr) else { return true };
         let dirs = (spr.directions as usize).max(1);
         let per_dir = (spr.frames.len() / dirs).max(1);
-        let shown = (flown / def.fly_info.interval.max(1) as f32) as usize;
-        let frame = if def.loop_play { shown % per_dir } else { shown.min(per_dir - 1) };
+        let frame = if def.loop_play {
+            (flown / def.fly_info.interval.max(1) as f32) as usize % per_dir
+        } else {
+            m.new.frame_once(ticks, per_dir)
+        };
         let dir = dir_from_screen(heading.x, heading.y * 0.5, dirs);
         position_spr_effect(
             &files,
@@ -389,5 +400,13 @@ mod tests {
         assert_eq!(m.pos, Vec2::new(0.0, 100.0), "does not fly past it");
         m.follow(1.0, None);
         assert_eq!(m.pos, Vec2::new(0.0, 116.0), "straight on without a target");
+    }
+
+    #[test]
+    fn a_sprite_that_plays_once_uses_the_whole_flight_r5mj() {
+        let m = new("mnew 7 99 54 20 600 1040 0 0 0 5 39 0");
+        assert_eq!(m.frame_once(5.0, 40), 0);
+        assert_eq!(m.frame_once(24.5, 40), 20);
+        assert_eq!(m.frame_once(60.0, 40), 39);
     }
 }

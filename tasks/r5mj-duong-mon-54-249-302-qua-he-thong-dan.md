@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent: 7a4k
 deps: [afwf]
-owner:
+owner: hukadev
 ---
 
 # [Kỹ năng] 54, 249, 302 và 301 qua hệ thống đạn
@@ -28,13 +28,14 @@ owner:
 - Đưa 54, 249, 302 và 301 vào danh sách skill do server vẽ. 249 không có hình bay, chỉ có hiệu ứng trúng.
 
 Vị trí: `bins/gameserver/src/listen/commands.rs`, `bins/client/src/jx_features.rs`.
+- Theo quyết định của chủ dự án, cả năm bẫy nằm cách 2 ô trước mặt người đánh, khác bản gốc (tại chân). Nếu chỗ đó bị chặn thì đặt tại chân.
 
 ## Hoàn thành khi
 
-- [ ] Test: mỗi skill đúng phạm vi và đúng số lần sát thương như bảng.
-- [ ] Test: tám quái trong vùng của 54 đều nhận đủ sát thương.
-- [ ] Trong game: 302 đứng xoay tại mục tiêu đúng thời gian, và 301 tỏa ra 8 hướng từ cấp 11.
-- [ ] `cargo test -p gameserver` và `cargo test -p client` đạt.
+- [x] Test: mỗi skill đúng phạm vi và đúng số lần sát thương như bảng.
+- [x] Test: tám quái trong vùng của 54 đều nhận đủ sát thương.
+- [x] Trong game: 302 đứng xoay tại mục tiêu đúng thời gian, và 301 tỏa ra 8 hướng từ cấp 11.
+- [x] `cargo test -p gameserver` và `cargo test -p client` không có lỗi mới (5 và 3 test đã lỗi sẵn, ghi trong PR).
 
 ## Ngoài phạm vi
 

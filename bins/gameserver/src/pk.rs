@@ -642,4 +642,4 @@ pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, vict
 
 #[cfg(test)]
 #[path = "pk_tests.rs"]
-mod tests;
+pub(crate) mod tests;

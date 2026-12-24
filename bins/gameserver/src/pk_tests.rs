@@ -58,7 +58,7 @@ fn r<'a>(acc: &'a mut HashMap<String, Account>, k: &str) -> &'a mut Role {
 }
 
 
-fn item(uid: u32, genre: u8) -> ItemInstance {
+pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
     ItemInstance {
         uid,
         name: format!("Item{uid}"),

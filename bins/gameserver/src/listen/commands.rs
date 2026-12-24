@@ -1934,7 +1934,20 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     }
 }
 
-/// Lays a trap (`SKILL_MF_AtFirer`) at the caster's feet. It needs no target and gives no
+/// How far in front of the caster a trap is laid: two cells.
+const TRAP_AHEAD: f64 = 64.0;
+
+/// Scene point `dist` px in front of someone who faces `dir` (0 = south, then clockwise).
+fn point_ahead(x: i32, y: i32, dir: u8, dist: f64) -> (i32, i32) {
+    let (sin, cos) = (dir as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+    // Directions are screen directions, and the screen shows half of a scene `y`.
+    let (dx, dy) = (-sin, cos * 2.0);
+    let len = dx.hypot(dy);
+    (x + (dx / len * dist).round() as i32, y + (dy / len * dist).round() as i32)
+}
+
+/// Lays a trap in front of the caster, or at the feet when that spot is blocked. The original
+/// (`SKILL_MF_AtFirer`) always uses the feet; the project owner decided otherwise. It needs no target and gives no
 /// damage by itself: `tick_missiles` makes it explode when a monster comes near.
 fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     let now = world.frames.load(Ordering::Relaxed);
@@ -1974,6 +1987,9 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         return "fail too_fast\n".to_string();
     }
     let (x, y, world_id, dir) = (role.x, role.y, role.world, role.dir);
+    let (tx, ty) = Some(point_ahead(x, y, dir, TRAP_AHEAD))
+        .filter(|p| is_walkable_pos(&world.obstacles, world_id, p.0, p.1))
+        .unwrap_or((x, y));
     let seed = now ^ ((skill_id as u64) << 12) ^ (x as u64);
     let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
     let (mana_cost, resolved, eval_dmg) = {
@@ -2015,7 +2031,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     let act = action_kind_for_skill(&world.player_tables, skill_id);
     let dur_ms = interval_ms.clamp(180, 1200);
     let cast_line =
-        format!("pcast {caster} {act} {dir} {skill_id} {dur_ms} {x} {y} {x} {y} srv\n");
+        format!("pcast {caster} {act} {dir} {skill_id} {dur_ms} {x} {y} {tx} {ty} srv\n");
     push_to_world_others(world, "", world_id, &cast_line);
     spawn_skill_missiles(
         world,
@@ -2024,10 +2040,10 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         skill_id,
         x,
         y,
-        x,
-        y,
-        x,
-        y,
+        tx,
+        ty,
+        tx,
+        ty,
         None,
         lv,
         &resolved,
@@ -3473,7 +3489,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if let Some(d) = sdef.filter(|d| {
                     !CharacterStats::is_basic_attack(skill_id)
                         && d.child_skill_id > 0
-                        && d.missle_move_kind != 0
+                        && (d.missle_move_kind != 0
+                            || crate::player::is_target_zone_skill(skill_id))
                         && !d.client_send
                 }) {
                     drop(npcs);

@@ -267,7 +267,7 @@ impl SkillMeta {
         }
     }
 
-    /// Tang Men (Đường Môn) traps: laid at the caster's feet, without a target.
+    /// Tang Men (Đường Môn) traps: laid in front of the caster, without a target.
     pub fn is_trap(&self) -> bool {
         matches!(self.id, 303 | 345 | 347 | 349 | 351)
     }
