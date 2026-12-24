@@ -21,6 +21,7 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 |---|---|---|---|
 | `settings/MapList.ini`, `NativePlaceList.ini` | Danh sách map, thôn tân thủ | `SHXT 2006` | |
 | `settings/Skills.txt`, `Missles.txt`, `NpcS.txt` | Bảng kỹ năng, đường đạn, quái/NPC (SHXT ≤ 9x) | `SHXT 2006` | `Skills.txt` 715 dòng, `Missles.txt` 272 dòng |
+| `settings/GameSetting.ini` (`536x`) | Chữ lưu phái `[SkillAttrib]` và vũ khí `[WeaponLimit]` của bảng gợi ý kỹ năng | `SHXT 2006` | Lấy từ `update01.pak`, đổi TCVN3 sang UTF-8. Chú thích gốc là GBK |
 | `settings/SoundList.txt`, `music/MusicSet.txt` | Bảng mapping âm thanh & nhạc nền | `SHXT 2006` | |
 | `settings/buysell.txt`, `goods.txt` | Bảng cửa hàng NPC & Kỳ Trân Các | `SHXT 2006` | |
 | `settings/item/*.txt` | Trang bị (`meleeweapon`, `rangeweapon`, `armor`, `helm`, `boot`, `belt`, `cuff`, `ring`, `amulet`, `pendant`, `horse`), `potion`, `questkey`, `TownPortal`, `magicscript`, `goldequip`, `*Res.txt` | `SHXT 2006` | |

@@ -1,4 +1,4 @@
-//! The item popup and the item carried by the mouse.
+//! The popup of items and skills, and the item carried by the mouse.
 //!
 //! Originals: `MouseHover.cpp` (size and background), `AutoLocateWnd.cpp` (place),
 //! `KItem::GetDesc` (text) and `Wnd_DragBegin` / `Wnd_RenderWindows` (carried item).
@@ -11,7 +11,9 @@ use crate::bag_layout::{item_rect, SCALE};
 use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
-use crate::hud_ui::{load_icon, HudBtn, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog};
+use crate::hud_ui::{
+    load_icon, HudBtn, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog, SkillCatalog, SkillSlotSide,
+};
 use crate::inv_ui::{
     activators, bag_or_status_has_pointer, client_faction_id, equip_slot_for_detail, faction_label,
     format_magic_line_with_param3, grid_can_place_items,
@@ -20,6 +22,8 @@ use crate::inv_ui::{
 };
 use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
+use crate::rich_text::RichLine;
+use crate::skill_tooltip::{SkillLevelCache, SkillTexts, SkillTipSource};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
 
@@ -322,7 +326,7 @@ pub struct PopupLayout {
 }
 
 /// `KMouseOver::Update`: font 12 is 6 px per character and 13 px per line.
-pub fn popup_layout(lines: &[TipLine], icon: Vec2) -> PopupLayout {
+fn popup_layout(lines: &[BitmapText], icon: Vec2) -> PopupLayout {
     let widest = lines.iter().map(|l| text_columns(&l.text)).max().unwrap_or(0).max(MIN_CHARS);
     let text = Vec2::new(widest as f32 * FONT / 2.0, lines.len() as f32 * LINE_H);
     // The picture has a frame of 1 px.
@@ -555,20 +559,54 @@ pub enum HoverTarget {
     Item(u32),
     QuickSlot(u8),
     Shop(i32, usize),
+    Skill(SkillPlace, u16),
+}
+
+/// Where the mouse finds a skill.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SkillPlace {
+    Window,
+    List,
+    Slot(SkillSlotSide),
 }
 
 #[derive(Default)]
 pub struct ShownPopup {
     target: Option<HoverTarget>,
     cursor: Vec2,
-    tip: ItemTip,
+    tip: Tip,
 }
 
+/// What the box shows: a picture on the left when `icon` names one, and the lines.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct ItemTip {
+struct Tip {
     icon: String,
     cells: (usize, usize),
-    lines: Vec<TipLine>,
+    lines: Vec<BitmapText>,
+    border: Color,
+}
+
+impl Tip {
+    fn of_item(icon: &str, cells: (usize, usize), lines: Vec<TipLine>) -> Self {
+        let border = if lines.first().is_some_and(|l| l.color == YELLOW) { YELLOW } else { WHITE };
+        let lines = lines.into_iter().map(|l| BitmapText { text: l.text, color: l.color, align: Align::Center, ..default() });
+        Self { icon: icon.into(), cells, lines: lines.collect(), border }
+    }
+
+    /// The core of the original gives no picture for a skill (`CoreClient.dll` `0x10076fe3`).
+    fn of_skill(lines: &[RichLine]) -> Self {
+        let lines = lines.iter().map(|l| BitmapText { align: Align::Center, ..l.label(FONT as u32, None) });
+        Self { lines: lines.collect(), border: WHITE, ..default() }
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SkillHover<'w> {
+    dialog: Res<'w, DialogState>,
+    files: Res<'w, Files>,
+    catalog: Res<'w, SkillCatalog>,
+    texts: Res<'w, SkillTexts>,
+    cache: ResMut<'w, SkillLevelCache>,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -584,18 +622,64 @@ pub struct HoverSources<'w, 's> {
     potions: Res<'w, PotionCatalog>,
     stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
+    skill: SkillHover<'w>,
 }
 
 impl HoverSources<'_, '_> {
-    fn describe(&self, item: &ClientItem, worn: Option<usize>) -> ItemTip {
+    fn hovered_skill(&self) -> Option<(SkillPlace, u16)> {
+        if !self.f.in_game || self.skill.dialog.open || self.skill.dialog.dead {
+            return None;
+        }
+        if self.ui_state.skills_open && self.pointer.allows(UiSurfaceKind::SkillsPanel) {
+            return Some((SkillPlace::Window, self.ui_state.hovered_skill?));
+        }
+        if self.ui_state.skill_picker.is_some() && self.pointer.allows(UiSurfaceKind::SkillPicker) {
+            return Some((SkillPlace::List, self.ui_state.hovered_skill?));
+        }
+        // A slot must not set `hovered_skill`, or F2..F8 would bind its skill and not cast.
+        if !self.pointer.allows(UiSurfaceKind::BottomHud) {
+            return None;
+        }
+        let side = self.hud_btns.iter().filter(|b| b.was_hot).find_map(|b| match b.action {
+            HudBtnAction::OpenSkillPicker(side) => Some(side),
+            _ => None,
+        })?;
+        let id = match side {
+            SkillSlotSide::Left => self.stats.left_skill,
+            SkillSlotSide::Right => self.stats.right_skill?,
+        };
+        Some((SkillPlace::Slot(side), id))
+    }
+
+    fn current_skill(&mut self) -> Option<(HoverTarget, Tip)> {
+        let (place, id) = self.hovered_skill()?;
+        let entry = self.stats.skills.iter().find(|s| s.id == id)?;
+        let meta = self.skill.catalog.0.get(&id)?;
+        let mut source = SkillTipSource {
+            files: &self.skill.files,
+            catalog: &self.skill.catalog,
+            texts: &self.skill.texts,
+            cache: &mut self.skill.cache,
+        };
+        let support = source.support(&self.stats, id);
+        let added = self.stats.added_skill_level(id, meta.series);
+        let lines = source.lines(meta, entry.level, added, support, self.stats.level);
+        Some((HoverTarget::Skill(place, id), Tip::of_skill(&lines)))
+    }
+
+    fn describe(&self, item: &ClientItem, worn: Option<usize>) -> Tip {
         let trading = self.shop.open && worn.is_none();
         let mut lines = item_lines(item, self.stories.of(item), worn, &self.stats, trading);
         let desc = self.p0.enchase.desc(item.uid).unwrap_or_default();
         lines.extend(desc.iter().map(|(text, color)| line(text.clone(), *color)));
-        ItemTip { icon: item.icon.clone(), cells: item.dims(), lines: wrap_lines(lines) }
+        Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
     }
 
-    fn current(&self) -> Option<(HoverTarget, ItemTip)> {
+    fn current(&mut self) -> Option<(HoverTarget, Tip)> {
+        self.current_skill().or_else(|| self.current_item())
+    }
+
+    fn current_item(&self) -> Option<(HoverTarget, Tip)> {
         if !self.f.in_game {
             return None;
         }
@@ -619,11 +703,7 @@ impl HoverSources<'_, '_> {
                     let mut lines = item_lines(item, self.stories.of(item), None, &self.stats, false);
                     let insert_at = usize::from(!lines.is_empty());
                     lines.insert(insert_at, line(format!("Giá: {} lượng", entry.price), YELLOW));
-                    let tip = ItemTip {
-                        icon: item.icon.clone(),
-                        cells: item.dims(),
-                        lines: wrap_lines(lines),
-                    };
+                    let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
                     return Some((HoverTarget::Shop(shop_id, idx), tip));
                 }
             }
@@ -653,7 +733,7 @@ impl HoverSources<'_, '_> {
                         5 => ("Thổ Địa Phù", ""),
                         _ => self.potions.0.get(&(detail, level)).map(|p| (p.name.as_str(), p.icon.as_str()))?,
                     };
-                    ItemTip { icon: icon.into(), cells: (1, 1), lines: vec![line(name, WHITE)] }
+                    Tip::of_item(icon, (1, 1), vec![line(name, WHITE)])
                 }
             };
             return Some((HoverTarget::QuickSlot(slot), tip));
@@ -676,17 +756,9 @@ impl HoverSources<'_, '_> {
     }
 }
 
-fn tooltip_border_tint(tip: &ItemTip) -> Color {
-    if tip.lines.first().is_some_and(|l| l.color == YELLOW) {
-        YELLOW
-    } else {
-        Color::WHITE
-    }
-}
-
 pub fn sync_item_hover(
     mut commands: Commands,
-    sources: HoverSources,
+    mut sources: HoverSources,
     layout: Res<UiLayoutMetrics>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
@@ -732,7 +804,6 @@ pub fn sync_item_hover(
         height: Val::Px(r.height()),
         ..default()
     };
-    let border_tint = tooltip_border_tint(&tip);
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
         if let Some(border) = border {
             for y in [0.0, parts.size.y - BORDER.y] {
@@ -740,7 +811,7 @@ pub fn sync_item_hover(
                     place(Rect::new(0.0, y, parts.size.x, y + BORDER.y)),
                     ImageNode {
                         image: border.clone(),
-                        color: border_tint,
+                        color: tip.border,
                         image_mode: NodeImageMode::Tiled { tile_x: true, tile_y: false, stretch_value: 1.0 },
                         ..default()
                     },
@@ -762,7 +833,7 @@ pub fn sync_item_hover(
             let top = parts.text.min.y + i as f32 * LINE_H;
             p.spawn((
                 place(Rect::new(parts.text.min.x, top, parts.text.max.x, top + FONT)),
-                BitmapText { text: l.text.clone(), color: l.color, align: Align::Center, ..default() },
+                l.clone(),
             ));
         }
     });
@@ -782,6 +853,10 @@ mod tests {
     /// uid detail particular series level req_level sex quality active min max def price magic icon genre name
     fn sword(quality: u8, active: u8, dur: i32, magic: &str) -> ClientItem {
         item(&format!("7 0 1 0 3 20 1 {quality} {active} 5 10 0 80 {magic} a.spr g0:1:{dur}:25:1:3:0:0 Kiem"))
+    }
+
+    fn text(text: &str) -> BitmapText {
+        BitmapText { text: text.into(), ..default() }
     }
 
     fn find<'a>(lines: &'a [TipLine], text: &str) -> &'a TipLine {
@@ -804,16 +879,16 @@ mod tests {
 
     #[test]
     fn the_popup_has_room_for_26_characters_and_the_picture() {
-        let one = popup_layout(&[line("Kiếm", WHITE)], Vec2::ZERO);
+        let one = popup_layout(&[text("Kiếm")], Vec2::ZERO);
         assert_eq!(one.size, Vec2::new(168.0, 13.0 + 18.0));
         assert_eq!(one.text, Rect::new(6.0, 9.0, 162.0, 22.0));
         // A tall picture makes room for itself and the text stays in the middle.
-        let sword = popup_layout(&[line("Kiếm", WHITE), line("b", WHITE)], Vec2::new(32.0, 100.0));
+        let sword = popup_layout(&[text("Kiếm"), text("b")], Vec2::new(32.0, 100.0));
         assert_eq!(sword.size, Vec2::new(216.0, 102.0 + 18.0));
         assert_eq!(sword.icon, Rect::new(6.0, 9.0, 40.0, 111.0));
         assert_eq!((sword.text.min, sword.text.max.x), (Vec2::new(46.0, 47.0), 210.0));
         for n in 1..60 {
-            let p = popup_layout(&[line("a".repeat(n), WHITE)], Vec2::new(32.0, 32.0));
+            let p = popup_layout(&[text(&"a".repeat(n))], Vec2::new(32.0, 32.0));
             assert_eq!(p.size.x % BORDER.x, 0.0);
             assert!(p.text.width() >= n as f32 * 6.0 && p.text.min.x > p.icon.max.x);
         }
@@ -1062,18 +1137,122 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_border_tint_matches_gold_items() {
-        let gold_tip = ItemTip {
-            lines: vec![line("Hoang Kim Kiem", YELLOW)],
-            icon: String::new(),
-            cells: (1, 1),
-        };
-        let white_tip = ItemTip {
-            lines: vec![line("Thuong Kiem", WHITE)],
-            icon: String::new(),
-            cells: (1, 1),
-        };
-        assert_eq!(tooltip_border_tint(&gold_tip), YELLOW);
-        assert_eq!(tooltip_border_tint(&white_tip), Color::WHITE);
+    fn the_border_is_yellow_only_for_gold_items() {
+        let border = |color| Tip::of_item("", (1, 1), vec![line("Kiếm", color)]).border;
+        assert_eq!((border(YELLOW), border(WHITE)), (YELLOW, WHITE));
+        assert_eq!(Tip::of_skill(&[]).border, WHITE);
+    }
+
+    /// A character with three learned skills; `sync_item_hover` runs on every `frame`.
+    struct SkillClient {
+        world: World,
+        schedule: Schedule,
+    }
+
+    impl SkillClient {
+        fn new() -> Self {
+            let mut world = World::new();
+            let skill = |id| crate::hud_ui::SkillEntry { id, level: 1, max_level: 20, req_level: 1, skill_style: 0, is_aura: false };
+            let stats = PlayerStats {
+                skills: vec![skill(45), skill(46), skill(47)],
+                left_skill: 45,
+                right_skill: Some(46),
+                ..Default::default()
+            };
+            world.insert_resource(stats);
+            let mut catalog = SkillCatalog::default();
+            for (id, name) in [(45, "Trái"), (46, "Phải"), (47, "Khác")] {
+                let meta = crate::hud_ui::SkillMeta { id, name: name.into(), series: -1, eqt_limit: -2, ..Default::default() };
+                catalog.0.insert(id, meta);
+            }
+            world.insert_resource(catalog);
+            world.insert_resource(Form { in_game: true, ..Default::default() });
+            world.insert_resource(Files::scan_with_pak(&std::env::temp_dir().join("jx-no-client-data"), None));
+            world.init_resource::<InGameUiState>();
+            world.init_resource::<InventoryState>();
+            world.init_resource::<P0State>();
+            world.init_resource::<ShopState>();
+            world.init_resource::<ShopCatalog>();
+            world.init_resource::<UiPointerState>();
+            world.init_resource::<UiLayoutMetrics>();
+            world.init_resource::<PotionCatalog>();
+            world.init_resource::<ItemStories>();
+            world.init_resource::<DialogState>();
+            world.init_resource::<SkillTexts>();
+            world.init_resource::<SkillLevelCache>();
+            world.init_resource::<Assets<Image>>();
+            for side in [SkillSlotSide::Left, SkillSlotSide::Right] {
+                world.spawn(HudBtn::new(crate::hud_ui::PanelKind::Always, HudBtnAction::OpenSkillPicker(side)));
+            }
+            let mut setup = Schedule::default();
+            setup.add_systems(|mut c: Commands| spawn_item_hover(&mut c));
+            setup.run(&mut world);
+            let mut schedule = Schedule::default();
+            schedule.add_systems(sync_item_hover);
+            Self { world, schedule }
+        }
+
+        fn over_slot(&mut self, over: Option<SkillSlotSide>) {
+            self.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::BottomHud);
+            for mut b in self.world.query::<&mut HudBtn>().iter_mut(&mut self.world) {
+                b.was_hot = matches!(b.action, HudBtnAction::OpenSkillPicker(side) if Some(side) == over);
+            }
+        }
+
+        /// The first line of the popup, if it shows.
+        fn frame(&mut self) -> Option<String> {
+            self.schedule.run(&mut self.world);
+            let node = self.world.query_filtered::<&Node, With<ItemHoverPanel>>().single(&self.world).unwrap();
+            if node.display == Display::None {
+                return None;
+            }
+            self.world.query::<&BitmapText>().iter(&self.world).map(|t| t.text.clone()).find(|t| !t.is_empty())
+        }
+    }
+
+    #[test]
+    fn the_skill_popup_shows_over_both_slots() {
+        let mut c = SkillClient::new();
+        assert_eq!(c.frame(), None);
+        c.over_slot(Some(SkillSlotSide::Left));
+        assert_eq!(c.frame().as_deref(), Some("Trái"));
+        c.over_slot(Some(SkillSlotSide::Right));
+        assert_eq!(c.frame().as_deref(), Some("Phải"));
+        assert_eq!(c.world.resource::<InGameUiState>().hovered_skill, None, "F2..F8 still cast");
+        c.world.resource_mut::<PlayerStats>().right_skill = None;
+        assert_eq!(c.frame(), None, "an empty slot");
+        c.over_slot(None);
+        assert_eq!(c.frame(), None);
+    }
+
+    #[test]
+    fn the_skill_popup_shows_in_the_list_and_in_the_window() {
+        let mut c = SkillClient::new();
+        c.world.resource_mut::<InGameUiState>().hovered_skill = Some(47);
+        for (surface, list) in [(UiSurfaceKind::SkillPicker, true), (UiSurfaceKind::SkillsPanel, false)] {
+            c.world.resource_mut::<UiPointerState>().top_surface = Some(surface);
+            let mut ui = c.world.resource_mut::<InGameUiState>();
+            (ui.skill_picker, ui.skills_open) = (list.then_some(SkillSlotSide::Left), !list);
+            assert_eq!(c.frame().as_deref(), Some("Khác"), "{surface:?}");
+            c.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::InventoryPanel);
+            assert_eq!(c.frame(), None, "another window covers it");
+        }
+        c.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::SkillsPanel);
+        c.world.resource_mut::<InGameUiState>().hovered_skill = None;
+        assert_eq!(c.frame(), None, "an empty cell");
+    }
+
+    #[test]
+    fn a_dialog_and_death_hide_the_skill_popup() {
+        let mut c = SkillClient::new();
+        c.over_slot(Some(SkillSlotSide::Left));
+        for (open, dead) in [(true, false), (false, true)] {
+            assert!(c.frame().is_some());
+            let mut dialog = c.world.resource_mut::<DialogState>();
+            (dialog.open, dialog.dead) = (open, dead);
+            assert_eq!(c.frame(), None);
+            let mut dialog = c.world.resource_mut::<DialogState>();
+            (dialog.open, dialog.dead) = (false, false);
+        }
     }
 }

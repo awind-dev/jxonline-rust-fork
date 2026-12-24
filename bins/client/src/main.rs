@@ -738,7 +738,6 @@ fn main() {
                         hud_ui::sync_status_panel,
                         status_ui::sync_status_window,
                         skill_ui::sync_skill_ui,
-                        skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
                         store_box_ui::sync_store_box,
                         enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
@@ -806,6 +805,7 @@ fn setup(
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
     commands.insert_resource(item_hover::ItemStories::load(&files));
+    commands.insert_resource(skill_tooltip::SkillTexts::load(&files));
     commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
@@ -872,6 +872,7 @@ fn spawn_net_reader(
                         || l.starts_with("eq ")
                         || l.starts_with("bag ")
                         || l == "inv_end"
+                        || l.starts_with("skill_bonus ")
                         || l.starts_with("stat ")
                         || l.starts_with("skill ")
                         || l == "skills_end"
@@ -1127,6 +1128,10 @@ fn network(
             if let Some(it) = inv_ui::ClientItem::parse_fields(&parts[2..]) {
                 inv.incoming_bag.push(it);
             }
+            continue;
+        }
+        if parts.first() == Some(&"skill_bonus") {
+            stats.skill_bonus = hud_ui::SkillBonus::parse(&parts[1..]).unwrap_or_default();
             continue;
         }
         if msg == "inv_end" {
@@ -1928,7 +1933,6 @@ fn enter_game(
     trade_ui::spawn_trade_ui(&mut commands, &files, &mut images);
     ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
-    skill_tooltip::spawn_skill_tooltip(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     quest_ui::spawn_quest_panel(&mut commands);

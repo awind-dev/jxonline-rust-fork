@@ -1,5 +1,5 @@
-//! Skill hover tooltip (`KSkill::GetDesc` + Lua `LvlSetScript` evaluation),
-//! modeled after original Minh Phụng `KSkill::GetDesc` / `KMagicDesc::GetDesc`.
+//! The text of the skill popup (`KSkill::GetDesc` and `KMagicDesc::GetDesc` of the VLOFFLINE
+//! client) and the Lua `LvlSetScript` values of a skill level. `item_hover` shows the popup.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -9,27 +9,16 @@ use std::sync::OnceLock;
 use bevy::prelude::*;
 use libloading::{Library, Symbol};
 
-use crate::bitmap_font::BitmapText;
-use crate::dialog_ui::DialogState;
+use crate::bitmap_font::wrap_words;
 use crate::files::Files;
-use crate::hud_ui::{
-    InGameUiState, PlayerStats, SkillCatalog, SkillMeta, BORDER_GOLD, TEXT_GOLD, TEXT_JADE, TEXT_MAIN, TEXT_MUTED,
-};
-use crate::ui_manager::{
-    place_tooltip_near_cursor, UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind,
-};
-use crate::Form;
+use crate::hud_ui::{PlayerStats, SkillCatalog, SkillMeta};
+use crate::inv_ui::series_name;
+use crate::rich_text::{parse, wrap, RichLine};
+use crate::ui::parse_ini;
 
 const LUA_TNUMBER: c_int = 3;
 const LUA_TSTRING: c_int = 4;
 const LUA_TFUNCTION: c_int = 6;
-
-const MAX_SKILL_TIP_LINES: usize = 28;
-const BG_SKILL_TOOLTIP: Color = Color::srgba(0.055, 0.050, 0.044, 0.97);
-const TEXT_NEXT_HEADER: Color = Color::srgb_u8(248, 128, 112);
-const TEXT_WARN: Color = Color::srgb_u8(246, 186, 92);
-const TEXT_CUR_STAT: Color = Color::srgb_u8(168, 214, 255);
-const TEXT_NEXT_STAT: Color = Color::srgb_u8(245, 198, 168);
 
 const LUA_SKILL_PRELUDE: &str = r#"
 strfind = string.find
@@ -294,92 +283,85 @@ pub struct SkillAttrib {
     pub v3: i32,
 }
 
+/// The arrays of `KSkill` that the popup reads, filled as in `ParseAttribute` of the VLOFFLINE
+/// client (`CoreClient.dll` `0x1000dcc2`-`0x1000e232`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvaluatedSkillLevel {
     pub cost: i32,
     pub cost_type: i32,
-    pub min_time_per_cast: i32,
-    pub child_skill_num: i32,
     pub attack_radius: i32,
     /// `addskilldamage1..6`: `(target_skill_id, bonus_pct)`.
     pub synergies: Vec<(u16, i32)>,
-    pub immediate_attribs: Vec<SkillAttrib>,
-    pub damage_attribs: [Option<SkillAttrib>; 8],
+    /// By place in the popup, see [`damage_slot_index`].
+    pub damage_attribs: [Option<SkillAttrib>; DAMAGE_SLOTS],
+    /// Attributes with a duration, in the order of `Skills.txt`.
     pub state_attribs: Vec<SkillAttrib>,
+    /// Skills that `skill_startevent`, `skill_flyevent`, `skill_collideevent` and
+    /// `skill_vanishedevent` set off.
+    pub events: Vec<u16>,
+    /// Most sub-skills to show; 0 shows none.
+    pub show_event: i32,
+    pub event_level: i32,
 }
 
+const DAMAGE_SLOTS: usize = 15;
+
 fn damage_slot_index(attrib_name: &str) -> Option<usize> {
-    match attrib_name {
-        "attackrating_v" | "attackrating_p" => Some(0),
-        "ignoredefense_p" => Some(1),
-        "physicsdamage_v" | "physicsenhance_p" => Some(2),
-        "colddamage_v" => Some(3),
-        "firedamage_v" => Some(4),
-        "lightingdamage_v" => Some(5),
-        "poisondamage_v" => Some(6),
-        "magicdamage_v" => Some(7),
-        _ => None,
-    }
+    Some(match attrib_name {
+        "attackrating_v" | "attackrating_p" => 0,
+        "ignoredefense_p" => 1,
+        "magicdamage_v" => 2,
+        "seriesdamage_p" => 3,
+        "deadlystrike_p" => 4,
+        "fatallystrike_p" => 5,
+        "steallife_p" => 6,
+        "stealmana_p" => 7,
+        "stealstamina_p" => 8,
+        "physicsdamage_v" | "physicsenhance_p" => 9,
+        "colddamage_v" => 10,
+        "firedamage_v" => 11,
+        "lightingdamage_v" => 12,
+        "poisondamage_v" => 13,
+        "stun_p" => 14,
+        _ => return None,
+    })
 }
 
 fn apply_evaluated_attrib(ev: &mut EvaluatedSkillLevel, name: &str, v1: i32, v2: i32, v3: i32) {
     match name {
-        "skill_cost_v" => {
-            ev.cost = v1;
-            return;
-        }
+        "skill_cost_v" => ev.cost = v1,
         "magic_skill_cost_v" => {
             if ev.cost == 0 {
                 ev.cost = v1;
             }
-            return;
         }
-        "skill_costtype_v" => {
-            ev.cost_type = v1;
-            return;
-        }
-        "skill_mintimepercast_v" => {
-            ev.min_time_per_cast = v1;
-            return;
-        }
-        "skill_misslenum_v" => {
-            ev.child_skill_num = v1;
-            return;
-        }
+        "skill_costtype_v" => ev.cost_type = v1,
         "skill_attackradius" => {
             if v1 > 0 {
                 ev.attack_radius = v1;
             }
-            return;
+        }
+        "skill_eventskilllevel" => ev.event_level = v1,
+        "skill_showevent" => ev.show_event = v1,
+        "skill_startevent" | "skill_flyevent" | "skill_collideevent" | "skill_vanishedevent" => {
+            if v1 != 0 && v3 > 0 {
+                ev.events.push(v3 as u16);
+            }
         }
         _ if name.starts_with("addskilldamage") => {
-            if v1 > 0 && v3 > 0 {
+            if v1 > 0 {
                 ev.synergies.push((v1 as u16, v3));
             }
-            return;
         }
-        "skill_misslesform_v"
-        | "skill_param1_v"
-        | "skill_param2_v"
-        | "skill_eventskilllevel"
-        | "summondata_v"
-        | "summonnpctime_v" => return,
-        _ if name.starts_with("missle_") || name.starts_with("skill_reserve") => return,
-        _ => {}
-    }
-
-    let attr = SkillAttrib {
-        name: name.to_string(),
-        v1,
-        v2,
-        v3,
-    };
-    if let Some(slot) = damage_slot_index(name) {
-        ev.damage_attribs[slot] = Some(attr);
-    } else if v2 == 0 {
-        ev.immediate_attribs.push(attr);
-    } else {
-        ev.state_attribs.push(attr);
+        _ if name.starts_with("skill_") || name.starts_with("missle_") || name.starts_with("addskillexp") => {}
+        _ => {
+            let attr = SkillAttrib { name: name.to_string(), v1, v2, v3 };
+            if let Some(slot) = damage_slot_index(name) {
+                ev.damage_attribs[slot] = Some(attr);
+            } else if v2 != 0 {
+                ev.state_attribs.push(attr);
+            }
+        }
     }
 }
 
@@ -403,9 +385,9 @@ fn compute_skill_level(files: &Files, meta: &SkillMeta, level: i32) -> Evaluated
     let mut ev = EvaluatedSkillLevel {
         cost: meta.base_cost,
         cost_type: meta.cost_type,
-        min_time_per_cast: meta.time_per_cast,
-        child_skill_num: meta.child_skill_num,
         attack_radius: meta.attack_radius,
+        show_event: meta.show_event,
+        event_level: meta.event_skill_level,
         ..default()
     };
     if level <= 0 || meta.lvl_set_script.is_empty() || meta.lvl_settings.is_empty() {
@@ -427,269 +409,10 @@ fn compute_skill_level(files: &Files, meta: &SkillMeta, level: i32) -> Evaluated
     }
     for (setting, data) in &meta.lvl_settings {
         if let Some((v1, v2, v3)) = st.call_level_data(setting, data, level) {
-            apply_evaluated_attrib(&mut ev, setting, v1, v2, v3);
+            apply_evaluated_attrib(&mut ev, &setting.to_ascii_lowercase(), v1, v2, v3);
         }
     }
     ev
-}
-
-fn signed(v: i32) -> String {
-    if v >= 0 {
-        format!("+{v}")
-    } else {
-        v.to_string()
-    }
-}
-
-fn format_range(label: &str, v1: i32, v3: i32) -> String {
-    if v3 > v1 {
-        format!("{label}: {v1}–{v3} điểm")
-    } else {
-        format!("{label}: {v1} điểm")
-    }
-}
-
-/// Active attack skills using weapon-scaled physical damage (`physicsenhance_p`)
-/// or marked `IsPhysical=1` belong to the Outer (Ngoại công) system in `KNpc::AppendSkillEffect`.
-pub fn is_outer_skill(meta: &SkillMeta, ev: Option<&EvaluatedSkillLevel>) -> bool {
-    meta.is_physical
-        || ev.is_some_and(|e| {
-            e.damage_attribs[2]
-                .as_ref()
-                .is_some_and(|a| a.name == "physicsenhance_p")
-        })
-}
-
-pub fn format_skill_attrib(attr: &SkillAttrib, is_outer: bool) -> Option<String> {
-    let (v1, v2, v3) = (attr.v1, attr.v2, attr.v3);
-    let tag = if is_outer { "ngoại công" } else { "nội công" };
-    let line = match attr.name.as_str() {
-        "physicsdamage_v" => format_range(&format!("Sát thương vật lý ({tag})"), v1, v3),
-        "colddamage_v" => format_range(&format!("Băng sát ({tag})"), v1, v3),
-        "firedamage_v" => format_range(&format!("Hỏa sát ({tag})"), v1, v3),
-        "lightingdamage_v" => format_range(&format!("Lôi sát ({tag})"), v1, v3),
-        "magicdamage_v" => format_range("Sát thương ngũ hành (nội công)", v1, v3),
-        "poisondamage_v" => {
-            if v2 > 0 {
-                format!(
-                    "Độc sát ({tag}): {v1} điểm/lần (duy trì {:.1} giây)",
-                    v2 as f32 / 18.0
-                )
-            } else {
-                format!("Độc sát ({tag}): {v1} điểm/lần")
-            }
-        }
-        "physicsenhance_p" => format!("Sát thương vật lý (ngoại công): {}%", signed(v1)),
-        "attackrating_v" => format!("Độ chính xác: {} điểm", signed(v1)),
-        "attackrating_p" => format!("Độ chính xác: {}%", signed(v1)),
-        "ignoredefense_p" => format!("Bỏ qua né tránh: {v1}%"),
-        "steallife_p" => format!("Hút sinh lực: {v1}%"),
-        "stealmana_p" => format!("Hút nội lực: {v1}%"),
-        "stealstamina_p" => format!("Hút thể lực: {v1}%"),
-        "knockback_p" => format!("Đẩy lùi đối phương: {v1}%"),
-        "deadlystrike_p" => format!("Tỉ lệ chí mạng: {v1}%"),
-        "fatallystrike_p" => format!("Tỉ lệ chí tử: {v1}%"),
-        "stun_p" | "stun_v" => {
-            if v1 != 0 && v2 > 0 {
-                format!("Làm choáng: {v1}% ({:.1} giây)", v2 as f32 / 18.0)
-            } else if v1 != 0 {
-                format!("Làm choáng: {v1}%")
-            } else if v2 > 0 {
-                format!("Thời gian choáng: {:.1} giây", v2 as f32 / 18.0)
-            } else {
-                return None;
-            }
-        }
-        "stuntime_v" | "freeze_v" => {
-            let secs = if v2 > 0 { v2 } else { v1 } as f32 / 18.0;
-            if secs > 0.0 {
-                let lbl = if attr.name == "freeze_v" {
-                    "Thời gian đóng băng"
-                } else {
-                    "Thời gian choáng"
-                };
-                format!("{lbl}: {secs:.1} giây")
-            } else {
-                return None;
-            }
-        }
-        "confuse_p" => format!("Làm rối loạn đối phương: {v1}%"),
-        "addphysicsdamage_v" => format!("Sát thương vật lý (ngoại công): {} điểm", signed(v1)),
-        "addphysicsdamage_p" => format!("Sát thương vật lý (ngoại công): {}%", signed(v1)),
-        "addcolddamage_v" => format!("Băng sát (ngoại công): {} điểm", signed(v1)),
-        "addfiredamage_v" => format!("Hỏa sát (ngoại công): {} điểm", signed(v1)),
-        "addlightingdamage_v" => format!("Lôi sát (ngoại công): {} điểm", signed(v1)),
-        "addpoisondamage_v" => format!("Độc sát (ngoại công): {} điểm/lần", signed(v1)),
-        "addphysicsmagic_v" => format!("Sát thương vật lý (nội công): {} điểm", signed(v1)),
-        "addcoldmagic_v" => format!("Băng sát (nội công): {} điểm", signed(v1)),
-        "addfiremagic_v" => format!("Hỏa sát (nội công): {} điểm", signed(v1)),
-        "addlightingmagic_v" => format!("Lôi sát (nội công): {} điểm", signed(v1)),
-        "addpoisonmagic_v" => format!("Độc sát (nội công): {} điểm/lần", signed(v1)),
-        "magicdamage_p" => format!("Sát thương vật lý (nội công): {}%", signed(v1)),
-        "adddefense_v" => format!("Né tránh: {} điểm", signed(v1)),
-        "attackratingenhance_p" => format!("Tỉ lệ công kích chính xác: {}%", signed(v1)),
-        "deadlystrikeenhance_p" => format!("Tăng tấn công chí mạng: {}%", signed(v1)),
-        "attackspeed_v" | "attackspeed_p" => format!("Tốc độ đánh (ngoại công): {}%", signed(v1)),
-        "castspeed_v" | "castspeed_p" => format!("Tốc độ xuất chiêu (nội công): {}%", signed(v1)),
-        "fastwalkrun_p" => format!("Tốc độ di chuyển: {}%", signed(v1)),
-        "lifemax_p" => format!("Sinh lực tối đa: {}%", signed(v1)),
-        "lifereplenish_v" => format!("Hồi sinh lực mỗi 0.5 giây: {} điểm", signed(v1)),
-        "manamax_p" => format!("Nội lực tối đa: {}%", signed(v1)),
-        "manareplenish_v" => format!("Hồi nội lực mỗi 0.5 giây: {} điểm", signed(v1)),
-        "staminamax_p" => format!("Thể lực tối đa: {}%", signed(v1)),
-        "staminareplenish_v" => format!("Hồi thể lực mỗi 0.5 giây: {} điểm", signed(v1)),
-        "allres_p" => format!("Kháng tất cả: {}%", signed(v1)),
-        "physicsres_p" => format!("Kháng vật lý: {}%", signed(v1)),
-        "coldres_p" => format!("Kháng băng: {}%", signed(v1)),
-        "fireres_p" => format!("Kháng hỏa: {}%", signed(v1)),
-        "lightingres_p" => format!("Kháng lôi: {}%", signed(v1)),
-        "poisonres_p" => format!("Kháng độc: {}%", signed(v1)),
-        "physicsarmor_v" => format!("Hộ giáp vật lý: {} điểm", signed(v1)),
-        "coldarmor_v" => format!("Hộ giáp băng: {} điểm", signed(v1)),
-        "firearmor_v" => format!("Hộ giáp hỏa: {} điểm", signed(v1)),
-        "lightingarmor_v" => format!("Hộ giáp lôi: {} điểm", signed(v1)),
-        "poisonarmor_v" => format!("Hộ giáp độc: {} điểm", signed(v1)),
-        "meleedamagereturn_v" => format!("Phản đòn cận chiến: {} điểm", signed(v1)),
-        "meleedamagereturn_p" => format!("Phản đòn cận chiến: {}%", signed(v1)),
-        "rangedamagereturn_v" => format!("Phản đòn tầm xa: {} điểm", signed(v1)),
-        "rangedamagereturn_p" => format!("Phản đòn tầm xa: {}%", signed(v1)),
-        "manashield_p" => format!("Nội lực hộ thân (hấp thu sát thương): {v1}%"),
-        "poisontimereduce_p" => format!("Thời gian trúng độc: {}%", signed(-v1)),
-        "freezetimereduce_p" => format!("Thời gian làm chậm: {}%", signed(-v1)),
-        "stuntimereduce_p" => format!("Thời gian choáng: {}%", signed(-v1)),
-        "fasthitrecover_v" => format!("Thời gian phục hồi: {}", signed(-v1)),
-        "badstatustimereduce_v" => format!("Giảm thời gian bất lợi: {v1} giây"),
-        "slowmissle_b" => "Giảm tốc độ xuất chiêu khí công".to_string(),
-        "coldenhance_p" => format!("Thời gian đóng băng: {}%", signed(v1)),
-        "fireenhance_p" => format!("Hỏa sát tối đa: {}%", signed(v1)),
-        "lightingenhance_p" => format!("Lôi sát tối thiểu: {}%", signed(v1)),
-        "poisonenhance_p" => format!("Rút ngắn thời gian độc phát: {}%", v1),
-        "magicenhance_p" => format!("Tăng sát thương phép: {}%", signed(v1)),
-        "statuslasttime_v" => {
-            if v1 > 0 {
-                format!("Thời gian duy trì: {:.1} giây", v1 as f32 / 18.0)
-            } else {
-                return None;
-            }
-        }
-        "magic_summonnpclife_v" => format!("Sinh lực triệu hồi: {v1} điểm"),
-        "magic_summonnpctime_v" => {
-            if v1 > 0 {
-                format!("Thời gian tồn tại: {:.1} giây", v1 as f32 / 18.0)
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    Some(line)
-}
-
-pub fn format_level_stats(meta: &SkillMeta, ev: &EvaluatedSkillLevel) -> Vec<String> {
-    let mut lines = Vec::new();
-    let outer = is_outer_skill(meta, Some(ev));
-    if ev.cost > 0 {
-        let cost_lbl = match ev.cost_type {
-            1 => "Tiêu hao thể lực",
-            2 => "Tiêu hao sinh lực",
-            _ => "Tiêu hao nội lực",
-        };
-        lines.push(format!("{cost_lbl}: {} điểm", ev.cost));
-    }
-    if ev.attack_radius > 0 {
-        lines.push(format!("Phạm vi hiệu quả: {}", ev.attack_radius));
-    }
-    if ev.min_time_per_cast > 0 {
-        lines.push(format!(
-            "Thời gian giãn cách: {:.1} giây",
-            ev.min_time_per_cast as f32 / 18.0
-        ));
-    }
-    if meta.skill_style == 0 && ev.child_skill_num > 1 {
-        lines.push(format!("Số chiêu thức: {}", ev.child_skill_num));
-    }
-    for attr in &ev.immediate_attribs {
-        if let Some(s) = format_skill_attrib(attr, outer) {
-            lines.push(s);
-        }
-    }
-    for attr in ev.damage_attribs.iter().flatten() {
-        if let Some(s) = format_skill_attrib(attr, outer) {
-            lines.push(s);
-        }
-    }
-    let mut state_duration: Option<i32> = None;
-    for attr in &ev.state_attribs {
-        if state_duration.is_none() && attr.v2 > 0 {
-            state_duration = Some(attr.v2);
-        }
-        if let Some(s) = format_skill_attrib(attr, outer) {
-            lines.push(s);
-        }
-    }
-    if let Some(frames) = state_duration {
-        lines.push(format!("Thời gian duy trì: {:.1} giây", frames as f32 / 18.0));
-    }
-    lines
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SkillTipTone {
-    Title,
-    Meta,
-    Desc,
-    Warn,
-    CurHeader,
-    CurStat,
-    NextHeader,
-    NextStat,
-    Maxed,
-}
-
-impl SkillTipTone {
-    fn color(self) -> Color {
-        match self {
-            Self::Title => TEXT_GOLD,
-            Self::Meta => TEXT_MUTED,
-            Self::Desc => TEXT_MAIN,
-            Self::Warn => TEXT_WARN,
-            Self::CurHeader => TEXT_JADE,
-            Self::CurStat => TEXT_CUR_STAT,
-            Self::NextHeader => TEXT_NEXT_HEADER,
-            Self::NextStat => TEXT_NEXT_STAT,
-            Self::Maxed => TEXT_JADE,
-        }
-    }
-
-    fn font_size(self) -> f32 {
-        match self {
-            Self::Title => 14.0,
-            Self::CurHeader | Self::NextHeader => 12.5,
-            _ => 12.0,
-        }
-    }
-}
-
-fn style_label(meta: &SkillMeta, outer: bool) -> &'static str {
-    if matches!(meta.id, 1 | 2 | 53) {
-        return "Chiêu cơ bản";
-    }
-    if meta.id == 210 {
-        return "Khinh công";
-    }
-    if meta.id == 710 {
-        return "Thân pháp / Dịch chuyển";
-    }
-    if meta.is_aura {
-        return "Vòng sáng hỗ trợ";
-    }
-    match meta.skill_style {
-        0 | 1 if outer => "Chủ động tấn công (Ngoại công)",
-        0 | 1 => "Chủ động tấn công (Nội công)",
-        2 => "Chủ động hỗ trợ",
-        3 => "Bị động hỗ trợ",
-        _ => "Võ công môn phái",
-    }
 }
 
 pub fn effective_attack_radius(
@@ -716,455 +439,435 @@ pub fn effective_attack_radius(
     }
 }
 
-pub fn build_skill_tooltip_lines(
-    cache: &mut SkillLevelCache,
-    files: &Files,
-    meta: &SkillMeta,
-    cur_level: i32,
-    max_level: i32,
-    req_level: i32,
-    hotkey: Option<&str>,
-) -> Vec<(String, SkillTipTone)> {
-    build_skill_tooltip_lines_with_state(cache, files, meta, cur_level, max_level, req_level, hotkey, None, None)
+/// The texts of the popup: `[SkillAttrib]` and `[WeaponLimit]` of `GameSetting.ini`, and
+/// `MagicDesc.Ini`.
+#[derive(Resource, Default)]
+pub struct SkillTexts {
+    schools: HashMap<String, String>,
+    weapons: HashMap<String, String>,
+    magic: HashMap<String, String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_skill_tooltip_lines_with_state(
-    cache: &mut SkillLevelCache,
-    files: &Files,
-    meta: &SkillMeta,
-    cur_level: i32,
-    max_level: i32,
-    req_level: i32,
-    hotkey: Option<&str>,
-    equipped_weapon: Option<i32>,
-    on_horse: Option<bool>,
-) -> Vec<(String, SkillTipTone)> {
-    let mut out = Vec::new();
-    let title = match hotkey {
-        Some(hk) => format!("{}  [{hk}]", meta.name),
-        None => meta.name.clone(),
-    };
-    out.push((title, SkillTipTone::Title));
-
-    let is_basic = matches!(meta.id, 1 | 2 | 53);
-    let eff_max = max_level.max(meta.max_level).max(1);
-    let cur_ev = (!is_basic && cur_level > 0).then(|| cache.eval(files, meta, cur_level));
-    let next_lv = (cur_level + 1).max(1);
-    let next_ev = (!is_basic && cur_level < eff_max).then(|| cache.eval(files, meta, next_lv));
-    let outer = is_outer_skill(meta, cur_ev.as_ref().or(next_ev.as_ref()));
-
-    let eff_req = req_level.max(meta.req_level);
-    let mut meta_parts = vec![style_label(meta, outer).to_string()];
-    if eff_req > 0 {
-        meta_parts.push(format!("Yêu cầu cấp {eff_req}"));
-    }
-    out.push((meta_parts.join(" · "), SkillTipTone::Meta));
-
-    if !meta.desc.is_empty() {
-        out.push((meta.desc.clone(), SkillTipTone::Desc));
-    }
-
-    if let Some(wp_name) = crate::hud_ui::weapon_limit_name(meta.eqt_limit) {
-        let matched = equipped_weapon.map(|w| meta.check_weapon(w).is_ok());
-        match matched {
-            Some(true) => out.push((format!("Yêu cầu vũ khí: {wp_name} ✓"), SkillTipTone::Maxed)),
-            Some(false) => out.push((
-                format!("Yêu cầu vũ khí: {wp_name} (chưa trang bị)"),
-                SkillTipTone::Warn,
-            )),
-            None => out.push((format!("Yêu cầu vũ khí: {wp_name}"), SkillTipTone::Warn)),
+impl SkillTexts {
+    pub fn load(files: &Files) -> Self {
+        let section = |path: &str, name: &str| {
+            let found = files
+                .text(path)
+                .and_then(|t| parse_ini(&t).into_iter().find(|s| s.name.eq_ignore_ascii_case(name)));
+            if found.is_none() {
+                warn!("missing [{name}] of {path}; the skill popup shows less");
+            }
+            found.map(|s| s.keys).unwrap_or_default()
+        };
+        Self {
+            schools: section("settings/GameSetting.ini", "SkillAttrib"),
+            weapons: section("settings/GameSetting.ini", "WeaponLimit"),
+            magic: section("settings/MagicDesc.Ini", "Descript"),
         }
     }
 
-    match meta.horse_limit {
-        1 => match on_horse {
-            Some(true) => out.push((
-                "Không thể thi triển khi đang cưỡi ngựa (bấm [M] xuống ngựa)".into(),
-                SkillTipTone::Warn,
-            )),
-            Some(false) => out.push(("Không thể thi triển khi cưỡi ngựa ✓".into(), SkillTipTone::Maxed)),
-            None => out.push(("Không thể thi triển khi đang cưỡi ngựa".into(), SkillTipTone::Warn)),
-        },
-        2 => match on_horse {
-            Some(false) => out.push((
-                "Phải cưỡi ngựa mới thi triển được (bấm [M] lên ngựa)".into(),
-                SkillTipTone::Warn,
-            )),
-            Some(true) => out.push(("Phải cưỡi ngựa mới thi triển được ✓".into(), SkillTipTone::Maxed)),
-            None => out.push(("Phải cưỡi ngựa mới thi triển được".into(), SkillTipTone::Warn)),
-        },
-        _ => {}
+    fn weapon(&self, eqt_limit: i32) -> &str {
+        let key = if eqt_limit == -1 { "f1".to_string() } else { eqt_limit.to_string() };
+        self.weapons.get(&key).map_or("", String::as_str)
     }
 
-    if is_basic {
-        if meta.attack_radius > 0 {
-            out.push((
-                format!("Phạm vi hiệu quả: {}", meta.attack_radius),
-                SkillTipTone::CurStat,
-            ));
-        }
-        out.push(("Không tiêu hao nội lực".into(), SkillTipTone::CurStat));
-        out.push((
-            "Sát thương theo vũ khí & thuộc tính nhân vật.".into(),
-            SkillTipTone::CurStat,
-        ));
-        return out;
+    fn attrib(&self, attr: &SkillAttrib) -> Option<String> {
+        let text = self.magic.get(&attr.name).filter(|t| !t.is_empty())?;
+        Some(magic_text(text, attr))
     }
+}
 
-    if let Some(cur_ev) = &cur_ev {
-        out.push((
-            format!("Cấp hiện tại: {cur_level}/{eff_max}"),
-            SkillTipTone::CurHeader,
-        ));
-        for line in format_level_stats(meta, cur_ev) {
-            out.push((format!("  {line}"), SkillTipTone::CurStat));
+/// `KMagicDesc::GetDesc` (`0x10094b00`) for the tags that skills use: `#d` and the number of a
+/// value, then `+` for a sign, `~` for a loss, or any other character for the plain number.
+fn magic_text(text: &str, attr: &SkillAttrib) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '#' || i + 4 > chars.len() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
         }
-        for &(tid, pct) in &cur_ev.synergies {
-            out.push((
-                format!("  Hỗ trợ kỹ năng #{tid}: +{pct}%"),
-                SkillTipTone::CurStat,
-            ));
+        let v = match chars[i + 2] {
+            '2' => attr.v2,
+            '3' => attr.v3,
+            _ => attr.v1,
+        };
+        if chars[i + 1] == 'd' {
+            match chars[i + 3] {
+                '+' if v > 0 => out.push_str(&format!("+{v}")),
+                '+' => out.push_str(&format!("-{}", -v)),
+                '~' if v > 0 => out.push_str(&format!("-{v}")),
+                _ => out.push_str(&v.to_string()),
+            }
         }
-    } else {
-        out.push((
-            format!("Cấp hiện tại: 0/{eff_max} (Chưa cộng điểm)"),
-            SkillTipTone::CurHeader,
-        ));
+        i += 4;
     }
-
-    if let Some(next_ev) = &next_ev {
-        out.push((
-            format!("Cấp tiếp theo (Cấp {next_lv}):"),
-            SkillTipTone::NextHeader,
-        ));
-        for line in format_level_stats(meta, next_ev) {
-            out.push((format!("  {line}"), SkillTipTone::NextStat));
-        }
-        for &(tid, pct) in &next_ev.synergies {
-            out.push((
-                format!("  Hỗ trợ kỹ năng #{tid}: +{pct}%"),
-                SkillTipTone::NextStat,
-            ));
-        }
-    } else {
-        out.push((
-            format!("Đã đạt cấp tối đa ({eff_max}/{eff_max})."),
-            SkillTipTone::Maxed,
-        ));
-    }
-
     out
 }
 
-#[derive(Component)]
-pub struct SkillTooltipPanel;
+/// `MAX_SKILLLEVEL - 1`: the popup shows the next level up to this one, also over the highest
+/// level that points can buy, because equipment adds levels.
+const LAST_LEVEL: i32 = 63;
+/// The description breaks after this many characters.
+const DESC_CHARS: usize = 32;
+/// `Attrib` of the basic attacks.
+const BASIC_ATTACK: i32 = 1;
+/// No skill of the tables goes deeper; stops a table that names itself.
+const SUB_SKILL_DEPTH: usize = 4;
 
-#[derive(Component)]
-pub struct SkillTipLine(pub usize);
-
-pub fn spawn_skill_tooltip(commands: &mut Commands) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(396.0),
-                top: Val::Px(54.0),
-                width: Val::Px(324.0),
-                max_height: Val::Px(560.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(3.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(9.0)),
-                overflow: Overflow::clip_y(),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(BG_SKILL_TOOLTIP),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(UiLayer::TOOLTIP),
-            SkillTooltipPanel,
-        ))
-        .with_children(|tip| {
-            for i in 0..MAX_SKILL_TIP_LINES {
-                tip.spawn((
-                    BitmapText::label("", 12.0, TEXT_MAIN),
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                    SkillTipLine(i),
-                ));
-            }
-        });
+/// Everything that `KSkill::GetDesc` reads besides the skill.
+pub struct SkillTipSource<'a> {
+    pub files: &'a Files,
+    pub catalog: &'a SkillCatalog,
+    pub texts: &'a SkillTexts,
+    pub cache: &'a mut SkillLevelCache,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn sync_skill_tooltip(
-    f: Res<Form>,
-    ui_state: Res<InGameUiState>,
-    dialog: Res<DialogState>,
-    stats: Res<PlayerStats>,
-    inv: Res<crate::inv_ui::InventoryState>,
-    catalog: Res<SkillCatalog>,
-    files: Res<Files>,
-    ui_pointer: Res<UiPointerState>,
-    layout: Res<UiLayoutMetrics>,
-    mut cache: ResMut<SkillLevelCache>,
-    mut last_key: Local<Option<(u16, i32, i32, i32, Option<String>, i32, bool)>>,
-    mut tip_panel_q: Query<&mut Node, With<SkillTooltipPanel>>,
-    mut lines_q: Query<
-        (&SkillTipLine, &mut Node, &mut BitmapText),
-        Without<SkillTooltipPanel>,
-    >,
-) {
-    let active = f.in_game
-        && ui_state.skills_open
-        && !dialog.open
-        && !dialog.dead
-        && ui_pointer.allows(UiSurfaceKind::SkillsPanel);
-    let hovered = ui_state.hovered_skill.filter(|_| active);
-    let hovered_entry = hovered.and_then(|id| stats.skills.iter().find(|s| s.id == id));
-    let show_panel = hovered_entry.is_some();
-    for mut node in &mut tip_panel_q {
-        let want = if show_panel {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != want {
-            node.display = want;
+impl SkillTipSource<'_> {
+    /// `KSkill::GetDesc` of the VLOFFLINE client (`CoreClient.dll` `0x1000b1d0`). `level` is the
+    /// learned level, `added` comes from equipment, `support` is the sum of the other skills.
+    pub fn lines(&mut self, meta: &SkillMeta, level: i32, added: i32, support: i32, player_level: i32) -> Vec<RichLine> {
+        let mut out = format!("<color=yellow>{}", meta.name.trim());
+        if (0..=4).contains(&meta.series) {
+            out.push_str(&format!(" (hệ {})", series_name(meta.series as u8)));
         }
-        if show_panel {
-            if let Some(cur) = ui_pointer.cursor_logical {
-                let pos = place_tooltip_near_cursor(
-                    cur,
-                    Vec2::new(324.0, 260.0),
-                    Vec2::new(layout.win_w, layout.win_h),
-                );
-                node.left = Val::Px(pos.x);
-                node.top = Val::Px(pos.y);
-                node.right = Val::Auto;
+        out.push('\n');
+        if player_level < meta.req_level {
+            out.push_str(&format!("<color=white>Đẳng cấp yêu cầu: {}", meta.req_level));
+        }
+        out.push_str("\n<color=white>");
+        let desc = wrap_words(meta.desc.trim(), DESC_CHARS).join("\n");
+        out.push_str(&desc);
+        out.push_str(if desc.is_empty() { "\n" } else { "\n\n" });
+
+        let basic = meta.attrib == BASIC_ATTACK;
+        if !basic {
+            if let Some(school) = self.texts.schools.get(&meta.attrib.to_string()).filter(|s| !s.is_empty()) {
+                out.push_str(&format!("{school}\n\n"));
+            }
+            let total = shown_level(level, added);
+            if added > 0 && total > 0 {
+                out.push_str(&format!("<color=blue>Đẳng cấp hiện thời: {total} ({level}+{})<color>\n", total - level));
+            } else {
+                out.push_str(&format!("Đẳng cấp hiện thời: {total}\n"));
             }
         }
+        if support != 0 {
+            out.push_str(&format!("Hỗ trợ từ các kỹ năng khác: {support}%\n"));
+        }
+
+        let current = shown_level(level, added);
+        if current > 0 {
+            if !basic {
+                out.push('\n');
+            }
+            self.stats(&mut out, meta, current, 0);
+        }
+
+        let any_weapon = meta.eqt_limit == -2;
+        if !any_weapon {
+            out.push_str(&format!("\n{}\n", self.texts.weapon(meta.eqt_limit)));
+        }
+        let horse = match meta.horse_limit {
+            1 => "Trong lúc cưỡi ngựa không thể thi triển\n",
+            2 => "Trong lúc cưỡi ngựa có thể thi triển\n",
+            _ => "",
+        };
+        if any_weapon && !horse.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(horse);
+
+        if current < LAST_LEVEL {
+            out.push_str("\n<color=red>Đẳng cấp kế tiếp\n\n");
+            self.stats(&mut out, meta, current + 1, 0);
+        }
+        // `<color>` goes back to the colour of the popup, which is white.
+        wrap(&parse(out.trim_end(), Color::WHITE), usize::MAX)
     }
 
-    let Some(entry) = hovered_entry else {
-        *last_key = None;
-        return;
-    };
-    let Some(meta) = catalog.0.get(&entry.id) else {
-        *last_key = None;
-        return;
-    };
+    /// `0x1000c0b0`: the values of one level, then its sub-skills and the skills it supports.
+    fn stats(&mut self, out: &mut String, meta: &SkillMeta, level: i32, depth: usize) {
+        let ev = self.cache.eval(self.files, meta, level);
+        let (catalog, texts) = (self.catalog, self.texts);
+        if depth == 0 {
+            if let Some(a) = &ev.damage_attribs[1] {
+                out.push_str(&format!("Bỏ qua né tránh: {}%\n", a.v1));
+            }
+            if let Some(a) = &ev.damage_attribs[3] {
+                out.push_str(&format!("Ngũ hành tương khắc: {}%\n", a.v1));
+            }
+            if ev.cost != 0 {
+                let kind = match ev.cost_type {
+                    1 => "thể lực",
+                    2 => "sinh lực",
+                    _ => "nội lực",
+                };
+                out.push_str(&format!("Tiêu hao {kind}: {}\n", ev.cost));
+            }
+            if ev.attack_radius != 0 {
+                out.push_str(&format!("Phạm vi hiệu quả: {}\n", ev.attack_radius));
+            }
+        }
+        let damage = ev.damage_attribs.iter().enumerate().filter(|(slot, _)| !matches!(slot, 1 | 3)).filter_map(|(_, a)| a.as_ref());
+        for text in damage.chain(&ev.state_attribs).filter_map(|a| texts.attrib(a)) {
+            out.push_str(&format!("{text}\n"));
+        }
 
-    let hk = stats.hotkey_label(entry.id).map(str::to_string);
-    let wp_code = inv.equipped_weapon_code();
-    let key = (entry.id, entry.level, entry.max_level, entry.req_level, hk.clone(), wp_code, stats.horse);
-    if last_key.as_ref() == Some(&key) {
-        return;
-    }
-    *last_key = Some(key);
-
-    let mut lines = build_skill_tooltip_lines_with_state(
-        &mut cache,
-        &files,
-        meta,
-        entry.level,
-        entry.max_level,
-        entry.req_level,
-        hk.as_deref(),
-        Some(wp_code),
-        Some(stats.horse),
-    );
-    // Replace `#<id>` placeholders with real Vietnamese skill names from `SkillCatalog`,
-    // and append incoming synergies from the player's learned lower-tier skills.
-    for (txt, _) in &mut lines {
-        if let Some(rest) = txt.strip_prefix("  Hỗ trợ kỹ năng #") {
-            if let Some((id_str, pct_part)) = rest.split_once(':') {
-                if let Ok(tid) = id_str.parse::<u16>() {
-                    if let Some(tmeta) = catalog.0.get(&tid) {
-                        *txt = format!("  Hỗ trợ {}:{}", tmeta.name, pct_part);
-                    }
+        if ev.show_event != 0 && depth < SUB_SKILL_DEPTH {
+            let mut subs: Vec<u16> = ev.events.iter().copied().take(ev.show_event.max(0) as usize).collect();
+            if subs.is_empty() && meta.start_skill_id > 0 {
+                subs.push(meta.start_skill_id);
+            }
+            let label = if depth > 0 { "Tầng phụ" } else { "Tầng" };
+            for (n, sub) in subs.iter().filter_map(|id| catalog.0.get(id)).enumerate() {
+                if ev.event_level <= 0 {
+                    break;
                 }
+                let name = sub.name.trim();
+                out.push_str(&format!("\n<color=blue>{label} {}:<color><color=yellow> {name}<color>\n", n + 2));
+                self.stats(out, sub, ev.event_level, depth + 1);
             }
         }
-    }
-    let mut incoming: Vec<(String, i32, i32)> = Vec::new();
-    for sk in &stats.skills {
-        if sk.id == entry.id || sk.level <= 0 {
-            continue;
-        }
-        let Some(smeta) = catalog.0.get(&sk.id) else {
-            continue;
-        };
-        if !smeta
-            .lvl_settings
-            .iter()
-            .any(|(n, _)| n.trim().to_ascii_lowercase().starts_with("addskilldamage"))
-        {
-            continue;
-        }
-        let sev = cache.eval(&files, smeta, sk.level);
-        for &(tid, pct) in &sev.synergies {
-            if tid == entry.id && pct > 0 {
-                incoming.push((smeta.name.clone(), sk.level, pct));
-            }
-        }
-    }
-    if !incoming.is_empty() {
-        let total: i32 = incoming.iter().map(|(_, _, p)| *p).sum();
-        lines.push((
-            format!("Hỗ trợ từ kỹ năng đã học (+{total}%):"),
-            SkillTipTone::CurHeader,
-        ));
-        for (sname, slv, pct) in incoming {
-            lines.push((
-                format!("  {sname} (cấp {slv}): +{pct}%"),
-                SkillTipTone::Maxed,
-            ));
+
+        let supported = ev.synergies.iter().filter_map(|(id, pct)| Some((catalog.0.get(id)?, pct)));
+        for (n, (skill, pct)) in supported.filter(|(s, _)| s.show_addition).enumerate() {
+            let blank = if n == 0 { "\n" } else { "" };
+            out.push_str(&format!("{blank}Kỹ năng {}: +{pct}%\n", skill.name.trim()));
         }
     }
 
-    for (line_tag, mut node, mut text) in &mut lines_q {
-        if let Some((txt, tone)) = lines.get(line_tag.0) {
-            node.display = Display::Flex;
-            *text = BitmapText::label(txt.clone(), tone.font_size(), tone.color()).wrapped(304.0);
-        } else {
-            node.display = Display::None;
+    /// `KSkillList::GetAddSkillDamage` (`0x10005fc0`): what the learned skills add to `id`.
+    pub fn support(&mut self, stats: &PlayerStats, id: u16) -> i32 {
+        let mut sum = 0;
+        for s in stats.skills.iter().filter(|s| s.level > 0) {
+            let Some(meta) = self.catalog.0.get(&s.id) else { continue };
+            if !meta.lvl_settings.iter().any(|(n, _)| n.to_ascii_lowercase().starts_with("addskilldamage")) {
+                continue;
+            }
+            let level = shown_level(s.level, stats.added_skill_level(s.id, meta.series));
+            let ev = self.cache.eval(self.files, meta, level);
+            sum += ev.synergies.iter().filter(|(target, _)| *target == id).map(|(_, pct)| pct).sum::<i32>();
         }
+        sum
     }
+}
+
+/// The level that works: equipment adds only to a learned skill (`effective_skill_level`).
+fn shown_level(level: i32, added: i32) -> i32 {
+    if level > 0 { (level + added).min(LAST_LEVEL) } else { 0 }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hud_ui::{SkillBonus, SkillEntry};
     use std::path::Path;
 
-    fn client_files() -> Option<Files> {
+    const YELLOW: Color = Color::srgb_u8(255, 255, 0);
+    const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+    const WHITE: Color = Color::srgb(1.0, 1.0, 1.0);
+
+    struct Data {
+        files: Files,
+        catalog: SkillCatalog,
+        texts: SkillTexts,
+        cache: SkillLevelCache,
+    }
+
+    fn data() -> Option<Data> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
-        root.is_dir().then(|| Files::scan(&root))
+        if !root.is_dir() {
+            return None;
+        }
+        let files = Files::scan(&root);
+        let (catalog, texts) = (SkillCatalog::load(&files), SkillTexts::load(&files));
+        Some(Data { files, catalog, texts, cache: SkillLevelCache::default() })
+    }
+
+    impl Data {
+        fn source(&mut self) -> SkillTipSource<'_> {
+            SkillTipSource { files: &self.files, catalog: &self.catalog, texts: &self.texts, cache: &mut self.cache }
+        }
+
+        /// The popup of a skill for a character of level 100, with the colour each line starts in.
+        fn tip(&mut self, id: u16, level: i32, added: i32) -> Vec<(String, Color)> {
+            let meta = self.catalog.0[&id].clone();
+            shown(&self.source().lines(&meta, level, added, 0, 100))
+        }
+    }
+
+    /// Without the rounding error of `LinearRgba`.
+    fn rounded(c: Color) -> Color {
+        let [r, g, b, _] = c.to_srgba().to_u8_array();
+        Color::srgb_u8(r, g, b)
+    }
+
+    fn shown(lines: &[RichLine]) -> Vec<(String, Color)> {
+        lines.iter().map(|l| (l.text(), rounded(l.label(12, None).color))).collect()
+    }
+
+    fn texts(tip: &[(String, Color)]) -> Vec<&str> {
+        tip.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    fn at(tip: &[(String, Color)], text: &str) -> usize {
+        tip.iter().position(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text:?} in {tip:#?}"))
     }
 
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn evaluates_all_246_client_skill_scripts_cleanly() {
-        let Some(files) = client_files() else { return };
-        crate::vi::load_dict(&files);
-        let cat = SkillCatalog::load(&files);
-        let mut cache = SkillLevelCache::default();
+    fn every_skill_script_of_the_client_gives_values() {
+        let Some(mut d) = data() else { return };
+        let metas: Vec<SkillMeta> = d.catalog.0.values().filter(|m| !m.lvl_set_script.is_empty()).cloned().collect();
+        assert!(metas.len() >= 246, "{} scripts", metas.len());
+        for meta in &metas {
+            let lines = shown(&d.source().lines(meta, 1, 0, 0, 100));
+            assert_eq!(lines[0].1, YELLOW, "{}", meta.id);
+            assert!(lines.iter().all(|(t, _)| !t.contains("#d") && !t.contains('<')), "a tag is left: {lines:#?}");
+        }
+    }
 
-        let mut script_count = 0usize;
-        for meta in cat.0.values() {
-            if meta.lvl_set_script.is_empty() {
-                continue;
+    #[test]
+    fn a_learned_skill_shows_its_lines_in_the_original_order_and_colours() {
+        let Some(mut d) = data() else { return };
+        // Hệ Mộc, needs a blade. Its name depends on whether another test loaded `vi_dict.tsv`.
+        d.catalog.0.get_mut(&65).unwrap().name = "Độc Sát ".into();
+        let tip = d.tip(65, 1, 0);
+        assert_eq!(tip[0], ("Độc Sát (hệ Mộc)".into(), YELLOW));
+        assert_eq!(tip[1].0, "", "a blank line stands where the needed level would be");
+        assert_eq!(tip[2].1, WHITE);
+        let order = [
+            "Võ công lưu phái: Đao pháp (Ngoại công)",
+            "Đẳng cấp hiện thời: 1",
+            "Đơn Đao",
+            "Đẳng cấp kế tiếp",
+        ]
+        .map(|t| at(&tip, t));
+        assert!(order.is_sorted(), "{order:?} {tip:#?}");
+        let [school, level, weapon, next] = order;
+        assert_eq!((tip[level].1, tip[next].1), (WHITE, RED));
+        assert_eq!(tip[weapon].1, Color::srgb_u8(0, 255, 0));
+        assert_eq!([school + 1, level + 1, weapon - 1, next - 1, next + 1].map(|i| tip[i].0.as_str()), [""; 5]);
+        let stats: Vec<_> = tip[level + 2..weapon - 1].to_vec();
+        assert!(stats[0].0.starts_with("Ngũ hành tương khắc: ") && stats[1].0.starts_with("Tiêu hao nội lực: "), "{stats:#?}");
+        assert!(stats[2].0.starts_with("Phạm vi hiệu quả: ") && stats[3].0.starts_with("Sát thương vật lý: "), "{stats:#?}");
+        assert!(stats[4].0.starts_with("Độc sát: ") && stats[4].0.ends_with(" điểm/lần"), "{stats:#?}");
+        assert!(stats.iter().any(|(t, _)| t.starts_with("Kỹ năng ") && t.ends_with('%')), "{stats:#?}");
+        assert!(tip[next..].iter().all(|(t, c)| t.is_empty() || *c == RED), "{tip:#?}");
+    }
+
+    #[test]
+    fn an_unlearned_skill_shows_only_the_next_level() {
+        let Some(mut d) = data() else { return };
+        let tip = d.tip(60, 0, 0);
+        let level = at(&tip, "Đẳng cấp hiện thời: 0");
+        let next = at(&tip, "Đẳng cấp kế tiếp");
+        assert!(tip[level + 1..next].iter().all(|(t, _)| !t.contains('%')), "{tip:#?}");
+        assert_eq!(d.tip(60, 0, 2), tip, "equipment adds nothing to a skill without a level");
+        let first = texts(&d.tip(60, 1, 0)).iter().filter(|t| t.contains('%')).count();
+        assert!(first >= 2);
+    }
+
+    #[test]
+    fn levels_from_equipment_are_blue_and_count() {
+        let Some(mut d) = data() else { return };
+        let tip = d.tip(65, 5, 2);
+        let level = at(&tip, "Đẳng cấp hiện thời: 7 (5+2)");
+        assert_eq!(tip[level].1, Color::srgb_u8(100, 100, 255));
+        let plain = d.tip(65, 7, 0);
+        assert_eq!(tip[level + 1..], plain[at(&plain, "Đẳng cấp hiện thời: 7") + 1..]);
+        assert_eq!(tip[level + 2].1, WHITE, "only that line is blue");
+    }
+
+    #[test]
+    fn the_next_level_ends_at_63_and_not_at_the_last_bought_level() {
+        let Some(mut d) = data() else { return };
+        at(&d.tip(65, 20, 0), "Đẳng cấp kế tiếp");
+        let last = d.tip(65, 20, 60);
+        at(&last, "Đẳng cấp hiện thời: 63 (20+43)");
+        assert!(!texts(&last).contains(&"Đẳng cấp kế tiếp"));
+        assert!(!last.last().unwrap().0.is_empty(), "no blank line at the end");
+    }
+
+    #[test]
+    fn sub_skills_have_a_blue_number_and_a_yellow_name() {
+        let Some(mut d) = data() else { return };
+        // 357 Phi Long Tại Thiên sets off a skill from level 10 on.
+        assert!(!texts(&d.tip(357, 1, 0)).iter().any(|t| t.starts_with("Tầng")));
+        let meta = d.catalog.0[&357].clone();
+        let lines = d.source().lines(&meta, 20, 0, 0, 100);
+        let sub = lines.iter().find(|l| l.text().starts_with("Tầng 2: ")).expect("a sub-skill");
+        let label = sub.label(12, None);
+        assert_eq!(label.color, Color::srgb_u8(100, 100, 255));
+        assert_eq!(label.spans, [(7, YELLOW)]);
+        let after = lines.iter().position(|l| l == sub).unwrap() + 1;
+        assert!(!lines[after].text().contains("Tiêu hao"), "a sub-skill has no cost: {}", lines[after].text());
+        // 367 sets off 366, and that one a third.
+        let nested = d.tip(367, 20, 0);
+        assert!(texts(&nested).iter().any(|t| t.starts_with("Tầng 2: ")), "{nested:#?}");
+        assert!(texts(&nested).iter().any(|t| t.starts_with("Tầng phụ 2: ")), "{nested:#?}");
+    }
+
+    #[test]
+    fn the_needed_level_shows_only_below_it() {
+        let Some(mut d) = data() else { return };
+        let meta = d.catalog.0[&65].clone();
+        let at_level = |d: &mut Data, level| shown(&d.source().lines(&meta, 0, 0, 0, level));
+        assert_eq!(at_level(&mut d, 9)[1], ("Đẳng cấp yêu cầu: 10".into(), WHITE));
+        assert_eq!(at_level(&mut d, 10)[1].0, "");
+    }
+
+    #[test]
+    fn horse_and_basic_attack_lines() {
+        let Some(mut d) = data() else { return };
+        at(&d.tip(210, 1, 0), "Trong lúc cưỡi ngựa không thể thi triển");
+        at(&d.tip(210, 1, 0), "Tiêu hao thể lực: 50");
+        let basic = d.tip(1, 1, 0);
+        assert!(!basic.iter().any(|(t, _)| t.contains("hiện thời") || t.contains("lưu phái") || t.contains("hệ ")), "{basic:#?}");
+    }
+
+    #[test]
+    fn supporting_skills_give_one_sum() {
+        let Some(mut d) = data() else { return };
+        let entry = |id, level| SkillEntry { id, level, max_level: 20, req_level: 0, skill_style: 0, is_aura: false };
+        // The first two skills that support the same one.
+        let mut by_target: HashMap<u16, Vec<(u16, i32)>> = HashMap::new();
+        let metas: Vec<SkillMeta> = d.catalog.0.values().cloned().collect();
+        for m in &metas {
+            for (target, pct) in d.cache.eval(&d.files, m, 5).synergies {
+                if pct > 0 {
+                    by_target.entry(target).or_default().push((m.id, pct));
+                }
             }
-            script_count += 1;
-            let _ = cache.eval(&files, meta, 1);
-            let _ = cache.eval(&files, meta, 2);
         }
-        assert!(
-            script_count >= 246,
-            "expected at least 246 Skills.txt scripts evaluated, got {script_count}"
-        );
-
-        for sid in [45u16, 60, 62, 63, 65, 67, 210] {
-            let meta = cat.0.get(&sid).unwrap_or_else(|| panic!("missing skill {sid}"));
-            let ev1 = cache.eval(&files, meta, 1);
-            let lines = format_level_stats(meta, &ev1);
-            assert!(!lines.is_empty(), "skill {sid} ({}) produced empty stats", meta.name);
-        }
+        let (target, from) = by_target.into_iter().find(|(_, v)| v.len() >= 2 && v[0].0 != v[1].0).expect("data");
+        let mut stats = PlayerStats { skills: from[..2].iter().map(|(id, _)| entry(*id, 5)).collect(), ..default() };
+        assert_eq!(d.source().support(&stats, target), from[0].1 + from[1].1);
+        stats.skills[1].level = 0;
+        assert_eq!(d.source().support(&stats, target), from[0].1);
+        let meta = d.catalog.0[&target].clone();
+        at(&shown(&d.source().lines(&meta, 1, 0, 45, 100)), "Hỗ trợ từ các kỹ năng khác: 45%");
+        assert!(!texts(&d.tip(target, 1, 0)).iter().any(|t| t.starts_with("Hỗ trợ từ")));
     }
 
     #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn wudu_skill_tooltips_show_current_and_next_level_stats() {
-        let Some(files) = client_files() else { return };
-        crate::vi::load_dict(&files);
-        let cat = SkillCatalog::load(&files);
-        let mut cache = SkillLevelCache::default();
+    fn values_get_the_sign_of_their_tag() {
+        let text = |t: &str, v1| magic_text(t, &SkillAttrib { name: String::new(), v1, v2: 18, v3: 9 });
+        assert_eq!(text("Kháng lôi: #d1+%", 5), "Kháng lôi: +5%");
+        assert_eq!(text("Kháng lôi: #d1+%", -5), "Kháng lôi: -5%");
+        assert_eq!(text("Thời gian choáng: #d1~%", 5), "Thời gian choáng: -5%");
+        assert_eq!(text("Thời gian trúng độc: #d1~%", -100), "Thời gian trúng độc: -100%");
+        assert_eq!(text("Băng sát: #d1- đến #d3- điểm", 2), "Băng sát: 2 đến 9 điểm");
+    }
 
-        // 63: Độc Sa chưởng (IsPhysical=0 in SHXT 2006 -> Nội công!) Lv.1/20 -> Lv.2
-        let m63 = cat.0.get(&63).expect("skill 63");
-        let lines63: Vec<String> = build_skill_tooltip_lines(&mut cache, &files, m63, 1, 20, 10, Some("F2"))
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect();
-        let joined63 = lines63.join("\n");
-        assert!(joined63.contains("Độc Sa chưởng  [F2]"), "{joined63}");
-        assert!(joined63.contains("Chủ động tấn công (Nội công)"), "{joined63}");
-        assert!(joined63.contains("Cấp hiện tại: 1/20"), "{joined63}");
-        assert!(joined63.contains("Độc sát (nội công): 2 điểm/lần"), "{joined63}");
-        assert!(joined63.contains("Cấp tiếp theo (Cấp 2):"), "{joined63}");
-        assert!(joined63.contains("Độc sát (nội công): 3 điểm/lần"), "{joined63}");
-
-        // 65: Huyết Đao Độc Sát (IsPhysical=1, EqtLimit=1 Đao in SHXT 2006 -> Ngoại công!)
-        let m65 = cat.0.get(&65).expect("skill 65");
-        let joined65 = build_skill_tooltip_lines(&mut cache, &files, m65, 1, 20, 10, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined65.contains("Chủ động tấn công (Ngoại công)"), "{joined65}");
-        assert!(joined65.contains("Sát thương vật lý (ngoại công):"), "{joined65}");
-        assert!(joined65.contains("Độc sát (ngoại công):"), "{joined65}");
-
-        // 60: Ngũ Độc đao pháp Lv.0/20 (unleveled) -> shows Lv.1 preview from SHXT 2006 wudu.lua
-        let m60 = cat.0.get(&60).expect("skill 60");
-        let joined60 = build_skill_tooltip_lines(&mut cache, &files, m60, 0, 20, 10, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined60.contains("Ngũ Độc Đao pháp"), "{joined60}");
-        assert!(joined60.contains("Cấp hiện tại: 0/20 (Chưa cộng điểm)"), "{joined60}");
-        assert!(joined60.contains("Cấp tiếp theo (Cấp 1):"), "{joined60}");
-        assert!(joined60.contains("+20%"), "{joined60}");
-        assert!(joined60.contains("+6%"), "{joined60}");
-
-        // 62: Ngũ Độc chưởng pháp Lv.1/20 -> shows addpoisonmagic_v (+15 điểm) from wudu_zhangfa in SHXT 2006
-        let m62 = cat.0.get(&62).expect("skill 62");
-        let joined62 = build_skill_tooltip_lines(&mut cache, &files, m62, 1, 20, 10, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined62.contains("Ngũ Độc Chưởng Pháp"), "{joined62}");
-        assert!(joined62.contains("Độc sát (nội công): +15 điểm/lần"), "{joined62}");
-
-        // 67: Cửu Thiên Cuồng Lôi uses log10(): Lv.1=-9%, Lv.2=-12% in SHXT 2006 wudu.lua
-        let m67 = cat.0.get(&67).expect("skill 67");
-        let joined67 = build_skill_tooltip_lines(&mut cache, &files, m67, 1, 20, 20, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined67.contains("Cửu Thiên Cuồng Lôi"), "{joined67}");
-        assert!(joined67.contains("Kháng lôi: -9%"), "{joined67}");
-        assert!(joined67.contains("Kháng lôi: -12%"), "{joined67}");
-        assert!(joined67.contains("Thời gian duy trì:"), "{joined67}");
-
-        // 73: Vạn Độc Thực Tâm Lv.1/20 -> poisontimereduce_p (-100% => +100% poison duration) & 45.0s duration
-        let m73 = cat.0.get(&73).expect("skill 73");
-        let joined73 = build_skill_tooltip_lines(&mut cache, &files, m73, 1, 20, 40, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined73.contains("Vạn Độc Thực Tâm"), "{joined73}");
-        assert!(joined73.contains("Thời gian trúng độc: +100%"), "{joined73}");
-        assert!(joined73.contains("Thời gian duy trì: 45.0 giây"), "{joined73}");
-
-        // 210: Khinh Công Lv.1/1 -> maxed message + stamina cost 50 points (SHXT 2006)
-        let m210 = cat.0.get(&210).expect("skill 210");
-        let joined210 = build_skill_tooltip_lines(&mut cache, &files, m210, 1, 1, 1, None)
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined210.contains("Khinh công"), "{joined210}");
-        assert!(joined210.contains("Tiêu hao thể lực: 50 điểm"), "{joined210}");
-        assert!(joined210.contains("Đã đạt cấp tối đa (1/1)."), "{joined210}");
+    #[test]
+    fn the_added_level_is_the_sum_of_the_server() {
+        let bonus = SkillBonus::parse(&["1", "0", "2", "0", "0", "0", "65:3"]).unwrap();
+        let stats = PlayerStats { skill_bonus: bonus, ..default() };
+        assert_eq!([(65, 1), (63, 1), (357, 3), (210, -1), (53, -1)].map(|(id, s)| stats.added_skill_level(id, s)), [6, 3, 1, 1, 0]);
+        assert_eq!(SkillBonus::parse(&["1", "0"]), None);
     }
 }

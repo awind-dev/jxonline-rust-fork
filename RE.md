@@ -926,3 +926,23 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - Tên thẻ là cột đầu của `buysell.txt` trong VLOFFLINE. Bảng của SHXT 2006 không có tên.
 - Server bán tối đa 20 món cho mỗi lệnh `buy`, trang bị chỉ 1 món. Hộp mua chia số lượng thành nhiều lệnh.
 - Chưa đọc cách `0x10093f10` giữ tỉ lệ khi thu nhỏ. Rust giữ đúng tỉ lệ của hình.
+
+## Phần 17 - Bảng gợi ý kỹ năng (`Game.exe` và `CoreClient.dll` của VLOFFLINE, `536x`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| Hiện bảng gợi ý | `Game.exe` `0x40f910`, `0x402230`, vẽ ở `0x401be0` | Một khung chung cho vật phẩm và kỹ năng | `item_hover.rs` (`sync_item_hover`) |
+| Lấy hình | `CoreClient.dll` `0x10076fe3` | Chỉ nhận loại 4-12. Kỹ năng là loại `0x10003`, nên bảng gợi ý kỹ năng không có hình | `item_hover.rs` (`Tip::of_skill`) |
+| `KSkill::GetDesc` | `CoreClient.dll` `0x1000b1d0`, gọi từ `0x10076fa9` | Thứ tự dòng, dòng trống và màu. Mô tả xuống dòng sau mỗi 32 ký tự | `skill_tooltip.rs` (`SkillTipSource::lines`) |
+| Chỉ số theo cấp | `CoreClient.dll` `0x1000c0b0` | Né tránh, tương khắc, tiêu hao, phạm vi, thuộc tính, kỹ năng con, kỹ năng được hỗ trợ | `skill_tooltip.rs` (`stats`) |
+| `ParseAttribute` | `CoreClient.dll` `0x1000dcc2`-`0x1000e232` | Mỗi thuộc tính sát thương có một ô cố định, ô quyết định thứ tự dòng. Thuộc tính có thời gian giữ thứ tự của `Skills.txt` | `skill_tooltip.rs` (`damage_slot_index`) |
+| Tổng hỗ trợ | `CoreClient.dll` `0x10005fc0` | Cộng giá trị 3 của `addskilldamage*` ở mọi kỹ năng đã học trỏ tới kỹ năng này | `skill_tooltip.rs` (`support`) |
+| `KMagicDesc::GetDesc` | `CoreClient.dll` `0x10094b00` | Thẻ 4 ký tự: `#`, chữ, số thứ tự giá trị, dấu. `+` ghi dấu, `~` ghi số âm | `skill_tooltip.rs` (`magic_text`) |
+
+- `GetSkill` nhận cấp 1-63. "Đẳng cấp kế tiếp" vì thế vẫn hiện ở cấp cao nhất có thể cộng điểm, và chỉ mất ở cấp 63.
+- Đòn đánh cơ bản (`Attrib` là 1) không có dòng lưu phái và dòng cấp.
+- Kỹ năng con chỉ hiện khi `ShowEvent` khác 0, nhiều nhất bằng số đó, đánh số từ 2. Nếu không có sự kiện từ Lua thì dùng `StartSkillId`.
+- Bản gốc đọc `LvlSetting1` đến `LvlSetting20`. Client Rust trước đây chỉ đọc 10 cột.
+- Bản gốc không có dòng "Thời gian giãn cách", "Số chiêu thức" và "Thời gian duy trì".
+- Bỏ phần chỉ có ở kỹ năng cấp 120: `skill_desc` và `skill_appendskill`.
+- Server gửi cấp cộng thêm từ trang bị bằng dòng `skill_bonus`, theo cùng cách tính với `effective_skill_level`.

@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 2
 parent:
 deps: []
-owner:
+owner: hukadev
 ---
 
 # [Client] Bảng gợi ý kỹ năng theo VLOFFLINE ở ô kỹ năng, danh sách và cửa sổ
@@ -52,11 +52,11 @@ Theo hàm ghép chữ `0x1000b1d0` của `CoreClient.dll` trong client VLOFFLINE
 | 8 | Vũ khí, lấy từ `[WeaponLimit]` | Theo thẻ màu trong file | `EqtLimit` khác -2 |
 | 9 | `Trong lúc cưỡi ngựa không thể thi triển` | 255,255,255 | `HorseLimit` là 1 |
 | 9 | `Trong lúc cưỡi ngựa có thể thi triển` | 255,255,255 | `HorseLimit` là 2 |
-| 10 | `Đẳng cấp kế tiếp`, rồi chỉ số của cấp đó | 255,0,0 | Còn cấp kế tiếp |
+| 10 | `Đẳng cấp kế tiếp`, rồi chỉ số của cấp đó | 255,0,0 | Cấp hiện tại dưới 63 |
 
 Thứ tự trong phần chỉ số (dòng 7 và 10):
 
-1. `Ngũ hành tương khắc: %d%%`, `Bỏ qua né tránh: %d%%`.
+1. `Bỏ qua né tránh: %d%%`, `Ngũ hành tương khắc: %d%%`.
 2. `Tiêu hao nội lực: %d`, `Tiêu hao thể lực: %d` hoặc `Tiêu hao sinh lực: %d`, theo loại tiêu hao.
 3. `Phạm vi hiệu quả: %d`.
 4. Các dòng thuộc tính theo `MagicDesc.Ini`.
@@ -76,19 +76,27 @@ VLOFFLINE không có các dòng này, nên bỏ:
 - Phím tắt sau tên, dòng loại chiêu tự đặt, dấu "✓", "(chưa trang bị)" và gợi ý phím [M].
 - "Cấp hiện tại: a/b", "(Chưa cộng điểm)" và "Đã đạt cấp tối đa".
 - Danh sách từng kỹ năng đang hỗ trợ. Chỉ giữ tổng ở dòng 6.
-- "Thời gian giãn cách" và "Số chiêu thức", nếu không tìm thấy trong `CoreClient.dll`.
+- "Thời gian giãn cách", "Số chiêu thức" và "Thời gian duy trì". Đã tìm, `CoreClient.dll` không có các dòng này.
 
 VLOFFLINE có thêm `Mức độ luyện` và `Trang bị gồm có`. Client Rust chưa nhận hai giá trị này, nên không làm ở đây.
 
 ## Hoàn thành khi
 
-- [ ] Bảng gợi ý hiện ở ô trái, ô phải, danh sách và cửa sổ kỹ năng, có test cho từng nơi.
-- [ ] Ô trống, hội thoại, nhân vật chết và cửa sổ che thì không hiện, có test.
-- [ ] Gán phím tắt F2-F8 vẫn như trước, có test.
-- [ ] Thứ tự, chữ và màu đúng bảng trên, có test cho: kỹ năng cấp 0, kỹ năng có cấp cộng thêm, kỹ năng cấp tối đa, kỹ năng có kỹ năng con.
-- [ ] Khung dùng chung mã với bảng gợi ý vật phẩm, và bảng gợi ý vật phẩm không đổi.
-- [ ] Đã xem trên client đang chạy ở cả ba nơi, cạnh hình của VLOFFLINE.
-- [ ] `RE.md` có các địa chỉ trên và kết quả đọc hàm vẽ khung.
+- [x] Bảng gợi ý hiện ở ô trái, ô phải, danh sách và cửa sổ kỹ năng, có test cho từng nơi.
+- [x] Ô trống, hội thoại, nhân vật chết và cửa sổ che thì không hiện, có test.
+- [x] Gán phím tắt F2-F8 vẫn như trước, có test.
+- [x] Thứ tự, chữ và màu đúng bảng trên, có test cho: kỹ năng cấp 0, kỹ năng có cấp cộng thêm, kỹ năng cấp tối đa, kỹ năng có kỹ năng con.
+- [x] Khung dùng chung mã với bảng gợi ý vật phẩm, và bảng gợi ý vật phẩm không đổi.
+- [x] Đã xem trên client đang chạy ở cả ba nơi.
+- [ ] So với hình chụp của VLOFFLINE. Chưa làm: chưa chạy client gốc, chỉ đối chiếu với mã máy.
+- [x] `RE.md` có các địa chỉ trên và kết quả đọc hàm vẽ khung.
+
+## Kết quả đọc mã gốc
+
+- Bảng gợi ý kỹ năng không có hình.
+- "Đẳng cấp kế tiếp" hiện đến cấp 63, kể cả khi đã đạt cấp cao nhất có thể cộng điểm.
+- Client cần cấp cộng thêm từ trang bị. Server gửi thêm dòng `skill_bonus` cùng hành trang và khi lên, xuống ngựa.
+- Tên kỹ năng lấy từ `vi_dict.tsv`, giống cửa sổ kỹ năng.
 
 ## Ngoài phạm vi
 

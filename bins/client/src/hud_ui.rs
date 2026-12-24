@@ -100,6 +100,15 @@ pub struct SkillMeta {
     pub name: String,
     pub icon: String,
     pub desc: String,
+    /// School label: a key of `[SkillAttrib]` in `GameSetting.ini`.
+    pub attrib: i32,
+    /// 0-4 (Kim, Mộc, Thủy, Hỏa, Thổ); -1 for none.
+    pub series: i32,
+    /// Most sub-skills to name in the popup, and their level.
+    pub show_event: i32,
+    pub event_skill_level: i32,
+    /// The popup of a skill that supports this one names it.
+    pub show_addition: bool,
     pub skill_style: i32,
     pub is_physical: bool,
     #[allow(dead_code)]
@@ -509,6 +518,11 @@ impl SkillCatalog {
             return Self(map);
         };
         let c_desc = col("SkillDesc");
+        let c_attrib = col("Attrib");
+        let c_series = col("Series");
+        let c_show_event = col("ShowEvent");
+        let c_event_level = col("EventSkillLevel");
+        let c_show_addition = col("ShowAddition");
         let c_style = col("SkillStyle");
         let c_phys = col("IsPhysical");
         let c_melee = col("IsMelee");
@@ -555,7 +569,7 @@ impl SkillCatalog {
         let c_man_snd = col("ManCastSnd");
         let c_fm_snd = col("FMCastSnd");
         let c_script = col("LvlSetScript");
-        let lvl_cols: Vec<(Option<usize>, Option<usize>)> = (1..=10)
+        let lvl_cols: Vec<(Option<usize>, Option<usize>)> = (1..=20)
             .map(|k| (col(&format!("LvlSetting{k}")), col(&format!("LvlData{k}"))))
             .collect();
 
@@ -603,6 +617,11 @@ impl SkillCatalog {
                     name,
                     icon,
                     desc,
+                    attrib: cell_i32(&cells, c_attrib),
+                    series: cell_i32_or(&cells, c_series, -1),
+                    show_event: cell_i32(&cells, c_show_event),
+                    event_skill_level: cell_i32(&cells, c_event_level),
+                    show_addition: cell_i32(&cells, c_show_addition) != 0,
                     skill_style: cell_i32(&cells, c_style),
                     is_physical: cell_i32(&cells, c_phys) != 0,
                     is_melee: cell_i32(&cells, c_melee) != 0,
@@ -680,6 +699,27 @@ pub struct SkillEntry {
     pub is_aura: bool,
 }
 
+/// Skill levels that the worn equipment adds (`skill_bonus` of the server): to all skills, to
+/// those of one series, and to single skills.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkillBonus {
+    pub all: i32,
+    pub series: [i32; 5],
+    pub single: Vec<(u16, i32)>,
+}
+
+impl SkillBonus {
+    /// `<all> <Kim> <Mộc> <Thủy> <Hỏa> <Thổ> [<skill>:<levels>]...`
+    pub fn parse(fields: &[&str]) -> Option<Self> {
+        let n = |i: usize| fields.get(i)?.parse::<i32>().ok();
+        let single = fields.get(6..)?.iter().filter_map(|f| {
+            let (id, levels) = f.split_once(':')?;
+            Some((id.parse().ok()?, levels.parse().ok()?))
+        });
+        Some(Self { all: n(0)?, series: [n(1)?, n(2)?, n(3)?, n(4)?, n(5)?], single: single.collect() })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActiveSkillState {
     pub skill_id: u16,
@@ -743,6 +783,7 @@ pub struct PlayerStats {
     pub quick_keys: [Option<u16>; QUICK_KEY_COUNT],
     pub binds_loaded: bool,
     pub skills: Vec<SkillEntry>,
+    pub skill_bonus: SkillBonus,
     pub horse: bool,
     /// Count left and item (genre, detail, level) of each quick slot.
     pub potions: [i32; QUICK_SLOTS],
@@ -809,6 +850,7 @@ impl Default for PlayerStats {
             quick_keys: [None; QUICK_KEY_COUNT],
             binds_loaded: false,
             skills: Vec::new(),
+            skill_bonus: SkillBonus::default(),
             horse: false,
             potions: [0; QUICK_SLOTS],
             quick_potions: [None; QUICK_SLOTS],
@@ -1049,6 +1091,17 @@ impl PlayerStats {
     /// Skills of the skill window (`KUiSkills`), which has no basic attack.
     pub fn window_skills(&self) -> Vec<SkillEntry> {
         self.skills.iter().filter(|s| !is_basic_attack(s.id)).cloned().collect()
+    }
+
+    /// Same sum as `effective_skill_level` of the server.
+    pub fn added_skill_level(&self, id: u16, series: i32) -> i32 {
+        if is_basic_attack(id) {
+            return 0;
+        }
+        let b = &self.skill_bonus;
+        let single: i32 = b.single.iter().filter(|(s, _)| *s == id).map(|(_, v)| v).sum();
+        let of_series = usize::try_from(series).ok().and_then(|s| b.series.get(s)).copied().unwrap_or(0);
+        b.all.max(0) + single.max(0) + of_series.max(0)
     }
 
     /// Skills the character can see in a list: only the basic attack matching the equipped weapon (`1`, `2`, or `53`).

@@ -3577,7 +3577,21 @@ impl CharacterStats {
         for (idx, item) in self.bag.iter().enumerate() {
             out.push_str(&format!("bag {idx} {}\n", item.protocol_fields(0)));
         }
+        out.push_str(&self.skill_bonus_line());
         out.push_str("inv_end\n");
+        out
+    }
+
+    /// Skill levels of the worn equipment, for the skill popup of the client:
+    /// `skill_bonus <all> <Kim> <Mộc> <Thủy> <Hỏa> <Thổ> [<skill>:<levels>]...`
+    pub fn skill_bonus_line(&self) -> String {
+        let eb = self.compute_equip_bonuses();
+        let [metal, wood, water, fire, earth] = eb.series_skill;
+        let mut out = format!("skill_bonus {} {metal} {wood} {water} {fire} {earth}", eb.all_skill);
+        for (id, levels) in &eb.specific_skills {
+            out.push_str(&format!(" {id}:{levels}"));
+        }
+        out.push('\n');
         out
     }
 
@@ -5703,6 +5717,8 @@ mod tests {
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!((eb.range_ret, eb.all_skill, eb.series_skill[1], eb.deadly_strike), (4, 2, 1, 25));
+        // The client shows these levels in the skill popup.
+        assert!(stats.inv_lines().ends_with("\nskill_bonus 2 0 1 0 0 0\ninv_end\n"), "{}", stats.inv_lines());
 
         stats.learn_magic(45, 5); // Tích Lịch đơn, hệ Mộc
         let metal_id = tables

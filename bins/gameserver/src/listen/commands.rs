@@ -4461,7 +4461,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 } else {
                     "Đã xuống ngựa."
                 };
-                format!("msg {msg}\n{}ok horse {on}\n", role.stats.stat_line(&world.player_tables))
+                format!(
+                    "msg {msg}\n{}{}ok horse {on}\n",
+                    role.stats.stat_line(&world.player_tables),
+                    role.stats.skill_bonus_line()
+                )
             };
             save_account_snapshot(world, &name);
             out
