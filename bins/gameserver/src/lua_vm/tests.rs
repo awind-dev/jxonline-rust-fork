@@ -89,6 +89,32 @@ fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply(
 }
 
 #[test]
+fn cxxc_ladder_validates_board_ids_in_lua() {
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cxxc")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut player = ScriptPlayerView {
+        team: ScriptTeamView::default(),
+        world: 1,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    for (entry, expected) in [
+        ("pair", vec![4, 15]),
+        ("clamped", vec![7, 18]),
+        ("six", vec![2, 3, 7, 9, 18, 20]),
+        ("invalid", vec![]),
+    ] {
+        let result = run_script(&root, &tables, &HashMap::new(), "ladder.lua", entry, &mut player);
+        let outcome = match result {
+            Err(e) if e.contains("cannot load Lua") => return,
+            other => other.unwrap(),
+        };
+        assert_eq!(outcome.ladder_boards, expected, "entry={entry}");
+    }
+}
+
+#[test]
 fn team_view_values_match_spec_r9() {
     let none = ScriptTeamView::default();
     assert_eq!((none.size(), none.member(1)), (0, 0));

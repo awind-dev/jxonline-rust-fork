@@ -229,6 +229,15 @@ pub(super) fn emit_script_outcome(
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
     }
+    if !outcome.ladder_boards.is_empty() {
+        let ids = outcome
+            .ladder_boards
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("ladder_open {ids}\n"));
+    }
     let mut inv_changed = false;
     for &gold_id in &outcome.gold_items {
         if gold_id <= 0 {

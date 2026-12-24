@@ -388,6 +388,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `Include` | `LuaIncludeFile` | `0x8130520` | ✅ Có | `cb_include` |
 | `Say` | `LuaSelectUI` | `0x8130c60` | ✅ Có | `cb_say` |
 | `Describe` | `LuaDescribeUI` | `0x8131260` | ✅ Có | `cb_describe` |
+| `ShowLadder` | `LuaShowLadder` | `0x81236e0` | ✅ Có | `cb_show_ladder` — `ShowLadder(nCount, id_1, ..., id_n)`, kẹp `min(nCount, argc-1)` (tối đa 51), gửi gói `0x97`, luôn `return 0` |
 | `Talk` | `LuaTalkUI` | `0x8128050` | ✅ Có | `cb_talk` |
 | `Msg2Player` | `LuaMsgToPlayer` | `0x8128780` | ✅ Có | `cb_msg2player` |
 | `GetFaction` | `LuaGetPlayerFaction` | `0x812a8f0` | ✅ Có | `cb_get_faction` |
