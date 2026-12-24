@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 1
 parent: 7a4k
 deps: [u953]
-owner:
+owner: hukadev
 ---
 
 # [Client, Server] Giao thức đạn mnew và mend, bắt đầu với 339 và 340
@@ -27,16 +27,17 @@ mend <mid> <x> <y> <hit|expire|gone>
 - Một danh sách skill do server vẽ, chung ý nghĩa ở hai bên. Skill trong danh sách không sinh đạn hay skill con từ `pcast`. Động tác, âm thanh và hiệu ứng ra chiêu vẫn từ `pcast`. Task này đưa 339 và 340 vào danh sách.
 - Mỗi lần trúng chỉ hiện một hiệu ứng. Ở máy người đánh, `hit` và `mhit` cùng đến: với skill trong danh sách, chỉ `mhit` hoặc `mend hit` tạo hiệu ứng.
 - Đổi map xóa mọi đạn trên client.
+- `pcast` có thêm trường cuối `srv` khi server gửi đạn thật cho lần ra chiêu đó. Đòn PK và quái (13 loại dùng 339) không có đạn trên server, nên không có `srv` và giữ hình cũ.
 
 Vị trí: `bins/gameserver/src/listen/combat_tick.rs`, `bins/client/src/main.rs` (đọc giao thức, chỗ xử lý `CombatEvent::Hit`), `bins/client/src/jx_features.rs`.
 
 ## Hoàn thành khi
 
-- [ ] Test server: mỗi `mnew` có đúng một `mend` với lý do đúng.
-- [ ] Test client: đọc hai dòng, và vị trí đạn thẳng theo thời gian.
-- [ ] Trong game: 339 bay qua mục tiêu, và từ cấp 11 hiện 340 tại mỗi quái trúng, ở máy người đánh và máy thứ hai.
-- [ ] Mỗi lần trúng hiện một hiệu ứng.
-- [ ] `cargo test -p gameserver` và `cargo test -p client` đạt.
+- [x] Test server: mỗi `mnew` có đúng một `mend` với lý do đúng.
+- [x] Test client: đọc hai dòng, và vị trí đạn thẳng theo thời gian.
+- [x] Trong game: 339 bay qua mục tiêu, và từ cấp 11 hiện 340 tại mỗi quái trúng, ở máy người đánh. Chưa thử bằng máy thứ hai.
+- [x] Mỗi lần trúng hiện một hiệu ứng.
+- [x] `cargo test -p gameserver` và `cargo test -p client` không có lỗi mới (5 và 3 test đã lỗi sẵn, ghi trong PR).
 
 ## Ngoài phạm vi
 

@@ -1915,6 +1915,89 @@ fn other_schools_keep_their_damage_rhythm_u953() {
     assert_eq!(ticks[1] - ticks[0], 8, "{ticks:?}");
 }
 
+/// Registers a push channel for the caster and returns its receiving end.
+fn listen_to_pushes(world: &World) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    world.push_txs.lock().unwrap().insert(1, tx);
+    rx
+}
+
+/// `(mid, skill id)` for each `mnew` and `(mid, reason)` for each `mend`.
+fn missile_lines(rx: &mpsc::Receiver<String>) -> (Vec<(u32, u16)>, Vec<(u32, String)>) {
+    let (mut new, mut end) = (Vec::new(), Vec::new());
+    for line in rx.try_iter() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        match f[0] {
+            "mnew" => {
+                assert_eq!(f.len(), 12, "{line}");
+                new.push((f[1].parse().unwrap(), f[3].parse().unwrap()));
+            }
+            "mend" => {
+                assert_eq!(f.len(), 5, "{line}");
+                end.push((f[1].parse().unwrap(), f[4].to_string()));
+            }
+            _ => {}
+        }
+    }
+    (new, end)
+}
+
+#[test]
+fn every_announced_missile_gets_one_end_afwf() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    add_target(&world, 1, FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    add_target(&world, 2, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
+    cast_at(&world, 339, 11, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    fly_until_gone(&world);
+    let (new, end) = missile_lines(&rx);
+    assert_eq!(new.iter().map(|n| n.1).collect::<Vec<_>>(), [339, 340, 340]);
+    let mut started: Vec<u32> = new.iter().map(|n| n.0).collect();
+    let mut ended: Vec<u32> = end.iter().map(|e| e.0).collect();
+    started.sort_unstable();
+    ended.sort_unstable();
+    assert_eq!(started, ended);
+    assert!(end.iter().all(|e| e.1 == "expire"), "piercing missiles run out: {end:?}");
+}
+
+#[test]
+fn a_missile_ends_as_gone_when_the_caster_leaves_afwf() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    cast_at(&world, 339, 11, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    fly_for(&world, 8);
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.pk_mode += 1;
+    tick_missiles(&world, 9);
+    let (new, end) = missile_lines(&rx);
+    assert_eq!((new.len(), end.len()), (1, 1));
+    assert_eq!(end[0], (new[0].0, "gone".to_string()));
+}
+
+#[test]
+fn a_missile_that_stops_at_its_target_ends_as_hit_afwf() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    add_target(&world, 1, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
+    cast_at(&world, 339, 1, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    world.missiles.lock().unwrap()[0].col_vanish = true;
+    fly_until_gone(&world);
+    let lines: Vec<String> = rx.try_iter().collect();
+    let ends: Vec<&String> = lines.iter().filter(|l| l.starts_with("mend ")).collect();
+    assert_eq!(ends.len(), 1);
+    assert!(ends[0].ends_with(&format!(" {} {} hit\n", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1)), "{ends:?}");
+    assert!(!lines.iter().any(|l| l.starts_with("mhit ")), "one effect for the hit: {lines:?}");
+}
+
+#[test]
+fn skills_off_the_list_send_no_missile_lines_afwf() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    cast_at(&world, 342, 20, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    fly_until_gone(&world);
+    let (new, end) = missile_lines(&rx);
+    assert!(new.is_empty() && end.is_empty());
+}
+
 /// A Thúy Yên role in game that knows `skill` at `level`.
 fn cuiyan_world(skill: u16, level: i32) -> Option<World> {
     let world = world_with_role("cy")?;

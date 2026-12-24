@@ -63,6 +63,12 @@ pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
     matches!(skill_id, 45 | 54 | 58 | 227 | 249 | 301..=304 | 339..=342 | 345..=352)
 }
 
+/// Skills whose missiles the client draws from `mnew` and `mend` instead of guessing the
+/// flight from `pcast`. Keep in step with `is_server_drawn` in the client.
+pub fn is_server_drawn_skill(skill_id: u16) -> bool {
+    matches!(skill_id, 339 | 340)
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct SkillDef {

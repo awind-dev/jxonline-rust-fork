@@ -37,6 +37,7 @@ mod shop_layout;
 mod store_box_layout;
 mod store_box_ui;
 mod ui;
+mod server_missile;
 mod ui_manager;
 mod window_drag;
 mod vi;
@@ -410,7 +411,9 @@ pub(crate) struct RemotePlayers {
     pub(crate) dead: std::collections::HashSet<u32>,
     pending_moves: Vec<(u32, Vec2, String, i32, usize)>,
     pending_jumps: Vec<(u32, JumpMotion, usize)>,
-    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2)>,
+    /// The last field is true when the server sends the missiles of the cast (`srv`).
+    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool)>,
+    pub(crate) missile_ops: Vec<server_missile::MissileOp>,
     pending_mhit: Vec<(u16, Vec2)>,
     pending_leaves: Vec<u32>,
 }
@@ -791,6 +794,7 @@ fn main() {
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
+                    server_missile::tick_server_missiles,
                     jx_features::tick_player_buff_effects,
                     jx_features::tick_npc_curse_effects,
                 )
@@ -932,6 +936,8 @@ fn spawn_net_reader(
                         || l.starts_with("pcast ")
                         || l.starts_with("ncast ")
                         || l.starts_with("mhit ")
+                        || l.starts_with("mnew ")
+                        || l.starts_with("mend ")
                         || l.starts_with("ppk ")
                         || l.starts_with("pstatus ")
                         || l.starts_with("pk_revenge ")
@@ -1329,6 +1335,10 @@ fn network(
             }
             continue;
         }
+        if matches!(parts.first(), Some(&("mnew" | "mend"))) {
+            remote_players.missile_ops.extend(server_missile::MissileOp::parse(&parts));
+            continue;
+        }
         if parts.first() == Some(&"mhit") && parts.len() >= 4 {
             let sid = parts[1].parse::<u16>().unwrap_or(0);
             let hx = parts[2].parse::<i32>().unwrap_or(0) as f32;
@@ -1356,6 +1366,7 @@ fn network(
                 dur_ms as f32 / 1000.0,
                 Vec2::new(sx, sy),
                 Vec2::new(tx, ty),
+                parts.get(10) == Some(&"srv"),
             ));
             continue;
         }
@@ -1376,6 +1387,7 @@ fn network(
                     0.4,
                     Vec2::new(sx, sy),
                     Vec2::new(tx, ty),
+                    false,
                 ));
             }
             continue;
@@ -1526,6 +1538,7 @@ fn network(
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
+            remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
             p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
             p0.auto.blacklist.clear();
             p0.auto.stuck_target = None;
@@ -1630,6 +1643,8 @@ fn network(
             && !msg.starts_with("pcurse ")
             && !msg.starts_with("pcast ")
             && !msg.starts_with("mhit ")
+            && !msg.starts_with("mnew ")
+            && !msg.starts_with("mend ")
             && !msg.starts_with("ppk ")
             && !msg.starts_with("pstatus ")
             && !msg.starts_with("pleave ")
@@ -4350,6 +4365,8 @@ fn show_npcs(
         ));
     };
 
+    // The server draws the hits of these skills with `mhit` or `mend`.
+    let hit_has_own_effect = server_missile::is_server_drawn(last_attack_skill);
     for ev in sync.combat_events.drain(..) {
         match ev {
             CombatEvent::Hit { id, dmg } => {
@@ -4357,9 +4374,11 @@ fn show_npcs(
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
-                    actions
-                        .pending_hit_impacts
-                        .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
+                    if !hit_has_own_effect {
+                        actions
+                            .pending_hit_impacts
+                            .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
+                    }
                     let (col, px) = if dmg >= 400 {
                         (Color::srgb(1.0, 0.42, 0.12), 21)
                     } else {
@@ -4368,9 +4387,11 @@ fn show_npcs(
                     spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
-                        actions
-                            .pending_hit_impacts
-                            .push((last_attack_skill, rpos));
+                        if !hit_has_own_effect {
+                            actions
+                                .pending_hit_impacts
+                                .push((last_attack_skill, rpos));
+                        }
                         let (col, px) = if dmg >= 400 {
                             (Color::srgb(1.0, 0.42, 0.12), 21)
                         } else {
@@ -5007,7 +5028,7 @@ fn sync_remote_players(
     }
     let casts = std::mem::take(&mut remote.pending_casts);
     let my_id = fnv1a_acct(&f.account);
-    for (id, act_str, dir, skill_id, dur, src, dst) in casts {
+    for (id, act_str, dir, skill_id, dur, src, dst, srv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         if id == my_id {
             if let Ok(mut p) = player_q.single_mut() {
@@ -5090,7 +5111,11 @@ fn sync_remote_players(
             }
         }
         if act_str != "hurt" && skill_id > 0 {
-            actions.pending_missiles.push((skill_id, src, dst));
+            if srv {
+                actions.pending_cast_effects.push((skill_id, src, dst));
+            } else {
+                actions.pending_missiles.push((skill_id, src, dst));
+            }
         }
     }
     let Some(list) = remote.fresh.take() else {

@@ -28,9 +28,18 @@ fn cell_of(x: f64, y: f64) -> (i32, i32) {
     ((x.round() as i32).div_euclid(32), (y.round() as i32).div_euclid(32))
 }
 
+/// Source of the missile ids in `mnew` and `mend`; `0` marks a missile that is not announced.
+static NEXT_MISSILE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// `mend <mid> <x> <y> <hit|expire|gone>` with its world, for an announced missile.
+fn missile_end(m: &ActiveMissile, x: i32, y: i32, reason: &str) -> Option<(i32, String)> {
+    (m.mid != 0).then(|| (m.world_id, format!("mend {} {x} {y} {reason}\n", m.mid)))
+}
+
 /// Active missile simulated tick-by-tick at 18 FPS (mirrors `KMissle::Activate` / `CheckCollision`).
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveMissile {
+    pub mid: u32,
     pub acct: String,
     pub world_id: i32,
     pub skill_id: u16,
@@ -789,6 +798,9 @@ pub(super) fn spawn_skill_missiles(
     } else {
         0
     };
+    let drawn = crate::player::is_server_drawn_skill(skill_id);
+    let caster = crate::team::fnv1a(acct);
+    let mut announce: Vec<String> = Vec::new();
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
         let mseed = seed ^ (i as u64).wrapping_mul(0x9E37_79B9);
@@ -894,7 +906,19 @@ pub(super) fn spawn_skill_missiles(
             ),
         };
         let (sa, ca) = angle.sin_cos();
+        let mid = if drawn { NEXT_MISSILE_ID.fetch_add(1, Ordering::Relaxed) } else { 0 };
+        if drawn {
+            announce.push(format!(
+                "mnew {mid} {caster} {skill_id} {skill_lv} {} {} {:.2} {:.2} {} {start_life_time} {base_life}\n",
+                sx.round() as i32,
+                sy.round() as i32,
+                ca * speed,
+                sa * speed,
+                sdef.missle_move_kind,
+            ));
+        }
         missiles.push(ActiveMissile {
+            mid,
             acct: acct.to_string(),
             world_id,
             skill_id,
@@ -946,6 +970,10 @@ pub(super) fn spawn_skill_missiles(
             eval_dmg: eval_dmg.clone(),
             prev_temps,
         });
+    }
+    drop(missiles);
+    for line in &announce {
+        push_to_world_others(world, "", world_id, line);
     }
 }
 
@@ -1044,6 +1072,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         teams.leader_map()
     };
     let mut hit_fx: Vec<(i32, String)> = Vec::new();
+    let mut ends: Vec<(i32, String)> = Vec::new();
     let mut caster_pushes: Vec<(String, String)> = Vec::new();
     let mut events: Vec<PendingMissleEvent> = Vec::new();
     let queue_event = |events: &mut Vec<PendingMissleEvent>,
@@ -1093,11 +1122,14 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             m.age = m.age.saturating_add(1);
             m.life_left = m.life_left.saturating_sub(1);
 
+            let (at_x, at_y) = (m.x.round() as i32, m.y.round() as i32);
             let Some(role) = accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()) else {
+                ends.extend(missile_end(&m, at_x, at_y, "gone"));
                 continue;
             };
             // `KSkill::OnMissleEvent` (`0x081057e0`): skip missile events/collisions if launcher left the map.
             if role.world != m.world_id {
+                ends.extend(missile_end(&m, at_x, at_y, "gone"));
                 continue;
             }
             let (role_x, role_y) = (role.x, role.y);
@@ -1105,6 +1137,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             // changes camp or PK mode.
             let owner_state = (role.stats.cur_camp, role.stats.pk_mode);
             if m.exact.is_some() && *m.owner_state.get_or_insert(owner_state) != owner_state {
+                ends.extend(missile_end(&m, at_x, at_y, "gone"));
                 continue;
             }
 
@@ -1124,6 +1157,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     role_x,
                     role_y,
                 );
+                ends.extend(missile_end(&m, at_x, at_y, "expire"));
                 continue;
             }
 
@@ -1243,6 +1277,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             // `KMissle::CheckBeyondRegion` (`0x0808c1d0`): drop missile silently if it leaves loaded map regions.
             if m.move_kind != 0 && !is_in_loaded_region(&world.obstacles, m.world_id, mx, my) {
+                ends.extend(missile_end(&m, at_x, at_y, "gone"));
                 continue;
             }
 
@@ -1387,10 +1422,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
-                        hit_fx.push((
-                            m.world_id,
-                            format!("mhit {} {} {}\n", m.skill_id, npc.x, npc.y),
-                        ));
+                        // An announced missile that ends at its hit shows that hit with `mend`.
+                        if m.mid == 0 || !m.col_vanish {
+                            hit_fx.push((
+                                m.world_id,
+                                format!("mhit {} {} {}\n", m.skill_id, npc.x, npc.y),
+                            ));
+                        }
                         role.stats
                             .apply_steal(dmg, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
                         if npc.hp <= 0 {
@@ -1566,10 +1604,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
                         npc.hp = (npc.hp - dmg).max(0);
-                        hit_fx.push((
-                            m.world_id,
-                            format!("mhit {} {} {}\n", m.skill_id, npc.x, npc.y),
-                        ));
+                        // An announced missile that ends at its hit shows that hit with `mend`.
+                        if m.mid == 0 || !m.col_vanish {
+                            hit_fx.push((
+                                m.world_id,
+                                format!("mhit {} {} {}\n", m.skill_id, npc.x, npc.y),
+                            ));
+                        }
                         role.stats
                             .apply_steal(dmg, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
                         if npc.hp <= 0 {
@@ -1623,6 +1664,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             if vanished || m.life_left == 0 {
+                let hit = vanished && collided_npc.is_some();
+                let (ex, ey) = collided_pos.filter(|_| hit).unwrap_or((mx, my));
+                ends.extend(missile_end(&m, ex, ey, if hit { "hit" } else { "expire" }));
                 queue_event(
                     &mut events,
                     &m,
@@ -1644,6 +1688,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
     }
     for (acct, line) in &caster_pushes {
         push_to_account(world, acct, line);
+    }
+    for (wid, line) in &ends {
+        push_to_world_others(world, "", *wid, line);
     }
     // Spawn queued child-skill events (`StartEvent`/`FlyEvent`/`CollideEvent`/`VanishedEvent`).
     for ev in events {

@@ -3272,9 +3272,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .clamp(180, 1200) as u32;
                 let aact = action_kind_for_skill(&world.player_tables, skill_id);
                 let caster_hash = crate::team::fnv1a(&name);
+                // `srv`: this cast has real missiles, which the client draws from `mnew`.
+                let srv = if crate::player::is_server_drawn_skill(skill_id) { " srv" } else { "" };
                 pending_cast_push = Some((
                     tworld,
-                    format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}\n"),
+                    format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
                 ));
 
                 role.stats.mana -= mana_cost;
