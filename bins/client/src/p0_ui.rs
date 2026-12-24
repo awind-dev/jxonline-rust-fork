@@ -20,6 +20,7 @@ use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::ui::{load_spr_frame, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
@@ -514,12 +515,82 @@ pub fn rebuild_p0_bar(
         });
 }
 
+#[derive(Clone, Debug)]
+struct DaTauLayout {
+    main: Rect4,
+    main_img: String,
+    notice_color: Color,
+    reward_imgs: [String; 5],
+}
+
+impl DaTauLayout {
+    fn load(files: &Files) -> Self {
+        let ini = Ini::load(files, "UiDaTau");
+        let main = ini
+            .find("Main")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or(Rect4 { x: 200.0, y: 150.0, w: 400.0, h: 400.0 });
+        let main_img = ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui\Custom\DaTau\Main.spr")
+            .to_string();
+        let notice_color = ini
+            .find("Notice")
+            .and_then(|s| s.color("Color"))
+            .unwrap_or(TEXT_MAIN);
+        let img = |sec: &str, def: &str| {
+            ini.find(sec)
+                .and_then(|s| s.str("Image"))
+                .unwrap_or(def)
+                .to_string()
+        };
+        Self {
+            main,
+            main_img,
+            notice_color,
+            reward_imgs: [
+                img("ExpBtn", r"\Spr\Ui\Custom\DaTau\ExpBtn.spr"),
+                img("MoneyBtn", r"\Spr\Ui\Custom\DaTau\Money.spr"),
+                img("ItemBtn", r"\Spr\Ui\Custom\DaTau\Item.spr"),
+                img("PointBtn", r"\Spr\Ui\Custom\DaTau\PointBtn.spr"),
+                img("LuckyBtn", r"\Spr\Ui\Custom\DaTau\Lucky.spr"),
+            ],
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct P0UiArt {
+    datau_layout: Option<DaTauLayout>,
+    datau_bg: Option<Handle<Image>>,
+    datau_reward_icons: [Option<Handle<Image>>; 5],
+}
+
+impl P0UiArt {
+    fn ensure_loaded(&mut self, files: &Files, images: &mut Assets<Image>) {
+        if self.datau_layout.is_some() {
+            return;
+        }
+        let dt = DaTauLayout::load(files);
+        self.datau_bg = load_spr_frame(files, images, &dt.main_img, 0);
+        for (i, p) in dt.reward_imgs.iter().enumerate() {
+            self.datau_reward_icons[i] = load_spr_frame(files, images, p, 0);
+        }
+        self.datau_layout = Some(dt);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<P0UiArt>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
 ) {
@@ -540,6 +611,7 @@ pub fn rebuild_p0_panels(
     if !p0.any_modal_open() {
         return;
     }
+    art.ensure_loaded(&files, &mut images);
 
     // 1. Auto-Play Settings Panel (Left Dock)
     if p0.auto.settings_open {
@@ -612,32 +684,38 @@ pub fn rebuild_p0_panels(
             });
     }
 
-    // 2. Dã Tẩu Panel (UiDaTau + 5 Reward Buttons)
+    // 2. Dã Tẩu Panel (UiDaTau.ini + 5 Reward Buttons, fallback gọn nếu thiếu sprite)
     if p0.datau.open {
         let dt = p0.datau.clone();
         let can_complete = dt.is_completable(stats.cash);
-        commands
-            .spawn((
-                P0PanelRoot,
-                DaTauPanelRoot,
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(layout.left_dock_top),
-                    left: Val::Px(layout.left_dock_left),
-                    width: Val::Px(430.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    padding: UiRect::all(Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(UiLayer::DOCK_LEFT),
-                UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
-            ))
-            .with_children(|col| {
+        let dt_layout = art.datau_layout.as_ref().expect("datau_layout loaded");
+        let panel_w = dt_layout.main.w.max(360.0);
+        let inner_w = (panel_w - 28.0).max(280.0);
+        let mut root = commands.spawn((
+            P0PanelRoot,
+            DaTauPanelRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(layout.left_dock_top),
+                left: Val::Px(layout.left_dock_left),
+                width: Val::Px(panel_w),
+                min_height: Val::Px(dt_layout.main.h),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(14.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            GlobalZIndex(UiLayer::DOCK_LEFT),
+            UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
+        ));
+        if let Some(bg) = art.datau_bg.clone() {
+            root.insert(ImageNode::new(bg));
+        } else {
+            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+        }
+        root.with_children(|col| {
                 col.spawn((
                     Node {
                         justify_content: JustifyContent::SpaceBetween,
@@ -655,12 +733,13 @@ pub fn rebuild_p0_panels(
                 });
 
                 col.spawn((
-                    BitmapText::label(dt.quest_desc(), 12.5, TEXT_MAIN).wrapped(400.0),
+                    BitmapText::label(dt.quest_desc(), 12.5, dt_layout.notice_color).wrapped(inner_w),
                 ));
 
                 if dt.reward_ready {
                     col.spawn((
-                        BitmapText::label("Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:", 12.5, TEXT_GOLD),
+                        BitmapText::label("Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:", 12.5, TEXT_GOLD)
+                            .wrapped(inner_w),
                     ));
                     let next_streak = dt.streak + 1;
                     let equip_lbl = if next_streak % 5 == 0 {
@@ -668,11 +747,32 @@ pub fn rebuild_p0_panels(
                     } else {
                         "3. Trang Bị Xanh / Hoàng Kim"
                     };
-                    spawn_btn(col, "1. Kinh Nghiệm Lớn (Exp)", P0Btn::DaTauReward(0), BTN_ACTIVE, TEXT_MAIN, 12.0);
-                    spawn_btn(col, "2. Ngân Lượng Dồi Dào (Money)", P0Btn::DaTauReward(1), BTN_GOLD, TEXT_MAIN, 12.0);
-                    spawn_btn(col, equip_lbl, P0Btn::DaTauReward(2), BTN_BG, Color::srgb(0.45, 0.85, 1.0), 12.0);
-                    spawn_btn(col, "4. +2 Tiềm Năng & +3 Thổ Địa Phù", P0Btn::DaTauReward(3), BTN_BG, Color::srgb(0.86, 0.62, 1.0), 12.0);
-                    spawn_btn(col, "5. Ngẫu Nhiên May Mắn (Lucky)", P0Btn::DaTauReward(4), BTN_DANGER, TEXT_GOLD, 12.0);
+                    let rewards: [(&str, Color, Color, usize); 5] = [
+                        ("1. Kinh Nghiệm Lớn (Exp)", BTN_ACTIVE, TEXT_MAIN, 0),
+                        ("2. Ngân Lượng Dồi Dào (Money)", BTN_GOLD, TEXT_MAIN, 1),
+                        (equip_lbl, BTN_BG, Color::srgb(0.45, 0.85, 1.0), 2),
+                        ("4. +2 Tiềm Năng & +3 Thổ Địa Phù", BTN_BG, Color::srgb(0.86, 0.62, 1.0), 3),
+                        ("5. Ngẫu Nhiên May Mắn (Lucky)", BTN_DANGER, TEXT_GOLD, 4),
+                    ];
+                    for (lbl, bg, fg, idx) in rewards {
+                        if let Some(icon) = art.datau_reward_icons[idx].clone() {
+                            col.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            })
+                            .with_children(|r| {
+                                r.spawn((
+                                    Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
+                                    ImageNode::new(icon),
+                                ));
+                                spawn_btn(r, lbl, P0Btn::DaTauReward(idx as u8), bg, fg, 12.0);
+                            });
+                        } else {
+                            spawn_btn(col, lbl, P0Btn::DaTauReward(idx as u8), bg, fg, 12.0);
+                        }
+                    }
                 } else {
                     col.spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -692,7 +792,7 @@ pub fn rebuild_p0_panels(
                 }
 
                 col.spawn((
-                    BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim khi chọn mục 3!", 11.0, TEXT_MUTED).wrapped(400.0),
+                    BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim khi chọn mục 3!", 11.0, TEXT_MUTED).wrapped(inner_w),
                 ));
             });
     }
@@ -1277,5 +1377,28 @@ pub fn tick_auto_play(
             p.sitting = false;
             p.target = Some(anchor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn datau_layout_falls_back_when_missing_ini() {
+        let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
+        let dt = DaTauLayout::load(&empty);
+        assert_eq!((dt.main.w, dt.main.h), (400.0, 400.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn datau_layout_reads_ui_datau_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let dt = DaTauLayout::load(&files);
+        assert_eq!((dt.main.w, dt.main.h), (433.0, 286.0));
+        assert!(dt.main_img.ends_with("Main.spr"));
     }
 }
