@@ -336,7 +336,7 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     target.last_combat_tick = now;
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
     if blow.uses_ar
-        && !check_hit_target(attacker.stats.attack_rating(), eff_def, eval.ignore_def, seed ^ 0x7711)
+        && !check_hit_target(attacker.stats.attack_rating_with(eval.ar_pct), eff_def, eval.ignore_def, seed ^ 0x7711)
     {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
         return None;

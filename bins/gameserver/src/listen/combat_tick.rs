@@ -1757,7 +1757,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             esdef.resolved_at_level(&root, ev.event_skill_lv)
         });
         let esdef = resolved.as_ref().unwrap_or(esdef);
-        let eval_dmg = {
+        let (eval_dmg, player_ar) = {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
                 continue;
@@ -1784,7 +1784,8 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ev.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut dmg);
-            dmg
+            let player_ar = role.stats.attack_rating_with(dmg.ar_pct);
+            (dmg, player_ar)
         };
         spawn_skill_missiles(
             world,
@@ -1800,7 +1801,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             ev.target_npc_id,
             ev.event_skill_lv,
             esdef,
-            ev.player_ar,
+            player_ar,
             ev.seed,
             esdef.is_use_ar,
             eval_dmg.phys_dmg,

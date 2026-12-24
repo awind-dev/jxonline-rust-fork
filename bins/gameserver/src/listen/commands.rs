@@ -1554,6 +1554,12 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     default_spawn,
                 );
                 restore_timed_buff_bonuses(world, &mut r.stats);
+                if r.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
+                    // The saved values were cut to the maximum without the passive skills.
+                    let stats = &mut r.stats;
+                    stats.life = stats.life.max(data.life.min(stats.life_max));
+                    stats.mana = stats.mana.max(data.mana.min(stats.mana_max));
+                }
                 let vip_upgraded = apply_vip_if_needed(&mut r.stats);
                 if is_brand_new && !vip_upgraded {
                     grant_starter_potions(&mut r.stats);
@@ -3363,7 +3369,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 } else {
                     sdef.map(|d| d.aoe_radius()).unwrap_or(0.0)
                 };
-                let player_ar = role.stats.attack_rating();
                 let seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
@@ -3383,6 +3388,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
+                let player_ar = role.stats.attack_rating_with(eval_dmg.ar_pct);
                 let phys_base = eval_dmg.phys_dmg;
                 let elem_base = eval_dmg.elem_dmg;
                 let elem = eval_dmg.elem;

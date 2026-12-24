@@ -959,6 +959,9 @@ pub fn serve(
                         role.stats.recalc_equip_bonuses(&world.player_tables);
                         role.stat_dirty = true;
                     }
+                    if role.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
+                        role.stat_dirty = true;
+                    }
                     if role.stats.is_dead() {
                         clear_role_effects_on_death(role);
                     } else {

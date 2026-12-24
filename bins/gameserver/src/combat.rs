@@ -707,16 +707,16 @@ pub fn apply_hit_element_effects(
         status.apply_poison_damage_reduce(poison_dmg_reduce);
     }
 
-    // Stun (skill stun, equipment stun roll, or PvE lightning default stun).
-    let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
-    let mut stun_frames = eval.stun_frames.max(eq_stun);
-    if stun_frames == 0 && elem == Some(crate::player::SkillElement::Light) {
-        stun_frames = default_light_stun_frames;
-    }
-    if stun_frames > 0 {
-        let scaled = status.scale_stun_time(stun_frames, now);
-        let t = apply_time_reduce(scaled, stun_reduce_pct);
-        status.stun_until = status.stun_until.max(now + t.max(1));
+    // Stun (`KNpc::ReceiveDamage` `0x080a1dd0`): equipment adds to chance only; the duration
+    // comes from the skill (`eval.stun_frames`), and an active stun is not extended.
+    let _ = default_light_stun_frames;
+    if now >= status.stun_until && eval.stun_frames > 0 {
+        let stun_frames = roll_stun_frames(eval.stun_pct, eval.stun_frames, seed ^ 0x57A1);
+        if stun_frames > 0 {
+            let scaled = status.scale_stun_time(stun_frames, now);
+            let t = apply_time_reduce(scaled, stun_reduce_pct);
+            status.stun_until = status.stun_until.max(now + t.max(1));
+        }
     }
 }
 

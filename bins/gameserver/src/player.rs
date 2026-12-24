@@ -57,12 +57,12 @@ pub enum SkillElement {
     Fire,
 }
 
-/// Tang Men (Đường Môn) and Cui Yan (Thúy Yên) attack skills and traps up to 9x, with the skills they trigger.
-/// Their missiles follow the `KMissle` rules of `jx_linux_y` exactly (epics `7a4k`, `ue7r`).
+/// Tang Men (Đường Môn), Cui Yan (Thúy Yên), and Wudang (Võ Đang) attack skills and traps up to 9x,
+/// with the skills they trigger. Their missiles follow the `KMissle` rules of `jx_linux_y` exactly.
 pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
     matches!(
         skill_id,
-        45 | 54 | 58 | 102 | 105 | 108 | 111 | 112 | 113 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 382
+        45 | 54 | 58 | 102 | 105 | 108 | 111 | 112 | 113 | 162 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 365 | 368 | 371 | 382
     )
 }
 
@@ -71,7 +71,7 @@ pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
 pub fn is_server_drawn_skill(skill_id: u16) -> bool {
     matches!(
         skill_id,
-        45 | 54 | 58 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 382
+        45 | 54 | 58 | 162 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 365 | 368 | 371 | 382
     )
 }
 
@@ -215,8 +215,14 @@ pub struct EvaluatedSkillDamage {
     pub series: i32,
     /// `seriesdamage_p` from skill Lua script (five-element counter resistance reduction).
     pub series_damage_p: i32,
-    /// Equipment `72`/`147` (`magic_stun*_p`) snapshotted at cast time.
+    /// Stun chance: skill `stun_p` plus equipment `72`/`147`. `stun_frames` is the time.
     pub stun_pct: i32,
+    /// Skill `attackrating_p`: percent of the base attack rating, for this skill only.
+    pub ar_pct: i32,
+    /// `lightingenhance_p` of the passive skills. Equipment `163` is added at cast time.
+    pub light_enh: i32,
+    /// Distance from the rolled lightning damage of the skill to its maximum.
+    pub light_gap: i32,
     /// Equipment `69`/`145` (`magic_knockback*_p`) snapshotted at cast time.
     pub knockback_pct: i32,
     /// Equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
@@ -483,6 +489,15 @@ impl SkillDef {
                 out.missle_speed = v1;
             }
         }
+        if let Some(&(v1, _, _)) = attrs.get("missle_lifetime_v") {
+            if v1 > 0 {
+                out.missle_life_time = v1;
+            }
+        }
+        if let Some(&(v1, _, v3)) = attrs.get("skill_startevent") {
+            out.start_event = v1 > 0;
+            out.start_skill_id = v3.max(0) as u16;
+        }
         if let Some(&(v1, _, _)) = attrs.get("skill_attackradius") {
             if v1 > 0 {
                 out.attack_radius = v1;
@@ -716,6 +731,7 @@ impl SkillDef {
         }
 
         let mut attrs = eval_skill_script_attribs(root, &d.lvl_set_script, &d.lvl_settings, lv);
+        let ar_pct = attrs.get("attackrating_p").map(|(v1, _, _)| *v1).unwrap_or(0);
         let has_skill_cold = attrs.get("colddamage_v").is_some_and(|(v1, _, _)| *v1 > 0);
         let mut passive_add_cold_time = 0u64;
 
@@ -768,6 +784,7 @@ impl SkillDef {
         let mut weapon_enh_phys = 0i32;
         let mut elem_dmg = 0i32;
         let mut passive_elem_dmg = 0i32;
+        let mut light_gap = 0i32;
 
         if is_outer {
             let enh_pct = attrs
@@ -810,7 +827,11 @@ impl SkillDef {
             ("magicdamage_v", 0x330A),
         ] {
             if let Some(&t) = attrs.get(key) {
-                elem_dmg += Self::roll_triple(t, seed ^ salt);
+                let rolled = Self::roll_triple(t, seed ^ salt);
+                elem_dmg += rolled;
+                if key == "lightingdamage_v" {
+                    light_gap = (t.2 - rolled).max(0);
+                }
             }
         }
         // Mirrors `KNpc::CalcColdAttribDamage` (`0x08092810`) and `KNpc::CalcFireAttribDamage` (`0x08092c10`):
@@ -836,7 +857,9 @@ impl SkillDef {
                     passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
                 }
             }
-            for key in ["colddamage_v", "firedamage_v"] {
+            // `CalcColdAttribDamage` (`0x08092810`), `CalcFireAttribDamage` (`0x08092c10`),
+            // and `CalcLightAttribDamage` (`0x08092960`) all add Energy for inner skills.
+            for key in ["colddamage_v", "firedamage_v", "lightingdamage_v"] {
                 if attrs.get(key).is_some_and(|(v1, _, _)| *v1 > 0) {
                     passive_elem_dmg += energy.max(0);
                 }
@@ -933,6 +956,7 @@ impl SkillDef {
             if elem_dmg > 0 {
                 elem_dmg = (elem_dmg * mult / 100).max(1);
             }
+            light_gap = light_gap * mult / 100;
             if poison_dmg > 0 {
                 poison_dmg = (poison_dmg * mult / 100).max(1);
             }
@@ -953,6 +977,10 @@ impl SkillDef {
             poison_interval,
             slow_frames,
             stun_frames,
+            stun_pct: attrs.get("stun_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            ar_pct,
+            light_enh: attrs.get("lightingenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            light_gap,
             is_outer,
             has_skill_cold,
             cold_enh,
@@ -1598,6 +1626,12 @@ pub struct AuraStateBonus {
     /// `meleedamagereturn_p` / `rangedamagereturn_p` (e.g. 100 Hộ Thể Hàn Băng).
     pub melee_ret_pct: i32,
     pub range_ret_pct: i32,
+    /// `manashield_p` (e.g. 157 Tọa Vọng Vô Ngã).
+    pub mana_shield_pct: i32,
+    /// `manamax_p` (e.g. 166 Thái Cực Thần Công).
+    pub mana_max_pct: i32,
+    /// `manareplenish_v` (from passive skills only; auras tick `heal_mana` on their own).
+    pub mana_regen: i32,
 }
 
 /// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
@@ -1681,6 +1715,9 @@ pub struct CharacterStats {
     pub skill_states: Vec<SkillStateEntry>,
     /// Runtime stat bonuses evaluated from skill Lua scripts (e.g. `emei.lua`), keyed by `skill_id`.
     pub aura_bonuses: Vec<(u16, AuraStateBonus)>,
+    /// Permanent states of the learned passive skills: (skill, level, bonus).
+    /// Not saved: see [`Self::refresh_passives`].
+    pub passive_bonuses: Vec<(u16, i32, AuraStateBonus)>,
     /// Timed life recovery from healing missiles (269 Băng Tâm Trái Ảnh).
     pub(crate) life_replenish: crate::replenish::LifeReplenish,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
@@ -1886,6 +1923,7 @@ impl CharacterStats {
             stamina_potion: PotionState::default(),
             skill_states: Vec::new(),
             aura_bonuses: Vec::new(),
+            passive_bonuses: Vec::new(),
             life_replenish: Default::default(),
             disabled_use_town_p: false,
             timer_task_id: 0,
@@ -2236,7 +2274,7 @@ impl CharacterStats {
                 }
             }
         }
-        for &(_, ab) in &self.aura_bonuses {
+        for ab in self.state_bonuses() {
             b.hit_recover += ab.hit_recover;
             b.freeze_reduce += ab.freeze_reduce;
             b.poison_reduce += ab.poison_reduce;
@@ -2254,6 +2292,9 @@ impl CharacterStats {
             b.in_fire_dmg += ab.add_fire_magic;
             b.melee_ret_pct += ab.melee_ret_pct;
             b.range_ret_pct += ab.range_ret_pct;
+            b.mana_shield_pct += ab.mana_shield_pct;
+            b.mp_pct += ab.mana_max_pct;
+            b.mp_regen += ab.mana_regen;
         }
         b
     }
@@ -2312,6 +2353,12 @@ impl CharacterStats {
             eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
         let eq_cold_enh: i32 = eb.cold_enhance.max(0);
         let total_cold_enh: i32 = (eq_cold_enh + eval.cold_enh).max(0);
+        // `KNpc::CalcLightAttribDamage` (`0x08092960`): `min += (max - min) * enhance / 100`.
+        // For a value that is already rolled, this closes the same part of its distance to the maximum.
+        let light_enh = eval.light_enh + eb.light_enhance;
+        if light_enh > 0 && eval.elem == Some(SkillElement::Light) {
+            eval.elem_dmg += (eval.light_gap as i64 * light_enh as i64 / 100) as i32;
+        }
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
@@ -2417,7 +2464,13 @@ impl CharacterStats {
     }
 
     pub fn attack_rating(&self) -> i32 {
-        let eb = self.compute_equip_bonuses();
+        self.attack_rating_with(0)
+    }
+
+    /// Attack rating of one skill: `KNpc::AppendSkillEffect` (`0x08092d30`) adds its `attackrating_p`.
+    pub fn attack_rating_with(&self, skill_pct: i32) -> i32 {
+        let mut eb = self.compute_equip_bonuses();
+        eb.ar_pct += skill_pct;
         let eff_dex = self.dexterity + eb.dex_b;
         let base = (eff_dex * 4 - 28).max(0) + eb.ar;
         if eb.ar_pct != 0 {
@@ -2465,6 +2518,51 @@ impl CharacterStats {
             level,
             remaining_frames: frames,
         });
+        true
+    }
+
+    /// Bonuses of the timed states and of the passive skills.
+    fn state_bonuses(&self) -> impl Iterator<Item = &AuraStateBonus> {
+        self.aura_bonuses.iter().map(|(_, b)| b).chain(self.passive_bonuses.iter().map(|(_, _, b)| b))
+    }
+
+    /// `KSkill::CastPassivitySkill` (`0x08100ab0`): a learned passive skill is a state without an end.
+    /// Reads the scripts only when a passive skill or its level changed. Returns `true` for a change.
+    pub fn refresh_passives<R>(&mut self, tables: &PlayerTables, root: impl FnOnce() -> R) -> bool
+    where
+        R: std::ops::Deref<Target = DataRoot>,
+    {
+        let now: Vec<(u16, i32)> = self
+            .skills
+            .iter()
+            .filter(|s| s.level > 0 && tables.skill_def(s.id).is_some_and(|d| d.is_passive()))
+            .map(|s| (s.id, self.effective_skill_level(s.id, tables)))
+            .collect();
+        if now.iter().copied().eq(self.passive_bonuses.iter().map(|&(id, lv, _)| (id, lv))) {
+            return false;
+        }
+        let root = root();
+        self.passive_bonuses = now
+            .into_iter()
+            .map(|(id, lv)| {
+                let attrs = tables
+                    .skill_def(id)
+                    .map(|d| eval_skill_script_attribs(&root, &d.lvl_set_script, &d.lvl_settings, lv))
+                    .unwrap_or_default();
+                let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+                // `evaluate_skill_damage_with_passives_and_energy` already adds the damage lines.
+                let bonus = AuraStateBonus {
+                    add_fire_dmg: 0,
+                    add_fire_magic: 0,
+                    fire_enhance_p: 0,
+                    mana_regen: attrs.get("manareplenish_v").map_or(0, |v| v.0),
+                    ..bonus
+                };
+                (id, lv, bonus)
+            })
+            .collect();
+        drop(root);
+        self.recalc_equip_bonuses(tables);
         true
     }
 
@@ -2547,7 +2645,7 @@ impl CharacterStats {
         let eb = self.compute_equip_bonuses();
         let mut aura_life_max_pct = 0i32;
         let mut aura_speed_pct = 0i32;
-        for &(_, ab) in &self.aura_bonuses {
+        for ab in self.state_bonuses() {
             aura_speed_pct += ab.speed_pct;
             aura_life_max_pct += ab.life_max_pct;
         }

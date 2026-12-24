@@ -231,6 +231,10 @@ pub(crate) fn extract_timed_bonus_from_attrs(
         fire_enhance_p: get("fireenhance_p", &mut max_f),
         melee_ret_pct: get("meleedamagereturn_p", &mut max_f),
         range_ret_pct: get("rangedamagereturn_p", &mut max_f),
+        mana_shield_pct: get("manashield_p", &mut max_f),
+        mana_max_pct: get("manamax_p", &mut max_f),
+        // An aura gives mana on its own beat (`heal_mana`).
+        mana_regen: 0,
     };
     (bonus, max_f)
 }
