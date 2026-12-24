@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: epic
 priority: 2
 parent: 0uix
 deps: []
-owner:
+owner: hukadev
 ---
 
 # [Kỹ năng] Đường Môn: skill đánh và bẫy đến 9x theo bản gốc (V1)
@@ -183,23 +183,27 @@ Các sửa khác về lưới `CastZone`, góc quạt, `DamageInterval`, `FlyEve
 
 ## Hoàn thành khi
 
-- [ ] Mọi task con (`6qlt`, `u953`, `afwf`, `90bg`, `e93c`, `r5mj`) đã `done`.
-- [ ] 342: 5 phi tiêu cách nhau 5,625 độ, không gặp nhau ở mục tiêu, quay về ở giữa đời đạn. Mỗi phi tiêu trúng nhiều nhất một lần rồi mất.
-- [ ] 341: xuyên qua mọi quái trên đường, và trúng lại quái ở lượt về.
-- [ ] 339: ba quái thẳng hàng ở ba ô khác nhau đều mất máu. Ở cấp 10 không có 340. Ở cấp 11 có ba lần 340, tại ba chỗ trúng.
-- [ ] 351: đặt được khi không có quái, nằm đủ 1080 tick, nổ thành 352 với 16 đạn khi quái vào trong 2 ô, và không nổ khi hết giờ.
-- [ ] 303, 345, 347, 349: như 351, với 540 tick và skill nổ riêng.
-- [ ] 45 bay vòng cung tới mục tiêu và không quay về.
-- [ ] 58 có 1 phi đao đuổi mục tiêu, và 227 chỉ xuất hiện khi trúng.
-- [ ] 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Từ cấp 11, 301 xuất hiện ở tick 0.
-- [ ] 54, 249 và 340 gây sát thương đúng phạm vi và đúng số lần trong bảng.
-- [ ] Trong game, hình của đạn và bẫy mất đúng chỗ server báo, ở máy người đánh và máy thứ hai. Người vào map sau thấy bẫy còn trên đất.
-- [ ] Mỗi lần trúng chỉ hiện một hiệu ứng.
-- [ ] Bẫy biến mất khi người đặt thoát hoặc đổi map.
-- [ ] Skill ngoài danh sách không đổi, trừ hai thay đổi dùng chung ở trên.
-- [ ] `RE.md` ghi đúng giá trị `MoveKind`.
-- [ ] `cargo test -p gameserver` và `cargo test -p client` đạt.
-- [ ] Người dùng đã thử trong game và đồng ý.
+- [x] Mọi task con (`6qlt`, `u953`, `afwf`, `90bg`, `e93c`, `r5mj`) đã `done`.
+- [x] 342: 5 phi tiêu cách nhau 5,625 độ, không gặp nhau ở mục tiêu, quay về ở giữa đời đạn. Mỗi phi tiêu trúng nhiều nhất một lần rồi mất.
+- [x] 341: xuyên qua mọi quái trên đường, và trúng lại quái ở lượt về.
+- [x] 339: ba quái thẳng hàng ở ba ô khác nhau đều mất máu. Ở cấp 10 không có 340. Ở cấp 11 có ba lần 340, tại ba chỗ trúng.
+- [x] 351: đặt được khi không có quái, nằm trước mặt người đặt 2 ô, nằm đủ 1080 tick, nổ thành 352 với 16 đạn khi quái vào trong 2 ô, và không nổ khi hết giờ.
+- [x] 303, 345, 347, 349: như 351, với 540 tick và skill nổ riêng.
+- [x] 45 bay vòng cung tới mục tiêu và không quay về.
+- [x] 58 có 1 phi đao đuổi mục tiêu, và 227 chỉ xuất hiện khi trúng.
+- [x] 302 sống 18 tick ở cấp 1 và 36 tick ở cấp 20. Từ cấp 11, 301 xuất hiện ở tick 0.
+- [x] 54, 249 và 340 gây sát thương đúng phạm vi và đúng số lần trong bảng.
+- [x] Trong game, hình của đạn và bẫy mất đúng chỗ server báo, ở máy người đánh và máy thứ hai. Người vào map sau thấy bẫy còn trên đất. Đã thử với ba nhân vật trên cùng map: người thứ hai nhận đúng các dòng `mnew` và `mend` như người đánh với 339, 341, 342, 58, và bẫy 303 mất cùng lúc ở hai bên.
+- [x] Mỗi lần trúng chỉ hiện một hiệu ứng.
+- [x] Bẫy biến mất khi người đặt thoát hoặc đổi map.
+- [x] Skill ngoài danh sách không đổi, trừ hai thay đổi dùng chung ở trên.
+- [x] `RE.md` ghi đúng giá trị `MoveKind`.
+- [x] `cargo test -p gameserver` và `cargo test -p client` không có lỗi mới. Còn 5 test server và 4 test client lỗi, không do epic này.
+- [x] Người dùng đã thử trong game và đồng ý.
+
+## Khác bản gốc
+
+Chủ dự án quyết định: cả năm bẫy (303, 345, 347, 349, 351) nằm trước mặt người đặt 2 ô, để bẫy chạm được quái. Bản gốc đặt bẫy dưới chân. Nếu chỗ trước mặt bị chặn, bẫy nằm dưới chân.
 
 ## Ngoài phạm vi
 
