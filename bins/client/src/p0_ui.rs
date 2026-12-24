@@ -20,6 +20,7 @@ use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::ui::{load_spr_frame, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
@@ -165,9 +166,28 @@ impl SplitPrompt {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoPlayTab {
+    Recovery,
+    Pick,
+    #[default]
+    Fight,
+    Other,
+}
+
+impl AutoPlayTab {
+    const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::Recovery, "RecoveryBtn", "Phục hồi"),
+        (Self::Pick, "PickBtn", "Nhặt đồ"),
+        (Self::Fight, "FightBtn", "Chiến đấu"),
+        (Self::Other, "OtherBtn", "Hậu cần"),
+    ];
+}
+
 #[derive(Resource, Default)]
 pub struct P0State {
     pub auto: AutoPlayConfig,
+    pub auto_tab: AutoPlayTab,
     pub box_open: bool,
     pub box_active_tab: u8,
     pub store_cash: i32,
@@ -409,6 +429,7 @@ pub struct DaTauPanelRoot;
 pub enum P0Btn {
     ToggleAuto,
     OpenAutoSettings,
+    AutoTab(AutoPlayTab),
     CloseModals,
     // Auto settings
     AutoCycleRadius,
@@ -514,12 +535,63 @@ pub fn rebuild_p0_bar(
         });
 }
 
+#[derive(Clone, Debug)]
+struct AutoPlayLayout {
+    main: Rect4,
+    main_img: String,
+    tab_img: String,
+}
+
+impl AutoPlayLayout {
+    fn load(files: &Files) -> Self {
+        let ini = Ini::load(files, "UiAutoPlay");
+        let main = ini
+            .find("Main")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or(Rect4 { x: 244.0, y: 64.0, w: 320.0, h: 444.0 });
+        let main_img = ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui\UiAutoPlay\bg.spr")
+            .to_string();
+        let tab_img = ini
+            .find("RecoveryBtn")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui\UiAutoPlay\tab.spr")
+            .to_string();
+        Self { main, main_img, tab_img }
+    }
+}
+
+#[derive(Default)]
+pub struct P0UiArt {
+    auto_layout: Option<AutoPlayLayout>,
+    auto_bg: Option<Handle<Image>>,
+    auto_tab_bg: Option<Handle<Image>>,
+}
+
+impl P0UiArt {
+    fn ensure_loaded(&mut self, files: &Files, images: &mut Assets<Image>) {
+        if self.auto_layout.is_some() {
+            return;
+        }
+        let al = AutoPlayLayout::load(files);
+        self.auto_bg = load_spr_frame(files, images, &al.main_img, 0);
+        self.auto_tab_bg = load_spr_frame(files, images, &al.tab_img, 0);
+        self.auto_layout = Some(al);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<P0UiArt>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
 ) {
@@ -540,75 +612,129 @@ pub fn rebuild_p0_panels(
     if !p0.any_modal_open() {
         return;
     }
+    art.ensure_loaded(&files, &mut images);
 
-    // 1. Auto-Play Settings Panel (Left Dock)
+    // 1. Auto-Play Settings Panel (UiAutoPlay.ini, fallback gọn nếu thiếu sprite)
     if p0.auto.settings_open {
         let a = p0.auto.clone();
-        commands
-            .spawn((
-                P0PanelRoot,
-                AutoSettingsPanelRoot,
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(layout.left_dock_top),
-                    left: Val::Px(layout.left_dock_left),
-                    width: Val::Px(370.0),
+        let active_tab = p0.auto_tab;
+        let al = art.auto_layout.as_ref().expect("auto_layout loaded");
+        let panel_w = al.main.w.max(300.0);
+        let inner_w = (panel_w - 24.0).max(240.0);
+        let mut root = commands.spawn((
+            P0PanelRoot,
+            AutoSettingsPanelRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(layout.left_dock_top),
+                left: Val::Px(layout.left_dock_left),
+                width: Val::Px(panel_w),
+                min_height: Val::Px(al.main.h),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::SpaceBetween,
+                row_gap: Val::Px(7.0),
+                padding: UiRect::all(Val::Px(12.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            GlobalZIndex(UiLayer::DOCK_LEFT),
+            UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
+        ));
+        if let Some(bg) = art.auto_bg.clone() {
+            root.insert(ImageNode::new(bg));
+        } else {
+            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+        }
+        root.with_children(|col| {
+                col.spawn(Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(7.0),
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    row_gap: Val::Px(8.0),
                     ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(UiLayer::DOCK_LEFT),
-                UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
-            ))
-            .with_children(|col| {
-                col.spawn((
-                    Node {
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(HEADER_BG),
-                ))
-                .with_children(|h| {
-                    h.spawn((
-                        BitmapText::label("Cấu Hình Auto Luyện Công [Z]", 14.0, TEXT_GOLD),
-                    ));
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
-                });
-
-                let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
-                    parent
-                        .spawn(Node {
+                })
+                .with_children(|top| {
+                    top.spawn((
+                        Node {
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
                             ..default()
-                        })
-                        .with_children(|r| {
-                            r.spawn((
-                                BitmapText::label(label, 12.5, TEXT_MAIN),
-                            ));
-                            spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 12.0);
-                        });
-                };
+                        },
+                        BackgroundColor(HEADER_BG),
+                    ))
+                    .with_children(|h| {
+                        h.spawn((
+                            BitmapText::label("Cấu Hình Auto Luyện Công [Z]", 13.5, TEXT_GOLD),
+                        ));
+                        spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                    });
 
-                row_item(col, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
-                row_item(col, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
-                row_item(col, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
-                row_item(col, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
-                row_item(col, "Tự Buff phụ trợ (mỗi 24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
-                row_item(col, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
-                row_item(col, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
-                row_item(col, "Tự Thổ Địa Phù khi HP<18%:", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+                    // 4 tabs matching UiAutoPlay.ini: Phục hồi / Nhặt đồ / Chiến đấu / Hậu cần
+                    top.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(4.0),
+                        ..default()
+                    })
+                    .with_children(|tabs| {
+                        for (tab, _, label) in AutoPlayTab::ALL {
+                            let bg = if active_tab == tab { BTN_GOLD } else { BTN_BG };
+                            let fg = if active_tab == tab { TEXT_GOLD } else { TEXT_MAIN };
+                            spawn_btn(tabs, label, P0Btn::AutoTab(tab), bg, fg, 11.0);
+                        }
+                    });
 
-                col.spawn((
-                    BitmapText::label("Mẹo: Gán chiêu đánh vào ô Phải (chuột phải) hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc & bỏ qua quái kẹt.", 11.0, TEXT_MUTED).wrapped(340.0),
-                ));
+                    let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
+                        parent
+                            .spawn(Node {
+                                justify_content: JustifyContent::SpaceBetween,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            })
+                            .with_children(|r| {
+                                r.spawn((
+                                    BitmapText::label(label, 12.0, TEXT_MAIN),
+                                ));
+                                spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 11.5);
+                            });
+                    };
+
+                    match active_tab {
+                        AutoPlayTab::Recovery => {
+                            row_item(top, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
+                            row_item(top, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
+                            row_item(top, "Tự Thổ Địa Phù (HP<18%):", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+                        }
+                        AutoPlayTab::Pick => {
+                            row_item(top, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
+                        }
+                        AutoPlayTab::Fight => {
+                            row_item(top, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
+                            row_item(top, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
+                            row_item(top, "Tự Buff phụ trợ (24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
+                        }
+                        AutoPlayTab::Other => {
+                            row_item(top, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
+                        }
+                    }
+
+                    top.spawn((
+                        BitmapText::label("Mẹo: Gán chiêu đánh vào ô Phải hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc & bỏ qua quái kẹt.", 11.0, TEXT_MUTED).wrapped(inner_w),
+                    ));
+                });
+
+                col.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|bot| {
+                    let toggle_lbl = if a.enabled { "Dừng Auto" } else { "Bắt đầu" };
+                    let toggle_bg = if a.enabled { BTN_DANGER } else { BTN_ACTIVE };
+                    spawn_btn(bot, toggle_lbl, P0Btn::ToggleAuto, toggle_bg, TEXT_MAIN, 12.0);
+                    spawn_btn(bot, "Ẩn", P0Btn::CloseModals, BTN_BG, TEXT_MAIN, 12.0);
+                });
             });
     }
 
@@ -817,7 +943,8 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
             | Some(UiSurfaceKind::DaTauPanel) => top,
             _ => None,
         },
-        P0Btn::AutoCycleRadius
+        P0Btn::AutoTab(_)
+        | P0Btn::AutoCycleRadius
         | P0Btn::AutoCycleHpPct
         | P0Btn::AutoCycleMpPct
         | P0Btn::AutoToggleBuff
@@ -960,6 +1087,10 @@ pub fn handle_p0_buttons_and_keys(
                 } else if surf == UiSurfaceKind::DaTauPanel {
                     p0.datau.open = false;
                 }
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTab(tab) => {
+                p0.auto_tab = tab;
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleRadius => {
@@ -1277,5 +1408,28 @@ pub fn tick_auto_play(
             p.sitting = false;
             p.target = Some(anchor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn autoplay_layout_falls_back_when_missing_ini() {
+        let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
+        let al = AutoPlayLayout::load(&empty);
+        assert_eq!((al.main.w, al.main.h), (320.0, 444.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn autoplay_layout_reads_ui_autoplay_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let al = AutoPlayLayout::load(&files);
+        assert_eq!((al.main.w, al.main.h), (312.0, 464.0));
+        assert!(al.main_img.ends_with("bg.spr"));
     }
 }
