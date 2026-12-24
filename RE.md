@@ -267,6 +267,14 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 **Ghi nhận thực tế từ bản 6.0 Bạch Kim:**
 - `KMissle::ProcessCollision()` (`0x0808ca10`) kiểm tra `m_byClientSend == 0` rồi mới gọi overload 6 tham số (`m_nLauncher`, `m_nRegionId`, `m_nCurrentMapX`, `m_nCurrentMapY`, `m_nDamageRange`, `m_eRelation`).
 - `~/jxser_6_bachkim/server1/settings/missles.txt` có **57 cột** (gồm cột `MissRate`), nhưng **0 dòng nào có `MissRate > 0`** (tất cả đều `0`/trống).
+- `KMissle::ProcessCollision` (6 tham số): khi có `DmgInterval`, đạn bị chặn nếu `m_ulNextCalDamageTime >= GameTime`, sau đó đặt `next = GameTime + DmgInterval`. Vậy hai lần gây tác dụng cách nhau `DmgInterval + 1` khung, và mốc này là **chung cho cả viên đạn**, không riêng từng mục tiêu.
+- `KMissle::CheckCollision` (`0x0808ca60`): chỉ xét va chạm khi độ cao `1..=20`. Độ cao `<= 0` là chạm đất: `AutoExplode` gây sát thương một lần rồi đạn biến mất.
+- `KMissle::OnFly` (`0x0808d8e0`): khi `Zacc != 0`, mỗi khung `height += zspeed`, `z = height >> 10`, `zspeed -= Zacc`.
+- `KSkill::CastZone` (`0x08107340`): `ChildSkillNum = N > 1` tạo lưới `N x N` viên, cách nhau một ô 32 px, bắt đầu từ `ref - N * 32 / 2`.
+- `KSkill::OnStartEvent` (`0x08107780`): gọi `Cast` của `StartSkillId` với đúng tham số mục tiêu của skill cha. `EventSkillLevel == -1` thì dùng cấp của skill cha.
+- `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): với nội công, `addphysicsmagic_v` chỉ được cộng khi skill có sát thương vật lý (`nValue[0] > 0`).
+- `KNpc::SetStateSkillEffect` (`0x080a11b0`): cùng skill và cùng cấp chỉ đặt lại thời gian. `KNpc::ProcessState` (`0x0809f6f0`) cộng `m_CurrentLifeReplenish` mỗi 10 khung **trước khi** trừ thời gian trạng thái, nên trạng thái `n` khung có mặt trong `n + 1` lần xét (`replenish.rs`, #131).
+- `KNpcAttribModify::LifeReplenishV` (`0x080ae390`) cộng vào `m_CurrentLifeReplenish`. `MeleeDamageReturnP` (`0x080ae180`) và `RangeDamageReturnP` (`0x080adfb0`) cộng vào `%` phản đòn.
 
 ---
 

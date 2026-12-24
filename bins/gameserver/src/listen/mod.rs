@@ -25,7 +25,7 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{
-    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillStateEntry, StatKind,
+    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
@@ -155,6 +155,15 @@ pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
     }
 }
 
+/// Lua attributes of `def` at `level`.
+fn skill_attribs(world: &World, def: &SkillDef, level: i32) -> HashMap<String, (i32, i32, i32)> {
+    let script = def.lvl_set_script.replace('/', "\\");
+    let root = world.root.lock().expect("root");
+    crate::lua_vm::eval_skill_script_attribs(&root, &script, &def.lvl_settings, level)
+        .into_iter()
+        .collect()
+}
+
 /// Re-evaluates persisted timed self-buffs (`skill_states`) via Lua on login/restart
 /// so their stat bonuses in `aura_bonuses` take effect immediately.
 fn restore_timed_buff_bonuses(world: &World, stats: &mut CharacterStats) {
@@ -172,14 +181,7 @@ fn restore_timed_buff_bonuses(world: &World, stats: &mut CharacterStats) {
         if d.skill_style != 2 || d.is_aura || d.lvl_set_script.is_empty() {
             continue;
         }
-        let norm = d.lvl_set_script.replace('/', "\\");
-        let attrs: HashMap<String, (i32, i32, i32)> = {
-            let root = world.root.lock().expect("root");
-            crate::lua_vm::eval_skill_script_attribs(&root, &norm, &d.lvl_settings, lv)
-                .into_iter()
-                .collect()
-        };
-        let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+        let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(world, d, lv));
         if bonus != crate::player::AuraStateBonus::default() {
             stats.set_aura_bonus(skill_id, bonus);
             restored_any = true;
@@ -254,9 +256,19 @@ fn action_kind_for_skill(tables: &PlayerTables, skill_id: u16) -> &'static str {
     }
 }
 
+fn tick_life_replenish(role: &mut Role, now: u64) {
+    let cell = crate::replenish::cell_of(role.world, role.x, role.y);
+    let life = role.stats.life_replenish.tick(now, cell);
+    if life > 0 && role.stats.life < role.stats.life_max {
+        role.stats.life = (role.stats.life + life).min(role.stats.life_max);
+        role.stat_dirty = true;
+    }
+}
+
 pub(crate) fn clear_role_effects_on_death(role: &mut Role) {
     role.status.clear();
     role.stats.clear_potion_states();
+    role.stats.life_replenish.clear();
     if !role.stats.skill_states.is_empty() {
         role.stats.skill_states.clear();
         role.stat_dirty = true;
@@ -947,6 +959,7 @@ pub fn serve(
                     if role.stats.is_dead() {
                         clear_role_effects_on_death(role);
                     } else {
+                        tick_life_replenish(role, now);
                         role.status.prune_curses(now);
                         if role.status.poison_ticks > 0 && now >= role.status.next_poison_tick {
                             let (_, _, _, _, base_rpois) =

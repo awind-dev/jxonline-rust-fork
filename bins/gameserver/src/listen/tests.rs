@@ -1914,3 +1914,92 @@ fn other_schools_keep_their_damage_rhythm_u953() {
         log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
     assert_eq!(ticks[1] - ticks[0], 8, "{ticks:?}");
 }
+
+/// A Thúy Yên role in game that knows `skill` at `level`.
+fn cuiyan_world(skill: u16, level: i32) -> Option<World> {
+    let world = world_with_role("cy")?;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("cy").unwrap().role.as_mut().unwrap().stats;
+        stats.faction = "翠烟门".into();
+        stats.learn_magic(skill, level);
+        (stats.life_max, stats.life) = (5000, 100);
+        (stats.mana_max, stats.mana) = (1000, 1000);
+    }
+    Some(world)
+}
+
+fn cuiyan_role<T>(world: &World, f: impl FnOnce(&mut Role) -> T) -> T {
+    f(world.accounts.lock().unwrap().get_mut("cy").unwrap().role.as_mut().unwrap())
+}
+
+fn cast_as_cuiyan(world: &World, skill: u16) -> String {
+    command(&format!("cast {skill}"), &mut Some("cy".to_string()), 1, world)
+}
+
+#[test]
+fn cuiyan_ho_the_han_bang_returns_damage_and_does_not_heal() {
+    for (level, pct, cost) in [(1, 5, 40), (10, 12, 49), (20, 20, 60)] {
+        let Some(world) = cuiyan_world(100, level) else { return };
+        let out = cast_as_cuiyan(&world, 100);
+        assert!(out.contains("ok cast 100"), "{out}");
+        cuiyan_role(&world, |role| {
+            assert_eq!(role.stats.life, 100, "100 is not a heal");
+            assert_eq!(role.stats.mana, 1000 - cost, "level {level}");
+            let bonus = role.stats.compute_equip_bonuses();
+            assert_eq!((bonus.melee_ret_pct, bonus.range_ret_pct), (pct, pct), "level {level}");
+            assert_eq!(role.stats.skill_states[0].remaining_frames, 18 * 120);
+            for _ in 0..18 * 120 {
+                role.stats.tick_skill_states();
+            }
+            assert_eq!(role.stats.compute_equip_bonuses().melee_ret_pct, 0, "the state ends");
+        });
+    }
+}
+
+#[test]
+fn cuiyan_tuyet_anh_costs_the_mana_of_its_script() {
+    let Some(world) = cuiyan_world(109, 20) else { return };
+    cast_as_cuiyan(&world, 109);
+    cuiyan_role(&world, |role| {
+        assert_eq!(role.stats.mana, 1000 - 140);
+        let bonus = role.stats.compute_equip_bonuses();
+        assert_eq!((bonus.attack_speed, bonus.cast_speed), (65, 65));
+        assert_eq!(role.stats.skill_states[0].remaining_frames, 18 * 180);
+    });
+}
+
+/// Life gained in 60 frames when the role casts 269 at frame `start`, and moves at `move_at`.
+fn cuiyan_heal(level: i32, start: u64, casts: usize, move_at: Option<u64>) -> Option<i32> {
+    let world = cuiyan_world(269, level)?;
+    world.frames.store(start, Ordering::Relaxed);
+    for _ in 0..casts {
+        let out = cast_as_cuiyan(&world, 269);
+        assert!(out.contains("ok cast 269"), "{out}");
+    }
+    Some(cuiyan_role(&world, |role| {
+        assert_eq!(role.stats.life, 100, "no life at the moment of the cast");
+        for now in start + 1..=start + 60 {
+            if move_at == Some(now) {
+                role.x += 64;
+            }
+            tick_life_replenish(role, now);
+        }
+        role.stats.life - 100
+    }))
+}
+
+#[test]
+fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
+    // Missile 111: starts after 5 frames and acts at 5 and 16. Each state covers 9 checks.
+    for (level, amount) in [(1, 130), (10, 400), (20, 700)] {
+        let Some(two_beats) = cuiyan_heal(level, 100, 1, None) else { return };
+        assert_eq!(two_beats, amount * 2, "level {level}: beats at 110 and 120");
+    }
+    // Frame 104: acts at 109 and 120. The states end at 118 and 129, so only beat 110 counts.
+    assert_eq!(cuiyan_heal(20, 104, 1, None), Some(700));
+    // The state of one skill does not stack.
+    assert_eq!(cuiyan_heal(20, 100, 3, None), Some(1400));
+    // The missile stays on its cell, so a role that walks away loses the second state.
+    assert_eq!(cuiyan_heal(20, 100, 1, Some(112)), Some(700));
+}

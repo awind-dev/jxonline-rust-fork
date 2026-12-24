@@ -229,6 +229,8 @@ pub(crate) fn extract_timed_bonus_from_attrs(
         add_fire_dmg: get("addfiredamage_v", &mut max_f),
         add_fire_magic: get("addfiremagic_v", &mut max_f),
         fire_enhance_p: get("fireenhance_p", &mut max_f),
+        melee_ret_pct: get("meleedamagereturn_p", &mut max_f),
+        range_ret_pct: get("rangedamagereturn_p", &mut max_f),
     };
     (bonus, max_f)
 }

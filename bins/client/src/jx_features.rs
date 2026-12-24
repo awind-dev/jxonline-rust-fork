@@ -4297,6 +4297,10 @@ mod tests {
         assert_eq!(skills.0[&357].effective_missile_count(20), 4);
         assert_eq!(skills.0[&336].effective_missile_count(1), 1);
         assert_eq!(skills.0[&336].effective_missile_count(20), 5);
+        // cuiyan.lua: 336 has 2 blades at Lv.10 and 3 at Lv.16. Both child skills start at Lv.11.
+        assert_eq!([6, 9, 10, 16, 19].map(|lv| skills.0[&336].effective_missile_count(lv)), [1, 2, 2, 3, 4]);
+        assert_eq!([10, 11].map(|lv| skills.0[&336].effective_collide_skill(lv)), [0, 382]);
+        assert_eq!([10, 11].map(|lv| skills.0[&337].effective_fly_skill(lv)), [0, 338]);
         // VLOFFLINE enemy-targeted curses (Bùa Ngũ Độc/Thiên Nhẫn/Côn Lôn) must NOT self-cast!
         for curse_sid in [20u16, 64, 67, 70, 72, 73, 90, 136, 137, 140, 143, 174, 175, 181] {
             assert!(!skills.0[&curse_sid].is_self_cast(), "curse {curse_sid} must target enemies");

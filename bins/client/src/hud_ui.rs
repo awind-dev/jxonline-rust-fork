@@ -313,9 +313,9 @@ impl SkillMeta {
             359 => {
                 if lv >= 18 { 3 } else if lv >= 10 { 2 } else { 1 }
             }
-            // Băng Tung Vô Ảnh (cuiyan.lua): 1..5 -> 1, linear to 5 at Lv.20
+            // Băng Tung Vô Ảnh (cuiyan.lua): 1..5 -> 1, linear to 5 at Lv.20, rounded down
             336 => {
-                if lv <= 5 { 1 } else { (1 + ((lv - 5) * 4 + 7) / 15).min(5) }
+                if lv <= 5 { 1 } else { (1 + (lv - 5) * 4 / 15).min(5) }
             }
             // Thiên La Địa Võng (tangmen.lua): scales up to 5 homing blades
             58 => (1 + (lv / 4)).min(5),
@@ -338,8 +338,8 @@ impl SkillMeta {
     pub fn effective_collide_skill(&self, skill_level: i32) -> u16 {
         let lv = skill_level.max(1);
         match self.id {
-            // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (cuiyan.lua: Lv >= 10)
-            336 if lv >= 10 => 382,
+            // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (cuiyan.lua: {10,0},{10,1}, so Lv >= 11)
+            336 if lv >= 11 => 382,
             // Phi Long Tại Thiên -> Long Chiến Vu Dã (gaibang.lua: Lv >= 10)
             357 if lv >= 10 => 389,
             // Nhân Kiếm Hợp Nhất -> Huyền Nhất Vô Tượng (wudang.lua: Lv >= 15)
@@ -354,8 +354,12 @@ impl SkillMeta {
         self.start_skill_id
     }
 
-    pub fn effective_fly_skill(&self, _skill_level: i32) -> u16 {
-        self.fly_skill_id
+    pub fn effective_fly_skill(&self, skill_level: i32) -> u16 {
+        match self.id {
+            // Băng Tâm Tiên Tử -> Phong Tuyết Băng Thiên (cuiyan.lua: {10,0},{10,1}, so Lv >= 11)
+            337 if skill_level < 11 => 0,
+            _ => self.fly_skill_id,
+        }
     }
 
     pub fn effective_vanish_skill(&self, _skill_level: i32) -> u16 {

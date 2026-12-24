@@ -17,6 +17,7 @@ mod pak_overlay;
 mod pk;
 mod player;
 mod quest_guide;
+mod replenish;
 mod team;
 mod trade;
 mod region;

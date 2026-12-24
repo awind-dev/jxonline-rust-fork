@@ -2841,7 +2841,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     );
                 }
             }
-            let mana_cost = sdef.map(|d| d.mana_cost(lv)).unwrap_or(6);
+            let attribs = sdef.map(|d| skill_attribs(world, d, lv)).unwrap_or_default();
+            // `skill_cost_v` in the skill's Lua is the mana cost of the original.
+            let mana_cost = match attribs.get("skill_cost_v") {
+                Some(&(cost, _, _)) => cost.max(0),
+                None => sdef.map(|d| d.mana_cost(lv)).unwrap_or(6),
+            };
             if role.stats.mana < mana_cost {
                 return "fail no_mana\n".to_string();
             }
@@ -2962,7 +2967,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 match skill_id {
                     // Heal / Restore HP+MP (Từ Hàng Phổ Độ, Băng Tâm Thiện Duyên, Phổ Độ Chúng Sinh, Mộng Điệp, Bế Nguyệt Phất Trần)
-                    93 | 269 | 332 | 712 => {
+                    269 => {
+                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                        if let Some(d) = sdef {
+                            let now = world.frames.load(Ordering::Relaxed);
+                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
+                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
+                        }
+                        format!("Thi triển Băng Tâm Trái Ảnh, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
+                    }
+                    93 | 332 | 712 => {
                         let heal = (role.stats.life_max * (20 + lv).min(55)) / 100;
                         role.stats.life = (role.stats.life + heal).min(role.stats.life_max);
                         format!("Thi triển võ công hồi phục +{heal} Sinh lực!")
@@ -2975,19 +2989,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     _ => {
                         let applied_lua_buff = if let Some(d) = sdef {
                             if d.skill_style == 2 && !d.lvl_set_script.is_empty() {
-                                let norm = d.lvl_set_script.replace('/', "\\");
-                                let root = world.root.lock().expect("root");
-                                let attrs: HashMap<String, (i32, i32, i32)> =
-                                    crate::lua_vm::eval_skill_script_attribs(
-                                        &root,
-                                        &norm,
-                                        &d.lvl_settings,
-                                        lv,
-                                    )
-                                    .into_iter()
-                                    .collect();
                                 let (bonus, frames) =
-                                    crate::aura::extract_timed_bonus_from_attrs(&attrs);
+                                    crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
                                     role.stats.apply_skill_state(skill_id, lv, frames);
                                     if bonus != crate::player::AuraStateBonus::default() {
