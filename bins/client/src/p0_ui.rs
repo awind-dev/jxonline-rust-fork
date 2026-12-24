@@ -20,6 +20,7 @@ use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::ui::{load_spr_frame, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
@@ -514,12 +515,70 @@ pub fn rebuild_p0_bar(
         });
 }
 
+#[derive(Clone, Debug)]
+struct BreakItemLayout {
+    main: Rect4,
+    main_img: String,
+    title_color: Color,
+    item_color: Color,
+    input_color: Color,
+}
+
+impl BreakItemLayout {
+    fn load(files: &Files) -> Self {
+        let ini = Ini::load(files, "UiBreakItem");
+        let main = ini
+            .find("Main")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or(Rect4 { x: 316.0, y: 231.0, w: 180.0, h: 111.0 });
+        let main_img = ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\spr\ui\dialog\dialog_input_bg3.spr")
+            .to_string();
+        let title_color = ini
+            .find("Title")
+            .and_then(|s| s.color("Color"))
+            .unwrap_or(TEXT_GOLD);
+        let item_color = ini
+            .find("ItemName")
+            .and_then(|s| s.color("Color"))
+            .unwrap_or(TEXT_GOLD);
+        let input_color = ini
+            .find("StringInput")
+            .and_then(|s| s.color("Color"))
+            .unwrap_or(TEXT_GOLD);
+        Self { main, main_img, title_color, item_color, input_color }
+    }
+}
+
+#[derive(Default)]
+pub struct P0UiArt {
+    break_layout: Option<BreakItemLayout>,
+    break_bg: Option<Handle<Image>>,
+}
+
+impl P0UiArt {
+    fn ensure_loaded(&mut self, files: &Files, images: &mut Assets<Image>) {
+        if self.break_layout.is_some() {
+            return;
+        }
+        let bl = BreakItemLayout::load(files);
+        self.break_bg = load_spr_frame(files, images, &bl.main_img, 0);
+        self.break_layout = Some(bl);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<P0UiArt>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
 ) {
@@ -540,6 +599,7 @@ pub fn rebuild_p0_panels(
     if !p0.any_modal_open() {
         return;
     }
+    art.ensure_loaded(&files, &mut images);
 
     // 1. Auto-Play Settings Panel (Left Dock)
     if p0.auto.settings_open {
@@ -722,44 +782,52 @@ pub fn rebuild_p0_panels(
                 UiSurface::new(UiSurfaceKind::SplitModal, UiLayer::MODAL_DIALOG - 1),
             ))
             .with_children(|root| {
-                root.spawn((
+                let bl = art.break_layout.as_ref().expect("break_layout loaded");
+                let panel_w = bl.main.w.max(212.0);
+                let mut dialog = root.spawn((
                     Node {
-                        width: Val::Px(310.0),
+                        width: Val::Px(panel_w),
+                        min_height: Val::Px(bl.main.h),
                         flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(8.0),
-                        padding: UiRect::all(Val::Px(12.0)),
+                        justify_content: JustifyContent::SpaceBetween,
+                        row_gap: Val::Px(6.0),
+                        padding: UiRect::all(Val::Px(10.0)),
                         border: UiRect::all(Val::Px(1.5)),
                         border_radius: BorderRadius::all(Val::Px(6.0)),
                         ..default()
                     },
-                    BackgroundColor(PANEL_BG),
-                    BorderColor::all(PANEL_BORDER),
-                ))
-                .with_children(|col| {
+                ));
+                if let Some(bg) = art.break_bg.clone() {
+                    dialog.insert(ImageNode::new(bg));
+                } else {
+                    dialog.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+                }
+                dialog.with_children(|col| {
                     col.spawn((
                         Node {
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
-                            padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
                             ..default()
                         },
                         BackgroundColor(HEADER_BG),
                     ))
                     .with_children(|h| {
                         h.spawn((
-                            BitmapText::label(format!("Tách: {}", sp.name), 13.0, TEXT_GOLD),
+                            BitmapText::label("Tách vật phẩm", 12.0, bl.title_color),
                         ));
-                        spawn_btn(h, "X", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.5);
+                        spawn_btn(h, "X", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.0);
                     });
 
                     col.spawn((
-                        BitmapText::label(format!("Hiện có: x{total} · Nhập số lượng tách (1..={}):", sp.max_qty), 11.5, TEXT_MAIN),
+                        BitmapText::label(format!("{} (x{total}, 1..={})", sp.name, sp.max_qty), 11.5, bl.item_color)
+                            .wrapped(panel_w - 22.0),
                     ));
 
                     col.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
+                        column_gap: Val::Px(4.0),
                         ..default()
                     })
                     .with_children(|row| {
@@ -767,8 +835,8 @@ pub fn rebuild_p0_panels(
                         row.spawn((
                             Node {
                                 flex_grow: 1.0,
-                                height: Val::Px(26.0),
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                                height: Val::Px(24.0),
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::Center,
                                 border: UiRect::all(Val::Px(1.0)),
@@ -780,22 +848,22 @@ pub fn rebuild_p0_panels(
                         ))
                         .with_children(|inp| {
                             inp.spawn((
-                                BitmapText::label(display_val, 13.0, TEXT_GOLD),
+                                BitmapText::label(display_val, 12.5, bl.input_color),
                             ));
                         });
                         spawn_btn(row, "+", P0Btn::SplitStep(1), BTN_BG, TEXT_MAIN, 12.0);
-                        spawn_btn(row, "1/2", P0Btn::SplitHalf, BTN_BG, TEXT_GOLD, 11.0);
+                        spawn_btn(row, "1/2", P0Btn::SplitHalf, BTN_BG, TEXT_GOLD, 10.5);
                     });
 
                     col.spawn(Node {
                         flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::FlexEnd,
-                        column_gap: Val::Px(8.0),
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(6.0),
                         ..default()
                     })
                     .with_children(|row| {
-                        spawn_btn(row, "Tách [Enter]", P0Btn::SplitConfirm, BTN_ACTIVE, TEXT_MAIN, 11.5);
-                        spawn_btn(row, "Hủy [Esc]", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.5);
+                        spawn_btn(row, "Tách [Enter]", P0Btn::SplitConfirm, BTN_ACTIVE, TEXT_MAIN, 11.0);
+                        spawn_btn(row, "Hủy [Esc]", P0Btn::SplitCancel, BTN_DANGER, TEXT_MAIN, 11.0);
                     });
                 });
             });
@@ -1277,5 +1345,28 @@ pub fn tick_auto_play(
             p.sitting = false;
             p.target = Some(anchor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn break_item_layout_falls_back_when_missing_ini() {
+        let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
+        let bl = BreakItemLayout::load(&empty);
+        assert_eq!((bl.main.w, bl.main.h), (180.0, 111.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn break_item_layout_reads_ui_breakitem_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let bl = BreakItemLayout::load(&files);
+        assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
+        assert!(bl.main_img.ends_with("dialog_input_bg3.spr"));
     }
 }
