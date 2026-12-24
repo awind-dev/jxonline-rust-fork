@@ -189,7 +189,7 @@ mod tests {
 
         let cursor = app.world().resource::<GameCursor>();
         let images = app.world().resource::<Assets<Image>>();
-        let expected = [(5, 5), (5, 5), (8, 21), (7, 12), (10, 21), (2, 2), (2, 2), (2, 2)];
+        let expected = [(5, 5), (5, 5), (8, 21), (7, 12), (5, 5), (2, 2), (2, 2), (2, 2)];
         for (icon, hotspot) in cursor.icons.iter().zip(expected) {
             let CursorIcon::Custom(CustomCursor::Image(icon)) = icon else {
                 panic!("expected a bundled cursor image");

@@ -632,10 +632,10 @@ mod tests {
         world.resource_mut::<InGameUiState>().skill_picker = Some(SkillSlotSide::Left);
         sync.run(&mut world);
         assert!(!root_shown::<SkillsPanel>(&mut world) && root_shown::<SkillPickerRoot>(&mut world));
-        assert_eq!(shown(&mut world, is_tile), 31, "the basic attack and the skills with a level");
+        assert_eq!(shown(&mut world, is_tile), 11, "left-slot picker excludes passive and right-only skills");
         assert_eq!(text(&mut world, SkillText::Key(0)), "F3");
         let list = world.query_filtered::<&Node, With<SkillPickerRoot>>().single(&world).unwrap().clone();
-        assert_eq!(list.height, Val::Px(4.0 * ICON * SCALE), "31 icons are 4 rows");
+        assert_eq!(list.height, Val::Px(2.0 * ICON * SCALE), "11 icons are 2 rows");
     }
 
     #[test]
