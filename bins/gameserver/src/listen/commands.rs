@@ -3024,9 +3024,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "fail no_mana\n".to_string();
             }
             let is_aura = sdef.is_some_and(|d| d.is_aura);
-            let is_ring_aoe = !is_aura && sdef.is_some_and(|d| d.missles_form == 3 && d.target_enemy);
-            if is_ring_aoe {
-                let d = sdef.unwrap();
+            let resolved_ring = sdef.filter(|d| !is_aura && d.target_enemy).and_then(|d| {
+                let root = world.root.lock().expect("root");
+                let resolved = d.resolved_at_level(&root, lv);
+                (resolved.missles_form == 3).then_some(resolved)
+            });
+            if let Some(d) = resolved_ring.as_ref() {
+                if role.stats.fight_state == 0 {
+                    return "fail safe_zone\n".to_string();
+                }
                 let now_instant = Instant::now();
                 let min_interval_ms = (role
                     .stats

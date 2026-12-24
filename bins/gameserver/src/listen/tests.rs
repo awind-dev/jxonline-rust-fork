@@ -737,6 +737,43 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
     );
 }
 
+#[test]
+fn zero_ne4_ring_cast_uses_resolved_layout_and_weapon_gate() {
+    use crate::player::PlayerSkill;
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
+    let world = world_with_role_from_root("acc", root);
+    let mut account = Some("acc".to_string());
+    let equip = |particular: Option<u16>| {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats;
+        stats.skills = vec![PlayerSkill { id: 141, level: 10, exp: 0 }];
+        stats.mana = 500;
+        stats.fight_state = 0;
+        stats.equipped[2] = particular.map(|particular| {
+            let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+            weapon.particular = particular;
+            weapon
+        });
+    };
+    equip(None);
+    assert!(command("cast 141", &mut account, 1, &world).contains("fail wrong_weapon"));
+    equip(Some(1));
+    assert!(command("cast 141", &mut account, 1, &world).contains("fail wrong_weapon"));
+    equip(Some(3));
+    assert_eq!(command("cast 141", &mut account, 1, &world), "fail safe_zone\n");
+    assert!(world.missiles.lock().unwrap().is_empty());
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
+    assert!(command("cast 141", &mut account, 1, &world).contains("ok cast 141"));
+    let missiles = world.missiles.lock().unwrap();
+    assert_eq!(missiles.len(), 16);
+    for (index, missile) in missiles.iter().enumerate() {
+        let angle = std::f64::consts::TAU * index as f64 / missiles.len() as f64;
+        assert!((missile.x - 1.0 - 48.0 * angle.cos()).abs() < 0.001);
+        assert!((missile.y - 1.0 - 48.0 * angle.sin()).abs() < 0.001);
+        assert!(!missile.uses_ar);
+    }
+}
+
 fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
     NpcInstance {
         id,
