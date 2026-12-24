@@ -105,6 +105,8 @@ pub struct SkillDef {
     pub missle_life_time: i32,
     /// `MissleHeight` in `Missles.txt` (`KMissle` keeps it as `<< 10`).
     pub missle_height: i32,
+    /// `Zspeed` in `Missles.txt` (1/1024 px per frame).
+    pub missle_z_speed: i32,
     pub missle_z_acc: i32,
     pub msls_generate: i32,
     pub msls_generate_data: i32,
@@ -785,7 +787,9 @@ impl SkillDef {
             if let Some(&t) = attrs.get("physicsdamage_v") {
                 elem_dmg += Self::roll_triple(t, seed ^ 0x2201);
             }
-            if let Some(&t) = attrs.get("addphysicsmagic_v") {
+            // `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): only for a skill with physical damage.
+            let has_phys = attrs.get("physicsdamage_v").is_some_and(|(v1, _, _)| *v1 > 0);
+            if let Some(&t) = attrs.get("addphysicsmagic_v").filter(|_| has_phys) {
                 passive_elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
             }
             if let Some(&(pct, _, _)) = attrs.get("magicdamage_p") {
@@ -1102,7 +1106,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32)> =
+        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32)> =
             HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
@@ -1122,6 +1126,7 @@ impl PlayerTables {
                 let speed = tab.get_int(row, "Speed", 0).max(0);
                 let life_time = tab.get_int(row, "LifeTime", 0).max(0);
                 let height = tab.get_int(row, "MissleHeight", 0);
+                let z_speed = tab.get_int(row, "Zspeed", 0);
                 let z_acc = tab.get_int(row, "Zacc", 0);
                 missle_meta.insert(
                     mid,
@@ -1137,6 +1142,7 @@ impl PlayerTables {
                         speed,
                         life_time,
                         height,
+                        z_speed,
                         z_acc,
                     ),
                 );
@@ -1192,11 +1198,12 @@ impl PlayerTables {
                     missle_speed,
                     missle_life_time,
                     missle_height,
+                    missle_z_speed,
                     missle_z_acc,
                 ) = missle_meta
                     .get(&child_skill_id)
                     .copied()
-                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0));
+                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -1249,6 +1256,7 @@ impl PlayerTables {
                         missle_speed,
                         missle_life_time,
                         missle_height,
+                        missle_z_speed,
                         missle_z_acc,
                         msls_generate,
                         msls_generate_data,
@@ -6081,5 +6089,29 @@ mod tests {
         assert_eq!(s.event_skill_for(MissleEventKind::Fly, 10), None);
         assert_eq!(s.event_skill_for(MissleEventKind::Collide, 10), None);
         assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 10), None);
+    }
+
+    #[test]
+    fn addphysicsmagic_v_requires_physical_damage_and_z_speed_loads_m9vk() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+
+        // Thúy Yên 114 (Băng Cốt Tuyết Tâm) has cold damage only (no physicsdamage_v),
+        // so `addphysicsmagic_v` must NOT be added (`KNpc::CalcPhysicsAttribDamage`, 0x080925f0).
+        let mut s114 = tables.skill_def(114).expect("skill 114").clone();
+        s114.lvl_settings.retain(|(k, _)| !k.eq_ignore_ascii_case("physicsdamage_v"));
+        let base_ev = SkillDef::evaluate_skill_damage(&root, Some(&s114), 114, 100, 20, 42);
+        s114.lvl_settings.push(("addphysicsmagic_v".to_string(), "".to_string()));
+        let ev_no_phys = SkillDef::evaluate_skill_damage(&root, Some(&s114), 114, 100, 20, 42);
+        assert_eq!(ev_no_phys.elem_dmg, base_ev.elem_dmg);
+
+        // Sky-drop / arc missile skills must load exact Zspeed from Missles.txt.
+        let s105 = tables.skill_def(105).expect("skill 105");
+        let s362 = tables.skill_def(362).expect("skill 362");
+        let s45 = tables.skill_def(45).expect("skill 45");
+        assert_eq!((s105.missle_height, s105.missle_z_speed, s105.missle_z_acc), (450, 0, 1024));
+        assert_eq!((s362.missle_height, s362.missle_z_speed, s362.missle_z_acc), (320, -40960, 1024));
+        assert_eq!((s45.missle_height, s45.missle_z_speed, s45.missle_z_acc), (10, 10240, 5120));
     }
 }
