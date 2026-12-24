@@ -1420,6 +1420,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_baling_minimap_jpg_from_client_tree() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
         if !dir.is_dir() {
@@ -1453,6 +1454,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_vu_di_son_minimap_jpg_from_client_tree() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/武夷山/武夷山");
         if !dir.is_dir() {

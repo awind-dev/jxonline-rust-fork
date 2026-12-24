@@ -723,6 +723,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_is_the_one_of_the_ini() {
         let Some(files) = client_files() else { return };
         let ini = Ini::load(&files, "UiTrade");
@@ -758,6 +759,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_is_in_the_client_data() {
         let Some(files) = client_files() else { return };
         let art = |path: &str| {
@@ -929,6 +931,7 @@ mod tests {
 
     /// The window is spawned once, so every change of the state must reach its nodes.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_window_follows_the_state() {
         let Some(files) = client_files() else { return };
         let mut c = Client::new();

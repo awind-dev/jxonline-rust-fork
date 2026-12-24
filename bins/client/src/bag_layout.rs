@@ -271,6 +271,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_is_the_one_of_the_ini_file() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -332,6 +333,7 @@ mod tests {
     /// dark grid cells, dark money bars, dark stall slots, and a light band for the buttons.
     /// A rect that is one slot off lands on a frame line or another region and fails.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn ini_places_sit_on_their_regions_of_the_bag_art() {
         let Some(spr) = bag_art() else { return };
         let bg = spr.frame(0).unwrap();

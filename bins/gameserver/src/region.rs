@@ -481,6 +481,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn baling_loads_its_npcs() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else {
@@ -500,6 +501,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn starter_villages_99_100_101_load_region_s_npcs_and_traps() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else {

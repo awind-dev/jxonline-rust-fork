@@ -2793,6 +2793,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn player_stats_parses_server_stat_line_and_loads_skills() {
         let mut st = PlayerStats::default();
         let lvl_first = st.apply_stat_line(
@@ -2868,6 +2869,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_potion_catalog_and_parses_quick_potion_stat_line() {
         let mut st = PlayerStats::default();
         st.apply_stat_line(
@@ -2906,6 +2908,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn attack_speed_parses_stat_line_and_matches_jx1_frame_formula() {
         let mut st = PlayerStats::default();
         assert_eq!(st.action_total_frames(true), 18);
@@ -2933,6 +2936,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn skill_states_stat_line_buff_timer_and_assets_work() {
         let mut st = PlayerStats::default();
         st.apply_stat_line("stat lucky=10 repute=455 sstates=441:1:64800,440:1:900");
@@ -2965,6 +2969,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn aura_skills_are_excluded_from_left_slot_picker_but_allowed_on_right() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -3032,6 +3037,7 @@ mod tests {
 
     /// The HUD comes from the layout files, so every section it draws must be there.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_hud_layout_files_have_every_slot_and_button_with_its_image() {
         let files = Files::scan_with_pak(std::path::Path::new("../../data/client"), None);
         let (header, bar, tools) = (
@@ -3077,6 +3083,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn lr_skill_filters_left_right_and_unslotable_skills() {
         let files = Files::scan_with_pak(std::path::Path::new("../../data/client"), None);
         let catalog = SkillCatalog::load(&files);

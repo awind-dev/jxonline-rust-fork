@@ -1048,6 +1048,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn evaluates_all_246_client_skill_scripts_cleanly() {
         let Some(files) = client_files() else { return };
         crate::vi::load_dict(&files);
@@ -1077,6 +1078,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn wudu_skill_tooltips_show_current_and_next_level_stats() {
         let Some(files) = client_files() else { return };
         crate::vi::load_dict(&files);

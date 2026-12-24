@@ -54,6 +54,7 @@ fn disciple(level: i32, step: i32) -> Option<Walk> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn joining_gives_only_the_two_entry_skills_at_each_level() {
     for level in [10, 60, 90] {
         let Some(mut w) = walk(level) else { return };
@@ -65,6 +66,7 @@ fn joining_gives_only_the_two_entry_skills_at_each_level() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn registered_disciple_brings_one_or_more_flowers() {
     let Some(mut w) = walk(10) else { return };
     w.talk(GATE_IN, &["enroll_yes"]);
@@ -77,6 +79,7 @@ fn registered_disciple_brings_one_or_more_flowers() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     let Some(mut w) = walk(10) else { return };
     w.talk(GATE_IN, &["enroll_yes"]);
@@ -191,6 +194,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn level_90_grant_has_no_skill_after_shxt() {
     let Some(mut w) = walk(90) else { return };
     let script = r"\script\global\skills_table.lua";
@@ -201,6 +205,7 @@ fn level_90_grant_has_no_skill_after_shxt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn lost_quest_items_can_be_found_again() {
     let Some(mut w) = disciple(60, 60 * 256 + 20) else { return };
     w.talk(OLD_MAN, &[]);
@@ -213,6 +218,7 @@ fn lost_quest_items_can_be_found_again() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn flower_poison_kills_after_four_stages() {
     let Some(mut w) = disciple(20, 20 * 256 + 10) else { return };
     w.call(FLOWER, "main");
@@ -225,6 +231,7 @@ fn flower_poison_kills_after_four_stages() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn quest_maps_place_each_target_and_connect_both_ways() {
     let Some(root) = data(&[MASTER, BANDIT]) else { return };
     let ids: Vec<i32> = [154, 155, 158, 230].into_iter().chain(160..=173).collect();

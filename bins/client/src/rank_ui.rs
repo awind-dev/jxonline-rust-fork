@@ -469,6 +469,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn all_boards_have_a_title_and_a_unit() {
         let l = layout();
         assert_eq!(l.boards.len(), 25);
@@ -480,6 +481,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_window_stays_on_the_screen() {
         let l = layout();
         let small = Vec2::new(800.0, 600.0);
@@ -490,6 +492,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_fits_the_layout() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = Files::scan_with_pak(&root, None);
@@ -502,6 +505,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_board_can_be_reached() {
         let l = layout();
         assert_eq!((l.lines(l.index), l.max_top()), (19, 6));
@@ -512,6 +516,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn a_result_is_asked_for_once_and_a_missing_one_again_after_a_while() {
         let l = layout();
         let (mut s, now) = (RankState::default(), Instant::now());

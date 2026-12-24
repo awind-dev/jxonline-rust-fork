@@ -448,6 +448,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_file_gives_every_control_a_place() {
         let Some(at) = places() else { return };
         let hit = |x: f32, y: f32, full: bool| at.control_at(Vec2::new(x, y), full);
@@ -463,6 +464,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_size_can_only_be_changed_in_a_window() {
         let Some(at) = places() else { return };
         let next = Vec2::new(187.0, 199.0);

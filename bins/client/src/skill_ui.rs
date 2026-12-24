@@ -571,6 +571,7 @@ mod tests {
 
     /// The nodes are spawned once, so every change of the state must reach them.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_windows_follow_the_state() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {

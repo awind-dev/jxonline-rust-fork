@@ -1316,6 +1316,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_official_vi_dict_and_translates_skills_npcs_items_maps() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {

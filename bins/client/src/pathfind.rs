@@ -703,6 +703,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_baling_obstacle_grid_and_finds_real_town_and_wilds_paths() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
         if !dir.is_dir() {
@@ -782,6 +783,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn baling_main_map_obstacles_and_521_977_simulate_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
         if !dir.is_dir() {
@@ -834,6 +836,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn long_tuyen_thon_client_regions_parse_and_walk_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/龙泉村");
         if !dir.is_dir() {
@@ -863,6 +866,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn vu_di_son_grass_regions_fill_rect_and_walk_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/武夷山/武夷山");
         if !dir.is_dir() {
@@ -892,6 +896,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn wudu_148_174_bridges_path_and_walk_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/五毒教/五毒");
         if !dir.is_dir() {

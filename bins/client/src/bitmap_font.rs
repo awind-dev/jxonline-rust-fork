@@ -704,6 +704,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_font_has_a_glyph_for_every_tcvn3_letter() {
         for name in FILES {
             let font = AsfFont::parse(&bytes(name)).unwrap();
@@ -715,6 +716,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn truncated_fonts_are_errors() {
         let full = bytes("gbk_fs12.fnt");
         for n in [0, 3, 10, 15, 100, 2063, full.len() - 1] {
@@ -736,6 +738,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn a_capital_with_a_tone_mark_is_the_capital_and_a_mark() {
         let codes: Vec<u8> = TONED_CAPITALS.chars().map(|c| to_tcvn3(&c.to_string()).unwrap()[0]).collect();
         for (i, &code) in codes.iter().enumerate() {
@@ -763,6 +766,7 @@ mod tests {
 
     /// Names the player reads must not switch to the other font in the middle of a window.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_vietnamese_name_in_the_data_has_its_glyphs() {
         let files = client_files();
         let mut names: Vec<String> = Vec::new();
@@ -790,6 +794,7 @@ mod tests {
 
     /// Writes a sheet to look at: `JX_FONT_SHEET=dir cargo test font_sheet`.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn font_sheet() {
         let Some(dir) = std::env::var_os("JX_FONT_SHEET") else { return };
         for name in FILES {
@@ -803,6 +808,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn rendered_text_has_body_and_outline_colours() {
         let font = AsfFont::parse(&bytes("gbk_fs14.fnt")).unwrap();
         let line = to_tcvn3("Trang bị Hoàng Kim").unwrap();
@@ -814,6 +820,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn spans_and_line_breaks_keep_their_colours() {
         let red = Color::srgb(1.0, 0.0, 0.0);
         let t = BitmapText { text: "Ấn\nab".into(), spans: vec![(1, red), (4, Color::WHITE)], ..default() };
@@ -827,6 +834,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_same_damage_number_uses_one_image_in_any_colour() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
@@ -852,6 +860,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn font_list_maps_sizes_to_files() {
         let fonts = FontSet::load(&client_files());
         for (size, width) in [(12, 12), (13, 12), (14, 14), (16, 16), (17, 17), (18, 18)] {
@@ -865,6 +874,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn changing_a_label_does_not_leak_images() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))

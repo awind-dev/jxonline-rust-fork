@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn admin_card_redeems_rewards_through_game_commands() {
     use crate::item::{BAG_CAPACITY, BAG_TABS};
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
@@ -240,6 +241,7 @@ fail admin_card_denied
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_safe_zone_is_watertight_at_all_gates() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -291,6 +293,7 @@ fn baling_safe_zone_is_watertight_at_all_gates() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn half_diagonal_wall_keeps_safe_zone_watertight() {
     // Build a synthetic single-region map with a diagonal wall of LT cells
     // separating bottom-right (safe interior) from top-left (outside).
@@ -380,6 +383,7 @@ fn server_jump_raycast_leaps_jumpfly_and_stops_at_normal_wall() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -469,6 +473,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn role_data_roundtrip_preserves_horse_slot_10() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -568,6 +573,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn starter_spawns_for_baling_and_jiangjin_are_walkable() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -614,6 +620,7 @@ fn starter_spawns_for_baling_and_jiangjin_are_walkable() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn starter_villages_99_100_101_have_watertight_safe_zones() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -648,6 +655,7 @@ fn starter_villages_99_100_101_have_watertight_safe_zones() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_ten_sect_hqs_and_five_starters_have_open_revive_positions() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -701,6 +709,7 @@ fn all_ten_sect_hqs_and_five_starters_have_open_revive_positions() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -792,6 +801,7 @@ fn add_role(world: &World, acct: &str, faction: &str) {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn only_the_people_of_a_channel_read_it() {
     let Some(world) = world_with_role("me") else { return };
     add_role(&world, "mate", "唐门");
@@ -829,6 +839,7 @@ fn only_the_people_of_a_channel_read_it() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner() {
     let Some(world) = world_with_role("killer") else { return };
     add_role(&world, "top", "少林派");
@@ -918,6 +929,7 @@ fn places(world: &World, box_room: bool) -> Vec<(u32, u8, u8, u8)> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn an_item_put_on_another_one_changes_places_with_it() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -965,6 +977,7 @@ fn an_item_put_on_another_one_changes_places_with_it() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -1003,6 +1016,7 @@ fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn the_same_medicine_still_stacks_instead_of_changing_places() {
     let Some(world) = world_with_role("acc") else { return };
     {
@@ -1023,6 +1037,7 @@ fn the_same_medicine_still_stacks_instead_of_changing_places() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn an_open_shop_stops_the_player_but_accepts_the_same_position() {
     let Some(world) = world_with_role("a") else { return };
     let mut account = Some("a".to_string());
@@ -1049,6 +1064,7 @@ fn an_open_shop_stops_the_player_but_accepts_the_same_position() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
     let Some(world) = world_with_role("acc") else { return };
     let mut account = Some("acc".to_string());
@@ -1079,6 +1095,7 @@ fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -1111,6 +1128,7 @@ fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() 
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_ladder_query_returns_the_lines_of_one_board() {
     let Some(world) = world_with_role("acc") else { return };
     let ask = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -1142,6 +1160,7 @@ fn in_sync_region_matches_3x3_512x1024_grid() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
     let Some(world) = world_with_role("acc") else { return };
     let (pw, px, py) = {
@@ -1257,6 +1276,7 @@ fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -1299,6 +1319,7 @@ fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -1392,6 +1413,7 @@ fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn legacy_portals_counter_migrates_to_bag_items() {
     let Some(world) = world_with_role("acc") else { return };
     let mut data = jx_role::starter_role_data("acc", "tester", 1, 0, 53);
@@ -1409,6 +1431,7 @@ fn legacy_portals_counter_migrates_to_bag_items() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
     let Some(world) = world_with_role("acc") else { return };
     let (x, y) = {
@@ -1441,6 +1464,7 @@ fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
     let Some(world) = world_with_role("acc") else { return };
     // Monster slow: 0 slow_frames must NOT apply 54-frame fallback.
@@ -1506,6 +1530,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
     let Some(world) = world_with_role("acc") else { return };
     let Some(&(_, rx, ry)) = world.obstacles.keys().find(|(w, _, _)| *w == 53) else {
@@ -1595,6 +1620,7 @@ fn hit_count(log: &[(Vec<(f64, f64)>, Vec<u32>)], id: u32) -> usize {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn star_342_spreads_by_one_direction_step_and_rolls_back_6qlt() {
     let Some(world) = world_for_missiles() else { return };
     let (ox, oy) = (FLY_ORIGIN.0 as f64, FLY_ORIGIN.1 as f64);
@@ -1621,6 +1647,7 @@ fn star_342_spreads_by_one_direction_step_and_rolls_back_6qlt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn star_342_stops_at_its_first_target_6qlt() {
     let Some(world) = world_for_missiles() else { return };
     // On the line of the middle star, far enough out for the other four to pass at the sides.
@@ -1633,6 +1660,7 @@ fn star_342_stops_at_its_first_target_6qlt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn star_341_hits_again_on_the_way_back_6qlt() {
     let Some(world) = world_for_missiles() else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 330, FLY_ORIGIN.1);
@@ -1645,6 +1673,7 @@ fn star_341_hits_again_on_the_way_back_6qlt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn bomb_45_flies_an_arc_to_the_target_6qlt() {
     for dist in [40, 200, 400] {
         let Some(world) = world_for_missiles() else { return };
@@ -1658,6 +1687,7 @@ fn bomb_45_flies_an_arc_to_the_target_6qlt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn bomb_45_passes_over_targets_and_ends_on_the_ground_6qlt() {
     let Some(world) = world_for_missiles() else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
@@ -1777,6 +1807,7 @@ fn spawned(log: &[(Vec<(u16, i32, i32)>, Vec<u32>)], skill_id: u16) -> usize {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn shadow_339_casts_340_once_for_each_cell_from_level_11_u953() {
     for (lv, want) in [(10, 0), (11, 3)] {
         let Some(world) = world_for_missiles() else { return };
@@ -1793,6 +1824,7 @@ fn shadow_339_casts_340_once_for_each_cell_from_level_11_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn two_targets_in_two_cells_give_two_collide_events_in_one_tick_u953() {
     let Some(world) = world_for_missiles() else { return };
     // 339 moves about 30 px per tick, so these two are met in the same tick.
@@ -1806,6 +1838,7 @@ fn two_targets_in_two_cells_give_two_collide_events_in_one_tick_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn burst_340_hits_a_still_target_twice_u953() {
     let Some(world) = world_for_missiles() else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
@@ -1818,6 +1851,7 @@ fn burst_340_hits_a_still_target_twice_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_late_target_is_hit_on_the_tick_it_arrives_u953() {
     // The damage timer starts at a hit, not at a tick without targets.
     let Some(world) = world_for_missiles() else { return };
@@ -1830,6 +1864,7 @@ fn a_late_target_is_hit_on_the_tick_it_arrives_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn storm_302_lives_by_level_and_casts_301_at_once_u953() {
     for (lv, life) in [(1, 18), (20, 36)] {
         let Some(world) = world_for_missiles() else { return };
@@ -1859,6 +1894,7 @@ fn storm_302_lives_by_level_and_casts_301_at_once_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn trap_blast_352_is_a_four_by_four_grid_u953() {
     let Some(world) = world_for_missiles() else { return };
     cast_at(&world, 352, 1, FLY_ORIGIN);
@@ -1878,6 +1914,7 @@ fn trap_blast_352_is_a_four_by_four_grid_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn missiles_end_without_event_when_the_caster_changes_state_u953() {
     type Change = fn(&mut Role);
     let changes: [(&str, Change); 3] = [
@@ -1899,6 +1936,7 @@ fn missiles_end_without_event_when_the_caster_changes_state_u953() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn other_schools_keep_their_damage_rhythm_u953() {
     let Some(world) = world_for_missiles() else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
@@ -1947,6 +1985,7 @@ fn missile_lines(rx: &mpsc::Receiver<String>) -> (Vec<(u32, u16)>, Vec<(u32, Str
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn every_announced_missile_gets_one_end_afwf() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -1965,6 +2004,7 @@ fn every_announced_missile_gets_one_end_afwf() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_missile_ends_as_gone_when_the_caster_leaves_afwf() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -1978,6 +2018,7 @@ fn a_missile_ends_as_gone_when_the_caster_leaves_afwf() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_missile_that_stops_at_its_target_ends_as_hit_afwf() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -1993,6 +2034,7 @@ fn a_missile_that_stops_at_its_target_ends_as_hit_afwf() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn skills_off_the_list_send_no_missile_lines_afwf() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -2042,6 +2084,7 @@ fn live_skills(world: &World) -> Vec<u16> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn trap_351_waits_without_a_target_and_ends_quietly_90bg() {
     let Some(world) = world_for_caster(351) else { return };
     let rx = listen_to_pushes(&world);
@@ -2058,6 +2101,7 @@ fn trap_351_waits_without_a_target_and_ends_quietly_90bg() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn every_trap_blows_up_once_as_sixteen_missiles_90bg() {
     for (trap, blast) in [(303, 304), (345, 346), (347, 348), (349, 350), (351, 352)] {
         let Some(world) = world_for_caster(trap) else { return };
@@ -2080,6 +2124,7 @@ fn every_trap_blows_up_once_as_sixteen_missiles_90bg() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_trap_is_refused_without_cost_90bg() {
     type Change = fn(&mut Role);
     let cases: [(&str, Change); 4] = [
@@ -2100,6 +2145,7 @@ fn a_trap_is_refused_without_cost_90bg() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn an_attack_with_a_trap_lays_it_and_two_traps_live_together_90bg() {
     let Some(world) = world_for_caster(351) else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
@@ -2114,6 +2160,7 @@ fn an_attack_with_a_trap_lays_it_and_two_traps_live_together_90bg() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_trap_goes_quietly_with_its_owner_90bg() {
     let Some(world) = world_for_caster(351) else { return };
     let rx = listen_to_pushes(&world);
@@ -2129,6 +2176,7 @@ fn a_trap_goes_quietly_with_its_owner_90bg() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_late_player_gets_the_traps_with_the_time_left_90bg() {
     let Some(world) = world_for_caster(351) else { return };
     run_cmd(&world, "cast 351");
@@ -2153,6 +2201,7 @@ fn new_lines(rx: &mpsc::Receiver<String>, skill_id: u16) -> Vec<Vec<f64>> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn an_arc_tells_the_client_its_height_speed_e93c() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -2165,6 +2214,7 @@ fn an_arc_tells_the_client_its_height_speed_e93c() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_homing_knife_names_its_target_and_splits_in_three_e93c() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -2207,6 +2257,7 @@ fn zone_hits(world: &World, skill_id: u16, ticks: u64) -> Vec<usize> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn target_zones_have_their_reach_and_damage_rhythm_r5mj() {
     // Reach in cells; the last target is one cell outside. At level 5, 302 lives for 21 ticks
     // or more, and `d = 17` lets it hit again after 18.
@@ -2222,6 +2273,7 @@ fn target_zones_have_their_reach_and_damage_rhythm_r5mj() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn eight_targets_in_the_area_of_54_all_take_full_damage_r5mj() {
     let (x, y) = (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
     let mut lost = Vec::new();
@@ -2240,6 +2292,7 @@ fn eight_targets_in_the_area_of_54_all_take_full_damage_r5mj() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn the_area_is_announced_and_stays_where_the_target_was_r5mj() {
     let Some(world) = world_for_caster(302) else { return };
     let rx = listen_to_pushes(&world);
@@ -2261,6 +2314,7 @@ fn the_area_is_announced_and_stays_where_the_target_was_r5mj() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn storm_302_sends_eight_knives_in_a_ring_from_level_11_r5mj() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
@@ -2282,6 +2336,7 @@ fn storm_302_sends_eight_knives_in_a_ring_from_level_11_r5mj() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn every_trap_lies_two_cells_in_front_r5mj() {
     // (dir, scene offset): south, west, north, east, and south-west on the 2:1 screen.
     let ahead = [(0, (0, 64)), (2, (-64, 0)), (4, (0, -64)), (6, (64, 0)), (1, (-29, 57))];
@@ -2297,6 +2352,7 @@ fn every_trap_lies_two_cells_in_front_r5mj() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn trap_351_hits_an_enemy_out_of_reach_of_the_feet_r5mj() {
     let Some(world) = world_for_caster(351) else { return };
     world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().dir = 6;
@@ -2329,6 +2385,7 @@ fn cast_as_cuiyan(world: &World, skill: u16) -> String {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_ho_the_han_bang_returns_damage_and_does_not_heal() {
     for (level, pct, cost) in [(1, 5, 40), (10, 12, 49), (20, 20, 60)] {
         let Some(world) = cuiyan_world(100, level) else { return };
@@ -2349,6 +2406,7 @@ fn cuiyan_ho_the_han_bang_returns_damage_and_does_not_heal() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_tuyet_anh_costs_the_mana_of_its_script() {
     let Some(world) = cuiyan_world(109, 20) else { return };
     cast_as_cuiyan(&world, 109);
@@ -2381,6 +2439,7 @@ fn cuiyan_heal(level: i32, start: u64, casts: usize, move_at: Option<u64>) -> Op
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
     // Missile 111: starts after 5 frames and acts at 5 and 16. Each state covers 9 checks.
     for (level, amount) in [(1, 130), (10, 400), (20, 700)] {
@@ -2396,6 +2455,7 @@ fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
     // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles.
     let Some(world) = world_for_missiles() else { return };

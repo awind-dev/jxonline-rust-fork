@@ -125,6 +125,7 @@ fn camp_relation_matches_gen_one_relation() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn only_do_sat_attacks_people_in_luyen_cong() {
     let t = tables();
     let rel = |ca, ma, cb, mb| relation(&person(&t, "A", ca, ma), &person(&t, "B", cb, mb), "b");
@@ -148,6 +149,7 @@ fn only_do_sat_attacks_people_in_luyen_cong() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn party_members_are_allies_also_in_mode_2_and_in_the_free_camp() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 2), person(&t, "B", 1, 1));
@@ -159,6 +161,7 @@ fn party_members_are_allies_also_in_mode_2_and_in_the_free_camp() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn config_comes_from_the_data_files() {
     let pk = tables().pk;
     assert_eq!((pk.rate, pk.faction_add, pk.killer_add, pk.enmity_add, pk.be_killed_add), (20, 1, 1, 2, -1));
@@ -168,6 +171,7 @@ fn config_comes_from_the_data_files() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn strike_takes_the_resisted_damage_times_the_rate() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
@@ -182,6 +186,7 @@ fn strike_takes_the_resisted_damage_times_the_rate() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_miss_takes_nothing() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
@@ -197,6 +202,7 @@ fn a_miss_takes_nothing() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
     let t = tables();
     let mut people = vec![("a", person(&t, "A", 1, 2)), ("main", person(&t, "M", 2, 0)), ("ally", person(&t, "Y", 1, 1))];
@@ -222,6 +228,7 @@ fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_gain_follows_death_calc_pk_value() {
     let t = tables();
     let gain = |v_lv, v_mode, k_lv| {
@@ -237,6 +244,7 @@ fn killer_gain_follows_death_calc_pk_value() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn punish_uses_the_row_and_the_exp_floor() {
     let t = tables();
     let mut v = person(&t, "V", 2, 1);
@@ -250,6 +258,7 @@ fn punish_uses_the_row_and_the_exp_floor() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn quest_items_a_trade_and_the_horse_are_safe() {
     let t = tables();
     let all = Punish { item: 1000, equip: 1000, ..Default::default() };
@@ -277,6 +286,7 @@ fn quest_items_a_trade_and_the_horse_are_safe() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn settle_uses_the_pk_value_before_the_decrease() {
     let t = tables();
     let mut acc = accounts(vec![("k", person(&t, "K", 1, 1)), ("v", person(&t, "V", 2, 0))]);
@@ -298,6 +308,7 @@ fn settle_uses_the_pk_value_before_the_decrease() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn revenge_checks_run_in_the_original_order() {
     let t = tables();
     let mut acc = accounts(vec![("a", person(&t, "A", 0, 0)), ("b", person(&t, "B", 0, 0)), ("c", person(&t, "C", 1, 0))]);
@@ -319,6 +330,7 @@ fn revenge_checks_run_in_the_original_order() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn revenge_starts_after_180_ticks_and_ignores_camp_and_mode() {
     let t = tables();
     let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
@@ -335,6 +347,7 @@ fn revenge_starts_after_180_ticks_and_ignores_camp_and_mode() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn revenge_closes_for_both() {
     let t = tables();
     let open = || {
@@ -366,6 +379,7 @@ fn revenge_closes_for_both() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn only_the_launcher_pays_for_a_revenge_kill() {
     let t = tables();
     for (victim, killer, want) in [("b", "a", 2), ("a", "b", 0)] {
@@ -380,6 +394,7 @@ fn only_the_launcher_pays_for_a_revenge_kill() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn strike_lowers_the_resistance_of_a_countered_element() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
@@ -393,6 +408,7 @@ fn strike_lowers_the_resistance_of_a_countered_element() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn deadly_strike_doubles_only_the_physical_part_of_an_outer_skill() {
     let t = tables();
     let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));

@@ -82,6 +82,7 @@ fn disciple(level: i32, step: i32) -> Option<Walk> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn joining_gives_only_the_two_entry_skills_at_each_level() {
     for level in [10, 60, 90] {
         let Some(mut w) = walk(level) else { return };
@@ -93,6 +94,7 @@ fn joining_gives_only_the_two_entry_skills_at_each_level() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     let Some(mut w) = walk(10) else { return };
 
@@ -226,6 +228,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn level_90_grant_has_no_skill_after_shxt() {
     let Some(mut w) = walk(90) else { return };
     w.call_with(r"\script\global\skills_table.lua", "add_wd", 90);
@@ -234,6 +237,7 @@ fn level_90_grant_has_no_skill_after_shxt() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn herb_quest_fails_when_the_timer_ends_and_can_start_again() {
     let Some(mut w) = disciple(30, 30 * 256) else { return };
     w.talk(XU, &["L30_get_yes"]);
@@ -247,6 +251,7 @@ fn herb_quest_fails_when_the_timer_ends_and_can_start_again() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn lost_quest_items_can_be_found_again() {
     for (step, item, npc, picks) in [
         (20 * 256 + 40, "66", YAO, &[][..]),
@@ -261,6 +266,7 @@ fn lost_quest_items_can_be_found_again() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn quest_maps_place_each_target_and_connect_both_ways() {
     let Some(root) = data(&[MASTER, BANDIT, LEI_JUE]) else { return };
     let maps = QuestMaps::load(root, &[37, 41, 42, 78, 79, 81, 82, 83, 84, 85, 86, 87, 90, 91, 232]);

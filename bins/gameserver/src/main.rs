@@ -132,6 +132,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn boots_the_gameserver_tree() {
         let Some(root) = server_data() else {
             return;

@@ -582,6 +582,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_window_is_where_the_ini_puts_it() {
         let l = layout();
         assert_eq!(l.origin(Vec2::new(800.0, 600.0)), Vec2::new(182.0, 130.0));
@@ -592,6 +593,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_choice_of_a_long_list_can_be_chosen() {
         let l = layout();
         let options: Vec<String> = (1..=12).map(|i| format!("Lựa chọn {i}")).collect();
@@ -610,6 +612,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_end_of_a_long_speech_stands_before_the_choices() {
         let l = layout();
         let page = Page::new(&"a<enter>".repeat(8), &["Được".into()], &l);

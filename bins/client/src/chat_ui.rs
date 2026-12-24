@@ -811,6 +811,7 @@ mod tests {
     const SMALL: Vec2 = Vec2::new(800.0, 600.0);
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_parts_do_not_cover_each_other_at_800x600() {
         let (l, state) = (layout(), ChatState::default());
         let p = l.parts(&state, SMALL);
@@ -825,6 +826,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_frame_grows_upwards_and_stays_in_the_window() {
         let (l, mut state) = (layout(), ChatState::default());
         let before = l.parts(&state, SMALL);

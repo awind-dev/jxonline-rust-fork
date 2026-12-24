@@ -545,6 +545,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn invite_accept_kick_flow_sends_lines_and_moves_camps() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 2), ("b", 53, 1300, 2300, 3)]);
@@ -578,6 +579,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn nearby_lists_who_can_be_invited_nearest_first() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(
@@ -608,6 +610,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn nearby_sends_at_most_eight() {
         let Some(t) = tables() else { return };
         let list: Vec<(String, i32, i32, i32, i32)> =
@@ -621,6 +624,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn invite_needs_target_in_3x3_regions_of_same_world() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(
@@ -647,6 +651,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn rule_errors_reply_fail_and_message() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 0), ("b", 53, 1000, 2000, 1)]);
@@ -663,6 +668,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn leader_disconnect_dismisses_and_member_disconnect_removes_only_member() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("c", 53, 1000, 2000, 1)]);
@@ -682,6 +688,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn tick_sends_hp_and_resnapshots_on_level_or_map_change() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1)]);
@@ -709,6 +716,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn invites_are_limited_to_one_per_second_per_inviter() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("c", 53, 1000, 2000, 1)]);
@@ -728,6 +736,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn resend_snapshot_gives_one_player_the_party() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1)]);
@@ -750,6 +759,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn tick_resnapshots_when_the_leader_cap_changes() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1)]);
@@ -766,6 +776,7 @@ mod glue_tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn share_kill_exp_gives_members_exp_and_leader_lead_exp() {
         let Some(t) = tables() else { return };
         let mut acc = accounts(&t, &[("a", 53, 1000, 2000, 1), ("b", 53, 1000, 2000, 1), ("solo", 53, 1000, 2000, 1)]);

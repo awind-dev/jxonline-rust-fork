@@ -1505,6 +1505,7 @@ mod tests {
     /// Spec `vlo-bag-status-window-spec.md`, "Where the art goes": every VLOFFLINE
     /// sprite of the bag and status windows loads with its canvas size and frame count.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn vloffline_bag_and_status_art_is_in_the_client_data() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -1703,6 +1704,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn items_that_cannot_be_worn_have_a_red_back() {
         use bevy::ecs::system::RunSystemOnce;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");

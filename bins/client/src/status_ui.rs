@@ -367,6 +367,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_is_the_one_of_the_ini_file() {
         if art().is_none() {
             return;
@@ -466,6 +467,7 @@ mod tests {
 
     /// "Vật phẩm", "Đóng" and the plus boxes are drawn in the art at their ini places.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn buttons_sit_on_their_place_in_the_status_art() {
         let Some(spr) = art() else { return };
         let bg = spr.frame(0).unwrap();
@@ -496,6 +498,7 @@ mod tests {
 
     /// Each slot rect sits on a lighter box with a dark outline.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn slots_sit_on_their_boxes_in_the_status_art() {
         let Some(spr) = art() else { return };
         let bg = spr.frame(0).unwrap();
@@ -510,6 +513,7 @@ mod tests {
 
     /// The text is centred (`HAlign=1`); the centre of each field rect is a dark value box.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn field_text_lands_in_a_value_box_of_the_status_art() {
         let Some(spr) = art() else { return };
         let bg = spr.frame(0).unwrap();

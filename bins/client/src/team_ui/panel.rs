@@ -559,6 +559,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn party_panel_art_loads_from_data_client() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -592,6 +593,7 @@ mod tests {
 
     /// `LeaderAbility` sits in its box in the art (x 68-129, y 179-191), under no button.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn leader_ability_sits_in_its_box() {
         let (l, t, w, h) = CAP_RECT;
         for b in PanelBtn::ALL {
@@ -619,6 +621,7 @@ mod tests {
     /// The background has the buttons drawn in. Each button must cover its drawn copy exactly,
     /// or the panel shows the label twice.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn panel_buttons_sit_on_their_place_in_the_art() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {

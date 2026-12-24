@@ -4049,6 +4049,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn leadership_table_matches_level_lead_exp() {
         let Some(tables) = load_tables() else { return };
         assert_eq!(tables.lead_member_count(1), 3);
@@ -4066,6 +4067,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn add_lead_exp_levels_up_like_kplayer_add_lead_exp() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4092,6 +4094,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn wood_starter_stats_match_original_tables() {
         let Some(tables) = load_tables() else { return };
         assert_eq!(tables.walk_speed, 5);
@@ -4120,6 +4123,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn level_up_and_stat_allocation_follow_wood_formulas() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4166,6 +4170,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn set_level_up_gives_what_the_levels_give() {
         let Some(tables) = load_tables() else { return };
         let mut by_exp = CharacterStats::new_wood(&tables);
@@ -4187,6 +4192,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn set_level_down_and_up_again_leaves_no_extra_points() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4213,6 +4219,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn set_level_down_keeps_spent_attributes_when_free_points_are_enough() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4223,6 +4230,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn set_level_down_keeps_bonus_stats_and_limits_the_points_of_free_skills() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4241,6 +4249,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn stamina_drains_on_run_and_forces_walk_at_zero() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4292,6 +4301,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn equip_and_unequip_applies_and_reverts_stats() {
         use crate::item::MagicLine;
 
@@ -4401,6 +4411,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn five_elements_hidden_lines_activate_and_deactivate_accurately() {
         use crate::item::MagicLine;
 
@@ -4597,6 +4608,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn male_character_cannot_equip_female_only_item() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4688,6 +4700,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn equipment_durability_abrades_and_broken_gear_loses_bonuses() {
         use crate::item::MagicLine;
 
@@ -4756,6 +4769,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn npc_death_punish_matches_original_minhphung_formula() {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
@@ -4781,6 +4795,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn potion_hot_and_stacking_merge_match_original_minhphung_formula() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -4850,6 +4865,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn ranged_weapon_scales_with_dexterity_and_energy_gear_scales_mana() {
         use crate::item::MagicLine;
 
@@ -4924,6 +4940,7 @@ mod tests {
 
     /// `KNpc::CalcColdAttribDamage` (`0x08092810`): inner cold skills add Energy after the synergy percent.
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn inner_cold_skills_add_energy_after_synergy() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         if !path.exists() {
@@ -4967,6 +4984,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn split_skill_damage_distinguishes_inner_and_outer_skills() {
         let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
             .expect("open server DataRoot");
@@ -5089,6 +5107,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn missles_txt_aoe_matches_wudu_dusha_vs_u_minh_and_chu_cap() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -5112,6 +5131,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn non_equip_items_cannot_be_equipped_into_weapon_or_any_slot() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -5188,6 +5208,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn attack_and_cast_speed_follow_base_value_and_equip_attrs() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5258,6 +5279,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn projectile_flight_frames_delays_ranged_but_not_melee_or_stationary() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5281,6 +5303,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn skill_states_follow_knpc_set_state_skill_effect_no_stacking_and_bonuses() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5329,6 +5352,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn magic_150_adds_flat_defense_and_114_adds_all_five_resists() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5383,6 +5407,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn magic_122_125_are_split_elemental_channels_snapshotted_only_for_outer_skills() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5448,6 +5473,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn magic_168_172_add_only_to_matching_element_inner_skills() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5509,6 +5535,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn status_time_reduction_and_hit_recover_follow_knpc_formulas() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5563,6 +5590,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn phase4_bonuses_parse_and_poison_enhance_shortens_interval() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5628,6 +5656,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn phase4_deadly_skill_bonus_and_steal_helpers() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
@@ -5706,6 +5735,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn gold_equip_reqs_base_167_param3_skill_and_full_set_activation() {
         let root = DataRoot::open(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
@@ -5804,6 +5834,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn skill_def_loads_kmissle_fields_and_generate_styles() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -5857,6 +5888,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn active_skills_do_not_grant_hardcoded_bonuses_in_compute_equip_bonuses() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);
@@ -5873,6 +5905,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn new_magic_attrib_codes_parse_and_apply() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);
@@ -5980,6 +6013,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn issue96_elemental_armor_and_enhance_snapshot() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);
@@ -6102,6 +6136,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn cold_slow_duration_matches_jx_linux_y_7hc7() {
         assert_eq!(cold_time_from_add_cold_damage_v(0), 0);
         assert_eq!(cold_time_from_add_cold_damage_v(1), 10);
@@ -6150,6 +6185,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn cell_range_to_scene_px_matches_get_next_npc_round_oqhc() {
         // KMissle::GetNpcSearcher (0x0808bb00) + KRegionSearcher::GetNextNpcRound (0x0810a4c0):
         // full `nRange` cells at 32 px/cell, no `/ 2`.
@@ -6175,6 +6211,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn missle_lifecycle_events_match_jx_linux_y_woee() {
         // KSkill::OnMissleEvent (0x081057e0): Start returns None; Fly/Collide/Vanish check flag + id + 1..64 level.
         let Ok(root) = DataRoot::open("../../data/server") else {
@@ -6216,6 +6253,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn addphysicsmagic_v_requires_physical_damage_and_z_speed_loads_m9vk() {
         let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
             .expect("open server DataRoot");

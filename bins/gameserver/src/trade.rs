@@ -919,6 +919,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn commit_trade_rejects_cash_overflow_without_mutating_roles() {
         let Some(tables) = load_tables() else { return };
         let mut accounts = HashMap::new();
@@ -949,6 +950,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn commit_trade_rejects_bag_full_without_mutating_roles() {
         let Some(tables) = load_tables() else { return };
         let mut accounts = HashMap::new();
@@ -986,6 +988,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn commit_trade_transfers_items_and_cash_atomically() {
         let Some(tables) = load_tables() else { return };
         let mut accounts = HashMap::new();
@@ -1021,6 +1024,7 @@ mod tests {
 
     /// Two players do the whole trade with the commands of the window.
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn a_trade_keeps_the_cells_and_unlocks_after_a_change() {
         let Some(world) = crate::listen::tests::world_with_role("a") else { return };
         let Some(tables) = load_tables() else { return };

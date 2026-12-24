@@ -827,6 +827,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn stories_come_from_the_tables_of_the_client() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let stories = ItemStories::load(&Files::scan_with_pak(&root, None));

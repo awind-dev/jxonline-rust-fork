@@ -946,6 +946,7 @@ mod animation_tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn directional_atlases_are_not_treated_as_looping_animation() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let spr = |rel: &str| {

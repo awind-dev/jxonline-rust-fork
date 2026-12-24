@@ -755,6 +755,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn aura_pauses_in_safe_zone_resumes_outside_and_clears_on_death() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = jx_data::DataRoot::open(path) else { return };

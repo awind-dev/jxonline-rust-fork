@@ -1594,6 +1594,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn parses_audio_tables_from_client_tree() {
         let Some(files) = client_files() else { return };
         let tables = AudioTables::load(&files);
@@ -1629,6 +1630,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn decodes_real_jx_wav_and_mp3() {
         let Some(files) = client_files() else { return };
 

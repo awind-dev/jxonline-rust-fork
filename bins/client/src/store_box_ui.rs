@@ -619,6 +619,7 @@ mod tests {
 
     /// The window is spawned once, so every change of the state must reach its nodes.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_window_follows_the_state() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {

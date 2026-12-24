@@ -978,6 +978,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_places_are_the_ones_of_the_ini_files() {
         let Some(files) = client_files() else { return };
         let ini = Ini::load(&files, "UiEnchase");
@@ -1008,6 +1009,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_and_the_guide_texts_are_in_the_client_data() {
         let Some(files) = client_files() else { return };
         let layout = EnchaseLayout::load(&files);
@@ -1025,6 +1027,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn an_enchase_request_goes_out_when_the_effect_ends() {
         let bag = vec![item(1, 0, 2, 0, 3), item(2, 6, 1, 147, 0), item(3, 6, 1, 200, 0), item(4, 6, 1, 122, 0)];
         let Some(mut c) = Client::new(bag) else { return };
@@ -1055,6 +1058,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn cancel_close_and_another_tab_return_the_items() {
         let Some(mut c) = Client::new(vec![item(1, 0, 3, 0, 1)]) else { return };
         for out in [Hot::Cancel, Hot::Tab(Tab::Forge), Hot::Close] {
@@ -1069,6 +1073,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn a_click_on_a_full_box_takes_the_item_on_the_mouse() {
         let Some(mut c) = Client::new(vec![item(1, 6, 1, 147, 0), item(2, 6, 1, 147, 0)]) else { return };
         c.click(Hot::Tab(Tab::Compound));
@@ -1082,6 +1087,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_upgrade_tab_takes_three_stones_or_three_ores() {
         for (particular, kind) in [(147, 1), (204, 2)] {
             let bag = (1..=3).map(|uid| item(uid, 6, 1, particular, 0)).collect();

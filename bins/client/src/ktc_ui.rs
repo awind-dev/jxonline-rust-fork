@@ -836,6 +836,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_is_the_one_of_the_ini() {
         let Some(files) = client_files() else { return };
         let (shop, cart) = (Ini::load(&files, "UiSuperShop"), Ini::load(&files, "UiShopPing"));
@@ -923,6 +924,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_is_in_the_client_data() {
         let Some(files) = client_files() else { return };
         let btns = KtcBtn::all().map(|b| b.spec()).map(|s| (s.path, s.up.max(s.down).max(s.over.unwrap_or(0))));
@@ -939,6 +941,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_goods_of_the_client_are_in_three_tabs_and_have_a_picture() {
         let Some(files) = client_files() else { return };
         let catalog = ShopCatalog::load(&files, &PotionCatalog::load(&files));
@@ -1129,6 +1132,7 @@ mod tests {
 
     /// The windows are spawned once, so every change of the state must reach their nodes.
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_windows_follow_the_state() {
         let Some(files) = client_files() else { return };
         let mut c = Client::new(25);

@@ -13,14 +13,14 @@ use crate::Form;
 // In CursorMode order. Embed the loose CUR files so the client can also run
 // from a different working directory or with an alternate client data root.
 const CURSOR_ARTWORK: [&[u8]; 8] = [
-    include_bytes!("../../../data/client/cursors/normal.cur"),
-    include_bytes!("../../../data/client/cursors/attack.cur"),
-    include_bytes!("../../../data/client/cursors/talk.cur"),
-    include_bytes!("../../../data/client/cursors/pickup.cur"),
-    include_bytes!("../../../data/client/cursors/use.cur"),
-    include_bytes!("../../../data/client/cursors/buy.cur"),
-    include_bytes!("../../../data/client/cursors/sell.cur"),
-    include_bytes!("../../../data/client/cursors/repair.cur"),
+    include_bytes!(concat!(env!("OUT_DIR"), "/normal.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/attack.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/talk.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/pickup.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/use.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/buy.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/sell.cur")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/repair.cur")),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -181,6 +181,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_all_bundled_cursors_without_external_files() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()

@@ -327,6 +327,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn fresh_meat_obj_364_decodes_valid_spr() {
         let client_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !client_root.is_dir() {

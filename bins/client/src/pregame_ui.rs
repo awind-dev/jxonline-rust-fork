@@ -1532,6 +1532,7 @@ mod tests {
         [Region_1]\nCount=1\n0_Title=C\n0_Address=127.0.0.3\n";
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_picture_the_layouts_name_loads_from_the_bundled_data() {
         let files = files();
         let layouts = [
@@ -1566,6 +1567,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_bundled_server_list_only_has_loopback_addresses() {
         let text = files().text(r"\settings\ServerList.ini").unwrap();
         let pick = ServerPick::load(&text, "127.0.0.1:5622");
@@ -1665,6 +1667,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn characters_stand_where_the_layout_puts_them() {
         let text = files().text(r"\Ui\ui3\UiSelPlayer.ini").unwrap();
         let sections = parse_ini(&text);

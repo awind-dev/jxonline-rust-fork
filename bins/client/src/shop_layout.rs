@@ -198,6 +198,7 @@ mod tests {
     use crate::ui::Ini;
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_layout_is_the_one_of_the_ini_files() {
         let root = std::path::Path::new("../../data/client");
         if !root.is_dir() {
@@ -233,6 +234,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_is_in_the_client_data_at_its_size() {
         let root = std::path::Path::new("../../data/client");
         if !root.is_dir() {
