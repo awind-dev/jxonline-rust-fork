@@ -313,3 +313,24 @@ Lệnh này cần `data/client` và `data/server` có sẵn, và chạy lại nh
 - **Script sửa tay**, theo bản 6.0:
   - `script/Global/各派接引弟子/翠烟接引弟子.lua`: gọi `add_cy(10)` thay cho `add_cy(GetLevel())`.
   - `script/Global/skills_table.lua`, `add_cy(90)`: 336 và 337 ở cấp 1, bỏ 713, 1063, 1065.
+
+---
+
+## Dữ liệu cho nhiệm vụ Võ Đang (3 map mới, 2 map cập nhật NPC, 61 script)
+
+Cũng như phần Thúy Yên, mỗi máy tự thêm phần này bằng một lệnh. Chạy lại nhiều lần vẫn an toàn:
+
+```bash
+python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
+```
+
+- **Map mới** 41 (Phục Ngưu Sơn Tây), 42 (Thiên Tâm Động), 232 (chỗ ở của Chu Vân Tuyền). Địa hình và sprite lấy từ `SHXT 2006`, `*_region_s.dat` lấy từ Server 6.0.
+- **NPC của map 81 và 85**: thay `*_region_s.dat` bằng bản Server 6.0. Bản cũ thiếu Lý Thiên Mục (người giao nhiệm vụ 90) và Từ Trung Nguyên.
+- **`maps/WorldSet.ini`**: thêm 42 và 232 (41 đã có tên nhưng thiếu file).
+- **Script** lấy từ Server 6.0, vì client không có script khu vực. Các script này **ghi đè** bản cũ trong `data/`, vì bản cũ dùng số bước đời trước (24, 32, 62) và tên vật phẩm chữ Hán, nên không nối được với script trong Võ Đang phái:
+  - `script/中原南区/伏牛山/`, `script/中原北区/伏牛山/`, `script/中原南区/襄阳/襄阳城衙门秘道/`.
+  - `script/中原南区/襄阳/襄阳/`: Đặng gia tẩu, hai vệ binh nha môn, `obj/wdobj09-11`, và ba chủ tiệm (tạp hóa, dược điếm, thợ rèn). Ba chủ tiệm lấy từ `script/global/pgaming/npc/*/thanhthi/tuongduong.lua`, bỏ phần cấu hình riêng của máy chủ đó.
+- **Script sửa tay**:
+  - `武当接引弟子.lua`: gọi `add_wd(10)` thay cho `add_wd(GetLevel())`, theo bản 6.0.
+  - `skills_table.lua`, `add_wd(90)`: 365 và 368 ở cấp 1, bỏ 716, 1078, 1079 (sau SHXT).
+  - `wdnpc06.lua`: bỏ lựa chọn "Nhiệm vụ kỹ năng cấp 150".

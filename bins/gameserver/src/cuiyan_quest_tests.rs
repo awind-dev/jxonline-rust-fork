@@ -1,15 +1,6 @@
 //! Walks the Thúy Yên sect quests with the real scripts, maps and traps.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
-
-use jx_data::DataRoot;
-
-use crate::lua_vm::{run_script, LuaDialog, ScriptPlayerView};
-use crate::player::{CharacterStats, PlayerTables};
-use crate::quest_guide::parse_newworld_target;
-use crate::region::{load_map, LoadedMap};
-use crate::world::{load_worlds, WorldState};
+use crate::quest_walk::{data, QuestMaps, Walk};
 
 const RECRUITER: &str = r"\script\global\各派接引弟子\翠烟接引弟子.lua";
 const MASTER: &str = r"\script\西南南区\翠烟门\主房\npc\路人_尹含烟.lua";
@@ -46,112 +37,36 @@ const OLD_MAN: &str = r"\script\西南南区\翠烟门\禁地迷宫\npc\路人_c
 const DUAN: &str = r"\script\西南南区\大理府\大理府\npc\路人_段思成.lua";
 const ASSASSIN: &str = r"\script\西南南区\大理府\大理街景\npc\战斗_神秘人.lua";
 
-struct Walk {
-    root: DataRoot,
-    tables: PlayerTables,
-    worlds: HashMap<i32, (i32, i32)>,
-    pv: ScriptPlayerView,
+const SKILLS: [u16; 17] = [99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111, 336, 337, 713, 1063, 1065];
+
+fn walk(level: i32) -> Option<Walk> {
+    Some(Walk::new(data(&[MASTER, BANDIT])?, 154, 2, 1, level))
 }
 
-fn data() -> Option<DataRoot> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-    let root = DataRoot::open(path).ok()?;
-    // The scripts of the Đại Lý maps are not in git. Skip on a machine that does not have them.
-    (root.exists(MASTER) && root.exists(BANDIT)).then_some(root)
-}
-
-impl Walk {
-    fn new(level: i32) -> Option<Self> {
-        let root = data()?;
-        let tables = PlayerTables::load(&root);
-        let worlds = load_worlds(&root)
-            .iter()
-            .filter(|s| matches!(s.state, WorldState::Loaded { .. }))
-            .map(|s| (s.id, (51_200, 102_400)))
-            .collect();
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.series = 2;
-        stats.sex = 1;
-        stats.level = level;
-        let pv = ScriptPlayerView { team: Default::default(), world: 154, x: 51_200, y: 102_400, stats };
-        Some(Self { root, tables, worlds, pv })
-    }
-
-    /// A disciple at the start of the quest that `step` names.
-    fn disciple(level: i32, step: i32) -> Option<Self> {
-        let mut w = Self::new(level)?;
-        w.pv.stats.faction = "cuiyan".into();
-        w.pv.stats.camp = 3;
-        w.pv.stats.cur_camp = 3;
-        w.pv.stats.tasks.insert(6, step);
-        Some(w)
-    }
-
-    fn call(&mut self, script: &str, func: &str) -> Option<LuaDialog> {
-        run_script(&self.root, &self.tables, &self.worlds, script, func, &mut self.pv)
-            .unwrap_or_else(|e| panic!("{script} {func}: {e}"))
-            .dialog
-    }
-
-    /// Talks to the end. Each `Say` takes the next callback of `picks`.
-    fn talk(&mut self, script: &str, picks: &[&str]) {
-        let mut picks = picks.iter();
-        let mut func = "main".to_string();
-        loop {
-            func = match self.call(script, &func) {
-                Some(LuaDialog::Talk { callback, .. }) if !callback.is_empty() => callback,
-                Some(LuaDialog::Select { options, .. }) => {
-                    let Some(pick) = picks.next() else { return };
-                    assert!(options.iter().any(|(_, cb)| cb == pick), "{script}: no {pick} in {options:?}");
-                    pick.to_string()
-                }
-                _ => break,
-            };
-        }
-        assert_eq!(picks.next(), None, "{script}: dialog ended early");
-    }
-
-    /// Defeats the monster until `done` holds. The scripts drop with a chance.
-    fn hunt(&mut self, script: &str, done: impl Fn(&Self) -> bool) {
-        for _ in 0..500 {
-            self.call(script, "OnDeath");
-            if done(self) {
-                return;
-            }
-        }
-        panic!("{script}: no result after 500 kills");
-    }
-
-    fn task(&self, id: i32) -> i32 {
-        self.pv.stats.tasks.get(&(id as _)).copied().unwrap_or(0)
-    }
-
-    fn item(&self, id: &str) -> i32 {
-        self.pv.stats.event_items.get(id).copied().unwrap_or(0)
-    }
-
-    fn skills(&self) -> Vec<u16> {
-        [99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111, 336, 337, 713, 1063, 1065]
-            .into_iter()
-            .filter(|&id| self.pv.stats.have_magic(id) >= 0)
-            .collect()
-    }
+/// A disciple at the start of the quest that `step` names.
+fn disciple(level: i32, step: i32) -> Option<Walk> {
+    let mut w = walk(level)?;
+    w.pv.stats.faction = "cuiyan".into();
+    w.pv.stats.camp = 3;
+    w.pv.stats.cur_camp = 3;
+    w.pv.stats.tasks.insert(6, step);
+    Some(w)
 }
 
 #[test]
 fn joining_gives_only_the_two_entry_skills_at_each_level() {
     for level in [10, 60, 90] {
-        let Some(mut w) = Walk::new(level) else { return };
+        let Some(mut w) = walk(level) else { return };
         w.call(RECRUITER, "go");
         assert_eq!(w.pv.stats.faction, "cuiyan");
         assert_eq!(w.task(6), 10 * 256);
-        assert_eq!(w.skills(), [99, 102], "level {level}");
+        assert_eq!(w.owned(&SKILLS), [99, 102], "level {level}");
     }
 }
 
 #[test]
 fn registered_disciple_brings_one_or_more_flowers() {
-    let Some(mut w) = Walk::new(10) else { return };
+    let Some(mut w) = walk(10) else { return };
     w.talk(GATE_IN, &["enroll_yes"]);
     assert_eq!((w.task(36) >> 8) & 0xff, 10);
     // The maze keeps giving flowers, and `HaveItem(106) == 1` must still accept them.
@@ -163,7 +78,7 @@ fn registered_disciple_brings_one_or_more_flowers() {
 
 #[test]
 fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
-    let Some(mut w) = Walk::new(10) else { return };
+    let Some(mut w) = walk(10) else { return };
     w.talk(GATE_IN, &["enroll_yes"]);
     w.hunt(GATE_FOE, |w| w.item("106") == 1);
     w.talk(GATE_OUT, &[]);
@@ -174,7 +89,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     w.hunt(FOX, |w| w.item("0") == 1);
     w.talk(MASTER, &["common_talk"]);
     assert_eq!(w.task(6), 20 * 256);
-    assert_eq!(w.skills(), [99, 102, 95, 97]);
+    assert_eq!(w.owned(&SKILLS), [99, 102, 95, 97]);
 
     // Level 20: ten poisonous flowers.
     w.pv.stats.level = 20;
@@ -185,7 +100,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     assert_eq!(w.pv.stats.timer_task_id, 8);
     w.talk(YAN, &[]);
     assert_eq!((w.task(6), w.item("1"), w.pv.stats.timer_task_id), (30 * 256, 0, 0));
-    assert!(w.skills().contains(&269));
+    assert!(w.owned(&SKILLS).contains(&269));
 
     // Level 30: the florist's granddaughter, then three things for the flower.
     w.pv.stats.level = 30;
@@ -201,7 +116,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     }
     w.talk(HE, &[]);
     assert_eq!(w.task(6), 40 * 256);
-    assert!(w.skills().contains(&105) && w.skills().contains(&113));
+    assert!(w.owned(&SKILLS).contains(&105) && w.owned(&SKILLS).contains(&113));
 
     // Level 40: the tunnel, three keys, the switch.
     w.pv.stats.level = 40;
@@ -216,7 +131,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     assert_eq!(w.task(6), 40 * 256 + 30);
     w.talk(YAN, &[]);
     assert_eq!(w.task(6), 50 * 256);
-    assert!(w.skills().contains(&100));
+    assert!(w.owned(&SKILLS).contains(&100));
 
     // Level 50: one thief on each floor of the tower.
     w.pv.stats.level = 50;
@@ -230,7 +145,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     w.talk(ABBOT, &[]);
     w.talk(MASTER, &["common_talk"]);
     assert_eq!(w.task(6), 60 * 256);
-    assert!(w.skills().contains(&109));
+    assert!(w.owned(&SKILLS).contains(&109));
 
     // Graduation.
     w.talk(CHUNXIANG, &["L60_get_yes"]);
@@ -248,7 +163,7 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     w.talk(MASTER, &["common_talk", "return_yes"]);
     w.talk(MASTER, &["common_talk", "return_complete"]);
     assert_eq!((w.task(6), w.pv.stats.cash), (80 * 256, 0));
-    assert!([108, 111, 114].iter().all(|id| w.skills().contains(id)));
+    assert!([108, 111, 114].iter().all(|id| w.owned(&SKILLS).contains(id)));
 
     // Leave again. The level 90 quest is not for a present disciple.
     w.talk(MASTER, &["common_talk", "goff_yes"]);
@@ -272,27 +187,26 @@ fn sect_quests_run_from_the_entry_to_the_level_90_reward() {
     assert_eq!(w.task(126), 255);
     assert_eq!(w.pv.stats.have_magic(336), 1);
     assert_eq!(w.pv.stats.have_magic(337), 1);
-    assert!([713, 1063, 1065].iter().all(|id| !w.skills().contains(id)));
+    assert!([713, 1063, 1065].iter().all(|id| !w.owned(&SKILLS).contains(id)));
 }
 
 #[test]
 fn level_90_grant_has_no_skill_after_shxt() {
-    let Some(mut w) = Walk::new(90) else { return };
+    let Some(mut w) = walk(90) else { return };
     let script = r"\script\global\skills_table.lua";
-    // `run_script` passes one integer argument to the function.
-    crate::lua_vm::run_script_with_arg(&w.root, &w.tables, &w.worlds, script, "add_cy", 90, &mut w.pv).unwrap();
-    assert_eq!(w.skills().len(), 14);
+    w.call_with(script, "add_cy", 90);
+    assert_eq!(w.owned(&SKILLS).len(), 14);
     assert_eq!(w.pv.stats.have_magic(336), 1);
     assert_eq!(w.pv.stats.have_magic(337), 1);
 }
 
 #[test]
 fn lost_quest_items_can_be_found_again() {
-    let Some(mut w) = Walk::disciple(60, 60 * 256 + 20) else { return };
+    let Some(mut w) = disciple(60, 60 * 256 + 20) else { return };
     w.talk(OLD_MAN, &[]);
     assert_eq!(w.item("235"), 1);
 
-    let Some(mut w) = Walk::new(90) else { return };
+    let Some(mut w) = walk(90) else { return };
     w.pv.stats.tasks.insert(126, 10);
     w.talk(DUAN, &[]);
     assert_eq!(w.item("391"), 1);
@@ -300,7 +214,7 @@ fn lost_quest_items_can_be_found_again() {
 
 #[test]
 fn flower_poison_kills_after_four_stages() {
-    let Some(mut w) = Walk::disciple(20, 20 * 256 + 10) else { return };
+    let Some(mut w) = disciple(20, 20 * 256 + 10) else { return };
     w.call(FLOWER, "main");
     for stage in [30, 40, 50] {
         w.call(POISON_TIMER, "OnTimer");
@@ -312,13 +226,9 @@ fn flower_poison_kills_after_four_stages() {
 
 #[test]
 fn quest_maps_place_each_target_and_connect_both_ways() {
-    let Some(root) = data() else { return };
-    let maps: HashMap<i32, LoadedMap> = load_worlds(&root)
-        .iter()
-        .filter(|s| matches!(s.id, 154 | 155 | 158 | 160..=173 | 230))
-        .filter_map(|s| load_map(&root, s))
-        .map(|m| (m.id, m))
-        .collect();
+    let Some(root) = data(&[MASTER, BANDIT]) else { return };
+    let ids: Vec<i32> = [154, 155, 158, 230].into_iter().chain(160..=173).collect();
+    let maps = QuestMaps::load(root, &ids);
 
     let mut targets = vec![
         (MASTER, 161), (YAN, 160), (HE, 155), (CHUNXIANG, 154), (LI, 154), (FOX, 154), (FLOWER, 154),
@@ -329,33 +239,14 @@ fn quest_maps_place_each_target_and_connect_both_ways() {
     targets.extend(KEY_FOES.map(|(s, _, w)| (s, w)));
     targets.extend(THIEVES);
     for (script, world) in targets {
-        assert!(root.exists(script), "missing {script}");
-        let m = maps.get(&world).unwrap_or_else(|| panic!("map {world} is not loaded"));
-        let placed = m.npcs.iter().map(|n| &n.script).chain(m.objs.iter().map(|o| &o.script));
-        assert!(
-            placed.into_iter().any(|s| s.trim_start_matches('\\').eq_ignore_ascii_case(script.trim_start_matches('\\'))),
-            "map {world} does not place {script}"
-        );
+        maps.assert_placed(script, world);
     }
 
-    let mut trap_target = HashMap::new();
-    for rel in root.list_under("/script") {
-        if rel.to_ascii_lowercase().ends_with(".lua") && rel.contains("trap") {
-            let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
-            if let Some(to) = root.read_text(&vpath).ok().as_deref().and_then(parse_newworld_target) {
-                trap_target.insert(jx_pak::file_name_to_id(&jx_data::encode_gbk(&vpath)), to);
-            }
-        }
-    }
-    let exits = |world: i32| -> HashSet<i32> {
-        maps[&world].traps.values().filter_map(|tid| trap_target.get(tid).copied()).collect()
-    };
     for (a, b) in [
         (154, 155), (154, 158), (154, 160), (154, 161), (154, 162), (162, 163), (162, 164), (164, 165),
         (165, 166), (162, 167), (167, 170), (167, 171), (171, 172), (172, 173),
     ] {
-        assert!(exits(a).contains(&b), "no way {a} -> {b}: {:?}", exits(a));
-        assert!(exits(b).contains(&a), "no way {b} -> {a}: {:?}", exits(b));
+        maps.assert_two_way(a, b);
     }
-    assert!(exits(230).contains(&162));
+    assert!(maps.exits(230).contains(&162));
 }

@@ -95,13 +95,13 @@ def target(base: Path, rel: str) -> Path:
     return cur
 
 
-def export_maps(shxt: Path, jx60: Path) -> None:
+def export_maps(shxt: Path, jx60: Path, maps: list[int], out: Path = ROOT / "data") -> None:
     env = os.environ | {
-        "JX_OUT_ROOT": str(ROOT / "data"),
+        "JX_OUT_ROOT": str(out),
         "JX_GAME_ROOT": str(shxt),
         "JX_SERVER_ROOT": str(jx60),
     }
-    cmd = ["cargo", "run", "--release", "-p", "pak-export", "--", "map", *map(str, MAPS)]
+    cmd = ["cargo", "run", "--release", "-p", "pak-export", "--", "map", *map(str, maps)]
     if subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode != 0:
         raise SyncError("pak-export không xuất được map")
 
@@ -125,12 +125,12 @@ def copy_scripts(server: Path, jx60: Path) -> tuple[int, int]:
     return copied, kept
 
 
-def add_worlds(server: Path) -> int:
+def add_worlds(server: Path, maps: list[int]) -> int:
     path = need(server, "maps/worldset.ini")
     data = path.read_bytes()
     eol = b"\r\n" if b"\r\n" in data else b"\n"
     entries = [(int(k), int(v)) for k, v in re.findall(rb"(?mi)^World(\d+)\s*=\s*(\d+)", data)]
-    missing = [m for m in MAPS if m not in {v for _, v in entries}]
+    missing = [m for m in maps if m not in {v for _, v in entries}]
     if not missing:
         return 0
     first = max(k for k, _ in entries) + 1
@@ -186,11 +186,11 @@ def main() -> int:
             need(server, rel)
         for rel in SCRIPT_DIRS:
             need(jx60, f"{REGION}/{rel}")
-        export_maps(shxt, jx60)
+        export_maps(shxt, jx60, MAPS)
         copied, kept = copy_scripts(server, jx60)
         edited = edit_scripts(server)
         # Bật map sau cùng: nếu có lỗi ở trên, server vẫn chạy với danh sách map cũ.
-        added = add_worlds(server)
+        added = add_worlds(server, MAPS)
     except SyncError as err:
         print(f"LỖI: {err}", file=sys.stderr)
         return 1
