@@ -1226,6 +1226,30 @@ pub(super) fn resolve_starter_spawn(
     fallback
 }
 
+fn is_emei_later_skill(faction: &str, id: u16) -> bool {
+    jx_role::faction_id_from_str(faction) == Some(4) && matches!(id, 712 | 1061 | 1062 | 1114)
+}
+
+pub(super) fn has_vip_skillbook(stats: &CharacterStats, faction: &str) -> bool {
+    crate::player::sect_skill_list(faction).iter().all(|&id| stats.have_magic(id) >= 1)
+        && !stats.skills.iter().any(|skill| {
+            skill.id >= 1000 && !is_emei_later_skill(faction, skill.id)
+        })
+}
+
+pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
+    // Keep saved Emei legacy levels and practice EXP when a test account needs repair.
+    let preserved: Vec<_> = stats.skills.iter()
+        .filter(|skill| CharacterStats::is_basic_attack(skill.id) || is_emei_later_skill(faction, skill.id))
+        .cloned()
+        .collect();
+    stats.skills.clear();
+    for &id in crate::player::sect_skill_list(faction) {
+        stats.learn_magic(id, if id == 210 { 10 } else { 20 });
+    }
+    stats.skills.extend(preserved);
+}
+
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
@@ -1356,9 +1380,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             "昆仑派" => &[0, 1],
             _ => &[0],
         };
-        let canonical = crate::player::sect_skill_list(vip_faction);
-        let has_canonical_skills = canonical.iter().all(|&sid| s.have_magic(sid) >= 1)
-            && !s.skills.iter().any(|sk| sk.id >= 1000);
+        let has_canonical_skills = has_vip_skillbook(s, vip_faction);
         let has_gold = s
             .equipped
             .iter()
@@ -1413,21 +1435,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 s.camp = camp;
             }
             s.cur_camp = camp;
-            // Place exact canonical sect skillbook first (matching VLTK 1 F5 grid order), then basic attacks
-            let basics: Vec<_> = s
-                .skills
-                .iter()
-                .filter(|sk| CharacterStats::is_basic_attack(sk.id))
-                .cloned()
-                .collect();
-            s.skills.clear();
-            for &sid in canonical {
-                let lv = if sid == 210 { 10 } else { 20 };
-                s.learn_magic(sid, lv);
-            }
-            for b in basics {
-                s.skills.push(b);
-            }
+            rebuild_vip_skillbook(s, vip_faction);
             s.recalc_equip_bonuses(&world.player_tables);
             if s.equipped[10].is_none() {
                 let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);

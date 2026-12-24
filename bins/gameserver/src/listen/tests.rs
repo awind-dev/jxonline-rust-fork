@@ -1,6 +1,8 @@
 use super::*;
 use std::path::Path;
 
+mod emei;
+
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn admin_card_redeems_rewards_through_game_commands() {

@@ -86,6 +86,12 @@ Kiểm tra mà không ghi: `python3 scripts/sync_tianren_shxt.py data/server --c
 Công cụ giữ nguyên `settings/`, dữ liệu NPC/vật phẩm có cùng mã `715`, và các phái khác.
 Chi tiết đường cấp và kiểm chứng nằm trong task `u33b`.
 
+Sau khi đồng bộ dữ liệu, chạy `python3 scripts/sync_emei_shxt.py data/server`
+để bỏ `712`, `1061`, `1062`, `1114` khỏi `add_em` và bỏ `712` khỏi danh sách
+hỗ trợ cấp 9 của Nga My trong `script/global/skills_table.lua` (task `vuwa`).
+Dùng `--check` để kiểm tra mà không ghi. Công cụ giữ nguyên các phái khác,
+BOM/CRLF, bảng `settings/` và role đã lưu; từ chối dạng dữ liệu chưa được nhận diện.
+
 ---
 
 ## 3. Nhóm script / dữ liệu dư thừa có thể cân nhắc dọn (ngoài phạm vi SHXT)

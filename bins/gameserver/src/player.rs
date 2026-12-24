@@ -1457,9 +1457,9 @@ pub fn sect_skill_list(faction: &str) -> &'static [u16] {
         "五毒教" | "wudu" | "ngudoc" => &[
             63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 711, 210,
         ],
-        // Nga Mi (19 skills: 10x–120x + Khinh Công)
+        // Nga Mi (18 skills: 10x–90x + Khinh Công)
         "峨嵋派" | "emei" | "ngami" => &[
-            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 712, 210,
+            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
         ],
         // Thúy Yên (15 skills: 10x-90x + Khinh Công)
         "翠烟门" | "cuiyan" | "thuyyen" => &[
@@ -4049,6 +4049,16 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
+    }
+
+    #[test]
+    fn emei_skill_list_stops_at_shxt_90_vuwa() {
+        let expected = [
+            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
+        ];
+        for faction in ["峨嵋派", "emei", "ngami"] {
+            assert_eq!(sect_skill_list(faction), expected, "{faction}");
+        }
     }
 
     #[test]

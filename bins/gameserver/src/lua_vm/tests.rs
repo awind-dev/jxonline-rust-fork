@@ -1,6 +1,8 @@
 use super::*;
 use std::path::Path;
 
+mod emei;
+
 #[test]
 fn team_view_values_match_spec_r9() {
     let none = ScriptTeamView::default();
