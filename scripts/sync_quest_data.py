@@ -18,9 +18,77 @@ import struct
 import tempfile
 
 from sync_thuy_yen import BOM, SyncError
+from convert_data_utf8 import convert_bytes
 
 MANIFEST = Path(__file__).with_name("tangmen_data_manifest.json")
-INCLUDE = re.compile(r'''(?im)^\s*Include\s*\(\s*["']([^"']+)["']''')
+
+
+def static_includes(text: str) -> list[str]:
+    """Read literal Include calls anywhere in Lua, excluding comments/strings.
+
+    This is a dependency scan, not Lua execution or a complete syntax checker.
+    Unsupported dynamic paths fail closed rather than being treated as absent.
+    """
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        comment = text.startswith("--", i)
+        start = i + 2 if comment else i
+        long = re.match(r"\[(=*)\[", text[start:])
+        if long:
+            end_tag = "]" + long[1] + "]"
+            begin = start + long.end()
+            end = text.find(end_tag, begin)
+            if end < 0:
+                raise SyncError("Lua: chuỗi/chú thích dài chưa kết thúc")
+            if not comment:
+                tokens.append(("string", text[begin:end]))
+            i = end + len(end_tag)
+        elif comment:
+            end = text.find("\n", start)
+            i = len(text) if end < 0 else end + 1
+        elif text[i] in ("'", '"'):
+            quote = text[i]
+            i += 1
+            value = []
+            while i < len(text) and text[i] != quote:
+                if text[i] == "\\" and i + 1 < len(text):
+                    i += 1
+                    value.append({"n": "\n", "r": "\r", "t": "\t"}.get(text[i], text[i]))
+                else:
+                    value.append(text[i])
+                i += 1
+            if i == len(text):
+                raise SyncError("Lua: chuỗi chưa kết thúc")
+            tokens.append(("string", "".join(value)))
+            i += 1
+        else:
+            ident = re.match(r"[A-Za-z_][A-Za-z_0-9]*", text[i:])
+            if ident:
+                tokens.append(("ident", ident[0]))
+                i += ident.end()
+            else:
+                tokens.append(("symbol", text[i]))
+                i += 1
+    paths = []
+    for i, token in enumerate(tokens):
+        if token != ("ident", "Include"):
+            continue
+        if i and tokens[i-1] in (("symbol", "."), ("symbol", ":"), ("ident", "function")):
+            continue
+        if i + 1 < len(tokens) and tokens[i+1][0] == "string":
+            paths.append(tokens[i+1][1])
+            continue
+        if tokens[i+1:i+2] != [("symbol", "(")]:
+            continue
+        args = tokens[i+2:i+4]
+        if len(args) != 2 or args[0][0] != "string" or args[1] != ("symbol", ")"):
+            raise SyncError("Include dùng đường dẫn động/đối số chưa được hỗ trợ")
+        paths.append(args[0][1])
+    return paths
 
 
 def ini_entries(raw: bytes, wanted: str) -> list[tuple[bytes, bytes, int, int]]:
@@ -116,14 +184,15 @@ def script_bytes(raw: bytes) -> bytes:
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        try:
-            text = raw.decode("gbk")
-        except UnicodeDecodeError as err:
-            raise SyncError("Script không phải UTF-8/GBK hợp lệ") from err
+        converted, kinds = convert_bytes(raw)
+        if kinds["unknown"]:
+            raise SyncError("Script có bảng mã không nhận diện được")
+        text = converted.decode("utf-8-sig")
     return BOM + text.encode("utf-8")
 
 
 def validate_wor(raw: bytes) -> None:
+    raw = raw.removeprefix(BOM)
     rect = re.search(rb"(?mi)^rect\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$", raw)
     if not re.search(rb"(?mi)^\[MAIN\]\s*$", raw) or rect is None:
         raise SyncError(".wor thiếu MAIN/rect")
@@ -153,7 +222,7 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
     writes: dict[Path, bytes] = {}
     report = {"files": [], "external_includes": [], "maps": list(manifest["maps"]), "client_only_maps": []}
 
-    def add(rel: str, candidates: list[tuple[Path, str]], lua: bool = False) -> None:
+    def add(rel: str, candidates: list[tuple[Path, str, str]], lua: bool = False) -> None:
         dest = safe(output, rel)
         if dest.is_file():
             raw = dest.read_bytes()
@@ -164,7 +233,12 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
                 script_bytes(raw)
             source = "giữ nguyên đích"
         else:
-            chosen = next(((p, label) for p, label in candidates if p.is_file()), None)
+            chosen = None
+            for base, source_rel, label in candidates:
+                path = safe(base, source_rel)
+                if path.is_file():
+                    chosen = path, label
+                    break
             if chosen is None:
                 raise SyncError(f"Thiếu nguồn: {rel}")
             src, source = chosen
@@ -181,18 +255,18 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
             validate_region(raw)
         if lua:
             text = script_bytes(raw).decode("utf-8-sig")
-            for ref in INCLUDE.findall(text):
+            for ref in static_includes(text):
                 path = "/".join(p for p in ref.replace("\\", "/").split("/") if p)
                 if path.lower() not in {p.lower() for p in manifest["scripts"]}:
                     report["external_includes"].append({"script": rel, "include": path})
 
     for rel in manifest["scripts"]:
-        add("server/" + rel, [(safe(client, rel), "client SHXT"), (safe(server, rel), "server 6.0: client thiếu")], True)
+        add("server/" + rel, [(client, rel, "client SHXT"), (server, rel, "server 6.0: client thiếu")], True)
     for mid, map_path in manifest["maps"].items():
         rel = "maps/" + map_path
         # .wor is beside the region directory, not inside it.
         for side in ("client", "server"):
-            add(f"{side}/{rel}.wor", [(safe(client, rel + ".wor"), "client SHXT"), (safe(server, rel + ".wor"), "server 6.0: client thiếu")])
+            add(f"{side}/{rel}.wor", [(client, rel + ".wor", "client SHXT"), (server, rel + ".wor", "server 6.0: client thiếu")])
         for side, suffix, source in (("client", "_region_c.dat", client), ("server", "_region_s.dat", server)):
             directory = safe(source, rel)
             # Server region data is not present in the client tree in this edition.
@@ -205,8 +279,9 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
                             key = path.relative_to(base).as_posix().lower()
                             files[key] = path
             if not files and side == "server":
-                # The existing loader accepts client geometry when a room has
-                # no server region. Report that this does NOT supply NPC/traps.
+                if mid not in manifest.get("client_only_maps", []):
+                    raise SyncError(f"Map {mid}: thiếu vùng _region_s.dat chứa NPC/trap; cần giải nén maps.pak server")
+                # Only maps explicitly declared geometry-only may use this.
                 base = safe(client, rel)
                 if base.is_dir():
                     files = {p.relative_to(base).as_posix().lower(): p for p in base.rglob("*") if p.is_file() and p.name.lower().endswith("_region_c.dat")}
@@ -218,7 +293,7 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
                 if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()) and not path.resolve().is_relative_to(client.resolve()):
                     raise SyncError(f"Nguồn vùng không hợp lệ: {path}")
                 label = "client SHXT" if path.resolve().is_relative_to(client.resolve()) else "server 6.0: client thiếu"
-                add(f"{side}/{rel}/{name}", [(path, label)])
+                add(f"{side}/{rel}/{name}", [(path.parent, path.name, label)])
     # External files are required in the prepared runtime, never copied wholesale
     # from server (some references are explicitly post-SHXT).
     report["missing_includes"] = sorted({x["include"] for x in report["external_includes"] if not safe(output, "server/" + x["include"]).is_file()})

@@ -22,11 +22,15 @@ cargo test -p gameserver tangmen_manifest_maps_producers_and_two_way_traps
 Đích cần runtime cơ bản với `server/settings/maplist.ini`, `server/maps/worldset.ini`
 và các thư viện Lua dùng chung. ID/thư mục map phải khớp manifest trước khi ghi.
 Phần giao dịch file/kiểm tra nguồn dùng module `scripts/sync_quest_data.py`;
-wrapper Đường Môn chỉ chọn manifest, không chứa luật Lua.
+wrapper Đường Môn và Thiếu Lâm (`sync_shaolin.py`, manifest từ PR #349) chỉ chọn
+manifest, cùng gọi module này để các bản sửa encoding/kiểm tra không bị lặp.
 
 Ưu tiên `.wor`, geometry và script từ client SHXT. Client thiếu các script NPC,
 chiến đấu, obj/trap trong manifest nên chỉ những file thiếu mới lấy từ server 6.0;
-vùng `_Region_S.dat` cũng chỉ lấy server khi client thiếu. Phải thông báo người dùng
+vùng `_Region_S.dat` cũng chỉ lấy server khi client thiếu. Thiếu vùng server thì
+báo lỗi và yêu cầu giải nén `maps.pak`; chỉ map có ID trong `client_only_maps`
+của manifest mới được dùng geometry client mà không có NPC/trap. Manifest Đường
+Môn không có ngoại lệ này. Phải thông báo người dùng
 tên file trước khi dựa vào nguồn server theo AGENTS.md. JSON báo cáo ghi từng tên,
 nguồn được chọn và SHA-256; `giữ nguyên đích` không được xem là chứng minh bản gốc.
 
@@ -34,12 +38,22 @@ Manifest có đủ sáu producer Bạch Vân Động/Hưởng Thủy Động; c�
 tmnpc13/14, ba tầng Trúc Tơ Động và `trnpc08.lua` của Thiên Nhẫn. Script dùng chung
 với Thiên Nhẫn/Võ Đang, `skills_table.lua` và các bản dịch/bản vá hiện có không bị
 ghi đè. Các Include ngoài manifest cần có sẵn trong runtime chuẩn bị trước;
-công cụ kiểm tra tham chiếu trực tiếp và từ chối ghi nếu thiếu, không chép cả
+công cụ kiểm tra Include tĩnh cả trong hàm/cùng dòng với lệnh khác, bỏ qua chuỗi
+và chú thích, hỗ trợ literal có/không có ngoặc và chuỗi dài Lua. Đường dẫn động
+hoặc dạng đối số chưa hỗ trợ bị từ chối trước khi ghi; dependency tĩnh bị thiếu
+cũng bị từ chối. Công cụ chỉ tìm nguồn server khi thật sự cần, không chép cả
 thư mục sự kiện/skill đời sau để lấp dependency. Chưa chứng minh closure đệ quy
 của mọi Include hoặc đầy đủ callback bằng một lần kiểm kê tĩnh.
 
+Riêng `script/西南北区/唐门/祭祖厅/npc/tmnpc08/tmnpc08.lua` và
+`script/中原北区/天忍教/天忍教室内3/npc/trnpc08/trnpc08.lua` phải dùng bản đã sửa
+trong repo dữ liệu. Bản server 6.0 còn Include `script/task/150skilltask/g_task.lua`
+đời sau; không bổ sung thư viện skill 150 để làm kiểm kê đạt. Chuẩn bị hai bản
+đã sửa tại đích trước khi chạy công cụ; công cụ giữ nguyên file đích.
+
 Công cụ kiểm tra WorldSet theo section và ID không trùng; `.wor` ở cạnh thư mục
-vùng; header/bounds của container Region_C/Region_S; encoding UTF-8/BOM/GBK; đường
+vùng; header/bounds của container Region_C/Region_S; encoding UTF-8/BOM/GBK/TCVN3
+(dùng `convert_data_utf8.py`), `.wor` có BOM; đường
 dẫn hoa/thường. Kiểm tra xong toàn bộ mới ghi, rollback file mới khi lỗi có thể
 bắt được, giữ quyền WorldSet và phát hiện thay đổi đồng thời. Không chạy cùng lúc
 với người sửa runtime; dừng tiến trình đột ngột không phải giao dịch nguyên tử

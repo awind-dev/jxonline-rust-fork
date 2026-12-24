@@ -55,6 +55,10 @@ class SyncTests(unittest.TestCase):
 
     def test_client_only_geometry_is_not_reported_as_server_npcs(self):
         (self.server / "maps/cave/v_001/001_region_s.dat").unlink()
+        with self.assertRaisesRegex(sync.SyncError, "NPC/trap"):
+            self.plan()
+        self.assertFalse(self.out.exists())
+        self.manifest["client_only_maps"] = ["4"]
         writes, report = self.plan()
         self.assertEqual(report["client_only_maps"], ["4"])
         self.assertTrue(any(str(p).endswith("server/maps/cave/v_001/001_region_c.dat") for p in writes))
@@ -71,6 +75,21 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync.script_bytes(text.encode("gbk")), sync.BOM + text.encode())
         self.assertEqual(sync.script_bytes(sync.BOM + text.encode()), sync.BOM + text.encode())
 
+    def test_tcvn3_script_uses_shared_converter(self):
+        from convert_data_utf8 import TCVN3
+        inverse = {letter: byte for byte, letter in TCVN3.items()}
+        text = 'function main() Talk(1,"Xin chào Đường Môn") end\r\n'
+        raw = bytes(inverse.get(letter, ord(letter)) for letter in text)
+        self.assertEqual(sync.script_bytes(raw), sync.BOM + text.encode())
+        self.put(self.server, "script/npc.lua", raw)
+        writes, _ = self.plan()
+        self.assertEqual(writes[self.out / "server/script/npc.lua"], sync.BOM + text.encode())
+
+    def test_wor_bom_is_accepted_and_preserved(self):
+        self.put(self.client, "maps/cave.wor", sync.BOM + self.wor)
+        writes, _ = self.plan()
+        self.assertEqual(writes[self.out / "server/maps/cave.wor"], sync.BOM + self.wor)
+
     def test_bad_wor_never_publishes_scripts(self):
         for raw in (b"not a map", b"[MAIN]\nrect=5,6,1,2\n"):
             self.put(self.client, "maps/cave.wor", raw)
@@ -83,6 +102,47 @@ class SyncTests(unittest.TestCase):
         writes, report = self.plan()
         self.assertEqual(report["missing_includes"], ["script/global/shared.lua"])
         self.assertFalse(any(p.name == "shared.lua" for p in writes))
+
+    def test_inline_includes_are_checked_without_matching_strings_or_comments(self):
+        source = r'''-- Include("ignored1.lua")
+local text = 'Include("ignored2.lua")'
+--[=[ Include("ignored3.lua") ]=]
+if true then Include("\\script\\inline.lua") end
+Include 'script/sugar.lua'
+function main() Include -- comment between name and argument
+([=[\script\long.lua]=]) end
+'''
+        self.put(self.server, "script/npc.lua", source.encode())
+        _, report = self.plan()
+        self.assertEqual(report["missing_includes"], ["script/inline.lua", "script/long.lua", "script/sugar.lua"])
+        self.assertFalse(self.out.exists())
+
+    def test_dynamic_or_unterminated_include_is_rejected_before_writing(self):
+        for source in ('Include(prefix .. "file.lua")', 'Include("folder/" .. name)', 'Include("unfinished)', '--[=[unfinished'):
+            self.put(self.server, "script/npc.lua", source.encode())
+            with self.assertRaises(sync.SyncError):
+                self.plan()
+            self.assertFalse(self.out.exists())
+
+    def test_client_script_does_not_require_unused_server_script_tree(self):
+        self.put(self.client, "script/npc.lua", b"function main() end")
+        (self.server / "script/npc.lua").unlink()
+        (self.server / "script").rmdir()
+        (self.server / "script").symlink_to(self.base / "outside", target_is_directory=True)
+        writes, report = self.plan()
+        self.assertEqual(writes[self.out / "server/script/npc.lua"], sync.BOM + b"function main() end")
+        self.assertEqual(report["files"][0]["source"], "client SHXT")
+
+    def test_existing_script_does_not_require_either_unused_source_tree(self):
+        self.put(self.out, "server/script/npc.lua", b"-- existing patch")
+        for root in (self.client, self.server):
+            path = root / "script"
+            if path.exists():
+                (path / "npc.lua").unlink()
+                path.rmdir()
+            path.symlink_to(self.base / "outside", target_is_directory=True)
+        writes, _ = self.plan()
+        self.assertNotIn(self.out / "server/script/npc.lua", writes)
 
     def test_path_traversal_and_symlink_escape_are_rejected(self):
         with self.assertRaises(sync.SyncError):
