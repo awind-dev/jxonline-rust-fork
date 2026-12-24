@@ -1902,8 +1902,8 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     let splashed = if is_curse_skill || is_basic {
         Vec::new()
     } else {
-        let radius = sdef.map(|d| d.aoe_radius()).unwrap_or(0.0);
-        crate::pk::splash(&world.player_tables, &mut accounts, attacker_name, &target_key, radius, &blow)
+        let cells = sdef.map_or(0, |d| d.aoe_cells());
+        crate::pk::splash(&world.player_tables, &mut accounts, attacker_name, &target_key, cells, &blow)
     };
     let is_dead = |accounts: &HashMap<String, Account>, acct: &str| {
         accounts.get(acct).and_then(|a| a.role.as_ref()).is_some_and(|r| r.stats.is_dead())
@@ -3388,10 +3388,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
         let root = world.root.lock().expect("root");
         world.player_tables.skill_range_at_level(&root, skill_id, skill_lv) as f64 + 64.0
     };
-                let aoe_radius = if CharacterStats::is_basic_attack(skill_id) {
-                    0.0
+                let aoe_cells = if CharacterStats::is_basic_attack(skill_id) {
+                    0
                 } else {
-                    sdef.map(|d| d.aoe_radius()).unwrap_or(0.0)
+                    sdef.map_or(0, |d| d.aoe_cells())
                 };
                 let seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
@@ -3470,9 +3470,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         let root = world.root.lock().expect("root");
                         d.evaluate_curse(&root, skill_id, skill_lv)
                     };
-                    // Mirrors `KMissle::GetNpcSearcher` (0x0808bb00): use exact `DmgRange * 32.0`
-                    // from `missles.txt` (row 20: 3 cells = 96 px) with no 170px floor or 12-target cap.
-                    let curse_radius = aoe_radius;
+                    let curse_cells = aoe_cells;
                     {
                         let primary = &mut npcs[primary_idx];
                         primary.apply_curse(now, &curse);
@@ -3482,14 +3480,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                     for (idx, other) in npcs.iter_mut().enumerate() {
-                        if idx == primary_idx
+                        if curse_cells == 0
+                            || idx == primary_idx
                             || other.world != tworld
                             || other.kind != 0
                             || other.state.is_dead()
                         {
                             continue;
                         }
-                        if scene_dist(other.x, other.y, tx, ty) > curse_radius {
+                        if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
                             continue;
                         }
                         other.apply_curse(now, &curse);
@@ -3598,7 +3597,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         impact_tick: now + flight_frames,
                         player_ar,
                         seed,
-                        aoe_radius,
+                        aoe_cells,
                         uses_ar,
                         phys_base,
                         elem_base,
@@ -3726,7 +3725,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 // AOE multi-target splash for area/multi-missile skills.
                 // For radial ring skills (`MisslesForm == 3`), center the ring on the caster `(ax, ay)`
                 // instead of the target `(tx, ty)`.
-                if aoe_radius > 0.0 {
+                if aoe_cells > 0 {
                     let is_ring = sdef.is_some_and(|d| d.missles_form == 3);
                     let (cx_aoe, cy_aoe) = if is_ring { (ax, ay) } else { (tx, ty) };
                     let max_splash = if is_ring { 16 } else { 6 };
@@ -3741,7 +3740,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         {
                             continue;
                         }
-                        if scene_dist(other.x, other.y, cx_aoe, cy_aoe) > aoe_radius {
+                        if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
                             continue;
                         }
                         let sdmg = compute_npc_hit_damage(

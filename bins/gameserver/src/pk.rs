@@ -447,13 +447,13 @@ pub fn splash(
     accounts: &mut HashMap<String, Account>,
     a_acct: &str,
     main: &str,
-    radius: f64,
+    cells: i32,
     blow: &Blow,
 ) -> Vec<String> {
     let (Some(attacker), Some(center)) = (role(accounts, a_acct), role(accounts, main)) else {
         return Vec::new();
     };
-    if radius <= 0.0 {
+    if cells <= 0 {
         return Vec::new();
     }
     let mut near: Vec<(f64, String)> = accounts
@@ -467,8 +467,8 @@ pub fn splash(
                 && r.stats.fight_state != 0
                 && relation(attacker, r, k) == Relation::Enemy
         })
+        .filter(|(_, r)| crate::combat::in_skill_cells((center.x, center.y), (r.x, r.y), cells))
         .map(|(k, r)| (scene_dist(r.x, r.y, center.x, center.y), k.clone()))
-        .filter(|(d, _)| *d <= radius)
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     near.truncate(SPLASH_MAX);

@@ -2110,11 +2110,11 @@ fn every_trap_blows_up_once_as_sixteen_missiles_90bg() {
         let rx = listen_to_pushes(&world);
         run_cmd(&world, &format!("cast {trap}"));
         let (x, y) = world.missiles.lock().unwrap().iter().map(|m| (m.x as i32, m.y as i32)).next().unwrap();
-        // Outside of 2 cells: nothing happens.
-        add_target(&world, 1, x + 80, y);
+        // CollidRange=2 excludes targets exactly two cells away.
+        add_target(&world, 1, x + 64, y);
         tick_to(&world, 1, 20);
         assert_eq!(live_skills(&world), [trap]);
-        world.npcs.lock().unwrap()[0].x = x + 40;
+        world.npcs.lock().unwrap()[0].x = x + 32;
         tick_to(&world, 21, 21);
         assert_eq!(live_skills(&world), [blast; 16], "{trap}");
         assert!(world.npcs.lock().unwrap()[0].hp < 1_000_000, "{trap}: the trap itself hurts");
@@ -2358,7 +2358,8 @@ fn every_trap_lies_two_cells_in_front_r5mj() {
 fn trap_351_hits_an_enemy_out_of_reach_of_the_feet_r5mj() {
     let Some(world) = world_for_caster(351) else { return };
     world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().dir = 6;
-    add_target(&world, 1, FLY_ORIGIN.0 + 120, FLY_ORIGIN.1);
+    // One cell past the trap, which lies two cells in front of the caster.
+    add_target(&world, 1, FLY_ORIGIN.0 + 96, FLY_ORIGIN.1);
     run_cmd(&world, "cast 351");
     tick_to(&world, 1, 3);
     assert!(world.npcs.lock().unwrap()[0].hp < 1_000_000);
