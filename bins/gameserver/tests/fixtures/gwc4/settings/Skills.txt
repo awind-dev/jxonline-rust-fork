@@ -1,0 +1,8 @@
+SkillId	SkillStyle	EqtLimit	IsPhysical	LvlSetScript	LvlSetting1	LvlData1	LvlSetting2	LvlData2	LvlSetting3	LvlData3
+131	3	-2	0	passives.lua	addphysicsdamage_p	2:6
+132	3	3	0	passives.lua	addphysicsdamage_p	5:3	deadlystrikeenhance_p	4	attackratingenhance_p	7
+135	0	3	1	passives.lua	physicsenhance_p	1
+141	0	3	1	passives.lua	physicsenhance_p	1
+142	0	3	1	passives.lua	physicsenhance_p	1
+361	0	3	1	passives.lua	physicsenhance_p	1
+252	3	3	0	passives.lua	physicsenhance_p	1

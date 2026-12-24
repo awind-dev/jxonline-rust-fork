@@ -1772,7 +1772,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             );
             let root = world.root.lock().expect("root");
             let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
                 &root,
                 Some(&world.player_tables),
                 &boosted,
@@ -1781,6 +1781,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 base_dmg,
                 ev.event_skill_lv,
                 role.stats.energy,
+                Some(role.stats.equipped_weapon_code()),
                 ev.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut dmg);

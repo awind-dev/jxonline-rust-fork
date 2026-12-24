@@ -101,6 +101,13 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 
 ### 1.6 `KSkill` & `ISkill` (15 hàm) — Sinh đạn, kiểm tra & sự kiện kỹ năng con
 
+**Điều kiện vũ khí của bị động Thiên Nhẫn (`gwc4`)**
+
+- `KSkill::Cast` (`0x08105b70`) gọi `KSkill::CastPassivitySkill` (`0x08100ab0`) mà **không kiểm tra `EqtLimit`**, áp toàn bộ `m_StateAttribs`.
+- `KNpcAttribModify::AttackRatingP` (`0x080ae710`) và `DeadlyStrikeP` (`0x080ae5c0`) cộng thẳng cho mọi vũ khí / tay không.
+- Chỉ `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`) kiểm tra `abs(pMagic->nValue[2])` (tham số 3): `0..=5, 10` = từng loại cận chiến (mâu = `3`), `6` = mọi vũ khí, `7` = tầm xa, `8` = mọi cận chiến, `9` = tay không / loại `10`.
+- Trong Rust, `skills_with_equip_bonus` giữ nguyên bị động đã học; `evaluate_skill_damage_with_passives_and_weapon` chỉ lọc dòng `addphysicsdamage_p` theo `weapon_matches_add_physics_damage_p`.
+
 **Sự kiện bắt đầu của Nga My (`ofs4`, client)**
 
 - `KSkill::LoadSkillLevelData` (`0x08102b70`) duyệt 20 cặp `LvlSetting` và `LvlData`, gọi `GetSkillLevelData` theo cấp.

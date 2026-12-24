@@ -277,6 +277,20 @@ pub fn cold_time_from_add_cold_damage_v(v: i32) -> u64 {
 }
 
 /// `KMissle::GetNpcSearcher` (`0x0808bb00`) + `KRegionSearcher::GetNextNpcRound` (`0x0810a4c0`):
+/// Matches `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`):
+/// checks `abs(param3)` against the equipped weapon code (`-1` unarmed, `detail * 100 + particular`).
+pub fn weapon_matches_add_physics_damage_p(param3: i32, equipped_weapon_code: i32) -> bool {
+    let v = param3.unsigned_abs() as i32;
+    match v {
+        0..=5 | 10 => equipped_weapon_code == v,
+        6 => true,
+        7 => equipped_weapon_code >= 100,
+        8 => (0..=99).contains(&equipped_weapon_code),
+        9 => equipped_weapon_code == -1 || equipped_weapon_code == 10,
+        _ => true,
+    }
+}
+
 /// circle radius is `nRange` cells (`dx*dx + dy*dy <= nRange*nRange`), where 1 cell = 32 scene px.
 pub fn cell_range_to_scene_px(range_cells: i32) -> f64 {
     range_cells.max(0) as f64 * 32.0
@@ -693,6 +707,37 @@ impl SkillDef {
         energy: i32,
         seed: u64,
     ) -> EvaluatedSkillDamage {
+        Self::evaluate_skill_damage_with_passives_and_weapon(
+            root,
+            tables,
+            learned_skills,
+            sdef,
+            skill_id,
+            base_dmg,
+            skill_lv,
+            energy,
+            None,
+            seed,
+        )
+    }
+
+    /// Evaluates skill damage with Energy and the caster's equipped weapon code (`-1` unarmed),
+    /// filtering passive `addphysicsdamage_p` lines by param 3 per `AddPhysicsDamageP` (`0x080b18a0`)
+    /// while keeping weapon-independent passive attributes (e.g. `attackratingenhance_p`,
+    /// `deadlystrikeenhance_p`) active for all weapons per `CastPassivitySkill` (`0x08100ab0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_skill_damage_with_passives_and_weapon(
+        root: &DataRoot,
+        tables: Option<&PlayerTables>,
+        learned_skills: &[PlayerSkill],
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        energy: i32,
+        weapon_code: Option<i32>,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
         let lv = skill_lv.max(1);
         if CharacterStats::is_basic_attack(skill_id) {
             return EvaluatedSkillDamage {
@@ -753,6 +798,11 @@ impl SkillDef {
                         passive_add_cold_time = passive_add_cold_time.max(cold_time_from_add_cold_damage_v(cv));
                     }
                     for (k, (pv1, pv2, pv3)) in pattrs {
+                        if k == "addphysicsdamage_p"
+                            && weapon_code.is_some_and(|wc| !weapon_matches_add_physics_damage_p(pv3, wc))
+                        {
+                            continue;
+                        }
                         let entry = attrs.entry(k).or_insert((0, 0, 0));
                         entry.0 += pv1;
                         if pv2 > 0 && entry.1 == 0 {
@@ -2060,6 +2110,8 @@ impl CharacterStats {
         (learned + bonus).clamp(1, 63)
     }
 
+    /// Skills contributing to damage and auras with the current equipment.
+    /// Weapon changes must not modify the character's learned skills.
     pub fn skills_with_equip_bonus(&self, tables: &PlayerTables) -> Vec<PlayerSkill> {
         self.skills
             .iter()

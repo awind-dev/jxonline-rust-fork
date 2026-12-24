@@ -1800,7 +1800,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             crate::player::EvaluatedSkillDamage::default()
         } else {
             let boosted = attacker.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
                 &root,
                 Some(&world.player_tables),
                 &boosted,
@@ -1809,6 +1809,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 raw,
                 skill_lv,
                 attacker.stats.energy,
+                Some(attacker.stats.equipped_weapon_code()),
                 seed ^ 0x5A5A,
             );
             attacker.stats.snapshot_equip_elem_damage(&mut ev);
@@ -2017,7 +2018,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
             return "fail no_mana\n".to_string();
         }
         let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-        let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+        let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
             &root,
             Some(&world.player_tables),
             &boosted,
@@ -2026,6 +2027,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
             base_dmg,
             lv,
             role.stats.energy,
+            Some(role.stats.equipped_weapon_code()),
             seed ^ 0x5A5A,
         );
         role.stats.snapshot_equip_elem_damage(&mut ev);
@@ -3046,7 +3048,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
                     let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
                         &root,
                         Some(&world.player_tables),
                         &boosted,
@@ -3055,6 +3057,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         base_dmg,
                         lv,
                         role.stats.energy,
+                        Some(role.stats.equipped_weapon_code()),
                         seed ^ 0x5A5A,
                     );
                     role.stats.snapshot_equip_elem_damage(&mut ev);
@@ -3386,7 +3389,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
                     let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
                         &root,
                         Some(&world.player_tables),
                         &boosted,
@@ -3395,6 +3398,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         base_dmg,
                         skill_lv,
                         role.stats.energy,
+                        Some(role.stats.equipped_weapon_code()),
                         seed ^ 0x5A5A,
                     );
                     role.stats.snapshot_equip_elem_damage(&mut ev);
