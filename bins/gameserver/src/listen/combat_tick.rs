@@ -211,7 +211,6 @@ pub(super) fn apply_npc_death_rewards(
             role.stats.level
         ));
     }
-    datau_on_kill(role, out);
     // Verified against `jx_linux_y::KNpc::DeathPunish` (`0x08098140`):
     // loop `m_CurrentTreasure` times; each iteration rolls money OR item.
     if ev.has_drops && ev.treasure > 0 {

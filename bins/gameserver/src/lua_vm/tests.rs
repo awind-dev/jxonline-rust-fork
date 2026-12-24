@@ -2162,6 +2162,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {
@@ -2350,6 +2351,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {

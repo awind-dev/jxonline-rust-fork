@@ -282,6 +282,72 @@ lua_cb!(cb_open_datau, |ctx, _lib, _l| {
     0
 });
 
+lua_cb!(cb_get_give_item_unit, |_ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    let uid = GIVE_ITEMS.with(|g| {
+        if idx >= 1 {
+            g.borrow().get(idx as usize - 1).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    });
+    (lib.pushinteger)(l, uid as i64);
+    1
+});
+
+lua_cb!(cb_get_item_prop, |ctx, lib, l| {
+    let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    if let Some(it) = ctx.player.stats.bag.iter().find(|it| it.uid == uid) {
+        (lib.pushinteger)(l, it.genre as i64);
+        (lib.pushinteger)(l, it.detail as i64);
+        (lib.pushinteger)(l, it.particular as i64);
+        (lib.pushinteger)(l, it.level as i64);
+        (lib.pushinteger)(l, it.series as i64);
+        (lib.pushinteger)(l, 0);
+        6
+    } else {
+        for _ in 0..6 {
+            (lib.pushinteger)(l, 0);
+        }
+        6
+    }
+});
+
+lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
+    let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let idx = (lib.tointegerx)(l, 2, ptr::null_mut());
+    if let Some(m) = (idx >= 1)
+        .then(|| ctx.player.stats.bag.iter().find(|it| it.uid == uid))
+        .flatten()
+        .and_then(|it| it.magic.get(idx as usize - 1))
+    {
+        (lib.pushinteger)(l, m.attr_id as i64);
+        (lib.pushinteger)(l, m.val as i64);
+        (lib.pushinteger)(l, 0);
+        (lib.pushinteger)(l, m.param3 as i64);
+    } else {
+        for _ in 0..4 {
+            (lib.pushinteger)(l, 0);
+        }
+    }
+    4
+});
+
+lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
+    let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let mut removed = false;
+    if let Some(pos) = ctx.player.stats.bag.iter().position(|it| it.uid == uid) {
+        if ctx.player.stats.bag[pos].count > 1 {
+            ctx.player.stats.bag[pos].count -= 1;
+        } else {
+            ctx.player.stats.bag.remove(pos);
+        }
+        removed = true;
+    }
+    (lib.pushinteger)(l, i64::from(removed));
+    1
+});
+
 lua_cb!(cb_noop_zero, |_ctx, lib, l| {
     (lib.pushinteger)(l, 0);
     1

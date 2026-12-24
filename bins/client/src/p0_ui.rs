@@ -118,33 +118,21 @@ pub struct DaTauState {
 
 impl DaTauState {
     pub fn quest_desc(&self) -> String {
-        match self.kind {
-            0 => "Chưa nhận nhiệm vụ. Bấm [Nhận Nhiệm Vụ] để bắt đầu chuỗi Dã Tẩu!".to_string(),
-            1 => format!(
-                "Luyện công diệt quái: Tiêu diệt {} quái vật bất kỳ (Tiến độ: {}/{})",
-                self.need, self.done, self.need
-            ),
-            2 => format!(
-                "Đóng góp ngân lượng: Nộp {} lượng bạc cho Dã Tẩu",
-                self.need
-            ),
-            3 => format!(
-                "Thăm dò giang hồ: Đi Xa Phu tới bản đồ số {} ({})",
-                self.target,
-                if self.done >= 1 { "Đã đến!" } else { "Chưa đến" }
-            ),
-            _ => "Nhiệm vụ Dã Tẩu".to_string(),
-        }
+        let status = match self.kind {
+            0 => "Chưa bắt đầu chuỗi nhiệm vụ Dã Tẩu. Hãy đối thoại với Dã Tẩu để nhận.",
+            1 => "Đang thực hiện nhiệm vụ Dã Tẩu hiện tại. Gặp Dã Tẩu để kiểm tra và trả nhiệm vụ.",
+            2 => "Đã hoàn thành nhiệm vụ! Hãy chọn phần thưởng tại Dã Tẩu.",
+            3 => "Đã nhận thưởng nhiệm vụ gần nhất. Gặp Dã Tẩu để nhận nhiệm vụ tiếp theo.",
+            _ => "Nhiệm vụ Dã Tẩu",
+        };
+        format!(
+            "{status}\nTổng hoàn thành: {} · Chuỗi: {} · Vòng: {} · Lượt hủy còn: {}",
+            self.streak, self.target, self.need, self.done
+        )
     }
 
-    pub fn is_completable(&self, cash: i32) -> bool {
-        if self.reward_ready || self.kind == 0 {
-            return false;
-        }
-        match self.kind {
-            2 => cash >= self.need,
-            _ => self.done >= self.need && self.need > 0,
-        }
+    pub fn is_completable(&self, _cash: i32) -> bool {
+        false
     }
 }
 

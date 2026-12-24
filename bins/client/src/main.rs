@@ -892,6 +892,7 @@ fn spawn_net_reader(
                         || l == "dlg_end"
                         || l == "dlg_close"
                         || l.starts_with("num_input ")
+                        || l.starts_with("give_item_ui ")
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
                         || l == "box_open"
@@ -1438,9 +1439,33 @@ fn network(
             p0.money_box = Some(MoneyPrompt::new(MoneyMove::Ask, max));
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("give_item_ui ") {
+            let mut ps = rest.splitn(3, '|');
+            let title = ps.next().unwrap_or("Giao vật phẩm").trim();
+            let prompt = ps.next().unwrap_or("").trim();
+            let uids: Vec<u32> = inv.bag.iter().map(|it| it.uid).collect();
+            let mut opts: Vec<String> = inv
+                .bag
+                .iter()
+                .map(|it| format!("Giao: {} (x{})", it.name, it.count))
+                .collect();
+            opts.push("Hủy bỏ".to_string());
+            dialog.give_item_uids = Some(uids);
+            dialog.text = if prompt.is_empty() {
+                title.to_string()
+            } else {
+                format!("{title}\n{prompt}")
+            };
+            dialog.options = opts;
+            dialog.open = true;
+            dialog.hovered = None;
+            dialog.page_serial = dialog.page_serial.wrapping_add(1);
+            continue;
+        }
         if msg == "dlg_end" {
             // The server has forgotten the number it asked for before this page.
             p0.money_box = p0.money_box.filter(|m| m.kind != MoneyMove::Ask);
+            dialog.give_item_uids = None;
             dialog.open = true;
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
             dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
@@ -1450,6 +1475,7 @@ fn network(
         }
         if msg == "dlg_close" {
             dialog.open = false;
+            dialog.give_item_uids = None;
             dialog.options.clear();
             dialog.hovered = None;
             continue;
@@ -1667,6 +1693,8 @@ fn network(
                     | ["ok", "box_withdraw"]
                     | ["ok", "shop_close"]
                     | ["ok", "dialog_close"]
+                    | ["ok", "dlg_give"]
+                    | ["ok", "dlg_give_cancel"]
                     | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
@@ -2267,10 +2295,22 @@ fn send_actions(
         let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
-        let _ = net.tx.send(format!("choose {idx}"));
+        if let Some(uids) = dialog.give_item_uids.take() {
+            if let Some(&uid) = uids.get(idx) {
+                let _ = net.tx.send(format!("dlg_give {uid}"));
+            } else {
+                let _ = net.tx.send("dlg_give_cancel".into());
+            }
+        } else {
+            let _ = net.tx.send(format!("choose {idx}"));
+        }
     }
     if std::mem::take(&mut dialog.pending_close) {
-        let _ = net.tx.send("dialog_close".into());
+        if dialog.give_item_uids.take().is_some() {
+            let _ = net.tx.send("dlg_give_cancel".into());
+        } else {
+            let _ = net.tx.send("dialog_close".into());
+        }
     }
     if std::mem::take(&mut dialog.pending_revive) {
         let _ = net.tx.send("revive".into());

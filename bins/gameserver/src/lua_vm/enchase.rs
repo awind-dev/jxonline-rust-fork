@@ -366,6 +366,7 @@ fn bench_ctx<'a>(
         player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: Some(bench),
     })
 }
@@ -520,6 +521,7 @@ fn item_value(ctx: &mut ScriptCtx<'_>, q: ValueQuery) -> Result<f64, String> {
         player: &mut *ctx.player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     let value = call(&st, &mut inner, &script, "CalcItemValue", 1, |lib, l| unsafe {
