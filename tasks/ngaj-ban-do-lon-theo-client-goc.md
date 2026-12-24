@@ -1,10 +1,10 @@
 ---
-status: open
+status: done
 type: task
 priority: 3
 parent: oaq6
 deps: []
-owner:
+owner: yaiba1997
 ---
 
 # [Client] Bản đồ lớn theo client gốc
@@ -20,9 +20,9 @@ Bản đồ lớn khi bấm `Tab` (`bins/client/src/minimap.rs`) hiện đang v�
 
 ## Hoàn thành khi
 
-- [ ] Bản đồ lớn dùng kích thước, vị trí và sprite từ `小地图_浏览版.ini`.
-- [ ] Click tìm đường, nhập tọa độ và `Tab`/`Esc` hoạt động đúng.
-- [ ] `cargo check -p client` và `cargo test -p client minimap` đạt.
+- [x] Bản đồ lớn dùng kích thước, vị trí và sprite từ `小地图_浏览版.ini`.
+- [x] Click tìm đường, nhập tọa độ và `Tab`/`Esc` hoạt động đúng. *(Đã kiểm tra trực tiếp trên client.)*
+- [x] `cargo check -p client` và `cargo test -p client minimap` đạt.
 
 ## Ngoài phạm vi
 

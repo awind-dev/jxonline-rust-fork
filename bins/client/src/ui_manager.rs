@@ -172,8 +172,8 @@ impl UiPointerState {
     }
 }
 
-/// Standard panel widths used by responsive layout math.
-pub const MINIMAP_STRIP_W: f32 = 190.0; // 4px margin + 182px card + 4px pad
+/// Standard panel widths used by responsive layout math (`小地图_小.ini` Width=130).
+pub const MINIMAP_STRIP_W: f32 = 138.0; // 4px margin + 130px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
 pub const MINIMAP_TOP: f32 = 4.0;
 pub const INV_PANEL_W: f32 = crate::bag_layout::MAIN_W * crate::bag_layout::SCALE;
@@ -819,7 +819,8 @@ mod tests {
                 let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
                 let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
                 let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
-                let minimap = Rect { x: w - 4.0 - 182.0, y: m.minimap_top, w: 182.0, h: minimap_h };
+                let minimap_w = MINIMAP_STRIP_W - 8.0;
+                let minimap = Rect { x: w - 4.0 - minimap_w, y: m.minimap_top, w: minimap_w, h: minimap_h };
                 let top_bar = Rect { x: w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
 
                 if !m.minimap_auto_collapsed {
