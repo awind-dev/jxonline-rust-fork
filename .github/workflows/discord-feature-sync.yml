@@ -1,0 +1,219 @@
+name: discord-feature-sync
+
+# Đồng bộ danh sách tính năng SHXT (thân thiện cho người chơi) lên 1 tin nhắn ghim trên Discord.
+# Nguồn ánh xạ: .github/feature-status.json (liên kết tới các Epic/issue trên GitHub).
+#
+# Cấu hình lần đầu:
+# 1. Tạo Discord Webhook cho kênh trạng thái tính năng (vd: 1586047354245484716).
+# 2. Thêm repository secret: DISCORD_FEATURES_WEBHOOK_URL
+# 3. Chạy workflow thủ công (workflow_dispatch) để gửi tin nhắn đầu tiên và lấy message_id trong log.
+# 4. Ghim tin nhắn đó trên Discord và lưu message_id vào repository variable: DISCORD_FEATURES_MESSAGE_ID
+#    (các lần chạy sau sẽ sửa tại chỗ đúng tin nhắn đó, không tạo tin nhắn mới).
+#
+# An toàn: KHÔNG nội suy dữ liệu sự kiện trực tiếp vào shell, pin SHA action, quyền tối thiểu.
+on:
+  issues:
+    types: [opened, closed, reopened]
+  push:
+    branches: [main]
+    paths:
+      - ".github/feature-status.json"
+      - ".github/workflows/discord-feature-sync.yml"
+  schedule:
+    # Chạy 1 lần/ngày (08:00 giờ VN) để bắt các thay đổi liên kết sub-issue không phát sự kiện issues.
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: discord-feature-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync feature status to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DISCORD_FEATURES_WEBHOOK_URL: ${{ secrets.DISCORD_FEATURES_WEBHOOK_URL }}
+          DISCORD_FEATURES_MESSAGE_ID: ${{ vars.DISCORD_FEATURES_MESSAGE_ID }}
+        run: |
+          set -euo pipefail
+
+          CONFIG_FILE=".github/feature-status.json"
+          if [ ! -f "$CONFIG_FILE" ]; then
+            echo "Không tìm thấy $CONFIG_FILE"
+            exit 1
+          fi
+
+          # Gom tất cả số issue/epic duy nhất từ .epic và .epics[]
+          ISSUE_NUMBERS=$(jq -r '
+            [ .groups[].items[] | (.epic // empty), (.epics[]? // empty) ]
+            | map(select(type == "number" and . > 0))
+            | unique
+            | .[]
+          ' "$CONFIG_FILE")
+
+          OWNER="${REPO%%/*}"
+          NAME="${REPO##*/}"
+
+          # Dựng truy vấn GraphQL lấy state và subIssuesSummary cho mọi issue được ánh xạ
+          FIELDS=""
+          while IFS= read -r num; do
+            [ -z "$num" ] && continue
+            FIELDS="${FIELDS} i${num}: issue(number: ${num}) { number state subIssuesSummary { completed total } }"
+          done <<< "$ISSUE_NUMBERS"
+
+          if [ -n "$FIELDS" ]; then
+            QUERY=$(jq -n \
+              --arg owner "$OWNER" \
+              --arg name "$NAME" \
+              --arg fields "$FIELDS" \
+              '{ query: ("query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) {" + $fields + " } }"), variables: { owner: $owner, name: $name } }')
+
+            GQL_RESP=$(curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$QUERY" \
+              "https://api.github.com/graphql")
+
+            GQL_ERRORS=$(printf '%s' "$GQL_RESP" | jq -r 'if (.errors | type) == "array" and (.errors | length) > 0 then (.errors | map(.message) | join("; ")) else "" end')
+            if [ -n "$GQL_ERRORS" ]; then
+              echo "Cảnh báo GraphQL: $GQL_ERRORS"
+            fi
+          else
+            GQL_RESP='{"data":{"repository":{}}}'
+          fi
+
+          UPDATED_AT=$(TZ="Asia/Ho_Chi_Minh" date "+%d/%m/%Y %H:%M")
+
+          PAYLOAD=$(jq -n \
+            --slurpfile cfg_arr "$CONFIG_FILE" \
+            --argjson gql "$GQL_RESP" \
+            --arg updated_at "$UPDATED_AT" \
+            '
+            ($cfg_arr[0]) as $cfg
+            | ($gql.data.repository // {}) as $repo
+            | def clip($s; $n):
+                if ($s == null) then ""
+                elif ($s | length) > $n then ($s[0:($n - 3)] + "...")
+                else $s end;
+              def resolve_item($item):
+                ([ ($item.epic // empty), ($item.epics[]? // empty) ]
+                  | map(select(type == "number" and . > 0))
+                  | map($repo["i\(.)"] // null)
+                  | map(select(. != null))) as $issues
+                | ($issues | length) as $count
+                | ([$issues[] | (.subIssuesSummary.completed // 0)] | add // 0) as $done
+                | ([$issues[] | (.subIssuesSummary.total // 0)] | add // 0) as $total
+                | ($count > 0 and all($issues[]; .state == "CLOSED")) as $all_closed
+                | ($total > 0 and $done == $total) as $all_sub_done
+                | ($done > 0) as $any_sub_done
+                | (
+                    if $all_closed or $all_sub_done or ($item.status == "done") then "done"
+                    elif $any_sub_done or ($item.status == "in_progress") then "in_progress"
+                    else "planned"
+                    end
+                  ) as $status
+                | (
+                    if $status == "done" then "✅"
+                    elif $status == "in_progress" then "🚧"
+                    else "⏳"
+                    end
+                  ) as $icon
+                | (
+                    if $status != "done" and $total > 0 then " (\($done)/\($total))"
+                    else ""
+                    end
+                  ) as $progress
+                | { status: $status, line: "\($icon) \($item.name)\($progress)" };
+
+            ([ $cfg.groups[]
+              | .name as $gname
+              | ([ .items[] | resolve_item(.) ]) as $rows
+              | {
+                  name: clip($gname; 256),
+                  value: clip(($rows | map(.line) | join("\n")); 1024),
+                  inline: false,
+                  rows: $rows
+                }
+            ]) as $raw_fields
+            | ([ $raw_fields[].rows[] ]) as $all_rows
+            | ($all_rows | map(select(.status == "done")) | length) as $c_done
+            | ($all_rows | map(select(.status == "in_progress")) | length) as $c_prog
+            | ($all_rows | map(select(.status == "planned")) | length) as $c_plan
+            | {
+                allowed_mentions: { parse: [] },
+                embeds: [
+                  {
+                    title: clip(($cfg.title // "Tính năng SHXT - Trạng thái hỗ trợ"); 256),
+                    description: clip(
+                      "Cập nhật trạng thái các tính năng trong phạm vi **Sơn Hà Xã Tắc (SHXT)**.\n" +
+                      "✅ Đã hỗ trợ (**\($c_done)**)  •  🚧 Đang làm (**\($c_prog)**)  •  ⏳ Sắp tới (**\($c_plan)**)";
+                      4096
+                    ),
+                    color: 3447003,
+                    fields: ($raw_fields | map({ name, value, inline })),
+                    footer: {
+                      text: "Tự động đồng bộ từ GitHub Issues • Cập nhật: \($updated_at) (GMT+7)"
+                    }
+                  }
+                ]
+              }
+            ')
+
+          # Kiểm tra giới hạn kích thước embed của Discord
+          printf '%s' "$PAYLOAD" | jq -e '
+            .embeds[0] as $e
+            | ($e.title | length) <= 256
+            and ($e.description | length) <= 4096
+            and ($e.fields | length) <= 25
+            and all($e.fields[]; (.name | length) <= 256 and (.value | length) <= 1024)
+            and (
+              (($e.title | length) + ($e.description | length) + ($e.footer.text | length) +
+               ([$e.fields[] | (.name | length) + (.value | length)] | add // 0)) <= 6000
+            )
+          ' > /dev/null
+
+          if [ -z "$DISCORD_FEATURES_WEBHOOK_URL" ]; then
+            echo "Chưa cấu hình secret DISCORD_FEATURES_WEBHOOK_URL, chạy ở chế độ dry-run."
+            printf '%s' "$PAYLOAD" | jq .
+            exit 0
+          fi
+
+          # Bỏ query string nếu người dùng lỡ dán kèm ?thread_id=... khi lưu URL
+          WEBHOOK_BASE="${DISCORD_FEATURES_WEBHOOK_URL%%\?*}"
+
+          if [ -n "$DISCORD_FEATURES_MESSAGE_ID" ]; then
+            if ! [[ "$DISCORD_FEATURES_MESSAGE_ID" =~ ^[0-9]+$ ]]; then
+              echo "Biến DISCORD_FEATURES_MESSAGE_ID không hợp lệ (chỉ được chứa chữ số)."
+              exit 1
+            fi
+            curl --fail-with-body -sS -X PATCH \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              "${WEBHOOK_BASE}/messages/${DISCORD_FEATURES_MESSAGE_ID}" > /dev/null
+            echo "Đã cập nhật tin nhắn Discord ${DISCORD_FEATURES_MESSAGE_ID} thành công."
+          else
+            RESP=$(curl --fail-with-body -sS -X POST \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              "${WEBHOOK_BASE}?wait=true")
+            MSG_ID=$(printf '%s' "$RESP" | jq -r '.id // empty')
+            echo "Đã tạo tin nhắn Discord mới với id: ${MSG_ID}"
+            if [ -n "$MSG_ID" ]; then
+              echo "::notice::Hãy ghim tin nhắn ${MSG_ID} trên Discord và lưu vào repo variable DISCORD_FEATURES_MESSAGE_ID=${MSG_ID} để các lần sau sửa tại chỗ."
+            fi
+          fi
+          
