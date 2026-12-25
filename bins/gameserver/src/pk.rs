@@ -48,6 +48,8 @@ pub struct Punish {
     pub item: i32,
     /// Chance that one worn item falls.
     pub equip: i32,
+    /// `死亡掉落经验上限` (`0` = no cap).
+    pub max_exp_loss: i32,
 }
 
 /// `PKRate.ini` and `PKPunish.txt`.
@@ -59,6 +61,10 @@ pub struct PkConfig {
     pub killer_add: i32,
     pub enmity_add: i32,
     pub be_killed_add: i32,
+    pub butcher_pk_exercise: i32,
+    pub not_sub_pk_exp_pct: i32,
+    pub not_enmity_exp_pct: i32,
+    pub not_fight_exp_pct: i32,
     pub punish: [Punish; MAX_PK_VALUE as usize + 1],
 }
 
@@ -76,6 +82,7 @@ impl PkConfig {
                         money: col("携带金钱"),
                         item: col("道具物品"),
                         equip: col("身上装备"),
+                        max_exp_loss: tab.get_int(i + 2, "死亡掉落经验上限", 0).max(0),
                     };
                 }
             }
@@ -87,6 +94,10 @@ impl PkConfig {
             killer_add: ini.get_int("PK", "KillerPKFaction", 1),
             enmity_add: ini.get_int("PK", "EnmityPK", 2),
             be_killed_add: ini.get_int("PK", "BeKilled", -1),
+            butcher_pk_exercise: ini.get_int("PK", "ButcherPKExercise", 1),
+            not_sub_pk_exp_pct: ini.get_int("PK", "NotSubPKExpPercent", -50),
+            not_enmity_exp_pct: ini.get_int("PK", "NotEnmityExpPercent", -50),
+            not_fight_exp_pct: ini.get_int("PK", "NotFightExpPercent", -80),
             punish,
         }
     }
@@ -500,15 +511,23 @@ fn roll(seed: u64, n: u64) -> u64 {
     (z ^ (z >> 31)) % n.max(1)
 }
 
-/// `KNpc::DeathCalcPKValue`: PK value that `killer` gets for the death of `victim`.
+/// `KPlayer::GetExpPercent` (`0x080bf7f0`): percent in `-100..=100`.
+pub fn exp_percent(exp: i32, next_exp: i32) -> i32 {
+    if next_exp <= 0 {
+        return 0;
+    }
+    ((exp as i64 * 100) / next_exp as i64).clamp(-100, 100) as i32
+}
+
+/// `KNpc::DeathCalcPKValue` (`0x080948c0`): PK value that `killer` gets for the death of `victim`.
 fn killer_gain(cfg: &PkConfig, victim: &Role, killer: &Role, k_acct: &str) -> i32 {
     if victim.revenge.as_ref().is_some_and(|r| r.active && r.aim == k_acct) {
         let launcher = killer.revenge.as_ref().is_some_and(|r| r.launcher);
         return if launcher { cfg.enmity_add } else { 0 };
     }
-    if victim.stats.level <= 50 && killer.stats.level * 2 >= victim.stats.level * 3 && victim.stats.pk_mode == 0 {
-        let free = base_camp(&killer.stats) == CAMP_FREE || killer.stats.pk_mode == 2;
-        return if free { cfg.killer_add } else { cfg.faction_add };
+    // Butcher (Đồ sát, mode 2) killing a Luyện công (mode 0) player grants `ButcherPKExercise` at ANY level.
+    if killer.stats.pk_mode == 2 && victim.stats.pk_mode == 0 {
+        return cfg.butcher_pk_exercise;
     }
     0
 }
@@ -519,7 +538,11 @@ fn punish(r: &mut Role, row: Punish, trading: bool, seed: u64) -> (i32, i32, Vec
     let part = |v: i32, permille: i32| (v.max(0) as i64 * permille as i64 / 1000) as i32;
     // `KPlayer::DirectAddExp`: EXP can go down to `-next_exp`. The level stays.
     let before = s.exp;
-    s.exp = (s.exp - part(s.next_exp, row.exp)).max(-s.next_exp);
+    let mut loss = part(s.next_exp, row.exp);
+    if row.max_exp_loss > 0 {
+        loss = loss.min(row.max_exp_loss);
+    }
+    s.exp = (s.exp - loss).max(-s.next_exp);
     let lost_exp = before - s.exp;
     let lost_money = part(s.cash, row.money);
     s.cash -= lost_money;
@@ -594,7 +617,13 @@ fn settle(
     let (lost_exp, lost_money, ground) = if by_player {
         let row = cfg.punish[v.stats.pk_value.clamp(0, MAX_PK_VALUE) as usize];
         let out = punish(v, row, trading, seed);
-        v.stats.set_pk_value(v.stats.pk_value + cfg.be_killed_add);
+        let pct_after = exp_percent(v.stats.exp, v.stats.next_exp);
+        if pct_after > cfg.not_sub_pk_exp_pct {
+            v.stats.set_pk_value(v.stats.pk_value + cfg.be_killed_add);
+        }
+        if pct_after <= cfg.not_fight_exp_pct {
+            v.stats.pk_mode = 0;
+        }
         out
     } else {
         let (exp, money, dropped) = v.stats.apply_npc_death_punish();

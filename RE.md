@@ -1066,6 +1066,20 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 |---|---|---|---|
 | `KNpc::ModifyAllMaxRes(int, int)` | `0x08091b90` | Khi khắc hệ (phạm vi SHXT, bỏ `m_CurrentFiveElementsEnhance`/`m_CurrentFiveElementsResist` đời sau), hạ cả 5 kháng tối đa thêm `series_delta / 7` (`0x5d9f7391 >> 8` = chia `700` sau khi nhân `100`). | `combat.rs` (`mitigate_channel`) |
 | `KNpc::ReceiveDamage` / `CalcCurRes` | `0x080a1dd0` / `0x08090320` | Trừ `seriesdamage_p` vào kháng **chưa cắt** trước khi áp kháng tối đa đã hạ. | `player.rs` (`resistances_raw_and_max`), `pk.rs` (`strike`) |
+
+---
+
+## Phần 20 - Điểm PK Đồ sát, trần kinh nghiệm và giới hạn âm (`#357`)
+
+Đối chiếu `data/server/settings/npc/PKRate.ini` và `data/server/settings/npc/player/PKPunish.txt`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DeathCalcPKValue` | `0x080948c0` | Đồ sát (`pk_mode == 2`) giết Luyện công (`pk_mode == 0`) cộng `ButcherPKExercise` (`1`) ở mọi cấp (bỏ nhánh cấp `<= 50`). | `pk.rs` (`killer_gain`) |
+| `KPlayer::GetExpPercent` | `0x080bf7f0` | `exp * 100 / next_exp`, kẹp `-100..=100`. | `pk.rs` (`exp_percent`) |
+| `KPlayer::PkPunish` | `0x080cd340` | Đọc trần `死亡掉落经验上限` (`PKPunish.txt`: PK 0 = `500000`, khác để trống = không trần). Khi `pct <= NotSubPKExpPercent` (`-50`), không giảm điểm PK. | `pk.rs` (`punish`, `settle`) |
+| `c2sPKApplyEnmity` | `0x080f36c0` | Từ chối cừu sát khi `pct <= NotEnmityExpPercent` (`-50`). | `listen/commands.rs` |
+| `c2sPKApplyChangeNormalFlag` | `0x080f1d20` | Từ chối bật Chiến đấu/Đồ sát và đưa về Luyện công khi `pct <= NotFightExpPercent` (`-80`). | `listen/commands.rs`, `pk.rs` (`settle`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 
