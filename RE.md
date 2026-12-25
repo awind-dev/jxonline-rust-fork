@@ -1226,3 +1226,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 |---|---|---|---|
 | `KNpc::DeathPunish(int, int, int)` | `0x08098140` | Nhánh chết do quái (`0x08098347`): cấp `<= 10` mất `2%` `next_exp`, cấp `>= 11` mất `3%` (`next_exp > 99_999` chia `100` trước rồi nhân tỷ lệ); tối đa `130_000` (`0x1fbd0`); có tổ đội nhân `(7 - n) / 7`; không vượt quá `exp` hiện có. | `player.rs` (`apply_npc_death_punish_with_team`) |
 | `KTeam::GetAroundTeammateNum(int)` | `0x080e4ee0` | Đếm đồng đội khác (**không tính chính người chết**) cùng bản đồ có `GetDistanceSquare <= 0xfffff` (`1_048_575`, tức khoảng cách `< 1024` MPS). | `combat.rs` (`around_teammate_count`) |
+
+---
+
+## Phần 20 - Kích hoạt ngũ hành ô ngựa (`#310`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm / Bảng | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemList::GetEquipEnhance(int nPlace, int bIgnoreAllActive)` | `0x08078f20` | Với cả hai nhánh `bIgnoreAllActive != 0` (`0x08078f42..0x08078f4a`) và `bIgnoreAllActive == 0` (`0x08078f69..0x08078f6f`), nếu `(unsigned)(nPlace - 10) <= 4` thì trả `3` trực tiếp trước khi tra `ms_ActivedEquip`. Trong phạm vi SHXT chỉ áp ô ngựa (`nPlace == 10`). | `player.rs` (`equip_active_count` trả `3` cho `slot == 10` khi không hỏng; giữ nguyên điều kiện đang cưỡi trong `compute_equip_bonuses`) |
+| `KItemList::GetActiveAttribNum(int nItemIdx)` | `0x08079030` | Duyệt các ô `0..15`, gọi `GetEquipEnhance(slot, 0)`. | `player.rs` (`equip_active_count`) |
+| `KItemList::ms_ActivedEquip` | `0x082b1080` | `slot 10: [10, 10]` (ô 11..14 là sau SHXT, không đưa vào). | `item.rs` (`ACTIVATED_BY[10] = [10, 10]`) |
