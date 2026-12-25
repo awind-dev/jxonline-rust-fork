@@ -860,10 +860,16 @@ pub enum LuaDialog {
         text: String,
         options: Vec<(String, String)>,
     },
+    Prise {
+        text: String,
+        options: Vec<(String, String, u8)>,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub struct ScriptPlayerView {
+    /// Character name of the player running the script; empty when there is no player.
+    pub name: String,
     /// Party of the player (spec R9); default = no party.
     pub team: ScriptTeamView,
     pub world: i32,
@@ -944,12 +950,26 @@ pub struct ScriptOutcome {
     pub return_int: Option<i64>,
     /// `PutMessage(msg)` global/local banner messages.
     pub put_messages: Vec<String>,
+    /// Server-wide broadcasts queued by `Msg2SubWorld`, `AddGlobalNews`, `AddGlobalCountNews`.
+    pub broadcasts: Vec<BroadcastOp>,
     /// True if `SetTimer` or `StopTimer` modified the player's `timer_task_id` / `timer_rest_frames`.
     pub timer_changed: bool,
     /// Deferred mission operations queued by Lua (`OpenMission`, `StartMissionTimer`, ...).
     pub mission_ops: Vec<MissionOp>,
     /// Deferred NPC operations queued by Lua (`AddNpc`, `DelNpc`, `RevivalAllNpc`, ...).
     pub npc_ops: Vec<NpcOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BroadcastOp {
+    /// `Msg2SubWorld(msg)` (`0x0811bd10`) -> `KPlayerChat::SendSystemInfo(0, 0, ...)`.
+    /// Sent to all online players in this gameserver; capped at 256 bytes.
+    SystemInfo { msg: String },
+    /// `AddGlobalNews(msg)` (`0x081325c0`) -> `BroadcastGlobal` (`bType = 0`); capped at 300 bytes.
+    GlobalNews { msg: String },
+    /// `AddGlobalCountNews(msg, count)` (`0x081323e0`) -> `BroadcastGlobal` (`bType = 1`);
+    /// capped at 300 bytes; omitted or `<= 0` count defaults to `1`.
+    GlobalCountNews { msg: String, count: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1010,6 +1030,8 @@ pub struct LuaWorldSnapshot {
     pub world_mission_values: HashMap<i32, Vec<i32>>,
     /// Map-level `SubWorld.m_MissionArray.m_szMissionString[100][200]` (`LuaGetMissionString`, `0x0811d5a0`).
     pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
+    /// `(world_id, revive_id) -> (mps_x, mps_y)` from `RevivePos.ini` (`GetRevivalPosFromId`).
+    pub revive_positions: HashMap<(i32, i32), (i32, i32)>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1021,12 +1043,29 @@ impl Default for LuaWorldSnapshot {
             missions: HashMap::new(),
             world_mission_values: HashMap::new(),
             world_mission_strings: HashMap::new(),
+            revive_positions: HashMap::new(),
         }
     }
 }
 
 thread_local! {
     static LUA_WORLD_SNAPSHOT: RefCell<LuaWorldSnapshot> = RefCell::new(LuaWorldSnapshot::default());
+    static GIVE_ITEMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct GiveItemsGuard(Vec<u32>);
+
+impl Drop for GiveItemsGuard {
+    fn drop(&mut self) {
+        GIVE_ITEMS.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_give_items(uids: Vec<u32>) -> GiveItemsGuard {
+    let prev = GIVE_ITEMS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), uids));
+    GiveItemsGuard(prev)
 }
 
 pub struct LuaWorldSnapshotGuard(LuaWorldSnapshot);
@@ -1066,6 +1105,7 @@ struct ScriptCtx<'a> {
     outcome: ScriptOutcome,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
     str_stack: Vec<String>,
+    rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
 }
@@ -1169,14 +1209,15 @@ fn register_jx_api(st: &LuaState) {
         ("CalcItemCount", cb_calc_item_count),
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
-        ("Msg2SubWorld", cb_msg2player),
-        ("AddGlobalNews", cb_msg2player),
-        ("AddGlobalCountNews", cb_msg2player),
+        ("Msg2SubWorld", cb_msg2subworld),
+        ("AddGlobalNews", cb_add_global_news),
+        ("AddGlobalCountNews", cb_add_global_count_news),
         ("NewWorld", cb_new_world),
         ("IsWorldLoaded", cb_is_world_loaded),
         ("GetWorldPos", cb_get_world_pos),
         ("SetPos", cb_set_pos),
         ("SetRevPos", cb_set_rev_pos),
+        ("SetTempRevPos", cb_set_temp_rev_pos),
         ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
         ("SetProtectTime", cb_set_protect_time),
@@ -1292,6 +1333,18 @@ fn register_jx_api(st: &LuaState) {
         ("AddPlayerEvent", cb_add_player_event),
         ("BT_GetData", cb_bt_get_data),
         ("GiveItemUI", cb_give_item_ui),
+        ("GetGiveItemUnit", cb_get_give_item_unit),
+        ("GetItemProp", cb_get_item_prop),
+        ("GetItemMagicAttrib", cb_get_item_magic_attrib),
+        ("RemoveItemByIndex", cb_remove_item_by_index),
+        ("Prise", cb_prise),
+        ("GetByte", cb_get_byte),
+        ("SetByte", cb_set_byte),
+        ("SetRandSeed", cb_set_rand_seed),
+        ("C_Random", cb_c_random),
+        ("GetTiredDegree", cb_noop_zero),
+        ("GetAccount", cb_get_account),
+        ("WriteLog", cb_write_log),
         ("CalcFreeItemCellCount", cb_calc_free_item_cell_count),
         ("GetGameTime", cb_get_game_time),
         ("PARTNER_GetCurPartner", cb_partner_get_cur_partner),
@@ -1404,6 +1457,7 @@ fn run_loaded_script(
         player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     ctx.included

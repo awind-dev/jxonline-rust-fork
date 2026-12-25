@@ -38,6 +38,8 @@ pub struct DialogState {
     pub hovered: Option<usize>,
     pub pending_choose: Option<usize>,
     pub pending_close: bool,
+    /// When `Some`, this dialog is a `GiveItemUI` prompt mapping choice index -> bag item UID.
+    pub give_item_uids: Option<Vec<u32>>,
     /// Bumped on every `dlg_end` so a follow-up page can ignore the click still held.
     pub page_serial: u64,
     pub held_click: HeldClickGuard,
