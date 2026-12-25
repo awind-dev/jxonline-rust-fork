@@ -408,7 +408,7 @@ pub(super) fn emit_script_outcome(
         role.open_shop_at = Some((role.world, role.x, role.y));
         role.open_shop_id = shop_id;
         role.open_ktc = false;
-        out.push_str(&format!("shop_open {shop_id}\n"));
+        out.push_str(&format!("shop_open {shop_id} sell_qty=1\n"));
     }
     if outcome.open_box {
         role.open_box_at = Some((role.world, role.x, role.y));
@@ -6265,8 +6265,21 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return "fail sell <uid>\n".to_string();
+                return "fail sell <uid> [qty]\n".to_string();
             };
+            let requested_qty = match parts.next() {
+                None => None,
+                Some(raw) if !raw.is_empty() && raw.bytes().all(|c| c.is_ascii_digit()) => {
+                    match raw.parse::<u16>() {
+                        Ok(q) if q > 0 => Some(q),
+                        _ => return "fail sell <uid> [qty]\n".to_string(),
+                    }
+                }
+                Some(_) => return "fail sell <uid> [qty]\n".to_string(),
+            };
+            if parts.next().is_some() {
+                return "fail sell <uid> [qty]\n".to_string();
+            }
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -6286,18 +6299,30 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.bag[idx].is_sellable() {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
                 }
-                let gain = role.stats.bag[idx].sell_price();
+                let available = role.stats.bag[idx].count.max(1);
+                let sell_qty = match requested_qty {
+                    None => available,
+                    Some(q) if q <= available => q,
+                    Some(_) => {
+                        return "msg Số lượng bán không hợp lệ!\nfail bad_qty\n".to_string();
+                    }
+                };
+                let gain = role.stats.bag[idx].sell_price_for_qty(sell_qty);
                 let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
-                let item = role.stats.bag.remove(idx);
-                let cnt = item.count;
-                let iname = item.name;
+                let iname = if sell_qty == available {
+                    role.stats.bag.remove(idx).name
+                } else {
+                    let item = &mut role.stats.bag[idx];
+                    item.count = available - sell_qty;
+                    item.name.clone()
+                };
                 role.stats.cash = next_cash;
                 role.stat_dirty = false;
-                if cnt > 1 {
+                if sell_qty > 1 {
                     format!(
-                        "msg Đã bán x{cnt} [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
+                        "msg Đã bán x{sell_qty} [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
                     )

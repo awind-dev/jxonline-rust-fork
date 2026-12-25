@@ -200,8 +200,24 @@ fn sale_preview_uses_existing_stack_price_including_saturation() {
         ..Default::default()
     };
     let popup = ShopConfirmState::for_item(&inv.bag[0], false);
+    // Matches `ClientItem::sell_price()` / `KBuySell::Sell` (`0x081fbd50`):
+    // `price.max(0).saturating_mul(count) / 4`.
     assert_eq!(popup.total(), i64::from(i32::MAX / 4));
     assert_eq!(popup.command(&inv, false).as_deref(), Some("sell 17"));
+}
+
+#[test]
+fn sale_preview_rounds_low_price_partial_stack_like_server_353_475() {
+    let mut cheap = item(false);
+    cheap.price = 3;
+    cheap.count = 10;
+    let mut popup = ShopConfirmState::for_item(&cheap, false);
+    assert_eq!(popup.total(), 7); // 30 / 4
+    for (qty, expected) in [(1, 0), (2, 1), (3, 2), (7, 5), (10, 7)] {
+        popup.qty = qty;
+        popup.input = qty.to_string();
+        assert_eq!(popup.total(), expected, "qty={qty}");
+    }
 }
 
 #[test]

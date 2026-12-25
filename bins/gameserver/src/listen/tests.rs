@@ -4917,6 +4917,182 @@ end
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_sell_475_partial_stack_validation_and_rounding() {
+    let Some(world) = world_with_role("acc_sell") else { return };
+    let mut acct = Some("acc_sell".to_string());
+
+    let make_stack = |uid: u32, price: i32, count: u16| {
+        let mut it = ItemCatalog::make_horse(uid, "Thuốc thử", 1, "a.spr");
+        it.genre = 1;
+        it.price = price;
+        it.count = count;
+        it
+    };
+
+    // 0) shop_open advertises sell_qty=1
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell").unwrap().role.as_mut().unwrap();
+        let mut out = String::new();
+        let outcome = ScriptOutcome {
+            open_shop: Some(7),
+            ..Default::default()
+        };
+        emit_script_outcome(
+            String::new(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.quest_guide,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        assert!(out.contains("shop_open 7 sell_qty=1\n"), "out={out}");
+        assert_eq!(role.open_shop_id, 7);
+        role.stats.cash = 100;
+        role.stats.set_fight_state(0);
+        role.stats.bag.clear();
+        role.stats.bag.push(make_stack(101, 3, 10));
+        role.stats.bag.push(make_stack(102, 100, 5));
+    }
+
+    // 1) Invalid args, extra args, and missing UID must not change cash or bag.
+    for cmd in [
+        "sell 101 0",
+        "sell 101 -1",
+        "sell 101 +3",
+        "sell 101 11",
+        "sell 101 abc",
+        "sell 101 2 extra",
+        "sell 999 1",
+        "sell 999",
+    ] {
+        let reply = command(cmd, &mut acct, 1, &world);
+        assert!(
+            reply.contains("fail ") || reply.contains("ok sell fail"),
+            "cmd={cmd} reply={reply}"
+        );
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100, "cmd={cmd}");
+        assert_eq!(role.stats.bag.len(), 2, "cmd={cmd}");
+        assert_eq!(role.stats.bag[0].count, 10, "cmd={cmd}");
+        assert_eq!(role.stats.bag[0].uid, 101, "cmd={cmd}");
+    }
+
+    // 2) Partial sell of low-price item (price=3, qty=3 -> 9/4 = 2) keeps UID and decreases count.
+    let reply = command("sell 101 3", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 101\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 102);
+        let it = role.stats.bag.iter().find(|i| i.uid == 101).expect("remaining stack keeps uid");
+        assert_eq!(it.count, 7);
+    }
+
+    // 3) Selling exact remaining qty (7 -> 21/4 = 5) removes stack.
+    let reply = command("sell 101 7", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 101\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 107);
+        assert!(!role.stats.bag.iter().any(|i| i.uid == 101));
+    }
+
+    // 4) Backward-compatible `sell <uid>` sells full stack (5 * 100 / 4 = 125).
+    let reply = command("sell 102", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 102\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 232);
+        assert!(role.stats.bag.is_empty());
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
+    let Some(world) = world_with_role("acc_sell_guard") else { return };
+    let mut acct = Some("acc_sell_guard".to_string());
+    let Some(_peer_world) = world_with_role("acc_sell_peer") else { return };
+    let _ = _peer_world;
+
+    let add_stack = || {
+        let mut it = ItemCatalog::make_horse(201, "Thuốc quý", 1, "a.spr");
+        it.genre = 1;
+        it.price = 100;
+        it.count = 5;
+        it
+    };
+
+    // 1) Cash overflow must not reduce stack or change cash.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.stats.cash = i32::MAX - 10;
+        role.stats.set_fight_state(0);
+        role.open_shop_id = 7;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.stats.bag = vec![add_stack()];
+    }
+    let reply = command("sell 201 2", &mut acct, 1, &world);
+    assert!(reply.contains("fail cash_overflow"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, i32::MAX - 10);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+
+    // 2) Lost shop condition (moved far away) must not sell.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 100;
+        role.open_shop_at = Some((role.world, role.x + 10_000, role.y));
+    }
+    let reply = command("sell 201 1", &mut acct, 1, &world);
+    assert!(reply.contains("fail need_npc"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+
+    // 3) Active trade session must block partial sell.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.open_shop_id = 7;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+    }
+    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+        id: 1,
+        requester: "acc_sell_guard".to_string(),
+        target: "acc_sell_peer".to_string(),
+        accepted: true,
+        created_tick: 0,
+        offers: Default::default(),
+        locked: [false, false],
+        confirmed: [false, false],
+    });
+    let reply = command("sell 201 1", &mut acct, 1, &world);
+    assert!(reply.contains("fail trading"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn addskill_351_level_up_script_conditions_and_milestones_329() {
     let Some(world) = world_for_missiles() else { return };
     assert_eq!(
