@@ -4559,7 +4559,7 @@ fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
         .expect("instantiate diff good");
     assert_eq!(buy_price, expected_shop_price);
     assert_eq!(it.price, expected_base_price);
-    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
+    assert_eq!(it.sell_price(), expected_base_price.max(0).saturating_mul(it.count.max(1) as i32) / 4);
 }
 
 #[test]
