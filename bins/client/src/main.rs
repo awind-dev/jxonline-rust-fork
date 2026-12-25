@@ -504,10 +504,10 @@ fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
         DmgElem::Poison => Color::srgb_u8(0x66, 0xE6, 0x66),
     };
     let (msg, px) = match (style.fatal, style.crit) {
-        (false, false) => (format!("-{dmg}"), 18),
-        (false, true) => (format!("-{dmg}!"), 21),
-        (true, false) => (format!("Chí tử -{dmg}"), 22),
-        (true, true) => (format!("Chí tử -{dmg}!"), 22),
+        (false, false) => (format!("-{dmg}"), 14),
+        (false, true) => (format!("-{dmg}!"), 16),
+        (true, false) => (format!("Chí tử -{dmg}"), 17),
+        (true, true) => (format!("Chí tử -{dmg}!"), 17),
     };
     (msg, col, px)
 }
@@ -4518,7 +4518,7 @@ fn show_npcs(
                     }
                 }
                 if dmg > 0 && state_by_id.contains_key(&npc_id) {
-                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18);
+                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
             CombatEvent::PlayerMiss { npc_id } => {
@@ -5658,15 +5658,15 @@ mod tests {
         let (m2, c2, px2) = format_hit_float(800, HitStyle::default());
         assert_eq!((c1, px1), (c2, px2));
         assert_eq!(m2, "-800");
-        assert_eq!(px1, 18);
+        assert_eq!(px1, 14);
 
         let (m_crit, c_fire, px_crit) = format_hit_float(320, HitStyle { elem: DmgElem::Fire, crit: true, fatal: false });
         assert_eq!(m_crit, "-320!");
-        assert_eq!(px_crit, 21);
+        assert_eq!(px_crit, 16);
         assert_ne!(c_fire, c1);
 
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
-        assert_eq!(px_fatal, 22);
+        assert_eq!(px_fatal, 17);
     }
 }
