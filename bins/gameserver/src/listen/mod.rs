@@ -30,7 +30,7 @@ use crate::player::{
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
 
-const TICK: Duration = Duration::from_millis(1000 / 18);
+const TICK: Duration = Duration::from_micros(1_000_000 / 18);
 
 pub(crate) enum ActiveDialog {
     AdminCard(crate::admin_card::Dialog),
@@ -928,6 +928,7 @@ pub fn serve(
         .max(1);
     let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
+    let mut next_tick = started;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1139,7 +1140,14 @@ pub fn serve(
                 println!("tick {}  up {}s", now, started.elapsed().as_secs());
             }
         }
-        thread::sleep(TICK);
+        next_tick += TICK;
+        let now_inst = Instant::now();
+        if next_tick > now_inst {
+            thread::sleep(next_tick - now_inst);
+        } else {
+            // Avoid burst catch-up if a tick stalled longer than one frame.
+            next_tick = now_inst;
+        }
     }
 }
 

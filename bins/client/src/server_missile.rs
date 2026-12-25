@@ -263,6 +263,12 @@ pub(crate) fn tick_server_missiles(
             commands.entity(*e).despawn();
             return false;
         }
+        if flown >= m.new.life {
+            // Stop drawing once local flight time ends so a late `mend` never freezes the sprite
+            // at the edge of its range; keep the entity briefly in case `mend` plays a burst.
+            *vis = Visibility::Hidden;
+            return true;
+        }
         let (mut at, mut heading) = (m.new.position(ticks), m.new.heading(ticks));
         if m.new.move_kind == MOVE_FOLLOW {
             let step = m.new.flown(ticks) - m.new.flown(ticks - dt * GAME_FPS);
