@@ -22,6 +22,13 @@ fn uk2n_passive_speed_applies_once_without_weapon_gate() {
         }
         assert_eq!(stats.run_speed, run_speed, "learning aura 86 does not activate it");
     }
+    // The base speed is 0 (KPlayer::SetBaseSpeedAndRadius 0x080bf6a0), so gear and passive add up once (#297).
+    let mut worn = crate::pk::tests::item(9298, 0);
+    worn.magic = vec![crate::item::MagicLine { attr_id: 115, val: 35, param3: 0 }];
+    stats.equipped[2] = Some(worn);
+    assert!(stats.stat_line(&tables).contains(" as=100 cs=65 "));
+    assert_eq!(stats.attack_interval_ms(&tables, 1), 500, "18 * 100 / (100 + 65 + 35) = 9 frames");
+    stats.equipped[2] = None;
     stats.skills.clear();
     assert!(stats.refresh_passives(&tables, || &root));
     assert!(stats.stat_line(&tables).contains(" as=0 cs=0 "));

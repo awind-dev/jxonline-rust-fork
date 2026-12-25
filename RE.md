@@ -1489,3 +1489,24 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KItemList::_CheckImmediaExchange` | `0x08075ed0` | Từ chối khi `KPlayer::CheckTrading != 0`; kiểm tra `_CheckIsImmediaItemSkill(5, hand, 1)` và `!_CheckImmediaSameGDPItem(hand, 1)`. | `bins/gameserver/src/listen/commands.rs` (`bindpotion`) |
 | `KItemList::ExchangeItemHand` (`case 7`) | `0x0807e180` | Nhấc, đặt và hoán đổi vật phẩm `1×1` trong `m_Room[5]` (`nPlace = 7`); từ chối khi đang giao dịch (`CheckTrading`), kích thước `>= 2`, trùng GDP (`CheckSameParticularType`) hoặc `genre == 6` thiếu cờ `m_aryBaseAttrib[4].nValue[0]`. | `bins/gameserver/src/listen/commands.rs` (`swapqpot`, `clearqpot`), `bins/client/src/hud_ui.rs` (`HeldOrigin::QuickSlot`) |
 | `KItemList::EatMecidine` | `0x0807c190` / `0x0807c830` | Hỗ trợ `nPlace == 7` cho `genre == 1, 5, 6`. Với `genre == 6`, `detail == 1 \| 2`: gọi Lua `"main"`, tiêu hao 1 đơn vị khi script trả về `0` (nếu trả khác `0` hoặc gọi lỗi thì giữ nguyên); đứng dậy nếu đang `do_sit`. Ghi chú: nhánh `detail == 0` (thi triển skill theo `参数1`) và gắn skill vào ô nhanh (`SetImmediaObj` `nType == 4`) nằm ngoài phạm vi `#485`. | `bins/gameserver/src/listen/commands.rs` (`usepotion`, `execute_magic_script_item`) |
+
+---
+
+## Tốc độ nền, hồi phục trúng đòn và kháng theo cấp (`#297`)
+
+Đọc trực tiếp mã máy của `re/dump/jx_linux_y` bằng `objdump` (REA MCP không có trong phiên làm việc):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::SetBaseSpeedAndRadius` | `0x080bf6a0` | Người chơi: đi `5` (`+0x1530`), chạy `10` (`+0x1534`), tốc độ đánh `0` (`+0x153c`), tốc độ ra chiêu `0` (`+0x1540`), hồi phục trúng đòn `0` (`+0x1550`), và `0x78` tại `+0x1544`. Con số `20/20` là mặc định của **quái** (`KNpcTemplate::InitNpcBaseData`), không phải của người chơi. | Không cộng nền: `eb.attack_speed`, `eb.cast_speed`, `eb.hit_recover` chỉ gồm bonus |
+| `KNpc::RestoreNpcBaseInfo` | `0x0809d060` | Chép ba giá trị nền trên vào các trường hiện tại `+0x190c/+0x1910`, `+0x1914/+0x1918`, `+0x191c/+0x1920`; bonus trang bị và Lua cộng tiếp vào đó, mỗi nguồn một lần. | `compute_equip_bonuses` |
+| `KNpcSet::LoadPlayerBaseValue` | `0x080b5560` | Đọc `[Common]` của `BaseValue.ini`: `HurtFrame` (mặc định `12`), `RunSpeed` (`10`), `WalkSpeed` (`5`), `AttackFrame` (`18`), `CastFrame` (`18`). | `PlayerTables::load` |
+| `KNpc::Load` | `0x080a0d40` | Chép `AttackFrame`, `CastFrame`, `HurtFrame` vào `+0x17f0`, `+0x17f4`, `+0x17ec`. Đây là số khung hoạt ảnh, không phải tốc độ. | `attack_frame`, `cast_frame`, `hurt_frame` |
+| `KNpc::DoAttack` / `DoOrdinSkill` | `0x08096ba0` / `0x0809c160` | Số khung = `khung * 100 / (100 + tốc độ)`, với tốc độ hiện tại (nền `0` + bonus). | `action_total_frames` |
+| `KNpc::DoHurt` | `0x08099270` | Người chơi khựng `max(1, 12 * (100 - HitRecover) / 100)` khung; tỉ lệ khựng luôn 50%, không phụ thuộc `HitRecover`. | `CombatStatus::try_do_hurt` nhận `tables.hurt_frame` (trước đây viết cứng `10`) |
+| `KPlayer::SetBaseResistData` | `0x080c5210` | Gọi năm hàm dưới với hệ (`+0x28`), cấp (`+0x20`) và cờ chuyển sinh. Được gọi khi nạp nhân vật (`KPlayer::Load` `0x080d8a90`). `KPlayer::LevelUp` (`0x080c8f30`) gọi lại năm hàm đó ở cả hai chiều tăng và giảm cấp. | `SeriesGrowth::base_resistances`, tính lại từ cấp mỗi lần đọc |
+| `KLevelAdd::GetFireResist` / `GetColdResist` / `GetPoisonResist` / `GetLightResist` / `GetPhysicsResist` | `0x080db5a0` / `0x080db610` / `0x080db680` / `0x080db6f0` / `0x080db760` | `giá trị bảng * cấp / 100`, làm tròn về `0`. Hệ ngoài `0..4` hoặc cấp ngoài `1..200` trả `0`. Khi cấp trên `120` và giá trị bảng âm thì dùng cấp `120`. Nhánh sàn kháng khi đã chuyển sinh nằm ngoài phạm vi SHXT, không cài đặt. | `resist_at_level` |
+
+- Cột kháng của `level_add.txt` vì vậy là giá trị ở cấp `100`, không phải giá trị cố định. Ví dụ hệ Mộc có kháng lôi `25`: cấp `1` là `0`, cấp `50` là `12`, cấp `90` là `22`.
+- Bonus trang bị và kỹ năng cộng vào kháng nền trước, sau đó mới áp giới hạn kháng tối đa (`KNpc::CalcDamage` `0x0809e790`, `CalcCurRes` `0x08090320`).
+- `BaseValue.ini` và các dòng dữ liệu của `level_add.txt` giống nhau ở client SHXT và server.

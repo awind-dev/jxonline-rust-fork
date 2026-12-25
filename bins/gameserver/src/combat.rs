@@ -2437,7 +2437,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     }
     if role.stats.life > 0 && dmg > 0 {
         role.status
-            .try_do_hurt(now, 10, eb.hit_recover, false, seed ^ 0x4855_5254);
+            .try_do_hurt(now, player_tables.hurt_frame, eb.hit_recover, false, seed ^ 0x4855_5254);
     }
     role.pending_events.push(format!("phit {npc_id} {dmg}"));
 
