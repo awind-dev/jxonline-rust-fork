@@ -355,6 +355,13 @@ pub(super) fn emit_script_outcome(
     if outcome.open_datau {
         emit_datau_lines(role, true, out);
     }
+    if outcome.killed_player {
+        crate::listen::clear_role_effects_on_death(role);
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+    }
     for (obj_id, w, x, y, label) in &outcome.minimap_objs {
         out.push_str(&format!("minimap_obj {obj_id} {w} {x} {y} {}\n", clean_line(label)));
     }
