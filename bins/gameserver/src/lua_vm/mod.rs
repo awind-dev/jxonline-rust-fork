@@ -1111,6 +1111,31 @@ struct TabFileData {
     rows: Vec<Vec<String>>,
 }
 
+pub(super) struct PlayerSlot {
+    pub(super) view: ScriptPlayerView,
+    pub(super) outcome: ScriptOutcome,
+    pub(super) dirty: bool,
+}
+
+impl PlayerSlot {
+    pub(super) fn new(view: ScriptPlayerView) -> Self {
+        Self {
+            view,
+            outcome: ScriptOutcome::default(),
+            dirty: false,
+        }
+    }
+}
+
+/// Output of a multi-player Lua script execution: the caller's outcome (which also carries
+/// world-level `broadcasts`, `mission_ops`, `npc_ops`, `return_int`) plus every other online
+/// player that was mutated or sent messages/dialogs via `PlayerIndex`.
+#[derive(Clone, Debug)]
+pub struct MultiScriptOutcome {
+    pub caller: ScriptOutcome,
+    pub others: HashMap<u32, (ScriptPlayerView, ScriptOutcome)>,
+}
+
 struct ScriptCtx<'a> {
     lib: &'static LuaLib,
     root: &'a DataRoot,
@@ -1119,13 +1144,67 @@ struct ScriptCtx<'a> {
     included: HashSet<String>,
     tab_files: HashMap<String, Rc<TabFileData>>,
     ini_files: HashMap<String, IniFileData>,
-    player: &'a mut ScriptPlayerView,
-    outcome: ScriptOutcome,
+    caller_pid: u32,
+    players: HashMap<u32, PlayerSlot>,
+    world_broadcasts: Vec<BroadcastOp>,
+    world_mission_ops: Vec<MissionOp>,
+    world_npc_ops: Vec<NpcOp>,
+    return_int: Option<i64>,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
     str_stack: Vec<String>,
     rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
+}
+
+impl<'a> ScriptCtx<'a> {
+    /// Mirrors `GetPlayerIndex(lua_State*)` (`0x0811db20`): reads Lua global `PlayerIndex`.
+    /// Returns `None` if `nil`, non-numeric, `<= 0`, or refers to an offline / unknown player.
+    pub(super) unsafe fn current_player_id(&self, l: *mut c_void) -> Option<u32> {
+        let top = (self.lib.gettop)(l);
+        (self.lib.getglobal)(l, c"PlayerIndex".as_ptr());
+        let ty = (self.lib.lua_type)(l, -1);
+        let mut ok: c_int = 0;
+        let val = if ty == LUA_TNUMBER {
+            (self.lib.tonumberx)(l, -1, &mut ok)
+        } else {
+            0.0
+        };
+        (self.lib.settop)(l, top);
+        if ok == 0 || !val.is_finite() {
+            return None;
+        }
+        let trunc = val.trunc() as i64;
+        if trunc <= 0 || trunc > u32::MAX as i64 {
+            return None;
+        }
+        let pid = trunc as u32;
+        self.players.contains_key(&pid).then_some(pid)
+    }
+
+    pub(super) unsafe fn cur_player(&self, l: *mut c_void) -> Option<&ScriptPlayerView> {
+        let pid = self.current_player_id(l)?;
+        self.players.get(&pid).map(|s| &s.view)
+    }
+
+    pub(super) unsafe fn cur_slot_mut(&mut self, l: *mut c_void) -> Option<&mut PlayerSlot> {
+        let pid = self.current_player_id(l)?;
+        let slot = self.players.get_mut(&pid)?;
+        slot.dirty = true;
+        Some(slot)
+    }
+
+    pub(super) fn caller_view(&self) -> &ScriptPlayerView {
+        &self.players.get(&self.caller_pid).expect("caller slot").view
+    }
+
+    pub(super) fn caller_slot_mut(&mut self) -> &mut PlayerSlot {
+        self.players.get_mut(&self.caller_pid).expect("caller slot")
+    }
+
+    pub(super) unsafe fn cur_world(&self, l: *mut c_void) -> i32 {
+        self.cur_player(l).unwrap_or_else(|| self.caller_view()).world
+    }
 }
 
 unsafe fn get_ctx<'a>(l: *mut c_void) -> Option<&'a mut ScriptCtx<'a>> {
@@ -1411,6 +1490,63 @@ fn script_cache_key(script_vpath: &str) -> String {
     script_vpath.trim().replace('/', "\\").to_ascii_lowercase()
 }
 
+/// Checks whether `script_vpath` or any transitively `Include(...)`d script references
+/// `PlayerIndex` (or contains a dynamic `Include(expr)` whose target cannot be resolved statically).
+/// Used by `run_role_script_arg_at` to avoid snapshotting all online players for scripts that
+/// never switch `PlayerIndex`.
+pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = vec![script_vpath.to_string()];
+    while let Some(vpath) = stack.pop() {
+        let key = script_cache_key(&vpath);
+        if !visited.insert(key) {
+            continue;
+        }
+        let Ok(code) = root.read_text(&vpath) else {
+            continue;
+        };
+        if code.contains("PlayerIndex") {
+            return true;
+        }
+        for line in code.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("--") {
+                continue;
+            }
+            // Strip trailing single-line comments when scanning for `Include(...)`.
+            let active = trimmed.split("--").next().unwrap_or("");
+            let mut rest = active;
+            while let Some(pos) = rest.find("Include") {
+                let before_ok = pos == 0
+                    || !rest.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                        && rest.as_bytes()[pos - 1] != b'_';
+                let after = &rest[pos + "Include".len()..];
+                let after_ws = after.trim_start();
+                if before_ok && after_ws.starts_with('(') {
+                    let arg = after_ws[1..].trim_start();
+                    if let Some(quote) = arg.bytes().next().filter(|&b| b == b'"' || b == b'\'') {
+                        let qchar = quote as char;
+                        if let Some(end_q) = arg[1..].find(qchar) {
+                            let raw = &arg[1..1 + end_q];
+                            let norm = raw.replace("\\\\", "\\");
+                            if !norm.is_empty() {
+                                stack.push(norm);
+                            }
+                        } else {
+                            return true;
+                        }
+                    } else {
+                        // Dynamic `Include(var)`: cannot prove it does not use `PlayerIndex`.
+                        return true;
+                    }
+                }
+                rest = after;
+            }
+        }
+    }
+    false
+}
+
 pub fn run_script_with_arg(
     root: &DataRoot,
     tables: &PlayerTables,
@@ -1420,6 +1556,34 @@ pub fn run_script_with_arg(
     arg_idx: i64,
     player: &mut ScriptPlayerView,
 ) -> Result<ScriptOutcome, String> {
+    let snap_pid = LUA_WORLD_SNAPSHOT.with(|s| s.borrow().self_player_id);
+    let caller_pid = if snap_pid > 0 { snap_pid } else { 1 };
+    let res = run_script_multi(
+        root,
+        tables,
+        loaded_worlds,
+        script_vpath,
+        func_name,
+        arg_idx,
+        caller_pid,
+        player,
+        HashMap::new(),
+    )?;
+    Ok(res.caller)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_multi(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    arg_idx: i64,
+    caller_pid: u32,
+    caller: &mut ScriptPlayerView,
+    other_players: HashMap<u32, ScriptPlayerView>,
+) -> Result<MultiScriptOutcome, String> {
     let code = root
         .read_text(script_vpath)
         .map_err(|e| format!("read {script_vpath}: {e}"))?;
@@ -1435,7 +1599,7 @@ pub fn run_script_with_arg(
         let st = map.get(&key).expect("script vm");
         // Keep Lua globals from `main` when the player picks a dialog option.
         let reload_script = !existed || func_name.trim() == "main" || func_name.trim().is_empty();
-        run_loaded_script(
+        run_loaded_script_multi(
             st,
             root,
             tables,
@@ -1444,12 +1608,16 @@ pub fn run_script_with_arg(
             &code,
             func_name,
             arg_idx,
-            player,
+            caller_pid,
+            caller,
+            other_players,
             reload_script,
         )
     })
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn run_loaded_script(
     st: &LuaState,
     root: &DataRoot,
@@ -1462,12 +1630,55 @@ fn run_loaded_script(
     player: &mut ScriptPlayerView,
     reload_script: bool,
 ) -> Result<ScriptOutcome, String> {
-    let player_world = player.world;
+    let snap_pid = LUA_WORLD_SNAPSHOT.with(|s| s.borrow().self_player_id);
+    let caller_pid = if snap_pid > 0 { snap_pid } else { 1 };
+    run_loaded_script_multi(
+        st,
+        root,
+        tables,
+        loaded_worlds,
+        script_vpath,
+        code,
+        func_name,
+        arg_idx,
+        caller_pid,
+        player,
+        HashMap::new(),
+        reload_script,
+    )
+    .map(|m| m.caller)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_loaded_script_multi(
+    st: &LuaState,
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    code: &str,
+    func_name: &str,
+    arg_idx: i64,
+    caller_pid: u32,
+    caller: &mut ScriptPlayerView,
+    other_players: HashMap<u32, ScriptPlayerView>,
+    reload_script: bool,
+) -> Result<MultiScriptOutcome, String> {
+    let caller_pid = if caller_pid > 0 { caller_pid } else { 1 };
+    let player_world = caller.world;
     let subworld_id = if loaded_worlds.contains_key(&player_world) {
         player_world
     } else {
         0
     };
+    let mut players = HashMap::with_capacity(other_players.len() + 1);
+    for (pid, view) in other_players {
+        if pid > 0 && pid != caller_pid {
+            players.insert(pid, PlayerSlot::new(view));
+        }
+    }
+    players.insert(caller_pid, PlayerSlot::new(caller.clone()));
+
     let mut ctx = ScriptCtx {
         lib: st.lib,
         root,
@@ -1476,8 +1687,12 @@ fn run_loaded_script(
         included: HashSet::new(),
         tab_files: TAB_FILES.with(|t| t.borrow().clone()),
         ini_files: INI_FILES.with(|t| t.borrow().clone()),
-        player,
-        outcome: ScriptOutcome::default(),
+        caller_pid,
+        players,
+        world_broadcasts: Vec::new(),
+        world_mission_ops: Vec::new(),
+        world_npc_ops: Vec::new(),
+        return_int: None,
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,
@@ -1490,8 +1705,8 @@ fn run_loaded_script(
         (st.lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
         (st.lib.pushnumber)(st.ptr, subworld_id as f64);
         (st.lib.setglobal)(st.ptr, c"SubWorld".as_ptr());
-        // Original KPlayer sets SCRIPT_PLAYERINDEX before NPC scripts run.
-        (st.lib.pushnumber)(st.ptr, 1.0);
+        // Mirrors `SetPlayerIndex(L, caller_pid)` (`0x08115910`): matches `GetTeamMember(n)`.
+        (st.lib.pushinteger)(st.ptr, caller_pid as i64);
         (st.lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
     }
 
@@ -1520,7 +1735,7 @@ fn run_loaded_script(
                             let mut ok: c_int = 0;
                             let v = (st.lib.tointegerx)(st.ptr, -1, &mut ok);
                             if ok != 0 {
-                                ctx.outcome.return_int = Some(v);
+                                ctx.return_int = Some(v);
                             }
                         }
                         (st.lib.settop)(st.ptr, -2);
@@ -1543,9 +1758,28 @@ fn run_loaded_script(
 
     TAB_FILES.with(|t| *t.borrow_mut() = ctx.tab_files.clone());
     INI_FILES.with(|t| *t.borrow_mut() = ctx.ini_files.clone());
+    // Atomicity: on script error, neither caller nor any teammate is modified.
     exec_res?;
     call_res?;
-    Ok(ctx.outcome)
+
+    let mut caller_slot = ctx.players.remove(&caller_pid).expect("caller slot");
+    *caller = caller_slot.view;
+    caller_slot.outcome.return_int = ctx.return_int;
+    caller_slot.outcome.broadcasts = ctx.world_broadcasts;
+    caller_slot.outcome.mission_ops = ctx.world_mission_ops;
+    caller_slot.outcome.npc_ops = ctx.world_npc_ops;
+
+    let mut others = HashMap::new();
+    for (pid, slot) in ctx.players {
+        if slot.dirty {
+            others.insert(pid, (slot.view, slot.outcome));
+        }
+    }
+
+    Ok(MultiScriptOutcome {
+        caller: caller_slot.outcome,
+        others,
+    })
 }
 
 

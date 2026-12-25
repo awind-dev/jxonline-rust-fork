@@ -5384,3 +5384,225 @@ end
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_handles_logout() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_listen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script/global")).unwrap();
+    std::fs::write(
+        dir.join("script/global/teamhead.lua"),
+        "function OtherPlayer(Player1Index, Fun, param1, param2)\n\
+         \tOldPlayer = PlayerIndex\n\
+         \tPlayerIndex = Player1Index\n\
+         \tResult = Fun(param1, param2)\n\
+         \tPlayerIndex = OldPlayer\n\
+         \treturn Result\n\
+         end\n",
+    )
+    .unwrap();
+    let ok_script = r"\script\npc_pidx_ok.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_ok.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function give_mate(tid, amt)\n\
+         \tlocal cur = GetTask(tid)\n\
+         \tSetTask(tid, cur + 1)\n\
+         \tPay(50)\n\
+         \tEarn(amt)\n\
+         \tAddEventItem(\"Tín Vật Đồng Đội\")\n\
+         \tMsg2Player(\"Tin nhắn cho đồng đội\")\n\
+         \tSay(\"Hội thoại cho đồng đội\", 1, \"Đồng ý/OnCancel\")\n\
+         \treturn GetName()\n\
+         end\n\
+         function main()\n\
+         \tlocal mate_id = GetTeamMember(2)\n\
+         \tlocal mate_name = OtherPlayer(mate_id, give_mate, 321, 300)\n\
+         \tSetTask(321, 99)\n\
+         \tEarn(120)\n\
+         \tAddEventItem(\"Tín Vật Đội Trưởng\")\n\
+         \tMsg2Player(\"Tin nhắn cho \" .. tostring(mate_name))\n\
+         \tSay(\"Hội thoại cho đội trưởng\", 0)\n\
+         end\n",
+    )
+    .unwrap();
+    let err_script = r"\script\npc_pidx_err.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_err.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function mutate_mate()\n\
+         \tSetTask(321, 777)\n\
+         \tEarn(5000)\n\
+         \tMsg2Player(\"Khong duoc gui\")\n\
+         end\n\
+         function main()\n\
+         \tSetTask(321, 888)\n\
+         \tEarn(4000)\n\
+         \tOtherPlayer(GetTeamMember(2), mutate_mate)\n\
+         \terror(\"abort_transaction\")\n\
+         end\n",
+    )
+    .unwrap();
+    let mate_pid = crate::team::fnv1a("mate");
+    let logout_script = r"\script\npc_pidx_logout.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_logout.lua"),
+        format!(
+            "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+             function touch_mate()\n\
+             \tlocal t = GetTask(321)\n\
+             \tlocal c = GetCash()\n\
+             \tSetTask(321, 555)\n\
+             \tEarn(999)\n\
+             \tMsg2Player(\"Khong gui cho nguoi da thoat\")\n\
+             \treturn (t == nil and c == 0) and 1 or 0\n\
+             end\n\
+             function main()\n\
+             \tlocal old_mate = {mate_pid}\n\
+             \tlocal safe = OtherPlayer(old_mate, touch_mate)\n\
+             \tSetTask(323, safe)\n\
+             \tMsg2Player(\"Xong kiem tra nguoi thoat\")\n\
+             end\n"
+        ),
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let world = World {
+        accounts: Mutex::new(HashMap::new()),
+        admin_card_accounts: HashSet::new(),
+        spawn_world: 53,
+        spawn_x: 1000,
+        spawn_y: 1000,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (1000, 1000))]),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Mutex::new({
+            let mk_dialog_npc = |id: u32, name: &str, script: &str| {
+                let mut n = test_npc(53, id, 1000, 1000, name);
+                n.kind = 3;
+                n.script = script.into();
+                n
+            };
+            vec![
+                mk_dialog_npc(1, "NpcOk", ok_script),
+                mk_dialog_npc(2, "NpcErr", err_script),
+                mk_dialog_npc(3, "NpcLogout", logout_script),
+            ]
+        }),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx1, _rx1) = std::sync::mpsc::channel();
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx1);
+        txs.insert(2, tx2);
+    }
+    assert!(enter_role(&world, "leader", "DoiTruong", 1).starts_with("ok "));
+    assert!(enter_role(&world, "mate", "DongDoi", 2).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get_mut("leader").unwrap().role.as_mut().unwrap();
+        r1.stats.cash = 1000;
+        r1.stats.tasks.insert(321, 5);
+        let r2 = accounts.get_mut("mate").unwrap().role.as_mut().unwrap();
+        r2.stats.cash = 200;
+        r2.stats.tasks.insert(321, 10);
+    }
+
+    // Form a party: leader (slot 1), mate (slot 2).
+    world.teams.lock().unwrap().make_for_test("leader", &["mate"]);
+    let mut a1 = Some("leader".to_string());
+    while rx2.try_recv().is_ok() {}
+
+    // 1. Happy path: talk to NpcOk -> updates both leader and mate atomically & pushes to each.
+    let reply = command("talk 1", &mut a1, 1, &world);
+    assert!(reply.contains("ok talk\n"), "reply={reply}");
+    assert!(reply.contains("msg Tin nhắn cho DongDoi\n"), "reply={reply}");
+    assert!(reply.contains("dlg_text Hội thoại cho đội trưởng\n"), "reply={reply}");
+    assert!(!reply.contains("Tin nhắn cho đồng đội"), "caller must not receive mate's msg");
+
+    let mut mate_push = String::new();
+    while let Ok(chunk) = rx2.try_recv() {
+        mate_push.push_str(&chunk);
+    }
+    assert!(mate_push.contains("msg Tin nhắn cho đồng đội\n"), "mate_push={mate_push}");
+    assert!(mate_push.contains("dlg_text Hội thoại cho đồng đội\n"), "mate_push={mate_push}");
+    assert!(mate_push.contains("stat "), "mate must receive updated stats: {mate_push}");
+
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        let r2 = accounts.get("mate").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99));
+        assert_eq!(r1.stats.cash, 1120);
+        assert_eq!(r1.stats.event_items.get("Tín Vật Đội Trưởng").copied(), Some(1));
+        assert_eq!(r2.stats.tasks.get(&321).copied(), Some(11));
+        assert_eq!(r2.stats.cash, 450); // 200 - 50 + 300
+        assert_eq!(r2.stats.event_items.get("Tín Vật Đồng Đội").copied(), Some(1));
+        assert!(r2.dialog.is_some(), "mate should have active dialog set");
+    }
+
+    // 2. Error mid-script: talk to NpcErr -> NEITHER leader NOR mate changes, no push to mate.
+    let err_reply = command("talk 2", &mut a1, 1, &world);
+    assert!(err_reply.starts_with("fail lua "), "err_reply={err_reply}");
+    assert!(rx2.try_recv().is_err(), "mate must not receive any push on Lua error");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        let r2 = accounts.get("mate").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99));
+        assert_eq!(r1.stats.cash, 1120);
+        assert_eq!(r2.stats.tasks.get(&321).copied(), Some(11));
+        assert_eq!(r2.stats.cash, 450);
+    }
+
+    // 3. Teammate logs out -> script targeting logged-out PlayerIndex sees nil/0, does not mutate caller.
+    disconnect_session(&world, Some("mate"), 2);
+    let logout_reply = command("talk 3", &mut a1, 1, &world);
+    assert!(logout_reply.contains("ok talk\n"), "logout_reply={logout_reply}");
+    assert!(logout_reply.contains("msg Xong kiem tra nguoi thoat\n"), "logout_reply={logout_reply}");
+    assert!(!logout_reply.contains("Khong gui cho nguoi da thoat"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&323).copied(), Some(1));
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99), "caller task untouched");
+        assert_eq!(r1.stats.cash, 1120, "caller cash untouched");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

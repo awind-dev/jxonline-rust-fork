@@ -9,19 +9,24 @@ lua_cb!(cb_new_world, |ctx, lib, l| {
     let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let tx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     let ty = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
-    if let Some(&(sx, sy)) = ctx.loaded_worlds.get(&wid) {
+    let loaded_target = ctx.loaded_worlds.get(&wid).copied();
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    if let Some((sx, sy)) = loaded_target {
         let (mps_x, mps_y) = if tx == 0 && ty == 0 {
             (sx, sy)
         } else {
             (tx.saturating_mul(32), ty.saturating_mul(32))
         };
-        ctx.player.world = wid;
-        ctx.player.x = mps_x;
-        ctx.player.y = mps_y;
-        ctx.outcome.warped = Some((wid, mps_x, mps_y));
+        slot.view.world = wid;
+        slot.view.x = mps_x;
+        slot.view.y = mps_y;
+        slot.outcome.warped = Some((wid, mps_x, mps_y));
         (lib.pushinteger)(l, 1);
     } else {
-        ctx.outcome
+        slot.outcome
             .messages
             .push(format!("Bản đồ {wid} chưa được tải, tạm ở lại bản đồ hiện tại."));
         (lib.pushinteger)(l, 0);
@@ -36,9 +41,13 @@ lua_cb!(cb_is_world_loaded, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_world_pos, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.world as i64);
-    (lib.pushinteger)(l, (ctx.player.x / 32) as i64);
-    (lib.pushinteger)(l, (ctx.player.y / 32) as i64);
+    let (w, tx, ty) = ctx
+        .cur_player(l)
+        .map(|p| (p.world, p.x / 32, p.y / 32))
+        .unwrap_or((0, 0, 0));
+    (lib.pushinteger)(l, w as i64);
+    (lib.pushinteger)(l, tx as i64);
+    (lib.pushinteger)(l, ty as i64);
     3
 });
 
@@ -47,9 +56,11 @@ lua_cb!(cb_set_pos, |ctx, lib, l| {
     let ty = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     let mps_x = tx.saturating_mul(32);
     let mps_y = ty.saturating_mul(32);
-    ctx.player.x = mps_x;
-    ctx.player.y = mps_y;
-    ctx.outcome.warped = Some((ctx.player.world, mps_x, mps_y));
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.x = mps_x;
+        slot.view.y = mps_y;
+        slot.outcome.warped = Some((slot.view.world, mps_x, mps_y));
+    }
     0
 });
 
@@ -58,13 +69,16 @@ lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
     // `SetRevPos(rev_id)` uses current world; `SetRevPos(world_id, rev_id)` uses explicit world_id (or current if < 0).
     // Valid lookup updates BOTH login `rev_pos` and session `death_rev_pos`; invalid lookup leaves both unchanged.
     let top = (lib.gettop)(l);
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        return 0;
+    };
     let (wid, idx) = if top >= 2 {
         let w = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
         let i = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-        (if w < 0 { ctx.player.world } else { w }, i)
+        (if w < 0 { slot.view.world } else { w }, i)
     } else if top == 1 {
         let i = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-        (ctx.player.world, i)
+        (slot.view.world, i)
     } else {
         return 0;
     };
@@ -78,8 +92,8 @@ lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
     });
     match lookup {
         Some(Some((x, y))) => {
-            ctx.player.stats.rev_pos = (wid, idx);
-            ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+            slot.view.stats.rev_pos = (wid, idx);
+            slot.view.stats.death_rev_pos = Some(crate::player::DeathRevPos {
                 world: wid,
                 rev_id: idx,
                 mps: Some((x, y)),
@@ -89,8 +103,8 @@ lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
             // Invalid `(wid, idx)` in RevivePos table: leave both points unchanged (`0x080c4936`).
         }
         None => {
-            ctx.player.stats.rev_pos = (wid, idx);
-            ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+            slot.view.stats.rev_pos = (wid, idx);
+            slot.view.stats.death_rev_pos = Some(crate::player::DeathRevPos {
                 world: wid,
                 rev_id: idx,
                 mps: None,
@@ -107,20 +121,23 @@ lua_cb!(cb_set_temp_rev_pos, |ctx, lib, l| {
     // - 1 arg `(rev_id)`: lookup on current world; on failure fallback to map 57 (0xc720, 0x18f40).
     // - >= 3 args `(world, mps_x, mps_y)`: set directly without lookup.
     let top = (lib.gettop)(l);
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        return 0;
+    };
     if top >= 3 {
         let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
         let mps_x = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
         let mps_y = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
-        ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+        slot.view.stats.death_rev_pos = Some(crate::player::DeathRevPos {
             world: wid,
             rev_id: 0,
             mps: Some((mps_x, mps_y)),
         });
     } else if top == 1 {
-        let wid = ctx.player.world;
+        let wid = slot.view.world;
         let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
         let found = LUA_WORLD_SNAPSHOT.with(|cell| cell.borrow().revive_positions.get(&(wid, idx)).copied());
-        ctx.player.stats.death_rev_pos = Some(match found {
+        slot.view.stats.death_rev_pos = Some(match found {
             Some((x, y)) => crate::player::DeathRevPos {
                 world: wid,
                 rev_id: idx,
@@ -137,12 +154,16 @@ lua_cb!(cb_set_temp_rev_pos, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_fight_state, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.fight_state as i64);
+    let val = ctx.cur_player(l).map(|p| p.stats.fight_state).unwrap_or(0);
+    (lib.pushinteger)(l, val as i64);
     1
 });
 
 lua_cb!(cb_set_fight_state, |ctx, lib, l| {
-    ctx.player.stats.set_fight_state((lib.tointegerx)(l, 1, ptr::null_mut()) as i32);
+    let val = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.set_fight_state(val);
+    }
     0
 });
 
@@ -155,34 +176,47 @@ lua_cb!(cb_set_protect_time, |_ctx, lib, l| {
 
 lua_cb!(cb_add_station, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if id > 0 && !ctx.player.stats.stations.contains(&id) {
-        ctx.player.stats.stations.push(id);
+    if id > 0 {
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            if !slot.view.stats.stations.contains(&id) {
+                slot.view.stats.stations.push(id);
+            }
+        }
     }
     0
 });
 
 lua_cb!(cb_add_termini, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if id > 0 && !ctx.player.stats.waypoints.contains(&id) {
-        ctx.player.stats.waypoints.push(id);
-        while ctx.player.stats.waypoints.len() > 3 {
-            ctx.player.stats.waypoints.remove(0);
+    if id > 0 {
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            if !slot.view.stats.waypoints.contains(&id) {
+                slot.view.stats.waypoints.push(id);
+                while slot.view.stats.waypoints.len() > 3 {
+                    slot.view.stats.waypoints.remove(0);
+                }
+            }
         }
     }
     0
 });
 
 lua_cb!(cb_get_station_count, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.stations.len() as i64);
+    let cnt = ctx.cur_player(l).map(|p| p.stats.stations.len()).unwrap_or(0);
+    (lib.pushinteger)(l, cnt as i64);
     1
 });
 
 lua_cb!(cb_get_station, |ctx, lib, l| {
     let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let cur = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
     let mut visit = 0;
     let mut found = 0;
-    for &id in &ctx.player.stats.stations {
+    for &id in &p.stats.stations {
         if id != cur && travel_price(ctx.root, "StationPrice.txt", cur, id) > 0 {
             visit += 1;
             if visit == n {
@@ -197,7 +231,10 @@ lua_cb!(cb_get_station, |ctx, lib, l| {
 
 lua_cb!(cb_get_waypoint, |ctx, lib, l| {
     let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as usize;
-    let id = ctx.player.stats.waypoints.get(n.saturating_sub(1)).copied().unwrap_or(0);
+    let id = ctx
+        .cur_player(l)
+        .and_then(|p| p.stats.waypoints.get(n.saturating_sub(1)).copied())
+        .unwrap_or(0);
     (lib.pushinteger)(l, id as i64);
     1
 });
@@ -298,32 +335,36 @@ lua_cb!(cb_get_termini_fstate, |ctx, lib, l| {
 });
 
 // `LuaReturnFromTownPortal` (`0x8128ab0`) -> `KPlayer::BackToTownPortal` (`0x080c22d0`).
-lua_cb!(cb_return_from_portal, |ctx, _lib, _l| {
-    if let Some(p) = ctx.player.stats.portal_pos.take() {
-        if p.remaining_frames > 0 {
-            ctx.player.world = p.world;
-            ctx.player.x = p.x;
-            ctx.player.y = p.y;
-            ctx.player.stats.fight_state = 1;
-            ctx.outcome.warped = Some((p.world, p.x, p.y));
+lua_cb!(cb_return_from_portal, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        if let Some(p) = slot.view.stats.portal_pos.take() {
+            if p.remaining_frames > 0 {
+                slot.view.world = p.world;
+                slot.view.x = p.x;
+                slot.view.y = p.y;
+                slot.view.stats.fight_state = 1;
+                slot.outcome.warped = Some((p.world, p.x, p.y));
+            }
         }
     }
     0
 });
 
 // `LuaUseTownPortal` (`0x8128af0`) -> `KPlayer::UseTownPortal` (`0x080c6c20`).
-lua_cb!(cb_use_town_portal, |ctx, _lib, _l| {
-    if ctx.player.stats.fight_state != 0 {
-        ctx.player.stats.portal_pos = Some(crate::player::PortalPos {
-            world: ctx.player.world,
-            x: ctx.player.x,
-            y: ctx.player.y,
-            remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
-        });
-        ctx.player.stats.fight_state = 0;
-        let rev_world = ctx.player.stats.rev_pos.0;
-        let rw = if rev_world > 0 { rev_world } else { 53 };
-        ctx.outcome.warped = Some((rw, 0, 0));
+lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        if slot.view.stats.fight_state != 0 {
+            slot.view.stats.portal_pos = Some(crate::player::PortalPos {
+                world: slot.view.world,
+                x: slot.view.x,
+                y: slot.view.y,
+                remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
+            });
+            slot.view.stats.fight_state = 0;
+            let rev_world = slot.view.stats.rev_pos.0;
+            let rw = if rev_world > 0 { rev_world } else { 53 };
+            slot.outcome.warped = Some((rw, 0, 0));
+        }
     }
     0
 });
@@ -336,10 +377,11 @@ lua_cb!(cb_add_npc, |ctx, lib, l| {
     let mps_y = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
     let is_boss = (lib.tointegerx)(l, 7, ptr::null_mut()) as i32;
     let name = arg_string(lib, l, 8);
-    ctx.outcome.npc_ops.push(NpcOp::Add {
+    let cur_w = ctx.cur_world(l);
+    ctx.world_npc_ops.push(NpcOp::Add {
         template_id,
         level,
-        world_id: if world_id > 0 { world_id } else { ctx.player.world },
+        world_id: if world_id > 0 { world_id } else { cur_w },
         mps_x,
         mps_y,
         is_boss,
@@ -352,15 +394,14 @@ lua_cb!(cb_add_npc, |ctx, lib, l| {
 lua_cb!(cb_del_npc, |ctx, lib, l| {
     let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
     if npc_id > 0 {
-        ctx.outcome.npc_ops.push(NpcOp::Del { npc_id });
+        ctx.world_npc_ops.push(NpcOp::Del { npc_id });
     }
     0
 });
 
-lua_cb!(cb_revival_all_npc, |ctx, _lib, _l| {
-    ctx.outcome.npc_ops.push(NpcOp::RevivalAll {
-        world_id: ctx.player.world,
-    });
+lua_cb!(cb_revival_all_npc, |ctx, _lib, l| {
+    let world_id = ctx.cur_world(l);
+    ctx.world_npc_ops.push(NpcOp::RevivalAll { world_id });
     0
 });
 
@@ -368,7 +409,7 @@ lua_cb!(cb_set_npc_cur_camp, |ctx, lib, l| {
     let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
     let camp = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     if npc_id > 0 {
-        ctx.outcome.npc_ops.push(NpcOp::SetCurCamp { npc_id, camp });
+        ctx.world_npc_ops.push(NpcOp::SetCurCamp { npc_id, camp });
     }
     0
 });
@@ -377,7 +418,7 @@ lua_cb!(cb_set_npc_script, |ctx, lib, l| {
     let npc_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
     let script = arg_string(lib, l, 2).replace('/', "\\");
     if npc_id > 0 {
-        ctx.outcome.npc_ops.push(NpcOp::SetScript { npc_id, script });
+        ctx.world_npc_ops.push(NpcOp::SetScript { npc_id, script });
     }
     0
 });
@@ -488,9 +529,10 @@ pub(in crate::lua_vm) fn resolve_tab_path(root: &DataRoot, raw_path: &str) -> Op
 
 lua_cb!(cb_subworld_idx2id, |ctx, lib, l| {
     let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let cur_world = ctx.cur_world(l);
     let id = if idx == 0 {
-        if ctx.loaded_worlds.contains_key(&ctx.player.world) {
-            ctx.player.world
+        if ctx.loaded_worlds.contains_key(&cur_world) {
+            cur_world
         } else {
             0
         }
@@ -543,8 +585,12 @@ lua_cb!(cb_st_sync_minimap_obj, |ctx, lib, l| {
     let x = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
     let y = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
     let label = read_str(lib, l, 5).unwrap_or_default();
-    let w = if world == 0 { ctx.player.world } else { world };
-    ctx.outcome.minimap_objs.push((obj_id, w, x, y, label));
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    let w = if world == 0 { slot.view.world } else { world };
+    slot.outcome.minimap_objs.push((obj_id, w, x, y, label));
     (lib.pushnumber)(l, 1.0);
     1
 });

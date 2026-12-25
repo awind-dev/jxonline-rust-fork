@@ -1,0 +1,6 @@
+{
+  "scripts": [
+    "script/global/teamhead.lua"
+  ],
+  "maps": {}
+}

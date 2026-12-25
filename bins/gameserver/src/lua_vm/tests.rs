@@ -2173,42 +2173,29 @@ StopTimer()
 assert(GetTimerId() == 0 and GetRestTime() == 0)
 end
 "#;
-    let mut ctx = ScriptCtx {
-        lib: lua_lib().expect("lib"),
-        root: &root,
-        tables: &tables,
-        loaded_worlds: &loaded_worlds,
-        included: HashSet::new(),
-        tab_files: HashMap::new(),
-        ini_files: HashMap::new(),
-        player: &mut pv,
-        outcome: ScriptOutcome::default(),
-        str_stack: Vec::new(),
-        rand_seed: 1,
-        bench: None,
-    };
-    unsafe {
-        let lib = ctx.lib;
-        (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
-        (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
-        st.exec_chunk("test_timer_mission", src).expect("load chunk");
-        let rc = (lib.getglobal)(st.ptr, b"main\0".as_ptr() as *const c_char);
-        let _ = rc;
-        let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
-        if call_rc != 0 {
-            panic!("lua error: {}", pop_err(lib, st.ptr));
-        }
-    }
-    assert_eq!(ctx.player.stats.life, ctx.player.stats.life_max);
-    assert_eq!(ctx.player.stats.mana, ctx.player.stats.mana_max);
-    assert_eq!(ctx.player.stats.stamina, ctx.player.stats.stamina_max);
-    assert_eq!(ctx.player.stats.attr_points, base_attr + 5);
-    assert!(ctx.player.stats.logout_rv);
-    assert_eq!(ctx.player.stats.death_script, r"\script\death.lua");
-    assert!(ctx.outcome.timer_changed);
-    assert_eq!(ctx.outcome.put_messages, vec!["hello_banner".to_string()]);
-    assert_eq!(ctx.outcome.npc_ops.len(), 5);
-    assert_eq!(ctx.outcome.mission_ops.len(), 8);
+    let out = run_loaded_script(
+        &st,
+        &root,
+        &tables,
+        &loaded_worlds,
+        "test_timer_mission",
+        src,
+        "main",
+        0,
+        &mut pv,
+        true,
+    )
+    .expect("test_timer_mission");
+    assert_eq!(pv.stats.life, pv.stats.life_max);
+    assert_eq!(pv.stats.mana, pv.stats.mana_max);
+    assert_eq!(pv.stats.stamina, pv.stats.stamina_max);
+    assert_eq!(pv.stats.attr_points, base_attr + 5);
+    assert!(pv.stats.logout_rv);
+    assert_eq!(pv.stats.death_script, r"\script\death.lua");
+    assert!(out.timer_changed);
+    assert_eq!(out.put_messages, vec!["hello_banner".to_string()]);
+    assert_eq!(out.npc_ops.len(), 5);
+    assert_eq!(out.mission_ops.len(), 8);
 }
 
 #[test]
@@ -2363,38 +2350,25 @@ end
 "#;
     let st = LuaState::new().expect("state");
     register_jx_api(&st);
-    let mut ctx = ScriptCtx {
-        lib: lua_lib().expect("lib"),
-        root: &root,
-        tables: &tables,
-        loaded_worlds: &loaded_worlds,
-        included: HashSet::new(),
-        tab_files: HashMap::new(),
-        ini_files: HashMap::new(),
-        player: &mut pv,
-        outcome: ScriptOutcome::default(),
-        str_stack: Vec::new(),
-        rand_seed: 1,
-        bench: None,
-    };
-    unsafe {
-        let lib = ctx.lib;
-        (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
-        (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
-        st.exec_chunk("test_inifile", lua).expect("load chunk");
-        let _ = (lib.getglobal)(st.ptr, b"test_inifile\0".as_ptr() as *const c_char);
-        let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
-        if call_rc != 0 {
-            panic!("lua error: {}", pop_err(lib, st.ptr));
-        }
-    }
+    let out = run_loaded_script(
+        &st,
+        &root,
+        &tables,
+        &loaded_worlds,
+        "test_inifile",
+        lua,
+        "test_inifile",
+        0,
+        &mut pv,
+        true,
+    )
+    .expect("test_inifile");
     assert!(
-        ctx.outcome
-            .messages
+        out.messages
             .iter()
             .any(|m| m.starts_with("revivepos=") && m.contains(',')),
         "expected revivepos x,y message, got {:?}",
-        ctx.outcome.messages
+        out.messages
     );
 }
 
@@ -2652,4 +2626,384 @@ fn kill_player_cuiyan_scripts_and_non_fight_mode_360() {
         .expect("cyl60 non-fight mode");
     assert_eq!(pv.stats.life, 1);
     assert!(!out3.killed_player);
+}
+
+#[test]
+fn player_index_reads_and_writes_teammate_task_cash_items_then_restores_caller() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_ok_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script/global")).unwrap();
+    std::fs::write(
+        dir.join("script/global/teamhead.lua"),
+        "function OtherPlayer(Player1Index, Fun, param1, param2)\n\
+         \tOldPlayer = PlayerIndex\n\
+         \tPlayerIndex = Player1Index\n\
+         \tResult = Fun(param1, param2)\n\
+         \tPlayerIndex = OldPlayer\n\
+         \treturn Result\n\
+         end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/test_other_player.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function transfer_to_mate(tid, amt)\n\
+         \tlocal prev_task = GetTask(tid)\n\
+         \tSetTask(tid, prev_task + 10)\n\
+         \tlocal paid = Pay(amt)\n\
+         \tEarn(250)\n\
+         \tAddEventItem(\"NgocBoi\")\n\
+         \tMsg2Player(\"Nhan qua tu doi truong\")\n\
+         \tSay(\"Chao dong doi\", 1, \"Dong y/OnCancel\")\n\
+         \treturn paid * 1000 + GetCash()\n\
+         end\n\
+         function main()\n\
+         \tlocal mate = GetTeamMember(2)\n\
+         \tlocal r = OtherPlayer(mate, transfer_to_mate, 55, 100)\n\
+         \t-- Back on caller now\n\
+         \tSetTask(55, r)\n\
+         \tEarn(50)\n\
+         \tAddEventItem(\"LenhBai\")\n\
+         \tMsg2Player(\"Hoan tat cho doi truong\")\n\
+         \tSay(\"Chao doi truong\", 0)\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+
+    let caller_pid: u32 = 1001;
+    let mate_pid: u32 = 2002;
+    let team = ScriptTeamView {
+        id: 1,
+        is_leader: true,
+        members: vec![caller_pid, mate_pid],
+    };
+    let mut caller = ScriptPlayerView {
+        name: "DoiTruong".into(),
+        team: team.clone(),
+        world: 53,
+        x: 51200,
+        y: 102400,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    caller.stats.cash = 1000;
+    caller.stats.tasks.insert(55, 1);
+
+    let mut mate = ScriptPlayerView {
+        name: "DongDoi".into(),
+        team: ScriptTeamView { is_leader: false, ..team },
+        world: 53,
+        x: 51300,
+        y: 102400,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    mate.stats.cash = 400;
+    mate.stats.tasks.insert(55, 7);
+
+    let multi = run_script_multi(
+        &root,
+        &tables,
+        &loaded_worlds,
+        r"\script\test_other_player.lua",
+        "main",
+        0,
+        caller_pid,
+        &mut caller,
+        HashMap::from([(mate_pid, mate)]),
+    )
+    .expect("multi-player script");
+
+    // Teammate received task 7+10=17, cash 400-100+250=550, item NgocBoi, its own message & dialog.
+    let (mate_view, mate_out) = multi.others.get(&mate_pid).expect("mate updated");
+    assert_eq!(mate_view.stats.tasks.get(&55).copied(), Some(17));
+    assert_eq!(mate_view.stats.cash, 550);
+    assert_eq!(mate_view.stats.event_items.get("NgocBoi").copied(), Some(1));
+    assert_eq!(mate_view.stats.event_items.get("LenhBai").copied(), None);
+    assert_eq!(mate_out.messages, vec!["Nhan qua tu doi truong"]);
+    assert!(matches!(
+        &mate_out.dialog,
+        Some(LuaDialog::Select { text, .. }) if text == "Chao dong doi"
+    ));
+
+    // Caller got return value 1*1000 + 550 = 1550 in task 55, cash 1000+50=1050, item LenhBai,
+    // and only its own message & dialog.
+    assert_eq!(caller.stats.tasks.get(&55).copied(), Some(1550));
+    assert_eq!(caller.stats.cash, 1050);
+    assert_eq!(caller.stats.event_items.get("LenhBai").copied(), Some(1));
+    assert_eq!(caller.stats.event_items.get("NgocBoi").copied(), None);
+    assert_eq!(multi.caller.messages, vec!["Hoan tat cho doi truong"]);
+    assert!(matches!(
+        &multi.caller.dialog,
+        Some(LuaDialog::Select { text, .. }) if text == "Chao doi truong"
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn player_index_error_mid_script_rolls_back_both_players() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(
+        dir.join("script/test_err.lua"),
+        "function main()\n\
+         \tSetTask(77, 999)\n\
+         \tEarn(500)\n\
+         \tAddEventItem(\"A\")\n\
+         \tlocal old = PlayerIndex\n\
+         \tPlayerIndex = GetTeamMember(2)\n\
+         \tSetTask(77, 888)\n\
+         \tEarn(700)\n\
+         \tAddEventItem(\"B\")\n\
+         \tPlayerIndex = old\n\
+         \terror(\"boom mid-script\")\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+    let caller_pid: u32 = 101;
+    let mate_pid: u32 = 202;
+    let team = ScriptTeamView {
+        id: 2,
+        is_leader: true,
+        members: vec![caller_pid, mate_pid],
+    };
+    let mut caller = ScriptPlayerView {
+        name: "A".into(),
+        team: team.clone(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    caller.stats.cash = 100;
+    caller.stats.tasks.insert(77, 1);
+
+    let mut mate = ScriptPlayerView {
+        name: "B".into(),
+        team: ScriptTeamView { is_leader: false, ..team },
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    mate.stats.cash = 200;
+    mate.stats.tasks.insert(77, 2);
+
+    let err = run_script_multi(
+        &root,
+        &tables,
+        &loaded_worlds,
+        r"\script\test_err.lua",
+        "main",
+        0,
+        caller_pid,
+        &mut caller,
+        HashMap::from([(mate_pid, mate)]),
+    )
+    .unwrap_err();
+    assert!(err.contains("boom mid-script"), "err={err}");
+    // Caller must remain completely unchanged on Lua error.
+    assert_eq!(caller.stats.cash, 100);
+    assert_eq!(caller.stats.tasks.get(&77).copied(), Some(1));
+    assert!(caller.stats.event_items.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn player_index_invalid_or_offline_matches_original_fallbacks_without_mutating_caller() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_off_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(
+        dir.join("script/test_offline.lua"),
+        "function main()\n\
+         \tlocal old = PlayerIndex\n\
+         \t-- 1. Offline teammate id (not in online players map)\n\
+         \tPlayerIndex = 99999\n\
+         \tlocal t_off = GetTask(10)\n\
+         \tlocal n_off = GetName()\n\
+         \tlocal l_off = GetLevel()\n\
+         \tlocal c_off = GetCash()\n\
+         \tlocal p_off = Pay(10)\n\
+         \tlocal tm_off = GetTeamMember(1)\n\
+         \tSetTask(10, 777)\n\
+         \tEarn(999)\n\
+         \tAddEventItem(\"GhostItem\")\n\
+         \tMsg2Player(\"Ghost msg\")\n\
+         \t-- 2. nil / 0 / negative PlayerIndex\n\
+         \tPlayerIndex = nil\n\
+         \tlocal t_nil = GetTask(10)\n\
+         \tlocal tm_nil = GetTeamMember(1)\n\
+         \tPlayerIndex = 0\n\
+         \tlocal c_zero = GetCash()\n\
+         \tPlayerIndex = -5\n\
+         \tSetTask(10, 666)\n\
+         \t-- 3. Restore to caller and verify results\n\
+         \tPlayerIndex = old\n\
+         \tlocal ok = (t_off == nil) and (n_off == nil) and (l_off == nil)\n\
+         \t\tand (c_off == 0) and (p_off == 0) and (tm_off == -1) and (tm_nil == -1)\n\
+         \t\tand (t_nil == nil) and (c_zero == 0)\n\
+         \tSetTask(11, ok and 1 or 0)\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+    let caller_pid: u32 = 303;
+    let mut caller = ScriptPlayerView {
+        name: "Caller".into(),
+        team: Default::default(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    caller.stats.cash = 500;
+    caller.stats.tasks.insert(10, 42);
+
+    let multi = run_script_multi(
+        &root,
+        &tables,
+        &loaded_worlds,
+        r"\script\test_offline.lua",
+        "main",
+        0,
+        caller_pid,
+        &mut caller,
+        HashMap::new(),
+    )
+    .expect("offline PlayerIndex must not error");
+
+    assert_eq!(caller.stats.tasks.get(&11).copied(), Some(1));
+    assert_eq!(caller.stats.tasks.get(&10).copied(), Some(42), "caller task must not be overwritten");
+    assert_eq!(caller.stats.cash, 500, "caller cash must not change");
+    assert!(caller.stats.event_items.is_empty());
+    assert!(multi.caller.messages.is_empty());
+    assert!(multi.others.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn real_teamhead_lua_switches_player_index_and_restores() {
+    let Ok(root) = DataRoot::open("../../data/server") else {
+        return;
+    };
+    if !root.exists(r"\script\global\teamhead.lua") {
+        return;
+    }
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+
+    let caller_pid: u32 = 501;
+    let mate_pid: u32 = 502;
+    let team = ScriptTeamView {
+        id: 1,
+        is_leader: true,
+        members: vec![caller_pid, mate_pid],
+    };
+    let mut caller = ScriptPlayerView {
+        name: "Leader".into(),
+        team: team.clone(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let mut mate = ScriptPlayerView {
+        name: "Member".into(),
+        team: ScriptTeamView { is_leader: false, ..team },
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    mate.stats.tasks.insert(88, 3);
+
+    let code = r#"
+Include("\\script\\global\\teamhead.lua")
+function bump(tid, delta)
+    SetTask(tid, GetTask(tid) + delta)
+    return GetName()
+end
+function main()
+    local mate_name = OtherPlayer(GetTeamMember(2), bump, 88, 5)
+    if mate_name == "Member" and GetName() == "Leader" then
+        SetTask(88, 100)
+    end
+end
+"#;
+    let multi = run_loaded_script_multi(
+        &st,
+        &root,
+        &tables,
+        &loaded_worlds,
+        "test_real_teamhead",
+        code,
+        "main",
+        0,
+        caller_pid,
+        &mut caller,
+        HashMap::from([(mate_pid, mate)]),
+        true,
+    )
+    .expect("real teamhead.lua");
+
+    assert_eq!(caller.stats.tasks.get(&88).copied(), Some(100));
+    let (mate_view, _) = multi.others.get(&mate_pid).expect("mate updated");
+    assert_eq!(mate_view.stats.tasks.get(&88).copied(), Some(8));
+}
+
+#[test]
+fn script_may_switch_player_index_detects_direct_transitive_and_dynamic_includes() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_scan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script/lib")).unwrap();
+    std::fs::write(
+        dir.join("script/plain.lua"),
+        "function main() Say(\"Hello\", 0) end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/direct.lua"),
+        "function main() local old = PlayerIndex; PlayerIndex = old end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/lib/helper.lua"),
+        "function wrap(id, fn) local old = PlayerIndex; PlayerIndex = id; fn(); PlayerIndex = old end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/via_include.lua"),
+        "Include(\"\\\\script\\\\lib\\\\helper.lua\")\nfunction main() end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/dynamic_inc.lua"),
+        "function main() Include(some_var) end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    assert!(!script_may_switch_player_index(&root, r"\script\plain.lua"));
+    assert!(script_may_switch_player_index(&root, r"\script\direct.lua"));
+    assert!(script_may_switch_player_index(&root, r"\script\via_include.lua"));
+    assert!(script_may_switch_player_index(&root, r"\script\dynamic_inc.lua"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
