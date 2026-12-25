@@ -131,15 +131,18 @@ impl MinimapState {
         let scale = 1.0;
         let p_px = self.scene_to_map_px(player_pos.x, player_pos.y);
         let pan = if self.expanded { self.pan_offset } else { Vec2::ZERO };
+        // Keep `(ox, oy)` unrounded so Bevy/Taffy scrolls smoothly in physical screen pixels
+        // under fractional `UiScale` (e.g. 1.5x at 1920x1080). All dots are children of
+        // `MinimapImage`, so they stay rigidly locked to the map texture.
         let ox = if img_w <= vp_w {
-            ((vp_w - img_w) * 0.5).round()
+            (vp_w - img_w) * 0.5
         } else {
-            (vp_w * 0.5 - p_px.x + pan.x).clamp(vp_w - img_w, 0.0).round()
+            (vp_w * 0.5 - p_px.x + pan.x).clamp(vp_w - img_w, 0.0)
         };
         let oy = if img_h <= vp_h {
-            ((vp_h - img_h) * 0.5).round()
+            (vp_h - img_h) * 0.5
         } else {
-            (vp_h * 0.5 - p_px.y + pan.y).clamp(vp_h - img_h, 0.0).round()
+            (vp_h * 0.5 - p_px.y + pan.y).clamp(vp_h - img_h, 0.0)
         };
         (vp_w, vp_h, scale, ox, oy)
     }
@@ -212,6 +215,9 @@ pub struct MinimapCoordText;
 
 #[derive(Component)]
 pub struct MinimapGoBtn;
+
+#[derive(Component)]
+pub struct MinimapGoText;
 
 pub fn parse_coord_input(s: &str) -> Option<(i32, i32)> {
     let nums: Vec<i32> = s
@@ -430,7 +436,6 @@ pub fn spawn_minimap_ui(
     let switch_icon = crate::ui::load_spr_frame(files, images, switch_path, 0);
     let world_icon = crate::ui::load_spr_frame(files, images, world_path, 0);
     let small_w = ini_sec("MiniMap").and_then(|s| s.num("Width")).unwrap_or(COMPACT_PANEL_W);
-    let _small_h = ini_sec("MiniMap").and_then(|s| s.num("Height")).unwrap_or(COMPACT_PANEL_H);
     let map_rect = ini_sec("MapRect");
     let small_vp_w = map_rect.and_then(|s| s.num("Width")).unwrap_or(COMPACT_VP_W);
     let small_vp_h = map_rect.and_then(|s| s.num("Height")).unwrap_or(COMPACT_VP_H);
@@ -675,6 +680,7 @@ pub fn spawn_minimap_ui(
                         .with_children(|btn| {
                             btn.spawn((
                                 BitmapText::label("Đi", 10.5, TEXT_MAIN),
+                                MinimapGoText,
                             ));
                         });
                     });
@@ -842,18 +848,24 @@ fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::chat_ui::ChatSta
     chat.push_sys(format!("Đang tự động tìm đường tới ({hx}, {hy})..."));
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct MinimapInputCtx<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    key_ev: MessageReader<'w, 's, KeyboardInput>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    f: Res<'w, Form>,
+    layout: Res<'w, UiLayoutMetrics>,
+    dialog: Res<'w, DialogState>,
+    chat: ResMut<'w, crate::chat_ui::ChatState>,
+    audio: Res<'w, Audio>,
+    state: ResMut<'w, MinimapState>,
+    wm: ResMut<'w, crate::jx_features::WorldMapState>,
+    ui_pointer: ResMut<'w, UiPointerState>,
+}
+
 /// Handles coordinate input focus/typing, `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
 pub fn update_minimap_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut key_ev: MessageReader<KeyboardInput>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    f: Res<Form>,
-    dialog: Res<DialogState>,
-    mut chat: ResMut<crate::chat_ui::ChatState>,
-    audio: Res<Audio>,
-    mut state: ResMut<MinimapState>,
-    mut wm: ResMut<crate::jx_features::WorldMapState>,
-    mut ui_pointer: ResMut<UiPointerState>,
+    ctx: MinimapInputCtx,
     mut toggle_q: Query<
         (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
         (
@@ -916,6 +928,19 @@ pub fn update_minimap_input(
         ),
     >,
 ) {
+    let MinimapInputCtx {
+        keys,
+        mut key_ev,
+        mouse,
+        f,
+        layout,
+        dialog,
+        mut chat,
+        audio,
+        mut state,
+        mut wm,
+        mut ui_pointer,
+    } = ctx;
     state.coord_consumed_key = false;
     if !f.in_game || dialog.open || dialog.dead {
         state.hover_coords = None;
@@ -939,10 +964,15 @@ pub fn update_minimap_input(
         .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
     state.coord_box_hot = box_hot;
 
-    let pos_hot = pos_btn_q
-        .single()
-        .ok()
-        .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
+    let collapsed = !state.expanded && layout.minimap_auto_collapsed;
+    if collapsed {
+        state.coord_focused = false;
+    }
+    let pos_hot = !collapsed
+        && pos_btn_q
+            .single()
+            .ok()
+            .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
 
     let go_hot = go_btn_q
         .single()
@@ -1099,12 +1129,14 @@ pub fn sync_minimap_coord_ui(
     f: Res<Form>,
     state: Res<MinimapState>,
     mut box_q: Query<&mut BorderColor, (With<MinimapCoordBox>, Without<MinimapGoBtn>)>,
-    mut txt_q: Query<&mut BitmapText, With<MinimapCoordText>>,
+    mut txt_q: Query<&mut BitmapText, (With<MinimapCoordText>, Without<MinimapGoText>)>,
+    mut go_txt_q: Query<&mut BitmapText, (With<MinimapGoText>, Without<MinimapCoordText>)>,
     mut go_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<MinimapGoBtn>, Without<MinimapCoordBox>)>,
 ) {
     if !f.in_game {
         return;
     }
+    let font_size: u32 = if state.expanded { 12 } else { 11 };
     let box_border = if state.coord_focused || state.coord_box_hot {
         BORDER_GOLD_HI
     } else {
@@ -1124,6 +1156,10 @@ pub fn sync_minimap_coord_ui(
     for mut txt in &mut txt_q {
         txt.text = display_txt.clone();
         txt.color = txt_col;
+        txt.size = font_size;
+    }
+    for mut txt in &mut go_txt_q {
+        txt.size = font_size;
     }
     for (mut bg, mut border) in &mut go_q {
         bg.0 = if state.go_was_hot { BG_BTN_HOVER } else { BG_BTN };
@@ -1135,6 +1171,7 @@ pub fn sync_minimap_coord_ui(
 pub fn sync_minimap_ui(
     f: Res<Form>,
     layout: Res<UiLayoutMetrics>,
+    ui_scale: Res<bevy::ui::UiScale>,
     view: Res<MapView>,
     mut state: ResMut<MinimapState>,
     player_q: Query<&Player>,
@@ -1282,6 +1319,9 @@ pub fn sync_minimap_ui(
     let Ok(player) = player_q.single() else { return };
     let (win_w, win_h) = (layout.win_w, layout.win_h);
     let collapsed = !state.expanded && layout.minimap_auto_collapsed;
+    if collapsed && state.coord_focused {
+        state.coord_focused = false;
+    }
 
     let (vp_w, vp_h, scale, ox, oy) = state.compute_layout(win_w, win_h, player.pos);
     state.vp_w = vp_w;
@@ -1327,15 +1367,31 @@ pub fn sync_minimap_ui(
         node.display = if collapsed { Display::None } else { Display::Flex };
     }
 
+    let s = ui_scale.0.max(0.01);
+    let snap_px = |v: f32| (v * s).round() / s;
+    let ox_snapped = snap_px(ox);
+    let oy_snapped = snap_px(oy);
     for (mut img, mut node, mut vis) in &mut img_q {
         if state.has_image {
             if img.image != state.image_handle {
                 img.image = state.image_handle.clone();
             }
-            node.left = Val::Px(ox);
-            node.top = Val::Px(oy);
-            node.width = Val::Px(state.img_w * scale);
-            node.height = Val::Px(state.img_h * scale);
+            let target_left = Val::Px(ox_snapped);
+            let target_top = Val::Px(oy_snapped);
+            let target_w = Val::Px(state.img_w * scale);
+            let target_h = Val::Px(state.img_h * scale);
+            if node.left != target_left {
+                node.left = target_left;
+            }
+            if node.top != target_top {
+                node.top = target_top;
+            }
+            if node.width != target_w {
+                node.width = target_w;
+            }
+            if node.height != target_h {
+                node.height = target_h;
+            }
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -1640,7 +1696,13 @@ mod tests {
         assert_eq!(sp.color("Color"), Some(Color::srgb_u8(0, 255, 0)));
         let mm = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MiniMap")).expect("MiniMap section");
         assert_eq!(mm.num("Width"), Some(COMPACT_PANEL_W));
-        assert_eq!(mm.num("Height"), Some(COMPACT_PANEL_H));
+        // SHXT 2006 client builds ship either `Height=130` (buttons overlaid on bottom edge of map)
+        // or `Height=144` (buttons + coords in a 14px bar below the 128x128 map).
+        assert!(
+            matches!(mm.num("Height"), Some(130.0 | COMPACT_PANEL_H)),
+            "unexpected MiniMap Height: {:?}",
+            mm.num("Height")
+        );
         let mr = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MapRect")).expect("MapRect section");
         assert_eq!(mr.num("Width"), Some(COMPACT_VP_W));
         assert_eq!(mr.num("Height"), Some(COMPACT_VP_H));
