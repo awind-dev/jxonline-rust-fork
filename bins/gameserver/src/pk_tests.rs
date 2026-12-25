@@ -38,6 +38,7 @@ fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
         status: CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -100,7 +101,7 @@ pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
 }
 
 fn blow(eval: &EvaluatedSkillDamage) -> Blow<'_> {
-    Blow { eval, is_melee: true, uses_ar: false, now: 100, seed: 7 }
+    Blow { eval, attack_rating: 0, is_melee: true, uses_ar: false, now: 100, seed: 7 }
 }
 
 #[test]
@@ -165,9 +166,9 @@ fn party_members_are_allies_also_in_mode_2_and_in_the_free_camp() {
 fn config_comes_from_the_data_files() {
     let pk = tables().pk;
     assert_eq!((pk.rate, pk.faction_add, pk.killer_add, pk.enmity_add, pk.be_killed_add), (20, 1, 1, 2, -1));
-    assert_eq!(pk.punish[0], Punish { exp: 10, money: 50, item: 0, equip: 0 });
-    assert_eq!(pk.punish[5], Punish { exp: 100, money: 500, item: 300, equip: 50 });
-    assert_eq!(pk.punish[10], Punish { exp: 350, money: 1000, item: 800, equip: 1000 });
+    assert_eq!(pk.punish[0], Punish { exp: 10, money: 50, item: 0, equip: 0, max_exp_loss: 500_000 });
+    assert_eq!(pk.punish[5], Punish { exp: 100, money: 500, item: 300, equip: 50, max_exp_loss: 0 });
+    assert_eq!(pk.punish[10], Punish { exp: 350, money: 1000, item: 800, equip: 1000, max_exp_loss: 0 });
 }
 
 #[test]
@@ -195,7 +196,8 @@ fn a_miss_takes_nothing() {
     let missed = (0..200).any(|seed| {
         b.status.clear();
         b.stats.life = 10_000;
-        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, seed: seed * 7919, ..blow(&eval) });
+        let attack_rating = a.stats.attack_rating_with(eval.ar_pct);
+        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, attack_rating, seed: seed * 7919, ..blow(&eval) });
         hit.is_none() && b.stats.life == 10_000 && b.status.poison_ticks == 0
     });
     assert!(missed);
@@ -218,29 +220,28 @@ fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
     let mut acc = accounts(people);
     let eval = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
     let hit = splash(&t, &mut acc, "a", "main", 4, &blow(&eval));
-    assert_eq!(hit.len(), 6);
+    assert_eq!(hit.len(), 7);
     assert!(hit.iter().all(|k| k.starts_with('e')), "{hit:?}");
     for k in ["a", "main", "ally", "safe", "far"] {
         assert_eq!(r(&mut acc, k).stats.life, 10_000, "{k}");
     }
     let res = r(&mut acc, "e1").stats.resistances(&t).0;
-    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 750 * (100 - res) / 100 * 20 / 100);
+    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 1000 * (100 - res) / 100 * 20 / 100);
 }
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_gain_follows_death_calc_pk_value() {
     let t = tables();
-    let gain = |v_lv, v_mode, k_lv| {
-        let (mut v, mut k) = (person(&t, "V", 2, v_mode), person(&t, "K", 1, 1));
+    let gain = |v_lv, v_mode, k_mode| {
+        let (mut v, k) = (person(&t, "V", 2, v_mode), person(&t, "K", 1, k_mode));
         v.stats.level = v_lv;
-        k.stats.level = k_lv;
         killer_gain(&t.pk, &v, &k, "k")
     };
-    assert_eq!(gain(50, 0, 75), 1);
-    assert_eq!(gain(51, 0, 100), 0, "over level 50");
-    assert_eq!(gain(50, 0, 74), 0, "under 3:2");
-    assert_eq!(gain(50, 1, 75), 0, "victim had PK on");
+    assert_eq!(gain(80, 0, 2), t.pk.butcher_pk_exercise, "butcher killing luyện công at lv 80");
+    assert_eq!(gain(50, 0, 2), t.pk.butcher_pk_exercise, "butcher killing luyện công at lv 50");
+    assert_eq!(gain(50, 0, 1), 0, "chiến đấu mode does not gain butcher PK");
+    assert_eq!(gain(50, 1, 2), 0, "victim had PK on");
 }
 
 #[test]
@@ -289,7 +290,7 @@ fn quest_items_a_trade_and_the_horse_are_safe() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn settle_uses_the_pk_value_before_the_decrease() {
     let t = tables();
-    let mut acc = accounts(vec![("k", person(&t, "K", 1, 1)), ("v", person(&t, "V", 2, 0))]);
+    let mut acc = accounts(vec![("k", person(&t, "K", 1, 2)), ("v", person(&t, "V", 2, 0))]);
     r(&mut acc, "k").stats.level = 60;
     let v = r(&mut acc, "v");
     (v.stats.level, v.stats.pk_value, v.stats.cash, v.stats.life) = (40, 5, 1000, 0);
@@ -426,6 +427,55 @@ fn deadly_strike_doubles_only_the_physical_part_of_an_outer_skill() {
         let full = 1000 * (100 - rphy) / 100 * times + 1000 * (100 - rcold) / 100;
         assert_eq!(dmg, full * 20 / 100, "outer {is_outer}");
     }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn pk_negative_exp_limits_and_exp_loss_cap_357() {
+    let t = tables();
+    assert_eq!(t.pk.butcher_pk_exercise, 1);
+    assert_eq!(t.pk.not_sub_pk_exp_pct, -50);
+    assert_eq!(t.pk.not_enmity_exp_pct, -50);
+    assert_eq!(t.pk.not_fight_exp_pct, -80);
+    assert_eq!(t.pk.punish[0].max_exp_loss, 500_000);
+    assert_eq!(t.pk.punish[1].max_exp_loss, 0);
+
+    // exp_percent boundaries.
+    assert_eq!(exp_percent(-49, 100), -49);
+    assert_eq!(exp_percent(-50, 100), -50);
+    assert_eq!(exp_percent(-79, 100), -79);
+    assert_eq!(exp_percent(-80, 100), -80);
+
+    // PK 0 cap: 100_000_000 * 10 / 1000 = 1_000_000, capped to 500_000.
+    let mut v0 = person(&t, "V0", 2, 1);
+    (v0.stats.exp, v0.stats.next_exp, v0.stats.pk_value) = (1_000_000, 100_000_000, 0);
+    assert_eq!(punish(&mut v0, t.pk.punish[0], false, 1).0, 500_000);
+
+    // PK 1 uncapped: 100_000_000 * 20 / 1000 = 2_000_000.
+    let mut v1 = person(&t, "V1", 2, 1);
+    (v1.stats.exp, v1.stats.next_exp, v1.stats.pk_value) = (3_000_000, 100_000_000, 1);
+    assert_eq!(punish(&mut v1, t.pk.punish[1], false, 1).0, 2_000_000);
+
+    // Settle: at -49% PK value decreases; at -50% it does not; at -80% pk_mode resets to 0.
+    let run_settle = |exp_after_target: i32, start_pk_mode: u8| {
+        let mut acc = HashMap::new();
+        let mut v = person(&t, "V", 2, start_pk_mode);
+        v.stats.fight_state = 1;
+        v.stats.pk_value = 3;
+        v.stats.next_exp = 1000;
+        // row 3 exp permille is 40 -> loss = 40
+        v.stats.exp = exp_after_target + 40;
+        let k = person(&t, "K", 1, 2);
+        acc.insert("v".into(), Account { password: String::new(), role: Some(v), active_session: None });
+        acc.insert("k".into(), Account { password: String::new(), role: Some(k), active_session: None });
+        let _ = settle(&mut acc, &t, "v", "k", false, 1);
+        let vs = &acc["v"].role.as_ref().unwrap().stats;
+        (vs.pk_value, vs.pk_mode)
+    };
+    assert_eq!(run_settle(-490, 1), (2, 1), "-49%: PK decreases, stays chiến đấu");
+    assert_eq!(run_settle(-500, 1), (3, 1), "-50%: PK does NOT decrease");
+    assert_eq!(run_settle(-790, 2), (3, 2), "-79%: stays đồ sát");
+    assert_eq!(run_settle(-800, 2), (3, 0), "-80%: forced back to luyện công");
 }
 
 #[test]

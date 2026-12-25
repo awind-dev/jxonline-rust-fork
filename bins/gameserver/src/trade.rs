@@ -21,7 +21,6 @@ use crate::team::fnv1a;
 
 const MAX_TRADE_DIST: f64 = 520.0;
 const INVITE_TTL_TICKS: u64 = 18 * 30;
-const SESSION_TTL_TICKS: u64 = 18 * 120;
 /// `KItemList::Init` (`0x080778f0`): `KInventory::Init(m_Room + 2, 8, 4)`. `[SelfItemsBox]` of
 /// `UiTrade.ini` has the same 8x4 cells.
 pub const TRADE_ROOM_WIDTH: usize = 8;
@@ -230,9 +229,14 @@ fn restore_side(
     }
 }
 
-/// Return escrow items to a dropped role (used when a player disconnects).
-pub fn close_for_player(world: &World, account: &str, reason: &str) {
-    let mut accounts = world.accounts.lock().expect("accounts");
+/// Return escrow items to a dropped role when the caller already holds `accounts`.
+/// Lock order: caller holds `accounts`; this acquires `trades` (and `ground_items` if bag is full).
+pub fn close_for_player_locked(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    account: &str,
+    reason: &str,
+) {
     let mut trades = world.trades.lock().expect("trades");
     loop {
         let Some(pos) = trades.sessions.iter().position(|s| side_of(s, account).is_some()) else {
@@ -241,9 +245,52 @@ pub fn close_for_player(world: &World, account: &str, reason: &str) {
         let sess = trades.sessions.remove(pos);
         trades.failed += 1;
         let lines = format!("trade_closed {reason}\n");
-        restore_side(world, &mut accounts, &sess.requester, sess.offers[0].items.clone(), &lines);
-        restore_side(world, &mut accounts, &sess.target, sess.offers[1].items.clone(), &lines);
+        restore_side(world, accounts, &sess.requester, sess.offers[0].items.clone(), &lines);
+        restore_side(world, accounts, &sess.target, sess.offers[1].items.clone(), &lines);
     }
+}
+
+/// Close any trade session where either participant is dead.
+/// Lock order: caller holds `accounts`; this acquires `trades` (and `ground_items` if bag is full).
+pub fn close_for_dead_players_locked(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    reason: &str,
+) {
+    let mut trades = world.trades.lock().expect("trades");
+    let mut closed: Vec<TradeSession> = Vec::new();
+    let mut i = 0;
+    while i < trades.sessions.len() {
+        let dead = {
+            let s = &trades.sessions[i];
+            let req_dead = accounts
+                .get(&s.requester)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| r.stats.is_dead());
+            let tgt_dead = accounts
+                .get(&s.target)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| r.stats.is_dead());
+            req_dead || tgt_dead
+        };
+        if dead {
+            closed.push(trades.sessions.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    for sess in closed {
+        trades.failed += 1;
+        let lines = format!("trade_closed {reason}\n");
+        restore_side(world, accounts, &sess.requester, sess.offers[0].items.clone(), &lines);
+        restore_side(world, accounts, &sess.target, sess.offers[1].items.clone(), &lines);
+    }
+}
+
+/// Return escrow items to a dropped role (used when a player disconnects).
+pub fn close_for_player(world: &World, account: &str, reason: &str) {
+    let mut accounts = world.accounts.lock().expect("accounts");
+    close_for_player_locked(world, &mut accounts, account, reason);
 }
 
 fn expire_sessions(
@@ -254,8 +301,9 @@ fn expire_sessions(
 ) {
     let mut expired: Vec<TradeSession> = Vec::new();
     trades.sessions.retain(|s| {
-        let ttl = if s.accepted { SESSION_TTL_TICKS } else { INVITE_TTL_TICKS };
-        if now.saturating_sub(s.created_tick) > ttl {
+        // Original `KPlayer::c2sTradeReplyStart` (`0x080cbbb0`) / `TradeDecision` (`0x080cdcc0`)
+        // have no timeout on an already-opened trade session; only pending invites expire.
+        if !s.accepted && now.saturating_sub(s.created_tick) > INVITE_TTL_TICKS {
             expired.push(TradeSession {
                 id: s.id,
                 requester: s.requester.clone(),
@@ -358,16 +406,35 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             format!("msg Đã gửi lời mời giao dịch tới [{target_name}].\nok trade {id}\n")
         }
         "trade_accept" => {
-            let sess = trades
+            let Some(idx) = trades
                 .sessions
-                .iter_mut()
-                .filter(|s| !s.accepted && side_of(s, name) == Some(1))
-                .max_by_key(|s| s.id);
-            let Some(sess) = sess else {
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.accepted && side_of(s, name) == Some(1))
+                .max_by_key(|(_, s)| s.id)
+                .map(|(i, _)| i)
+            else {
                 return ("fail no_invite\n".to_string(), Vec::new());
             };
+            let other_party = trades.sessions[idx].requester.clone();
+            // `KPlayer::c2sTradeReplyStart` (`0x080cbbb0`): both players must be on the same map.
+            let Some(other_world) = role_of(&other_party, &accounts).map(|r| r.world) else {
+                return ("fail no_target\n".to_string(), Vec::new());
+            };
+            if other_world != my_world {
+                return ("fail trade_too_far\n".to_string(), Vec::new());
+            }
+            // Stand up both players if sitting (`do_sit` == 8 -> `do_stand` == 1).
+            for acct in [name, other_party.as_str()] {
+                if let Some(r) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
+                    if r.stats.move_state == crate::player::MoveState::Sit {
+                        r.stats.move_state = crate::player::MoveState::Stand;
+                        r.stat_dirty = true;
+                    }
+                }
+            }
+            let sess = &mut trades.sessions[idx];
             sess.accepted = true;
-            let other_party = sess.requester.clone();
             let mut lines = format!(
                 "trade_open {} {}\n",
                 sess.id,
@@ -601,6 +668,15 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             };
             let side = side_of(&trades.sessions[idx], name).unwrap();
             let sess_id = trades.sessions[idx].id;
+            let other_party = if other(side) == 0 {
+                trades.sessions[idx].requester.clone()
+            } else {
+                trades.sessions[idx].target.clone()
+            };
+            // `KPlayer::TradeDecision` (`0x080cdcc0`): both players must be on the same map.
+            if role_of(&other_party, &accounts).map(|r| r.world) != Some(my_world) {
+                return ("fail trade_too_far\n".to_string(), Vec::new());
+            }
             {
                 let Some(role) = accounts.get(name).and_then(|a| a.role.as_ref()) else {
                     return ("fail enter first\n".to_string(), Vec::new());
@@ -613,11 +689,6 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
                 }
             }
             trades.sessions[idx].locked[side] = true;
-            let other_party = if other(side) == 0 {
-                trades.sessions[idx].requester.clone()
-            } else {
-                trades.sessions[idx].target.clone()
-            };
             send_to_player(&other_party, &mut accounts, "trade_locked them 1\n");
             format!("trade_locked me 1\nok trade_lock {sess_id}\n")
         }
@@ -662,6 +733,15 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
             };
             let side = side_of(&trades.sessions[idx], name).unwrap();
             let sess_id = trades.sessions[idx].id;
+            let other_party = if other(side) == 0 {
+                trades.sessions[idx].requester.clone()
+            } else {
+                trades.sessions[idx].target.clone()
+            };
+            // `KPlayer::TradeDecision` (`0x080cdcc0`): both players must be on the same map.
+            if role_of(&other_party, &accounts).map(|r| r.world) != Some(my_world) {
+                return ("fail trade_too_far\n".to_string(), Vec::new());
+            }
             if !trades.sessions[idx].locked[0] || !trades.sessions[idx].locked[1] {
                 return ("msg Hai bên cần khóa giao dịch trước khi xác nhận!\nfail not_locked\n".to_string(), Vec::new());
             }
@@ -674,11 +754,6 @@ pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespac
                 }
             }
             trades.sessions[idx].confirmed[side] = true;
-            let other_party = if other(side) == 0 {
-                trades.sessions[idx].requester.clone()
-            } else {
-                trades.sessions[idx].target.clone()
-            };
 
             if trades.sessions[idx].confirmed[0] && trades.sessions[idx].confirmed[1] {
                 // Validate and commit BEFORE removing session so bag_full / cash_overflow keeps trade open.
@@ -868,6 +943,7 @@ mod tests {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             dir: 0,
             last_pushed_sflags: 0,
@@ -1076,5 +1152,121 @@ mod tests {
         assert_eq!(stats("a").cash, 60);
         assert_eq!(stats("a").bag.iter().find(|i| i.uid == 10).unwrap().count, 3);
         assert!(stats("b").bag.iter().any(|i| i.genre == 1 && i.count == 2));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn trade_rejects_diff_map_on_accept_lock_and_confirm_without_losing_items() {
+        let Some(world) = crate::listen::tests::world_with_role("a") else { return };
+        let Some(tables) = load_tables() else { return };
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let a = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+            (a.world, a.x, a.y) = (53, 50000, 100000);
+            a.stats.bag = vec![make_item(77, 1, 1, 1)];
+            let b = Account { password: String::new(), role: Some(make_role("B", &tables)), active_session: None };
+            accounts.insert("b".into(), b);
+        }
+        let run = |who: &str, line: &str| {
+            let mut parts = line.split_whitespace();
+            let verb = parts.next().unwrap();
+            command(&world, who, verb, &mut parts).0
+        };
+
+        assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
+
+        // Target changes map before accepting.
+        world.accounts.lock().unwrap().get_mut("b").unwrap().role.as_mut().unwrap().world = 54;
+        assert!(run("b", "trade_accept").contains("fail trade_too_far"));
+        assert!(!world.trades.lock().unwrap().sessions[0].accepted);
+
+        // Return to same map, accept, offer item, lock both.
+        world.accounts.lock().unwrap().get_mut("b").unwrap().role.as_mut().unwrap().world = 53;
+        assert!(run("b", "trade_accept").contains("ok trade_accept"));
+        assert!(run("a", "trade_offer 77 1").contains("ok trade_offer"));
+        assert!(run("a", "trade_lock").contains("ok trade_lock"));
+        assert!(run("b", "trade_lock").contains("ok trade_lock"));
+
+        // Target changes map before confirming: lock/confirm must reject without losing items.
+        world.accounts.lock().unwrap().get_mut("b").unwrap().role.as_mut().unwrap().world = 54;
+        assert!(run("a", "trade_confirm").contains("fail trade_too_far"));
+        assert!(run("b", "trade_confirm").contains("fail trade_too_far"));
+        assert!(run("b", "trade_lock").contains("fail trade_too_far"));
+        assert!(world.accounts.lock().unwrap()["a"].role.as_ref().unwrap().stats.bag.is_empty());
+
+        // Closing for map change returns the escrowed item to its owner.
+        close_for_player(&world, "b", "map_change");
+        assert!(world.trades.lock().unwrap().sessions.is_empty());
+        assert!(world.accounts.lock().unwrap()["a"].role.as_ref().unwrap().stats.bag.iter().any(|i| i.uid == 77));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn open_trade_survives_past_120_seconds_while_invite_expires() {
+        let Some(world) = crate::listen::tests::world_with_role("a") else { return };
+        let Some(tables) = load_tables() else { return };
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let a = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+            (a.world, a.x, a.y) = (53, 50000, 100000);
+            a.stats.bag = vec![make_item(88, 1, 1, 1)];
+            let b = Account { password: String::new(), role: Some(make_role("B", &tables)), active_session: None };
+            accounts.insert("b".into(), b);
+        }
+        let run = |who: &str, line: &str| {
+            let mut parts = line.split_whitespace();
+            let verb = parts.next().unwrap();
+            command(&world, who, verb, &mut parts).0
+        };
+
+        // 1) Unaccepted invite still expires after INVITE_TTL_TICKS.
+        world.frames.store(0, Ordering::Relaxed);
+        assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
+        tick(&world, INVITE_TTL_TICKS + 1);
+        assert!(world.trades.lock().unwrap().sessions.is_empty(), "pending invite must expire");
+
+        // 2) Accepted trade stays open past 120s and still completes.
+        world.frames.store(0, Ordering::Relaxed);
+        assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
+        assert!(run("b", "trade_accept").contains("ok trade_accept"));
+        assert!(run("a", "trade_offer 88 1").contains("ok trade_offer"));
+        tick(&world, 18 * 120 + 1000);
+        assert_eq!(world.trades.lock().unwrap().sessions.len(), 1, "open trade must not time out at 120s");
+        for (who, cmd) in [("a", "trade_lock"), ("b", "trade_lock"), ("a", "trade_confirm"), ("b", "trade_confirm")] {
+            assert!(run(who, cmd).contains("ok trade"), "{who} {cmd}");
+        }
+        assert!(world.accounts.lock().unwrap()["b"].role.as_ref().unwrap().stats.bag.iter().any(|i| i.uid == 88));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn trade_accept_stands_up_seated_players() {
+        let Some(world) = crate::listen::tests::world_with_role("a") else { return };
+        let Some(tables) = load_tables() else { return };
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let a = accounts.get_mut("a").unwrap().role.as_mut().unwrap();
+            (a.world, a.x, a.y) = (53, 50000, 100000);
+            a.stats.move_state = crate::player::MoveState::Sit;
+            a.stat_dirty = false;
+            let mut rb = make_role("B", &tables);
+            rb.stats.move_state = crate::player::MoveState::Sit;
+            rb.stat_dirty = false;
+            accounts.insert("b".into(), Account { password: String::new(), role: Some(rb), active_session: None });
+        }
+        let run = |who: &str, line: &str| {
+            let mut parts = line.split_whitespace();
+            let verb = parts.next().unwrap();
+            command(&world, who, verb, &mut parts).0
+        };
+        assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
+        assert!(run("b", "trade_accept").contains("ok trade_accept"));
+        let accounts = world.accounts.lock().unwrap();
+        let a = accounts["a"].role.as_ref().unwrap();
+        let b = accounts["b"].role.as_ref().unwrap();
+        assert_eq!(a.stats.move_state, crate::player::MoveState::Stand);
+        assert_eq!(b.stats.move_state, crate::player::MoveState::Stand);
+        assert!(a.stat_dirty);
+        assert!(b.stat_dirty);
     }
 }

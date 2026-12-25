@@ -461,10 +461,61 @@ struct NetNpc {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DmgElem {
+    #[default]
+    Phys,
+    Fire,
+    Cold,
+    Light,
+    Poison,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HitStyle {
+    elem: DmgElem,
+    crit: bool,
+    fatal: bool,
+}
+
+fn parse_hit_style(parts: &[&str]) -> HitStyle {
+    let mut style = HitStyle::default();
+    for &tok in parts {
+        match tok {
+            "elem=fire" => style.elem = DmgElem::Fire,
+            "elem=cold" => style.elem = DmgElem::Cold,
+            "elem=light" => style.elem = DmgElem::Light,
+            "elem=poison" => style.elem = DmgElem::Poison,
+            "elem=phys" => style.elem = DmgElem::Phys,
+            "crit" => style.crit = true,
+            "fatal" => style.fatal = true,
+            _ => {}
+        }
+    }
+    style
+}
+
+fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
+    let col = match style.elem {
+        DmgElem::Phys => Color::srgb_u8(0xFF, 0xF2, 0xB2),
+        DmgElem::Fire => Color::srgb_u8(0xFF, 0x8C, 0x32),
+        DmgElem::Cold => Color::srgb_u8(0x66, 0xD9, 0xFF),
+        DmgElem::Light => Color::srgb_u8(0xFF, 0xE6, 0x4D),
+        DmgElem::Poison => Color::srgb_u8(0x66, 0xE6, 0x66),
+    };
+    let (msg, px) = match (style.fatal, style.crit) {
+        (false, false) => (format!("-{dmg}"), 14),
+        (false, true) => (format!("-{dmg}!"), 16),
+        (true, false) => (format!("Chí tử -{dmg}"), 17),
+        (true, true) => (format!("Chí tử -{dmg}!"), 17),
+    };
+    (msg, col, px)
+}
+
 #[derive(Clone, Debug)]
 enum CombatEvent {
     /// `srv`: the missile that hit draws the effect itself.
-    Hit { id: u32, dmg: i32, srv: bool },
+    Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
     PlayerHit { npc_id: u32, dmg: i32 },
@@ -623,6 +674,8 @@ fn main() {
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
         .insert_resource(hud_ui::HudActions::default())
+        .insert_resource(hud_ui::NetHealth::default())
+        .insert_resource(hud_ui::DateTimeState::default())
         .insert_resource(minimap::MinimapState::default())
         .insert_resource(pathfind::PathGrid::default())
         .insert_resource(inv_ui::InventoryState::default())
@@ -772,6 +825,8 @@ fn main() {
                     .chain(),
                 animate_player,
                 sync_player_hp_bar,
+                toggle_player_overhead_keys,
+                hud_ui::update_datetime_strip,
                 report,
                 (show_npcs, interpolate_npcs, animate_npcs, sync_map_objs, sync_ground_drops, sync_remote_players, sync_remote_player_name_colors, animate_remote_players).chain(),
                 animate_floating_text,
@@ -892,6 +947,7 @@ fn spawn_net_reader(
                         || l == "dlg_end"
                         || l == "dlg_close"
                         || l.starts_with("num_input ")
+                        || l.starts_with("give_item_ui ")
                         || l.starts_with("warp ")
                         || l.starts_with("shop_open ")
                         || l == "box_open"
@@ -1008,6 +1064,7 @@ struct NetExtras<'w> {
     team: ResMut<'w, team_ui::TeamState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     rank: ResMut<'w, rank_ui::RankState>,
+    net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
 fn network(
@@ -1034,9 +1091,27 @@ fn network(
         mut team,
         mut pregame,
         mut rank,
+        mut net_health,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if msg == "fail no reply" || msg == "bye" {
+            net_health.disconnected = true;
+            net_health.ping_ms = None;
+            net_health.pending_probe_at = None;
+        } else if msg.starts_with("ok npcs ") {
+            let now = std::time::Instant::now();
+            if let Some(sent) = net_health.pending_probe_at.take() {
+                net_health.ping_ms = Some(now.duration_since(sent).as_millis() as u32);
+            }
+            net_health.last_reply_at = Some(now);
+            net_health.disconnected = false;
+        } else if msg == "::connected" {
+            net_health.reset();
+        } else {
+            net_health.last_reply_at = Some(std::time::Instant::now());
+            net_health.disconnected = false;
+        }
         if f.skip_echoes > 0 {
             if msg == SKIP_ECHO {
                 f.skip_echoes -= 1;
@@ -1066,6 +1141,7 @@ fn network(
                 ui_state.skills_open = false;
             } else if msg.starts_with("prise_open ") {
                 dialog.open = false;
+                dialog.give_item_uids = None;
                 dialog.options.clear();
                 dialog.hovered = None;
             }
@@ -1443,9 +1519,39 @@ fn network(
             p0.money_box = Some(MoneyPrompt::new(MoneyMove::Ask, max));
             continue;
         }
+        if let Some(rest) = msg.strip_prefix("give_item_ui ") {
+            let mut ps = rest.splitn(3, '|');
+            let title = ps.next().unwrap_or("Giao vật phẩm").trim();
+            let prompt = ps.next().unwrap_or("").trim();
+            p0.datau.open = false;
+            p0.ui_dirty = true;
+            let uids: Vec<u32> = inv.bag.iter().map(|it| it.uid).collect();
+            let mut opts: Vec<String> = inv
+                .bag
+                .iter()
+                .map(|it| format!("Giao: {} (x{})", it.name, it.count))
+                .collect();
+            opts.push("Hủy bỏ".to_string());
+            dialog.give_item_uids = Some(uids);
+            let mut body = if prompt.is_empty() {
+                title.to_string()
+            } else {
+                format!("{title}<enter>{prompt}")
+            };
+            if inv.bag.is_empty() {
+                body.push_str("<enter>(Hành trang hiện chưa có vật phẩm nào để giao)");
+            }
+            dialog.text = body;
+            dialog.options = opts;
+            dialog.open = true;
+            dialog.hovered = None;
+            dialog.page_serial = dialog.page_serial.wrapping_add(1);
+            continue;
+        }
         if msg == "dlg_end" {
             // The server has forgotten the number it asked for before this page.
             p0.money_box = p0.money_box.filter(|m| m.kind != MoneyMove::Ask);
+            dialog.give_item_uids = None;
             dialog.open = true;
             dialog.text = sync.incoming_dlg_text.take().unwrap_or_default();
             dialog.options = std::mem::take(&mut sync.incoming_dlg_opts);
@@ -1455,6 +1561,7 @@ fn network(
         }
         if msg == "dlg_close" {
             dialog.open = false;
+            dialog.give_item_uids = None;
             dialog.options.clear();
             dialog.hovered = None;
             continue;
@@ -1473,6 +1580,7 @@ fn network(
             sync.combat_events.push(CombatEvent::Hit {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                style: parse_hit_style(&parts[3..]),
                 srv: parts.last() == Some(&"srv"),
             });
             continue;
@@ -1672,6 +1780,8 @@ fn network(
                     | ["ok", "box_withdraw"]
                     | ["ok", "shop_close"]
                     | ["ok", "dialog_close"]
+                    | ["ok", "dlg_give"]
+                    | ["ok", "dlg_give_cancel"]
                     | ["ok" | "fail", "dlg_number"]
                     | ["ok", "ktc_open"]
                     | ["ok", "use_portal"]
@@ -2272,10 +2382,22 @@ fn send_actions(
         let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
-        let _ = net.tx.send(format!("choose {idx}"));
+        if let Some(uids) = dialog.give_item_uids.take() {
+            if let Some(&uid) = uids.get(idx) {
+                let _ = net.tx.send(format!("dlg_give {uid}"));
+            } else {
+                let _ = net.tx.send("dlg_give_cancel".into());
+            }
+        } else {
+            let _ = net.tx.send(format!("choose {idx}"));
+        }
     }
     if std::mem::take(&mut dialog.pending_close) {
-        let _ = net.tx.send("dialog_close".into());
+        if dialog.give_item_uids.take().is_some() {
+            let _ = net.tx.send("dlg_give_cancel".into());
+        } else {
+            let _ = net.tx.send("dialog_close".into());
+        }
     }
     if std::mem::take(&mut dialog.pending_revive) {
         let _ = net.tx.send("revive".into());
@@ -2940,13 +3062,26 @@ fn walk(
                     Player(u32, Vec2),
                     Npc(u32),
                 }
+                let allows_ground_cast = quick_cast.is_some()
+                    && nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0);
                 let chosen = hovered_remote
                     .filter(|(rid, _)| nav.remote.positions.contains_key(rid))
                     .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
                     .or_else(|| hovered_monster.map(SkillTarget::Npc))
-                    .or_else(|| locked_player.map(|(rid, rpos)| SkillTarget::Player(rid, rpos)))
-                    .or_else(|| locked_monster.map(SkillTarget::Npc))
-                    .or_else(|| nearest_monster().map(SkillTarget::Npc));
+                    .or_else(|| {
+                        if allows_ground_cast {
+                            None
+                        } else {
+                            locked_player
+                                .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
+                                .or_else(|| locked_monster.map(SkillTarget::Npc))
+                                .or_else(|| nearest_monster().map(SkillTarget::Npc))
+                        }
+                    });
                 match chosen {
                     Some(SkillTarget::Npc(nid)) => {
                         p.sitting = false;
@@ -3469,29 +3604,6 @@ fn walk(
                                 } else {
                                     cycle_secs
                                 };
-                                // Đoạn Hồn Thích (40, Melee_RunAndAttack): dash straight into melee range on strike!
-                                if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
-                                    let stop_at = goal - to.normalize() * 48.0;
-                                    if let Some(end) = nav.path_grid.map.compute_jump_landing(
-                                        p.pos,
-                                        stop_at,
-                                        Some(&view.obstacles),
-                                    ) {
-                                        let start = p.pos;
-                                        p.jump_cd = 0.5;
-                                        p.jump = Some(JumpMotion {
-                                            start,
-                                            end,
-                                            elapsed: 0.0,
-                                            duration: 0.16,
-                                            peak_height: 0.0,
-                                        });
-                                        let _ = net.tx.send(format!(
-                                            "jump {} {} 40",
-                                            stop_at.x as i32, stop_at.y as i32
-                                        ));
-                                    }
-                                }
                                 p.last_attack_skill = use_skill;
                                 if combo_hits > 1 {
                                     p.melee_combo_left = combo_hits - 1;
@@ -3979,6 +4091,7 @@ fn report(
     dialog: Res<dialog_ui::DialogState>,
     net: Res<Net>,
     mut sync: ResMut<Sync>,
+    mut net_health: ResMut<hud_ui::NetHealth>,
     player: Query<&Player>,
 ) {
     if !f.in_game {
@@ -4023,6 +4136,9 @@ fn report(
         sync.last_npcs_rx = rx;
         sync.last_npcs_ry = ry;
         sync.last_npcs_pos = p.pos;
+        if net_health.pending_probe_at.is_none() {
+            net_health.pending_probe_at = Some(std::time::Instant::now());
+        }
         let _ = net.tx.send(format!("npcs {} {} {rx} {ry}", p.pos.x as i32, p.pos.y as i32));
     }
 }
@@ -4340,7 +4456,7 @@ fn show_npcs(
 
     for ev in sync.combat_events.drain(..) {
         match ev {
-            CombatEvent::Hit { id, dmg, srv } => {
+            CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
@@ -4350,12 +4466,8 @@ fn show_npcs(
                             .pending_hit_impacts
                             .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     }
-                    let (col, px) = if dmg >= 400 {
-                        (Color::srgb(1.0, 0.42, 0.12), 21)
-                    } else {
-                        (Color::srgb(1.0, 0.92, 0.25), 18)
-                    };
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
+                    let (msg, col, px) = format_hit_float(dmg, style);
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, msg, col, px);
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
                         if !srv {
@@ -4363,12 +4475,8 @@ fn show_npcs(
                                 .pending_hit_impacts
                                 .push((last_attack_skill, rpos));
                         }
-                        let (col, px) = if dmg >= 400 {
-                            (Color::srgb(1.0, 0.42, 0.12), 21)
-                        } else {
-                            (Color::srgb(1.0, 0.92, 0.25), 18)
-                        };
-                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, format!("-{dmg}"), col, px);
+                        let (msg, col, px) = format_hit_float(dmg, style);
+                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, msg, col, px);
                     }
                 }
             }
@@ -4414,7 +4522,7 @@ fn show_npcs(
                     }
                 }
                 if dmg > 0 && state_by_id.contains_key(&npc_id) {
-                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 18);
+                    spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
             CombatEvent::PlayerMiss { npc_id } => {
@@ -4666,14 +4774,87 @@ fn paint_life_color(ratio: f32) -> Color {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct OverheadToggleParams<'w> {
+    f: Res<'w, Form>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    chat: ResMut<'w, chat_ui::ChatState>,
+    minimap: Res<'w, minimap::MinimapState>,
+    p0: Res<'w, p0_ui::P0State>,
+    dialog: Res<'w, dialog_ui::DialogState>,
+    options_ui: Res<'w, options_ui::OptionsUi>,
+    esc: Res<'w, esc_menu::EscMenuState>,
+    options: ResMut<'w, options::Options>,
+}
+
+fn apply_overhead_toggle_keys(
+    keys: &ButtonInput<KeyCode>,
+    typing: bool,
+    blocked: bool,
+    options: &mut options::Options,
+) -> (bool, bool) {
+    if typing || blocked {
+        return (false, false);
+    }
+    let mods = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ]);
+    if mods {
+        return (false, false);
+    }
+    let toggled_name = keys.just_pressed(KeyCode::KeyN);
+    let toggled_life = keys.just_pressed(KeyCode::KeyL);
+    if toggled_name {
+        options.show_player_name = !options.show_player_name;
+    }
+    if toggled_life {
+        options.show_player_life = !options.show_player_life;
+    }
+    (toggled_name, toggled_life)
+}
+
+fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
+    if !p.f.in_game {
+        return;
+    }
+    let blocked = p.minimap.blocks_keyboard()
+        || p.p0.blocks_keyboard()
+        || p.dialog.open
+        || p.dialog.dead
+        || p.options_ui.open
+        || p.esc.open;
+    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, p.chat.typing, blocked, &mut p.options);
+    if tn || tl {
+        p.options.save();
+    }
+    if tn {
+        p.chat.push_sys(if p.options.show_player_name {
+            "Đã bật hiển thị tên người chơi (N)."
+        } else {
+            "Đã tắt hiển thị tên người chơi (N)."
+        });
+    }
+    if tl {
+        p.chat.push_sys(if p.options.show_player_life {
+            "Đã bật hiển thị thanh máu người chơi (L)."
+        } else {
+            "Đã tắt hiển thị thanh máu người chơi (L)."
+        });
+    }
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
+    options: Res<options::Options>,
     player_res: Res<PlayerRes>,
     player_q: Query<&Player>,
-    mut bg_q: Query<&mut Transform, (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
+    mut bg_q: Query<(&mut Transform, &mut Visibility), (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
     mut fill_q: Query<(&PlayerHpFill, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerHpBg>, Without<PlayerNameTag>)>,
-    mut name_q: Query<(&mut Transform, &mut WorldText), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
+    mut name_q: Query<(&mut Transform, &mut WorldText, &mut Visibility), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
 ) {
     if !f.in_game {
         return;
@@ -4693,19 +4874,33 @@ fn sync_player_hp_bar(
         .unwrap_or((0.0, 0.0));
     let hp_y = 71.0 - sit_drop + jump_h;
     let name_y = 82.0 - sit_drop + jump_h;
-    for mut tf in &mut bg_q {
+    for (mut tf, mut vis) in &mut bg_q {
         tf.translation.y = hp_y;
+        *vis = if options.show_player_life {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
     let name_color = hud_ui::camp_name_color(stats.cur_camp);
-    for (mut tf, mut tc) in &mut name_q {
+    for (mut tf, mut tc, mut vis) in &mut name_q {
         tf.translation.y = name_y;
         recolor(&mut tc, name_color);
+        *vis = if options.show_player_name {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
     let color = paint_life_color(ratio);
     for (fill, mut sp, mut tf, mut vis) in &mut fill_q {
         tf.translation.y = hp_y;
-        *vis = if stats.hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+        *vis = if options.show_player_life && stats.hp > 0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         sp.color = color;
     }
@@ -4845,6 +5040,9 @@ fn return_to_login(world: &mut World) {
         remote.revenge = None;
     }
     world.insert_resource(char_ui::CharSelectState::default());
+    if let Some(mut nh) = world.get_resource_mut::<hud_ui::NetHealth>() {
+        nh.reset();
+    }
 
     {
         let mut f = world.resource_mut::<Form>();
@@ -5241,25 +5439,31 @@ fn pvp_block(
 
 fn sync_remote_player_name_colors(
     stats: Res<hud_ui::PlayerStats>,
+    options: Res<options::Options>,
     remote: Res<RemotePlayers>,
     team: Res<team_ui::TeamState>,
-    mut labels: Query<(&RemotePlayerName, &mut WorldText)>,
-    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), Without<RemotePlayerHpFill>>,
-    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), Without<RemotePlayerHpBg>>,
+    mut labels: Query<(&RemotePlayerName, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
+    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
 ) {
     let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
         stats.fight_state != 0
             && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
-    for (name, mut label) in &mut labels {
+    for (name, mut label, mut vis) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
         recolor(&mut label, hud_ui::camp_name_color(camp));
+        *vis = if options.show_player_name {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
     }
     for (bg, mut vis) in &mut hp_bgs {
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
-        *vis = if !dead && !can_fight(bg.0, camp, other_pk) {
+        *vis = if options.show_player_life && !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
@@ -5269,7 +5473,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
-        if !dead && !can_fight(fill.0, camp, other_pk) {
+        if options.show_player_life && !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
             sp.custom_size = Some(Vec2::new(SHOW_LIFE_WIDTH * ratio, SHOW_LIFE_HEIGHT));
@@ -5541,5 +5745,53 @@ mod tests {
         assert_eq!(sync.snap, Some(Snap { pos, obstacle: true }));
         sync.take_position_reply(&["ok", "move", "50944", "108064"]);
         assert_eq!(sync.snap, None);
+    }
+
+    #[test]
+    fn n_and_l_toggle_overhead_name_and_life_unless_typing_or_blocked() {
+        let mut opts = options::Options::default();
+        let mut keys = ButtonInput::<KeyCode>::default();
+
+        keys.press(KeyCode::KeyN);
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
+        assert!(opts.show_player_name);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
+        assert!(opts.show_player_name);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
+        assert!(!opts.show_player_name);
+        keys.clear_just_pressed(KeyCode::KeyN);
+
+        keys.press(KeyCode::KeyL);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
+        assert!(!opts.show_player_life);
+        keys.clear_just_pressed(KeyCode::KeyL);
+
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyN);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
+        assert!(!opts.show_player_name);
+    }
+
+    #[test]
+    fn hit_style_parses_tokens_and_formats_without_400_threshold() {
+        assert_eq!(parse_hit_style(&["500", "1000"]), HitStyle::default());
+        let style = parse_hit_style(&["0", "1000", "elem=fire", "crit", "fatal", "srv"]);
+        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true });
+
+        // No hard-coded 400 threshold: 100 and 800 physical hits render identically (except value).
+        let (_, c1, px1) = format_hit_float(100, HitStyle::default());
+        let (m2, c2, px2) = format_hit_float(800, HitStyle::default());
+        assert_eq!((c1, px1), (c2, px2));
+        assert_eq!(m2, "-800");
+        assert_eq!(px1, 14);
+
+        let (m_crit, c_fire, px_crit) = format_hit_float(320, HitStyle { elem: DmgElem::Fire, crit: true, fatal: false });
+        assert_eq!(m_crit, "-320!");
+        assert_eq!(px_crit, 16);
+        assert_ne!(c_fire, c1);
+
+        let (m_fatal, _, px_fatal) = format_hit_float(650, style);
+        assert_eq!(m_fatal, "Chí tử -650!");
+        assert_eq!(px_fatal, 17);
     }
 }
