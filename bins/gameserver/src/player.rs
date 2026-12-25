@@ -241,7 +241,7 @@ pub struct EvaluatedSkillDamage {
     pub light_gap: i32,
     /// Equipment `69`/`145` (`magic_knockback*_p`) snapshotted at cast time.
     pub knockback_pct: i32,
-    /// Equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
+    /// Skill `fatallystrike_p` plus equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
     pub fatally_strike_pct: i32,
 }
 
@@ -1178,6 +1178,7 @@ impl SkillDef {
             } else {
                 0
             },
+            fatally_strike_pct: attrs.get("fatallystrike_p").map(|(v1, _, _)| (*v1).max(0)).unwrap_or(0),
             steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
@@ -6898,5 +6899,85 @@ mod tests {
             stats.snapshot_equip_elem_damage(&mut ev361_enh);
             assert_eq!(ev361_enh.elem_dmg, ev361.elem_dmg, "outer 361 Lv.{lv} must ignore inner fireenhance line 170");
         }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn skill_fatallystrike_p_loads_and_stacks_with_equipment() {
+        let Some(root) = DataRoot::open("data/server").ok() else {
+            return;
+        };
+        let tables = PlayerTables::load(&root);
+        let s148 = tables.skill_def(148).expect("skill 148 Ma Diệm Thất Sát");
+        let ev1 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root,
+            Some(&tables),
+            &[],
+            Some(s148),
+            148,
+            100,
+            1,
+            200,
+            None,
+            42,
+        );
+        let ev20 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root,
+            Some(&tables),
+            &[],
+            Some(s148),
+            148,
+            100,
+            20,
+            200,
+            None,
+            42,
+        );
+        assert_eq!(ev1.fatally_strike_pct, 12, "148 Lv.1 fatallystrike_p");
+        assert_eq!(ev20.fatally_strike_pct, 50, "148 Lv.20 fatallystrike_p");
+
+        // Stacks with equipment line `152` (`magic_fatallystrikeenhance_p`).
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.equipped[0] = Some(ItemInstance {
+            uid: 9902,
+            name: "Fatal Strike Hat".into(),
+            genre: 0,
+            detail: 7,
+            particular: 0,
+            series: 3,
+            level: 1,
+            req_level: 1,
+            req_str: 0,
+            req_dex: 0,
+            req_sex: None,
+            req_faction: None,
+            quality: 1,
+            price: 100,
+            count: 1,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 2,
+            height: 2,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![crate::item::MagicLine { attr_id: 152, val: 8, param3: 0 }],
+            magic_times: Vec::new(),
+        });
+        let mut stacked = ev20.clone();
+        stats.snapshot_equip_elem_damage(&mut stacked);
+        assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
     }
 }
