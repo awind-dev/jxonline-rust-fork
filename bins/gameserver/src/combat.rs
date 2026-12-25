@@ -1967,6 +1967,56 @@ pub struct NpcDeathEvent {
     pub damage_records: Vec<(String, i64)>,
 }
 
+/// Mirrors `KTeam::GetAroundTeammateNum` (`0x080e4ee0`):
+/// counts other members of the same party on the same map with `dx^2 + dy^2 <= 0xfffff` (`1_048_575`).
+pub fn around_teammate_count(
+    team_leaders: &HashMap<String, String>,
+    players_in_world: &[(String, i32, i32)],
+    acct: &str,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let Some(my_leader) = team_leaders.get(acct) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (other, ox, oy) in players_in_world {
+        if other == acct || team_leaders.get(other) != Some(my_leader) {
+            continue;
+        }
+        let dx = (*ox - x) as i64;
+        let dy = (*oy - y) as i64;
+        if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn around_teammate_count_for_hit(
+    team_leaders: &HashMap<String, String>,
+    players_in_world: &[(String, i32, i32, i32)],
+    acct: &str,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let Some(my_leader) = team_leaders.get(acct) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (other, ox, oy, _camp) in players_in_world {
+        if other == acct || team_leaders.get(other) != Some(my_leader) {
+            continue;
+        }
+        let dx = (*ox - x) as i64;
+        let dy = (*oy - y) as i64;
+        if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Resolves `acct` to its `KNpcDeathCalcExp` slot key using a precomputed `team_leaders` map.
 #[inline]
 pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a str) -> &'a str {
@@ -2016,6 +2066,45 @@ pub fn apply_npc_skill_hit_to_player(
     is_melee: bool,
     uses_ar: bool,
     seed: u64,
+) -> Option<NpcDeathEvent> {
+    apply_npc_skill_hit_to_player_with_team(
+        now,
+        npc_id,
+        npc_series,
+        npc_ar,
+        npc_opt,
+        target_acct,
+        role,
+        player_tables,
+        ground_items,
+        next_uid,
+        team_leaders,
+        eval,
+        is_melee,
+        uses_ar,
+        seed,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_npc_skill_hit_to_player_with_team(
+    now: u64,
+    npc_id: u32,
+    npc_series: i32,
+    npc_ar: i32,
+    npc_opt: Option<&mut NpcInstance>,
+    target_acct: &str,
+    role: &mut crate::listen::Role,
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    team_leaders: &HashMap<String, String>,
+    eval: &crate::player::EvaluatedSkillDamage,
+    is_melee: bool,
+    uses_ar: bool,
+    seed: u64,
+    around_teammates: i32,
 ) -> Option<NpcDeathEvent> {
     role.last_combat_tick = now;
     let eff_def = (role.stats.defense() + role.status.curse_def_add(now)).max(0);
@@ -2167,7 +2256,7 @@ pub fn apply_npc_skill_hit_to_player(
     role.stat_dirty = true;
     if role.stats.life <= 0 {
         role.stats.clear_potion_states();
-        let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
+        let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish_with_team(around_teammates);
         role.stats.move_state = crate::player::MoveState::Stand;
         role.dialog = None;
         if dropped_money > 0 {
@@ -2230,6 +2319,29 @@ pub fn tick_npc_projectiles(
             continue;
         }
         let proj = projectiles.swap_remove(i);
+        let around = match accounts.get(&proj.target_acct).and_then(|a| a.role.as_ref()) {
+            Some(r) => {
+                let mut cnt = 0;
+                if let Some(my_leader) = team_leaders.get(&proj.target_acct) {
+                    for (other, oacc) in accounts.iter() {
+                        if other == &proj.target_acct || team_leaders.get(other) != Some(my_leader) {
+                            continue;
+                        }
+                        if let Some(orole) = oacc.role.as_ref() {
+                            if orole.world == r.world && orole.stats.fight_state != 0 && !orole.stats.is_dead() {
+                                let dx = (orole.x - r.x) as i64;
+                                let dy = (orole.y - r.y) as i64;
+                                if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                cnt
+            }
+            None => 0,
+        };
         let Some(role) = accounts.get_mut(&proj.target_acct).and_then(|a| a.role.as_mut()) else {
             continue;
         };
@@ -2242,7 +2354,7 @@ pub fn tick_npc_projectiles(
             continue;
         }
         let npc_opt = npcs.iter_mut().find(|n| n.id == proj.npc_id);
-        if let Some(ev) = apply_npc_skill_hit_to_player(
+        if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
             now,
             proj.npc_id,
             proj.npc_series,
@@ -2258,6 +2370,7 @@ pub fn tick_npc_projectiles(
             proj.is_melee,
             proj.uses_ar,
             proj.seed,
+            around,
         ) {
             deaths.push(ev);
         }
@@ -2725,7 +2838,11 @@ pub fn tick_npcs_with_skills(
                             seed,
                         });
                     } else {
-                        if let Some(ev) = apply_npc_skill_hit_to_player(
+                        let around = combat_players
+                            .get(&role.world)
+                            .map(|ps| around_teammate_count_for_hit(team_leaders, ps, acct, role.x, role.y))
+                            .unwrap_or(0);
+                        if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
                             now,
                             npc.id,
                             npc.series as i32,
@@ -2741,6 +2858,7 @@ pub fn tick_npcs_with_skills(
                             is_melee,
                             uses_ar,
                             seed,
+                            around,
                         ) {
                             poison_deaths.push(ev);
                         }
@@ -4588,5 +4706,23 @@ pc\战斗_wul20_罗宵七鬼.lua"
             7,
         );
         assert_eq!(st.stun_until, 109);
+    }
+
+    #[test]
+    fn around_teammate_count_excludes_self_and_checks_radius() {
+        let mut leaders = HashMap::new();
+        leaders.insert("dead".into(), "lead".into());
+        leaders.insert("near".into(), "lead".into());
+        leaders.insert("far".into(), "lead".into());
+        leaders.insert("other".into(), "other_lead".into());
+
+        let players = vec![
+            ("dead".into(), 1000, 1000),
+            ("near".into(), 2023, 1000), // dx = 1023 -> dx^2 = 1_046_529 <= 0xfffff (counted)
+            ("far".into(), 2024, 1000),  // dx = 1024 -> dx^2 = 1_048_576 > 0xfffff (excluded)
+            ("other".into(), 1000, 1000), // different party (excluded)
+        ];
+        assert_eq!(around_teammate_count(&leaders, &players, "dead", 1000, 1000), 1);
+        assert_eq!(around_teammate_count(&leaders, &players, "solo", 1000, 1000), 0);
     }
 }

@@ -1217,3 +1217,12 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
   - `base_ar = m_nDexterity * 4 - 28` (`leal -0x1c(,%eax,4)`), `ChangeCurDexterity` (`0x080c3960`) cộng `delta * 4` vào `+0x1244`.
 - Đã bỏ `+ 1` và `+ 50` trong `damage_min` / `damage_max` ở `bins/gameserver/src/player.rs`.
 
+
+---
+
+## Phần 20 - Phạt kinh nghiệm khi chết do quái (`KNpc::DeathPunish`, `#347`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DeathPunish(int, int, int)` | `0x08098140` | Nhánh chết do quái (`0x08098347`): cấp `<= 10` mất `2%` `next_exp`, cấp `>= 11` mất `3%` (`next_exp > 99_999` chia `100` trước rồi nhân tỷ lệ); tối đa `130_000` (`0x1fbd0`); có tổ đội nhân `(7 - n) / 7`; không vượt quá `exp` hiện có. | `player.rs` (`apply_npc_death_punish_with_team`) |
+| `KTeam::GetAroundTeammateNum(int)` | `0x080e4ee0` | Đếm đồng đội khác (**không tính chính người chết**) cùng bản đồ có `GetDistanceSquare <= 0xfffff` (`1_048_575`, tức khoảng cách `< 1024` MPS). | `combat.rs` (`around_teammate_count`) |
