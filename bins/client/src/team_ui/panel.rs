@@ -363,6 +363,7 @@ pub fn update_team_panel(
         team.panel_open = !team.panel_open;
         audio.play_ui(UiSound::WndOpenClose);
         if team.panel_open {
+            team.nearby_open = false;
             let _ = net.tx.send(NEARBY_CMD.into());
         }
     }

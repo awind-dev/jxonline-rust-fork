@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod scenario;
 mod six_sects;
 
 #[test]
@@ -1247,6 +1248,61 @@ fn an_item_put_on_another_one_changes_places_with_it() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn box_money_rejected_while_trading_377() {
+    let Some(world) = world_with_role("acc") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.open_box_at = Some((role.world, role.x, role.y));
+        role.stats.fight_state = 0;
+        role.stats.cash = 1000;
+        role.stats.store_cash = 500;
+    }
+    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+        id: 1,
+        requester: "acc".into(),
+        target: "other".into(),
+        accepted: true,
+        created_tick: 0,
+        offers: Default::default(),
+        locked: [false, false],
+        confirmed: [false, false],
+    });
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    assert!(run("box_deposit 100").ends_with("fail trading\n"));
+    assert!(run("box_withdraw 100").ends_with("fail trading\n"));
+    assert!(run("box_put 1").ends_with("fail trading\n"));
+    assert!(run("box_take 1").ends_with("fail trading\n"));
+    assert!(run("box_move 1 0 0").ends_with("fail trading\n"));
+    assert!(run("box_split 1 1").ends_with("fail trading\n"));
+    assert!(run("box_equip 1").ends_with("fail trading\n"));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert_eq!((role.stats.cash, role.stats.store_cash), (1000, 500));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn box_money_and_open_box_rejected_in_fight_mode_377() {
+    let Some(world) = world_with_role("acc") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.open_box_at = Some((role.world, role.x, role.y));
+        role.stats.fight_state = 1;
+        role.stats.cash = 1000;
+        role.stats.store_cash = 500;
+    }
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    assert!(run("box_deposit 100").ends_with("fail fight_mode\n"));
+    assert!(run("box_withdraw 100").ends_with("fail fight_mode\n"));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert_eq!((role.stats.cash, role.stats.store_cash), (1000, 500));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -1349,6 +1405,11 @@ fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
         assert!(run(&format!("usepotion {slot}")).starts_with("fail usepotion <1-9>"));
     }
     assert!(run("usepotion 9").ends_with("ok usepotion 0\n"), "slot 9 starts empty");
+    assert!(
+        run("bindpotion 9 0 1").contains("fail duplicate_quick_slot"),
+        "slot 1 already holds (1, 0, 0)"
+    );
+    assert!(run("clearqpot 1").ends_with("ok clearqpot 1\n"));
     let bound = run("bindpotion 9 0 1");
     assert!(bound.ends_with("ok bindpotion 9\n"), "{bound}");
     assert!(bound.contains(" pot9=2 qpot9=0:1 ") && bound.contains(" qpot8=none "), "{bound}");
@@ -1358,9 +1419,157 @@ fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
 
     let accounts = world.accounts.lock().unwrap();
     let saved = accounts["acc"].role.as_ref().unwrap().to_role_data("acc");
-    assert_eq!(saved.quick_potions[8], Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }));
+    assert_eq!(
+        saved.quick_potions[8],
+        Some(QuickPotionRef { genre: 1, detail: 0, particular: 0, level: 1 })
+    );
     let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
     assert_eq!(back.stats.quick_potions, saved.quick_potions);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_clears() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut account = Some("acc".to_string());
+    let mut run = |line: &str| command(line, &mut account, 1, &world);
+
+    let (tpl_ok, tpl_big, tpl_flag_zero, tpl_skill) = (
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 14).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 0).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 15).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 0, 1).cloned(),
+    );
+    let (Some(tpl_ok), Some(tpl_big), Some(tpl_flag_zero), Some(tpl_skill)) =
+        (tpl_ok, tpl_big, tpl_flag_zero, tpl_skill)
+    else {
+        panic!("expected magicscript test entries (6:1:14, 6:1:0, 6:1:15, 6:0:1) in data/server");
+    };
+    assert!(tpl_ok.quickbar_allowed && tpl_ok.width == 1 && tpl_ok.height == 1);
+    assert!(tpl_big.width >= 2 || tpl_big.height >= 2);
+    assert!(!tpl_flag_zero.quickbar_allowed);
+    assert_eq!(tpl_skill.detail, 0);
+
+    // Seed two stacks of Tiểu Hồng Bao (6:1:14) plus a level-2 HP potion.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.add_potion(&world.item_catalog, 0, 1, 2, &mut || {
+            world.next_uid.fetch_add(1, Ordering::Relaxed)
+        }).unwrap();
+        role.stats.add_potion(&world.item_catalog, 0, 2, 2, &mut || {
+            world.next_uid.fetch_add(1, Ordering::Relaxed)
+        }).unwrap();
+        let make_stack = |uid: u32, count: u16| crate::item::ItemInstance {
+            uid,
+            name: tpl_ok.name.clone(),
+            genre: ITEM_GENRE_MAGIC,
+            count,
+            detail: 1,
+            particular: 14,
+            series: 0,
+            level: 1,
+            req_level: 0,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 0,
+            price: tpl_ok.price,
+            icon: tpl_ok.icon.clone(),
+            obj_idx: tpl_ok.obj_idx,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: -1,
+            max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: tpl_ok.price,
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        };
+        role.stats.add_to_bag(make_stack(9001, 2)).unwrap();
+        role.stats.add_to_bag(make_stack(9002, 1)).unwrap();
+    }
+
+    // 1. Reject invalid magicscript entries (>1x1, param5==0, detail==0 without script).
+    assert!(run("bindpotion 4 1 1 6 0").contains("fail quickbar_size"));
+    assert!(run("bindpotion 4 1 1 6 15").contains("fail not_quickbar"));
+    assert!(run("bindpotion 4 0 1 6 1").contains("fail not_consumable"));
+
+    // 2. Bind valid 1x1 magicscript (6:1:14) into slot 4; count sums both stacks (2 + 1 = 3).
+    let bound = run("bindpotion 4 1 1 6 14");
+    assert!(bound.ends_with("ok bindpotion 4\n"), "{bound}");
+    assert!(bound.contains(" pot4=3 qpot4=6:1:14:1 "), "{bound}");
+
+    // 3. Duplicate GDP on another slot is rejected; replacing the SAME slot is allowed.
+    assert!(run("bindpotion 5 1 1 6 14").contains("fail duplicate_quick_slot"));
+    assert!(run("bindpotion 5 0 2 1 0").contains("fail duplicate_quick_slot")); // slot 1 holds (1, 0, 0)
+    let replaced = run("bindpotion 1 0 2 1 0");
+    assert!(replaced.ends_with("ok bindpotion 1\n"), "{replaced}");
+    assert!(replaced.contains(" qpot1=0:2 "), "{replaced}");
+
+    // 4. Use magicscript via `usepotion 4`: runs lessmoneygift.lua (+10000 cash), consumes 1 unit, syncs stat & inv.
+    let cash_before = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.cash;
+    let used = run("usepotion 4");
+    assert!(used.ends_with("ok usepotion 4\n"), "{used}");
+    assert!(used.contains(" pot4=2 qpot4=6:1:14:1 "), "{used}");
+    assert!(used.contains("inv_end\n"), "{used}");
+    let cash_after = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.cash;
+    assert_eq!(cash_after - cash_before, 10_000);
+
+    // 5. swapqpot moves to empty slot AND swaps two occupied slots without duplicate GDP error.
+    let moved = run("swapqpot 4 7");
+    assert!(moved.ends_with("ok swapqpot 4 7\n"), "{moved}");
+    assert!(moved.contains(" qpot4=none ") && moved.contains(" pot7=2 qpot7=6:1:14:1 "), "{moved}");
+    let swapped = run("swapqpot 1 7");
+    assert!(swapped.ends_with("ok swapqpot 1 7\n"), "{swapped}");
+    assert!(swapped.contains(" qpot1=6:1:14:1 ") && swapped.contains(" qpot7=0:2 "), "{swapped}");
+
+    // 6. clearqpot clears the slot without deleting bag items.
+    let cleared = run("clearqpot 1");
+    assert!(cleared.ends_with("ok clearqpot 1\n"), "{cleared}");
+    assert!(cleared.contains(" pot1=0 qpot1=none "), "{cleared}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["acc"].role.as_ref().unwrap();
+        assert_eq!(role.stats.bag_gdp_count(ITEM_GENRE_MAGIC, 1, 14), 2);
+        let saved = role.to_role_data("acc");
+        let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
+        assert_eq!(back.stats.quick_potions, saved.quick_potions);
+    }
+
+    // 7. Trading blocks bindpotion, swapqpot, and clearqpot.
+    {
+        let mut trades = world.trades.lock().unwrap();
+        trades.sessions.push(crate::trade::TradeSession {
+            id: 999,
+            requester: "acc".to_string(),
+            target: "other".to_string(),
+            accepted: true,
+            offers: [crate::trade::Offer::default(), crate::trade::Offer::default()],
+            locked: [false, false],
+            confirmed: [false, false],
+            created_tick: 0,
+        });
+    }
+    assert!(run("bindpotion 4 1 1 6 14").contains("fail trading"));
+    assert!(run("swapqpot 2 3").contains("fail trading"));
+    assert!(run("clearqpot 2").contains("fail trading"));
+    world.trades.lock().unwrap().sessions.clear();
 }
 
 #[test]
@@ -1542,6 +1751,7 @@ fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
         role.stats.quick_potions[7] = Some(QuickPotionRef {
             genre: ITEM_GENRE_TOWNPORTAL,
             detail: 0,
+            particular: 0,
             level: 1,
         });
         role.stats
@@ -2652,11 +2862,25 @@ fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
-    // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles.
+    // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles spaced 32 px apart, announced via `mnew`.
     let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
     let at = (FLY_ORIGIN.0 + 180, FLY_ORIGIN.1);
     cast_at(&world, 105, 10, at);
     assert_eq!(world.missiles.lock().unwrap().len(), 16, "105 spawns a 4x4 grid");
+    let m105 = new_lines(&rx, 105);
+    assert_eq!(m105.len(), 16, "105 emits 16 mnew lines for client");
+    let mut xs: Vec<i32> = m105.iter().map(|f| f[4].round() as i32).collect();
+    let mut ys: Vec<i32> = m105.iter().map(|f| f[5].round() as i32).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    assert_eq!(xs.len(), 4, "105 grid has 4 columns: {xs:?}");
+    assert_eq!(ys.len(), 4, "105 grid has 4 rows: {ys:?}");
+    for pair in xs.windows(2).chain(ys.windows(2)) {
+        assert_eq!(pair[1] - pair[0], 32, "105 grid cells must be 32 px apart");
+    }
 
     // 336 (Băng Tung Vô Ảnh): exact 1/64 turn spread (Param1 = 2 -> 11.25 deg) + mnew/mend.
     let Some(world) = world_for_missiles() else { return };
@@ -4559,7 +4783,7 @@ fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
         .expect("instantiate diff good");
     assert_eq!(buy_price, expected_shop_price);
     assert_eq!(it.price, expected_base_price);
-    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
+    assert_eq!(it.sell_price(), expected_base_price.max(0).saturating_mul(it.count.max(1) as i32) / 4);
 }
 
 #[test]
@@ -4687,6 +4911,474 @@ end
     let legacy_data: jx_role::RoleData = serde_json::from_value(legacy_json).unwrap();
     let legacy = Role::from_role_data(&legacy_data, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
     assert_eq!(legacy.stats.last_faction, -1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_sell_475_partial_stack_validation_and_rounding() {
+    let Some(world) = world_with_role("acc_sell") else { return };
+    let mut acct = Some("acc_sell".to_string());
+
+    let make_stack = |uid: u32, price: i32, count: u16| {
+        let mut it = ItemCatalog::make_horse(uid, "Thuốc thử", 1, "a.spr");
+        it.genre = 1;
+        it.price = price;
+        it.count = count;
+        it
+    };
+
+    // 0) shop_open advertises sell_qty=1
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell").unwrap().role.as_mut().unwrap();
+        let mut out = String::new();
+        let outcome = ScriptOutcome {
+            open_shop: Some(7),
+            ..Default::default()
+        };
+        emit_script_outcome(
+            String::new(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.quest_guide,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        assert!(out.contains("shop_open 7 sell_qty=1\n"), "out={out}");
+        assert_eq!(role.open_shop_id, 7);
+        role.stats.cash = 100;
+        role.stats.set_fight_state(0);
+        role.stats.bag.clear();
+        role.stats.bag.push(make_stack(101, 3, 10));
+        role.stats.bag.push(make_stack(102, 100, 5));
+    }
+
+    // 1) Invalid args, extra args, and missing UID must not change cash or bag.
+    for cmd in [
+        "sell 101 0",
+        "sell 101 -1",
+        "sell 101 +3",
+        "sell 101 11",
+        "sell 101 abc",
+        "sell 101 2 extra",
+        "sell 999 1",
+        "sell 999",
+    ] {
+        let reply = command(cmd, &mut acct, 1, &world);
+        assert!(
+            reply.contains("fail ") || reply.contains("ok sell fail"),
+            "cmd={cmd} reply={reply}"
+        );
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100, "cmd={cmd}");
+        assert_eq!(role.stats.bag.len(), 2, "cmd={cmd}");
+        assert_eq!(role.stats.bag[0].count, 10, "cmd={cmd}");
+        assert_eq!(role.stats.bag[0].uid, 101, "cmd={cmd}");
+    }
+
+    // 2) Partial sell of low-price item (price=3, qty=3 -> 9/4 = 2) keeps UID and decreases count.
+    let reply = command("sell 101 3", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 101\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 102);
+        let it = role.stats.bag.iter().find(|i| i.uid == 101).expect("remaining stack keeps uid");
+        assert_eq!(it.count, 7);
+    }
+
+    // 3) Selling exact remaining qty (7 -> 21/4 = 5) removes stack.
+    let reply = command("sell 101 7", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 101\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 107);
+        assert!(!role.stats.bag.iter().any(|i| i.uid == 101));
+    }
+
+    // 4) Backward-compatible `sell <uid>` sells full stack (5 * 100 / 4 = 125).
+    let reply = command("sell 102", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 102\n"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 232);
+        assert!(role.stats.bag.is_empty());
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
+    let Some(world) = world_with_role("acc_sell_guard") else { return };
+    let mut acct = Some("acc_sell_guard".to_string());
+    let Some(_peer_world) = world_with_role("acc_sell_peer") else { return };
+    let _ = _peer_world;
+
+    let add_stack = || {
+        let mut it = ItemCatalog::make_horse(201, "Thuốc quý", 1, "a.spr");
+        it.genre = 1;
+        it.price = 100;
+        it.count = 5;
+        it
+    };
+
+    // 1) Cash overflow must not reduce stack or change cash.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.stats.cash = i32::MAX - 10;
+        role.stats.set_fight_state(0);
+        role.open_shop_id = 7;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.stats.bag = vec![add_stack()];
+    }
+    let reply = command("sell 201 2", &mut acct, 1, &world);
+    assert!(reply.contains("fail cash_overflow"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, i32::MAX - 10);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+
+    // 2) Lost shop condition (moved far away) must not sell.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 100;
+        role.open_shop_at = Some((role.world, role.x + 10_000, role.y));
+    }
+    let reply = command("sell 201 1", &mut acct, 1, &world);
+    assert!(reply.contains("fail need_npc"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+
+    // 3) Active trade session must block partial sell.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_guard").unwrap().role.as_mut().unwrap();
+        role.open_shop_id = 7;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+    }
+    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+        id: 1,
+        requester: "acc_sell_guard".to_string(),
+        target: "acc_sell_peer".to_string(),
+        accepted: true,
+        created_tick: 0,
+        offers: Default::default(),
+        locked: [false, false],
+        confirmed: [false, false],
+    });
+    let reply = command("sell 201 1", &mut acct, 1, &world);
+    assert!(reply.contains("fail trading"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_guard").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 100);
+        assert_eq!(role.stats.bag[0].count, 5);
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn addskill_351_level_up_script_conditions_and_milestones_329() {
+    let Some(world) = world_for_missiles() else { return };
+    assert_eq!(
+        world.player_tables.skill_def(351).map(|d| d.level_up_script.as_str()),
+        Some(r"\script\skill\lvlup_luanhuan_ji.lua")
+    );
+    let prereqs = [347u16, 303, 343, 345, 349];
+    let set_state = |main_lv: i32, prereq_lvs: [i32; 5], pts: i32| {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 120;
+        role.stats.skill_points = pts;
+        role.stats.skills.retain(|s| s.id != 351 && !prereqs.contains(&s.id));
+        role.stats.skills.push(crate::player::PlayerSkill { id: 351, level: main_lv, exp: 0 });
+        for (sid, lv) in prereqs.into_iter().zip(prereq_lvs) {
+            if lv >= 0 {
+                role.stats.skills.push(crate::player::PlayerSkill { id: sid, level: lv, exp: 0 });
+            }
+        }
+    };
+    let get_state = || {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        (role.stats.have_magic(351), role.stats.skill_points)
+    };
+    let mut acct = Some("acc".to_string());
+
+    // 1. Missing prerequisite (< 5): no level up, no point lost, has message.
+    set_state(0, [4, 5, 5, 5, 5], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (0, 5));
+
+    // 2. Enough prerequisites: +1 level, -1 point (not deducted twice).
+    set_state(0, [5, 5, 5, 5, 5], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "got: {resp}");
+    assert_eq!(get_state(), (1, 4));
+
+    // 3. Milestone 15: all 5 prereqs must be >= 20 (15 + 5).
+    set_state(15, [20, 19, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message at lv 15, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (15, 5));
+
+    set_state(15, [20, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "got: {resp}");
+    assert_eq!(get_state(), (16, 4));
+
+    // 4. Milestone 16: only the FIRST prereq (347) needs to be >= 5.
+    set_state(16, [4, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message at lv 16 with first prereq=4, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (16, 5));
+
+    set_state(16, [5, 0, 0, 0, 0], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "expected pass at lv 16 with only first prereq=5, got: {resp}");
+    assert_eq!(get_state(), (17, 4));
+
+    // 5. Milestone 20: already max level, fails with message and keeps points.
+    set_state(20, [20, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected max level message at lv 20, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (20, 5));
+}
+
+#[test]
+fn test_boss_spawn_and_death_news_exactly_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_boss_news_276_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+
+    let spawn_script = r"\script\test_boss_spawn_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_spawn_276.lua"),
+        r##"
+function spawn_with_news()
+    AddNpc(739, 95, 53, 1000, 1000, 0, 1, "Vuong Ta")
+    AddGlobalNews("script_spawn_vuong_ta")
+end
+
+function spawn_without_news()
+    AddNpc(740, 95, 53, 1000, 1000, 0, 1, "Huyen Giac")
+end
+
+function spawn_two_without_news()
+    AddNpc(741, 95, 53, 1000, 1000, 0, 1, "Duong Bat Nhiem")
+    AddNpc(741, 95, 53, 1032, 1000, 0, 1, "Duong Bat Nhiem")
+end
+
+function spawn_two_one_news()
+    AddNpc(742, 95, 53, 1000, 1000, 0, 1, "Bach Doanh Doanh")
+    AddNpc(742, 95, 53, 1032, 1000, 0, 1, "Bach Doanh Doanh")
+    AddGlobalNews("script_spawn_bdd_one")
+end
+
+function spawn_normal()
+    AddNpc(100, 10, 53, 1000, 1000, 0, 0, "Heo Rung")
+end
+"##,
+    )
+    .unwrap();
+
+    let death_with_news = r"\script\test_boss_death_news_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_death_news_276.lua"),
+        r##"
+function OnDeath()
+    AddGlobalNews("script_death_boss")
+end
+"##,
+    )
+    .unwrap();
+
+    let death_without_news = r"\script\test_boss_death_silent_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_death_silent_276.lua"),
+        r##"
+function OnDeath()
+    Msg2Player("personal_loot_only")
+end
+"##,
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx1);
+        txs.insert(2, tx2);
+    }
+    assert!(enter_role(&world, "p1", "DaiHiepA", 1).starts_with("ok "));
+    assert!(enter_role(&world, "p2", "DaiHiepB", 2).starts_with("ok "));
+
+    let drain = |rx: &std::sync::mpsc::Receiver<String>| {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(line);
+        }
+        out
+    };
+
+    // 1. Spawn WITH script self-news: exactly 1 news (script's own, no duplicate fallback).
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_with_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1, vec!["news 0 script_spawn_vuong_ta\n"]);
+    assert_eq!(p2, p1);
+
+    // 2. Spawn WITHOUT script self-news: exactly 1 fallback news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_without_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Boss Huyen Giac"), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 3. Two bosses of the same type near each other WITHOUT script news: 2 separate news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_two_without_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 2, "two bosses must emit two news: {p1:?}");
+    assert!(p1[0].starts_with("news 0 Boss Duong Bat Nhiem"));
+    assert!(p1[1].starts_with("news 0 Boss Duong Bat Nhiem"));
+    assert_eq!(p2, p1);
+
+    // 4. Two bosses of the same type with only 1 script news: 1 script + 1 fallback = 2 news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_two_one_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 2, "got: {p1:?}");
+    assert_eq!(p1[0], "news 0 script_spawn_bdd_one\n");
+    assert!(p1[1].starts_with("news 0 Boss Bach Doanh Doanh"));
+    assert_eq!(p2, p1);
+
+    // 5. Normal monster spawn: 0 boss news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_normal", 0).unwrap();
+    assert!(drain(&rx1).is_empty());
+    assert!(drain(&rx2).is_empty());
+
+    let mk_death_ev = |elite: u8, name: &str, script: &str| NpcDeathEvent {
+        acct: "p1".into(),
+        npc_id: 99,
+        exp: 0,
+        hp_max: 1000,
+        npc_level: 95,
+        npc_elite: elite,
+        npc_name: name.into(),
+        npc_world: 53,
+        npc_x: 1000,
+        npc_y: 1000,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        treasure: 0,
+        series: 0,
+        script: script.into(),
+        prev_temps: [0; 3],
+        damage_records: Vec::new(),
+    };
+
+    // 6. Boss death WITH script news: exactly 1 news (script's own, forwarded to all).
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Vương Tá", death_with_news));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1, vec!["news 0 script_death_boss\n"]);
+    assert_eq!(p2, p1);
+
+    // 7a. Boss death WITH silent script (no AddGlobalNews): exactly 1 fallback news.
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Huyền Giác", death_without_news));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Đại hiệp DaiHiepA "), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 7b. Boss death WITH empty script: exactly 1 fallback news.
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Hàn Mông", ""));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Đại hiệp DaiHiepA "), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 8. Normal monster (elite=0) and random elite (elite=1) without script news: 0 boss news.
+    run_ondeath_script(&world, &mk_death_ev(0, "Heo Rừng", ""));
+    run_ondeath_script(&world, &mk_death_ev(1, "[Tinh Anh] Heo Rừng", death_without_news));
+    assert!(drain(&rx1).is_empty());
+    assert!(drain(&rx2).is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

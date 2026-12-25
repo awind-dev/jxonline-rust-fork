@@ -452,6 +452,116 @@ impl ClientPotionDef {
 #[derive(Resource, Default)]
 pub struct PotionCatalog(pub HashMap<(u8, i32), ClientPotionDef>);
 
+/// Metadata for a `magicscript.txt` (`genre == 6`) item loaded from the SHXT 2006 client.
+#[derive(Clone, Debug)]
+pub struct ClientMagicItemDef {
+    pub name: String,
+    pub icon: String,
+    pub desc: String,
+    pub width: u8,
+    pub height: u8,
+    pub quickbar_allowed: bool,
+    pub usable_script: bool,
+}
+
+impl ClientMagicItemDef {
+    pub fn is_quickbar_bindable(&self) -> bool {
+        self.width < 2 && self.height < 2 && self.quickbar_allowed && self.usable_script
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct MagicItemCatalog(pub HashMap<(u16, u16), ClientMagicItemDef>);
+
+impl MagicItemCatalog {
+    pub fn load(files: &Files) -> Self {
+        let mut map = HashMap::new();
+        let Some(txt) = files.text("settings/item/magicscript.txt") else {
+            warn!("missing settings/item/magicscript.txt");
+            return Self(map);
+        };
+        let mut lines = txt.lines();
+        let Some(hdr_line) = lines.next() else {
+            return Self(map);
+        };
+        let hdr: Vec<&str> = hdr_line.trim_end_matches('\r').split('\t').map(str::trim).collect();
+        let col = |name: &str| hdr.iter().position(|h| h.eq_ignore_ascii_case(name));
+        let c_name = col("名称");
+        let c_det = col("DetailType");
+        let c_part = col("ParticularType");
+        let c_icon = col("动画文件名");
+        let c_w = col("宽度");
+        let c_h = col("高度");
+        let c_desc = col("说明文字");
+        let c_script = col("脚本名(参数1)");
+        let c_qbar = col("参数5(是否可放快捷栏)");
+        let cell_str = |cells: &[&str], idx: Option<usize>| -> String {
+            idx.and_then(|i| cells.get(i))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let cell_i32 = |cells: &[&str], idx: Option<usize>, default: i32| -> i32 {
+            idx.and_then(|i| cells.get(i))
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(default)
+        };
+        for raw in lines {
+            let line = raw.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cells: Vec<&str> = line.split('\t').collect();
+            let raw_name = cell_str(&cells, c_name);
+            if raw_name.is_empty() {
+                continue;
+            }
+            let detail = cell_i32(&cells, c_det, 0).clamp(0, u16::MAX as i32) as u16;
+            let particular = cell_i32(&cells, c_part, 0).clamp(0, u16::MAX as i32) as u16;
+            let icon = cell_str(&cells, c_icon);
+            let width = cell_i32(&cells, c_w, 1).clamp(1, 10) as u8;
+            let height = cell_i32(&cells, c_h, 1).clamp(1, 10) as u8;
+            let desc = cell_str(&cells, c_desc);
+            let script = cell_str(&cells, c_script);
+            let usable_script = !script.is_empty() && (script.starts_with('\\') || script.starts_with('/'));
+            let quickbar_allowed = cell_i32(&cells, c_qbar, 0) != 0;
+            map.entry((detail, particular)).or_insert(ClientMagicItemDef {
+                name: crate::vi::item_name(&raw_name),
+                icon,
+                desc,
+                width,
+                height,
+                quickbar_allowed,
+                usable_script,
+            });
+        }
+        Self(map)
+    }
+
+    pub fn can_bind_item(&self, item: &crate::inv_ui::ClientItem) -> bool {
+        match item.genre {
+            1 | 5 => item.width < 2 && item.height < 2,
+            6 => self
+                .0
+                .get(&(item.detail, item.particular))
+                .is_some_and(ClientMagicItemDef::is_quickbar_bindable),
+            _ => false,
+        }
+    }
+}
+
+pub fn quick_slot_icon<'a>(
+    slot: (u8, u16, u16, i32),
+    potions: &'a PotionCatalog,
+    magics: &'a MagicItemCatalog,
+) -> Option<&'a str> {
+    match slot {
+        (1, d, _, l) => potions.0.get(&(d as u8, l)).map(|p| p.icon.as_str()),
+        (5, _, _, _) => Some(r"\spr\item\special\Obj_TownPortal.spr"),
+        (6, d, p, _) => magics.0.get(&(d, p)).map(|m| m.icon.as_str()),
+        _ => None,
+    }
+}
+
 impl PotionCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
@@ -826,9 +936,9 @@ pub struct PlayerStats {
     pub skills: Vec<SkillEntry>,
     pub skill_bonus: SkillBonus,
     pub horse: bool,
-    /// Count left and item (genre, detail, level) of each quick slot.
+    /// Count left and item `(genre, detail, particular, level)` of each quick slot.
     pub potions: [i32; QUICK_SLOTS],
-    pub quick_potions: [Option<(u8, u8, i32)>; QUICK_SLOTS],
+    pub quick_potions: [Option<(u8, u16, u16, i32)>; QUICK_SLOTS],
     pub hp_pot_frames: i32,
     pub mp_pot_frames: i32,
     pub portals: i32,
@@ -972,12 +1082,21 @@ impl PlayerStats {
                 } else {
                     let parts: Vec<&str> = v.split(':').collect();
                     match parts.as_slice() {
-                        [gs, ds, ls] => match (gs.parse::<u8>(), ds.parse::<u8>(), ls.parse::<i32>()) {
-                            (Ok(g), Ok(d), Ok(l)) => Some((g, d, l)),
+                        [gs, ds, ps, ls] => match (
+                            gs.parse::<u8>(),
+                            ds.parse::<u16>(),
+                            ps.parse::<u16>(),
+                            ls.parse::<i32>(),
+                        ) {
+                            (Ok(g), Ok(d), Ok(p), Ok(l)) => Some((g, d, p, l)),
                             _ => self.quick_potions[slot_idx],
                         },
-                        [ds, ls] => match (ds.parse::<u8>(), ls.parse::<i32>()) {
-                            (Ok(d), Ok(l)) => Some((1, d, l)),
+                        [gs, ds, ls] => match (gs.parse::<u8>(), ds.parse::<u16>(), ls.parse::<i32>()) {
+                            (Ok(g), Ok(d), Ok(l)) => Some((g, d, 0, l)),
+                            _ => self.quick_potions[slot_idx],
+                        },
+                        [ds, ls] => match (ds.parse::<u16>(), ls.parse::<i32>()) {
+                            (Ok(d), Ok(l)) => Some((1, d, 0, l)),
                             _ => self.quick_potions[slot_idx],
                         },
                         _ => self.quick_potions[slot_idx],
@@ -2239,22 +2358,126 @@ pub fn sync_button_states(
     }
 }
 
+/// Pure quick-slot mouse transition handler shared by `update_ui_input` and unit tests.
+/// Returns `true` if a `PickPutItem` UI sound should be played.
+#[allow(clippy::too_many_arguments)]
+fn handle_quick_slot_mouse(
+    hovered_slot: Option<u8>,
+    left_pressed: bool,
+    left_released: bool,
+    right_pressed: bool,
+    trading: bool,
+    stats: &PlayerStats,
+    magics: &MagicItemCatalog,
+    inv: &mut crate::inv_ui::InventoryState,
+    actions: &mut HudActions,
+    ui_pointer: &mut crate::ui_manager::UiPointerState,
+    f: &mut Form,
+) -> bool {
+    use crate::inv_ui::{HeldItem, HeldOrigin};
+
+    let mut play_pick_sound = false;
+
+    if right_pressed {
+        if let Some(slot) = hovered_slot {
+            ui_pointer.consume_right();
+            if inv.held.is_none() && stats.quick_potions[slot as usize - 1].is_some() {
+                actions.use_potion = Some(slot);
+            }
+        }
+    }
+
+    if left_pressed {
+        if inv.held.is_none() {
+            if !trading {
+                if let Some(src) = hovered_slot {
+                    if stats.quick_potions[src as usize - 1].is_some() {
+                        inv.held = Some(HeldItem {
+                            origin: HeldOrigin::QuickSlot(src),
+                            uid: src as u32,
+                        });
+                        inv.quick_drag_armed = true;
+                        inv.click_consumed = true;
+                        ui_pointer.consume_left();
+                        f.mouse_armed = false;
+                        play_pick_sound = true;
+                    }
+                }
+            }
+        } else if matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. })) {
+            f.mouse_armed = false;
+            ui_pointer.consume_left();
+        }
+    }
+
+    if left_released {
+        if let Some(HeldItem { origin: HeldOrigin::QuickSlot(src), .. }) = inv.held {
+            if let Some(dst) = hovered_slot {
+                if dst != src {
+                    inv.pending_swap_qpot = Some((src, dst));
+                    inv.held = None;
+                    inv.quick_drag_armed = false;
+                    play_pick_sound = true;
+                } else if inv.quick_drag_armed {
+                    // Quick click-pick finished on the same slot: keep holding on cursor.
+                    inv.quick_drag_armed = false;
+                } else {
+                    // Second click on the same slot puts it back.
+                    inv.held = None;
+                    play_pick_sound = true;
+                }
+            } else {
+                inv.pending_clear_qpot = Some(src);
+                inv.held = None;
+                inv.quick_drag_armed = false;
+                f.mouse_armed = false;
+                play_pick_sound = true;
+            }
+            inv.click_consumed = true;
+            ui_pointer.consume_left();
+        } else if let Some(dst) = hovered_slot {
+            if let Some(held) = inv.held.filter(|h| h.origin == HeldOrigin::Bag) {
+                if let Some((genre, detail, particular, level)) = inv
+                    .bag
+                    .iter()
+                    .find(|i| i.uid == held.uid && magics.can_bind_item(i))
+                    .map(|i| (i.genre, i.detail, i.particular, i.level))
+                {
+                    inv.pending_bind_potion = Some((dst, genre, detail, particular, level));
+                    inv.held = None;
+                    inv.click_consumed = true;
+                    ui_pointer.consume_left();
+                    play_pick_sound = true;
+                }
+            }
+        }
+    }
+
+    play_pick_sound
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HudInputCtx<'w> {
+    catalog: Res<'w, SkillCatalog>,
+    magics: Res<'w, MagicItemCatalog>,
+    minimap: Res<'w, crate::minimap::MinimapState>,
+    chat: ResMut<'w, crate::chat_ui::ChatState>,
+    dialog: Res<'w, DialogState>,
+    audio: Res<'w, Audio>,
+}
+
 /// Processes hotkeys (`C`, `I`, `S`, `F2`..`F8`, `F9`; Esc is in `ui_manager::handle_escape_key`), blocks clicks over UI panels, and dispatches button actions.
 pub fn update_ui_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    ui_pointer: Res<crate::ui_manager::UiPointerState>,
-    f: Res<Form>,
-    catalog: Res<SkillCatalog>,
-    minimap: Res<crate::minimap::MinimapState>,
+    mut ui_pointer: ResMut<crate::ui_manager::UiPointerState>,
+    mut f: ResMut<Form>,
+    ctx: HudInputCtx,
     mut p0: ResMut<crate::p0_ui::P0State>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
-    mut chat: ResMut<crate::chat_ui::ChatState>,
     mut stats: ResMut<PlayerStats>,
-    dialog: Res<DialogState>,
     mut ui_state: ResMut<InGameUiState>,
     mut actions: ResMut<HudActions>,
-    audio: Res<Audio>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform), (With<UiBlocker>, Without<HudBtn>)>,
     mut btns: Query<
         (
@@ -2269,6 +2492,7 @@ pub fn update_ui_input(
         Without<UiBlocker>,
     >,
 ) {
+    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio } = ctx;
     if !f.in_game {
         ui_state.pointer_over_ui = false;
         return;
@@ -2316,10 +2540,13 @@ pub fn update_ui_input(
             .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
     });
 
+    let just_pressed = mouse.just_pressed(MouseButton::Left);
     let pressed = mouse.pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
+    let right_pressed = mouse.just_pressed(MouseButton::Right);
 
-    for (mut btn, cn, tf, mut bg, mut border, spr_opt, ini_art) in &mut btns {
+    let mut hovered_quick_slot = None;
+    for (mut btn, cn, tf, _, _, _, _) in &mut btns {
         let panel_visible = match btn.panel {
             PanelKind::Always => ui_pointer.allows(UiSurfaceKind::BottomHud),
             PanelKind::Status => ui_state.status_open && ui_pointer.allows(UiSurfaceKind::StatusPanel),
@@ -2329,23 +2556,38 @@ pub fn update_ui_input(
             && !btn.disabled
             && cn.size.x > 0.0
             && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
-
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
         btn.was_hot = hot;
-
-        // The right button uses the item. With a held item it only lets go of that one.
-        if hot && mouse.just_pressed(MouseButton::Right) && inv.held.is_none() {
+        if hot {
             if let HudBtnAction::UsePotion(slot) = btn.action {
-                actions.use_potion = Some(slot);
+                hovered_quick_slot = Some(slot);
             }
         }
+    }
 
-        if hot && released {
-            if !matches!(btn.action, HudBtnAction::UsePotion(_)) {
-                audio.play_ui(UiSound::WndOpenClose);
-            }
+    if handle_quick_slot_mouse(
+        hovered_quick_slot,
+        just_pressed,
+        released,
+        right_pressed,
+        p0.trade.open,
+        &stats,
+        &magics,
+        &mut inv,
+        &mut actions,
+        &mut ui_pointer,
+        &mut f,
+    ) {
+        audio.play_ui(UiSound::PickPutItem);
+    }
+
+    for (btn, _, _, mut bg, mut border, spr_opt, ini_art) in &mut btns {
+        let hot = btn.was_hot;
+
+        if hot && released && !matches!(btn.action, HudBtnAction::UsePotion(_)) {
+            audio.play_ui(UiSound::WndOpenClose);
             match btn.action {
                 HudBtnAction::OpenSkillPicker(side) => {
                     ui_state.skill_picker = if ui_state.skill_picker == Some(side) {
@@ -2372,22 +2614,7 @@ pub fn update_ui_input(
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
                 HudBtnAction::TogglePk => actions.toggle_pk = true,
                 HudBtnAction::OpenShop => actions.open_shop = true,
-                HudBtnAction::UsePotion(slot) => {
-                    // `KWndObjectBox`: the left button only puts down the held item.
-                    if let Some(held) = inv.held.filter(|h| h.origin == crate::inv_ui::HeldOrigin::Bag) {
-                        if let Some((genre, detail, level)) = inv
-                            .bag
-                            .iter()
-                            .find(|i| i.uid == held.uid && (i.genre == 1 || i.genre == 5))
-                            .map(|i| (i.genre, i.detail as u8, i.level))
-                        {
-                            inv.pending_bind_potion = Some((slot, genre, detail, level));
-                            inv.held = None;
-                            inv.click_consumed = true;
-                            audio.play_ui(UiSound::PickPutItem);
-                        }
-                    }
-                }
+                HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
                     if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
                         let kind = crate::store_box_layout::MoneyMove::Stat(stat);
@@ -2500,13 +2727,20 @@ pub fn update_ui_input(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HudSyncAssets<'w> {
+    catalog: Res<'w, SkillCatalog>,
+    potions: Res<'w, PotionCatalog>,
+    magics: Res<'w, MagicItemCatalog>,
+    inv: Res<'w, crate::inv_ui::InventoryState>,
+    files: Res<'w, Files>,
+}
+
 pub fn sync_top_and_bars(
     f: Res<Form>,
     stats: Res<PlayerStats>,
     ui_state: Res<InGameUiState>,
-    catalog: Res<SkillCatalog>,
-    potions: Res<PotionCatalog>,
-    files: Res<Files>,
+    assets: HudSyncAssets,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
     mut bars: Query<
@@ -2521,6 +2755,7 @@ pub fn sync_top_and_bars(
     mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
     mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
 ) {
+    let HudSyncAssets { catalog, potions, magics, inv, files } = assets;
     if !f.in_game {
         return;
     }
@@ -2584,13 +2819,13 @@ pub fn sync_top_and_bars(
 
     for (icon, mut img, mut vis) in &mut quick_pot_icons {
         let idx = (icon.0.saturating_sub(1) as usize).min(QUICK_SLOTS - 1);
-        let icon_path: Option<String> = match stats.quick_potions[idx] {
-            Some((1, d, l)) => potions.0.get(&(d, l)).map(|def| def.icon.clone()),
-            Some((5, _, _)) => Some(r"\spr\item\special\Obj_TownPortal.spr".to_string()),
-            _ => None,
-        };
-        if let Some(path) = icon_path {
-            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &path) {
+        let being_dragged = inv.held == Some(crate::inv_ui::HeldItem {
+            origin: crate::inv_ui::HeldOrigin::QuickSlot(icon.0),
+            uid: icon.0 as u32,
+        });
+        let icon_path = stats.quick_potions[idx].and_then(|q| quick_slot_icon(q, &potions, &magics));
+        if let Some(path) = icon_path.filter(|_| !being_dragged) {
+            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, path) {
                 if img.image != h {
                     img.image = h;
                 }
@@ -2790,6 +3025,7 @@ mod tests {
             world.insert_resource(PlayerStats { attr_pts: points, ..Default::default() });
             world.insert_resource(InGameUiState { status_open: true, ..Default::default() });
             world.init_resource::<SkillCatalog>();
+            world.init_resource::<MagicItemCatalog>();
             world.init_resource::<HudActions>();
             world.init_resource::<crate::chat_ui::ChatState>();
             world.init_resource::<DialogState>();
@@ -2974,13 +3210,18 @@ mod tests {
             "stat series=1 level=5 hp=100 hpmax=200 mp=50 mpmax=100 pot1=4 pot2=9 pot3=1 qpot1=0:4 qpot2=1:4 qpot3=2:5 hpot=80 mpot=60",
         );
         assert_eq!(st.potions[..3], [4, 9, 1]);
-        assert_eq!(st.quick_potions[..4], [Some((1, 0, 4)), Some((1, 1, 4)), Some((1, 2, 5)), None]);
+        assert_eq!(
+            st.quick_potions[..4],
+            [Some((1, 0, 0, 4)), Some((1, 1, 0, 4)), Some((1, 2, 0, 5)), None]
+        );
         st.apply_stat_line("stat pot9=12 qpot9=5:0:1 qpot10=1:1 qpot0=1:1");
-        assert_eq!((st.potions[8], st.quick_potions[8]), (12, Some((5, 0, 1))));
+        assert_eq!((st.potions[8], st.quick_potions[8]), (12, Some((5, 0, 0, 1))));
+        st.apply_stat_line("stat qpot4=6:1:14:1");
+        assert_eq!(st.quick_potions[3], Some((6, 1, 14, 1)));
         st.apply_stat_line("stat qpot9=none");
         assert_eq!(st.quick_potions[8], None);
         st.apply_stat_line("stat qpot3=5:0:1");
-        assert_eq!(st.quick_potions[2], Some((5, 0, 1)));
+        assert_eq!(st.quick_potions[2], Some((5, 0, 0, 1)));
         assert_eq!(st.hp_pot_frames, 80);
         assert_eq!(st.mp_pot_frames, 60);
 
@@ -3003,6 +3244,71 @@ mod tests {
         assert_eq!(y5.name, "Trung Ngũ Hoa Ngọc Lộ hoàn");
         assert_eq!(y5.price, 3000);
         assert_eq!(y5.effects, vec![(153, 500, 100), (154, 500, 100)]);
+
+        let magics = MagicItemCatalog::load(&files);
+        let ok = magics.0.get(&(1, 14)).expect("Tiểu Hồng Bao 6:1:14");
+        assert!(ok.is_quickbar_bindable(), "{ok:?}");
+        assert!(files.find(&ok.icon).is_some(), "missing magicscript spr {}", ok.icon);
+        assert_eq!(quick_slot_icon((6, 1, 14, 1), &potions, &magics), Some(ok.icon.as_str()));
+        assert!(!magics.0.get(&(1, 0)).expect("Bảo rương 6:1:0").is_quickbar_bindable());
+        assert!(!magics.0.get(&(1, 15)).expect("Phi Phong 6:1:15").is_quickbar_bindable());
+        assert!(!magics.0.get(&(0, 1)).expect("Trường Mệnh hoàn 6:0:1").is_quickbar_bindable());
+    }
+
+    #[test]
+    fn quick_slot_mouse_handles_drag_click_swap_clear_and_right_click_consume() {
+        use crate::inv_ui::{HeldItem, HeldOrigin, InventoryState};
+
+        let mut stats = PlayerStats::default();
+        stats.quick_potions[0] = Some((1, 0, 0, 1));
+        stats.quick_potions[3] = Some((6, 1, 14, 1));
+        let magics = MagicItemCatalog::default();
+        let mut inv = InventoryState::default();
+        let mut actions = HudActions::default();
+        let mut ptr = crate::ui_manager::UiPointerState::default();
+        let mut f = Form { in_game: true, ..Default::default() };
+
+        // Right-click on occupied slot uses item and consumes right-click.
+        handle_quick_slot_mouse(Some(4), false, false, true, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(actions.use_potion, Some(4));
+        assert!(ptr.right_consumed);
+
+        // Right-click on empty slot still consumes right-click without using anything.
+        actions.use_potion = None;
+        ptr.right_consumed = false;
+        handle_quick_slot_mouse(Some(8), false, false, true, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(actions.use_potion, None);
+        assert!(ptr.right_consumed);
+
+        // Press-drag from slot 1 to slot 4 swaps slots.
+        ptr.left_consumed = false;
+        f.mouse_armed = true;
+        handle_quick_slot_mouse(Some(1), true, false, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(1), uid: 1 }));
+        assert!(inv.quick_drag_armed);
+        assert!(!f.mouse_armed);
+        handle_quick_slot_mouse(Some(4), false, true, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(inv.pending_swap_qpot, Some((1, 4)));
+        assert_eq!(inv.held, None);
+
+        // Click-pick slot 1, then release outside quickbar clears slot 1.
+        handle_quick_slot_mouse(Some(1), true, false, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        handle_quick_slot_mouse(Some(1), false, true, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(1), uid: 1 }));
+        assert!(!inv.quick_drag_armed);
+        handle_quick_slot_mouse(None, false, true, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(inv.pending_clear_qpot, Some(1));
+        assert_eq!(inv.held, None);
+
+        // Click-pick slot 1, then click slot 1 again cancels without clearing/swapping.
+        inv.pending_clear_qpot = None;
+        inv.pending_swap_qpot = None;
+        handle_quick_slot_mouse(Some(1), true, false, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        handle_quick_slot_mouse(Some(1), false, true, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        handle_quick_slot_mouse(Some(1), false, true, false, false, &stats, &magics, &mut inv, &mut actions, &mut ptr, &mut f);
+        assert_eq!(inv.held, None);
+        assert_eq!(inv.pending_clear_qpot, None);
+        assert_eq!(inv.pending_swap_qpot, None);
     }
 
     #[test]

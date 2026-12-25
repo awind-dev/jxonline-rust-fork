@@ -515,3 +515,152 @@ fn pk_steal_uses_physical_hp_loss_only_and_clamps_to_remaining_hp_345() {
     let _ = strike(&t, &mut a, "a", &mut b, "b", &blow(&lethal_phys)).unwrap();
     assert_eq!(a.stats.life, 100 + expected_loss * 50 / 100);
 }
+
+#[test]
+fn dynamic_magic_shield_pvp_350() {
+    use crate::player::AuraStateBonus;
+
+    let root = DataRoot::open(std::env::temp_dir()).unwrap();
+    let mut t = PlayerTables::load(&root);
+    t.pk.rate = 100;
+
+    let (rphy, _, rlight, _, rpois) = person(&t, "B", 2, 1).stats.resistances(&t);
+    for shield in [50, 230, 550] {
+        let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+        b.stats.passive_bonuses.push((
+            630,
+            1,
+            AuraStateBonus {
+                dynamic_magic_shield: shield,
+                ..Default::default()
+            },
+        ));
+        let want_single = (1000 - shield) * (100 - rphy) / 100;
+        let single = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
+        let res1 = strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&single)).unwrap();
+        let res2 = strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&single)).unwrap();
+        assert_eq!(res1.dmg, want_single, "PvP single shield={shield}");
+        assert_eq!(res2.dmg, want_single, "PvP shield must not be consumed");
+
+        let p_part = 600 - shield * 600 / 1000;
+        let l_part = 400 - shield * 400 / 1000;
+        let want_two = p_part * (100 - rphy) / 100 + l_part * (100 - rlight) / 100;
+        let two = EvaluatedSkillDamage {
+            phys_dmg: 600,
+            elem_dmg: 400,
+            elem: Some(SkillElement::Light),
+            ..Default::default()
+        };
+        let res_two = strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&two)).unwrap();
+        assert_eq!(res_two.dmg, want_two, "PvP two-elem shield={shield}");
+    }
+
+    // Below-shield hits leave 1 per non-poison part (before resist).
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    b.stats.passive_bonuses.push((
+        630,
+        20,
+        AuraStateBonus {
+            dynamic_magic_shield: 550,
+            ..Default::default()
+        },
+    ));
+    let low_single = EvaluatedSkillDamage { phys_dmg: 300, ..Default::default() };
+    assert_eq!(
+        strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&low_single)).unwrap().dmg,
+        (1 * (100 - rphy) / 100).max(1)
+    );
+
+    let low_two = EvaluatedSkillDamage {
+        phys_dmg: 100,
+        elem_dmg: 200,
+        elem: Some(SkillElement::Light),
+        ..Default::default()
+    };
+    assert_eq!(
+        strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&low_two)).unwrap().dmg,
+        (1 * (100 - rphy) / 100).max(1) + (1 * (100 - rlight) / 100).max(1)
+    );
+
+    // Poison part is excluded from dynamic magic shield.
+    let with_poison = EvaluatedSkillDamage {
+        phys_dmg: 600,
+        elem_dmg: 400,
+        elem: Some(SkillElement::Poison),
+        ..Default::default()
+    };
+    assert_eq!(
+        strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&with_poison)).unwrap().dmg,
+        50 * (100 - rphy) / 100 + 400 * (100 - rpois) / 100
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn kunlun_630_real_data_pve_and_pvp_350() {
+    use std::sync::atomic::AtomicU32;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let root = DataRoot::open(path).expect("server data");
+    let mut t = PlayerTables::load(&root);
+    let mut ground = Vec::new();
+    let next_uid = AtomicU32::new(1);
+    let leaders = HashMap::new();
+
+    // Verify real skill 630 values via refresh_passives at lv 1, 10, 15, 20.
+    for (lv, want_shield) in [(1, 50), (10, 230), (15, 370), (20, 550)] {
+        let mut r = person(&t, "KL", 2, 1);
+        r.stats.skills.push(crate::player::PlayerSkill { id: 630, level: lv, exp: 0 });
+        assert!(r.stats.refresh_passives(&t, || &root));
+        assert_eq!(
+            r.stats.compute_equip_bonuses().dynamic_magic_shield,
+            want_shield,
+            "skill 630 lv {lv}"
+        );
+    }
+
+    // Verify PvE and PvP using real skill 630 at lv 1, 10, 20.
+    let res_all = person(&t, "KL", 2, 1).stats.resistances(&t);
+    let (rphy, _rcold, rlight, ..) = res_all;
+    for (lv, shield) in [(1, 50), (10, 230), (20, 550)] {
+        let mut pve = person(&t, "KL", 2, 1);
+        pve.stats.skills.push(crate::player::PlayerSkill { id: 630, level: lv, exp: 0 });
+        pve.stats.refresh_passives(&t, || &root);
+
+        let single = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
+        let want_pve_single = (1000 - shield) * (100 - rphy) / 100;
+        crate::combat::apply_npc_skill_hit_to_player(
+            100, 1, 0, 1000, None, "kl", &mut pve, &t, &mut ground, &next_uid, &leaders, &single, false, false, 1,
+        );
+        assert_eq!(10_000 - pve.stats.life, want_pve_single, "real 630 PvE single lv {lv}");
+
+        let two = EvaluatedSkillDamage {
+            phys_dmg: 600,
+            elem_dmg: 400,
+            elem: Some(SkillElement::Light),
+            ..Default::default()
+        };
+        let p_part = 600 - shield * 600 / 1000;
+        let l_part = 400 - shield * 400 / 1000;
+        let want_two_full = p_part * (100 - rphy) / 100 + l_part * (100 - rlight) / 100;
+        let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+        b.stats.skills.push(crate::player::PlayerSkill { id: 630, level: lv, exp: 0 });
+        b.stats.refresh_passives(&t, || &root);
+        let got_pvp = strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&two)).unwrap().dmg;
+        assert_eq!(got_pvp, t.pk.scale(want_two_full), "real 630 PvP two-elem lv {lv}");
+    }
+
+    // Below-shield check with real skill 630 lv 20 and pk.rate = 100.
+    t.pk.rate = 100;
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    b.stats.skills.push(crate::player::PlayerSkill { id: 630, level: 20, exp: 0 });
+    b.stats.refresh_passives(&t, || &root);
+    let low_two = EvaluatedSkillDamage {
+        phys_dmg: 100,
+        elem_dmg: 200,
+        elem: Some(SkillElement::Light),
+        ..Default::default()
+    };
+    let expected_low_two = (1 * (100 - rphy) / 100).max(1) + (1 * (100 - rlight) / 100).max(1);
+    assert_eq!(strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&low_two)).unwrap().dmg, expected_low_two);
+}

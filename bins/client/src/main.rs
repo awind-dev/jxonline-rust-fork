@@ -9,6 +9,7 @@ mod bag_layout;
 mod bitmap_font;
 mod char_ui;
 mod chat_ui;
+mod nearby_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
@@ -35,6 +36,8 @@ mod skill_tooltip;
 mod skill_ui;
 mod status_ui;
 mod shop_layout;
+#[cfg(test)]
+mod shop_confirm_tests;
 mod store_box_layout;
 mod enchase_ui;
 mod trade_ui;
@@ -672,6 +675,7 @@ fn main() {
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
         .insert_resource(hud_ui::PotionCatalog::default())
+        .insert_resource(hud_ui::MagicItemCatalog::default())
         .insert_resource(jx_features::ShopCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(jx_features::StateGraphicCatalog::default())
@@ -769,7 +773,7 @@ fn main() {
                         minimap::update_minimap_input,
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
-                        team_ui::update_team_panel,
+                        (team_ui::update_team_panel, nearby_ui::update).chain(),
                         rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
@@ -815,6 +819,7 @@ fn main() {
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
                         team_ui::sync_team_hp,
+                        nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                     )
                         .chain(),
@@ -864,6 +869,7 @@ fn setup(
     let potion_catalog = hud_ui::PotionCatalog::load(&files);
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
+    commands.insert_resource(hud_ui::MagicItemCatalog::load(&files));
     commands.insert_resource(item_hover::ItemStories::load(&files));
     commands.insert_resource(skill_tooltip::SkillTexts::load(&files));
     commands.insert_resource(shop_catalog);
@@ -1491,12 +1497,7 @@ fn network(
             continue;
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
-            shop.shop_id = rest.trim().parse().unwrap_or(0);
-            shop.loaded_shop_id = -1;
-            if shop.qty == 0 {
-                shop.qty = 1;
-            }
-            shop.open = true;
+            shop.apply_open(rest);
             dialog.open = false;
             continue;
         }
@@ -1671,6 +1672,8 @@ fn network(
             && !msg.starts_with("ok usepotion ")
             && !msg.starts_with("ok useitem ")
             && !msg.starts_with("ok bindpotion ")
+            && !msg.starts_with("ok swapqpot ")
+            && !msg.starts_with("ok clearqpot ")
             && !msg.starts_with("ok box_")
             && !msg.starts_with("ok datau_")
             && !msg.starts_with("ok use_portal")
@@ -1749,6 +1752,8 @@ fn network(
             audio.play_game(audio::GameSound::UseItem);
             sync.force_stand = true;
         } else if (parts.len() == 3 && parts[..2] == ["ok", "bindpotion"])
+            || (parts.len() == 4 && parts[..2] == ["ok", "swapqpot"])
+            || (parts.len() == 3 && parts[..2] == ["ok", "clearqpot"])
             || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
         {
             audio.play_ui(audio::UiSound::PickPutItem);
@@ -2063,6 +2068,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);
     wm.current_world = wid;
     commands.spawn((
@@ -2383,8 +2389,14 @@ fn send_actions(
             }
         }
     }
-    if let Some((slot, genre, detail, level)) = inv.pending_bind_potion.take() {
-        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre}"));
+    if let Some((slot, genre, detail, particular, level)) = inv.pending_bind_potion.take() {
+        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre} {particular}"));
+    }
+    if let Some((src, dst)) = inv.pending_swap_qpot.take() {
+        let _ = net.tx.send(format!("swapqpot {src} {dst}"));
+    }
+    if let Some(slot) = inv.pending_clear_qpot.take() {
+        let _ = net.tx.send(format!("clearqpot {slot}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
         if let Some(uids) = dialog.give_item_uids.take() {
@@ -3097,18 +3109,18 @@ fn walk(
                     Player(u32, Vec2),
                     Npc(u32),
                 }
-                let allows_ground_cast = quick_cast.is_some()
-                    && nav
-                        .catalog
-                        .0
-                        .get(&sid)
-                        .is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0);
+                let can_ground_cast = skill_allows_ground_cast(nav.catalog.0.get(&sid));
+                let allow_auto_target = should_auto_target_on_empty_ground(
+                    from_right_click,
+                    quick_cast.is_some(),
+                    can_ground_cast,
+                );
                 let chosen = hovered_remote
                     .filter(|(rid, _)| nav.remote.positions.contains_key(rid))
                     .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
                     .or_else(|| hovered_monster.map(SkillTarget::Npc))
                     .or_else(|| {
-                        if allows_ground_cast {
+                        if !allow_auto_target {
                             None
                         } else {
                             locked_player
@@ -3150,41 +3162,39 @@ fn walk(
                         p.hold_replan_cd = 0.0;
                     }
                     None => {
-                        // Free ground cast on F2..F8 (`KSkill::CanCastSkill` `0x08101010`):
+                        // Free ground cast on F2..F8 and Right-click (`KSkill::CanCastSkill` `0x08101010`):
                         // `TargetOnly == 0` casts at cursor ground position; `TargetOnly == 1` is ignored.
-                        if quick_cast.is_some() {
+                        if (quick_cast.is_some() || from_right_click) && can_ground_cast {
                             if let Some(meta) = nav.catalog.0.get(&sid) {
-                                if !meta.target_only && !meta.is_aura && meta.skill_style == 0 {
-                                    let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
-                                    if rem_cd > 0.05 {
-                                        nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
-                                    } else if p.attack_cd > 0.0 {
-                                        // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
-                                    } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
-                                        nav.chat.push_sys(horse_msg);
-                                    } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
-                                        nav.chat.push_sys(format!(
-                                            "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
-                                        ));
-                                    } else {
-                                        let target_scene = cursor_screen
-                                            .filter(|_| !ui_pointer.pointer_over_ui)
-                                            .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
-                                            .unwrap_or_else(|| {
-                                                p.pos + scene_dir_from_dir8(p.dir) * 240.0
-                                            });
-                                        let (tx, ty) = (
-                                            target_scene.x.round() as i32,
-                                            target_scene.y.round() as i32,
-                                        );
-                                        let cd_s = meta.cooldown_secs(stats.horse);
-                                        if cd_s > 0.0 {
-                                            p.skill_cds.insert(sid, cd_s);
-                                        }
-                                        p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
-                                        p.sitting = false;
-                                        let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
+                                let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                                if rem_cd > 0.05 {
+                                    nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                                } else if p.attack_cd > 0.0 {
+                                    // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
+                                } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
+                                    nav.chat.push_sys(horse_msg);
+                                } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
+                                    nav.chat.push_sys(format!(
+                                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
+                                    ));
+                                } else {
+                                    let target_scene = cursor_screen
+                                        .filter(|_| !ui_pointer.pointer_over_ui)
+                                        .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
+                                        .unwrap_or_else(|| {
+                                            p.pos + scene_dir_from_dir8(p.dir) * 240.0
+                                        });
+                                    let (tx, ty) = (
+                                        target_scene.x.round() as i32,
+                                        target_scene.y.round() as i32,
+                                    );
+                                    let cd_s = meta.cooldown_secs(stats.horse);
+                                    if cd_s > 0.0 {
+                                        p.skill_cds.insert(sid, cd_s);
                                     }
+                                    p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
+                                    p.sitting = false;
+                                    let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
                                 }
                             }
                         }
@@ -4898,6 +4908,22 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
     }
 }
 
+/// Base heights above feet (`KNpc::PaintLife`) and head-top lift measured from SHXT 2006
+/// sprites (`MA_HD_*_ST01`/`FM_HD_*_ST01` vs `MA_HD_*_RD01`/`FM_HD_*_RD01`: +20..22 px).
+const PLAYER_HP_BASE_Y: f32 = 71.0;
+const PLAYER_NAME_BASE_Y: f32 = 82.0;
+const PLAYER_HORSE_LIFT: f32 = 22.0;
+const PLAYER_SIT_DROP: f32 = 26.0;
+
+/// Computes local `(hp_y, name_y)` above a player's feet for `(horse, sit_drop, jump_h)`.
+/// Sitting cannot apply while mounted, so `sit_drop` is ignored when `horse == true`.
+fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
+    let lift = if horse { PLAYER_HORSE_LIFT } else { 0.0 };
+    let drop = if horse { 0.0 } else { sit_drop.max(0.0) };
+    let delta = lift - drop + jump_h;
+    (PLAYER_HP_BASE_Y + delta, PLAYER_NAME_BASE_Y + delta)
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
@@ -4916,7 +4942,7 @@ fn sync_player_hp_bar(
         .map(|p| {
             let sit = if p.sitting && !p.moving && p.attack_anim_t <= 0.0 && p.jump.is_none() {
                 let frac = (p.anim_t / player_res.cycle_secs(PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
-                if frac >= 0.8 { 26.0 } else { 0.0 }
+                if frac >= 0.8 { PLAYER_SIT_DROP } else { 0.0 }
             } else {
                 0.0
             };
@@ -4924,8 +4950,7 @@ fn sync_player_hp_bar(
             (sit, jh)
         })
         .unwrap_or((0.0, 0.0));
-    let hp_y = 71.0 - sit_drop + jump_h;
-    let name_y = 82.0 - sit_drop + jump_h;
+    let (hp_y, name_y) = player_overhead_y(stats.horse, sit_drop, jump_h);
     for (mut tf, mut vis) in &mut bg_q {
         tf.translation.y = hp_y;
         *vis = if options.show_player_life {
@@ -5360,6 +5385,8 @@ fn sync_remote_players(
             continue;
         }
         remote.render_positions.insert(rp.id, pos);
+        let init_sit = if rp.mstate == "sit" { PLAYER_SIT_DROP } else { 0.0 };
+        let (hp_y, name_y) = player_overhead_y(rp.horse, init_sit, 0.0);
         let ent = commands
             .spawn((
                 Transform::from_xyz(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001),
@@ -5409,7 +5436,7 @@ fn sync_remote_players(
                         custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
-                    Transform::from_xyz(0.0, 71.0, 149.0),
+                    Transform::from_xyz(0.0, hp_y, 149.0),
                     Visibility::Hidden,
                     RemotePlayerHpBg(rp.id),
                 ));
@@ -5420,14 +5447,14 @@ fn sync_remote_players(
                         ..default()
                     },
                     bevy::sprite::Anchor::CENTER_LEFT,
-                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 150.0),
+                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, hp_y, 150.0),
                     Visibility::Hidden,
                     RemotePlayerHpFill(rp.id),
                 ));
                 parent.spawn((
                     WorldText::new(rp.name.clone(), 12, hud_ui::camp_name_color(rp.camp)),
                     bevy::sprite::Anchor::BOTTOM_CENTER,
-                    Transform::from_xyz(0.0, 82.0, 150.0),
+                    Transform::from_xyz(0.0, name_y, 150.0),
                     RemotePlayerName(rp.id),
                 ));
             })
@@ -5494,37 +5521,53 @@ fn sync_remote_player_name_colors(
     options: Res<options::Options>,
     remote: Res<RemotePlayers>,
     team: Res<team_ui::TeamState>,
-    mut labels: Query<(&RemotePlayerName, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
-    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
-    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
+    marks: Query<&RemotePlayerMark, (Without<RemotePlayerName>, Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut labels: Query<(&RemotePlayerName, &mut Transform, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Transform, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
+    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Transform, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
 ) {
     let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
         stats.fight_state != 0
             && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
-    for (name, mut label, mut vis) in &mut labels {
+    let mut overhead: HashMap<u32, (f32, f32)> = HashMap::new();
+    for m in &marks {
+        let sit_drop = if m.mstate == "sit" { PLAYER_SIT_DROP } else { 0.0 };
+        // Remote jump height is already applied to the parent `RemotePlayerMark` transform.
+        overhead.insert(m.id, player_overhead_y(m.horse, sit_drop, 0.0));
+    }
+    for (name, mut tf, mut label, mut vis) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
         recolor(&mut label, hud_ui::camp_name_color(camp));
+        if let Some(&(_, name_y)) = overhead.get(&name.0) {
+            tf.translation.y = name_y;
+        }
         *vis = if options.show_player_name {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
     }
-    for (bg, mut vis) in &mut hp_bgs {
+    for (bg, mut tf, mut vis) in &mut hp_bgs {
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
+        if let Some(&(hp_y, _)) = overhead.get(&bg.0) {
+            tf.translation.y = hp_y;
+        }
         *vis = if options.show_player_life && !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
     }
-    for (fill, mut sp, mut vis) in &mut hp_fills {
+    for (fill, mut tf, mut sp, mut vis) in &mut hp_fills {
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
+        if let Some(&(hp_y, _)) = overhead.get(&fill.0) {
+            tf.translation.y = hp_y;
+        }
         if options.show_player_life && !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
@@ -5715,6 +5758,26 @@ fn animate_remote_players(
     }
 }
 
+/// Whether a skill may be cast freely at ground coordinates (`KSkill::CanCastSkill` `0x08101010`).
+fn skill_allows_ground_cast(meta: Option<&hud_ui::SkillMeta>) -> bool {
+    meta.is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0)
+}
+
+/// Whether a skill trigger with no hovered target may fall back to a locked or nearest target.
+/// - Right-click on empty ground never auto-snaps (#494).
+/// - Quick-cast (`F2..F8`) only auto-snaps when the skill cannot ground-cast (#358).
+fn should_auto_target_on_empty_ground(
+    from_right_click: bool,
+    is_quick_cast: bool,
+    can_ground_cast: bool,
+) -> bool {
+    if from_right_click {
+        false
+    } else {
+        !(is_quick_cast && can_ground_cast)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5860,5 +5923,80 @@ mod tests {
         assert!(!can_continue_hold_walk(true, true, true, false, false, true, false, false));
         assert!(!can_continue_hold_walk(true, true, true, false, false, false, true, false));
         assert!(!can_continue_hold_walk(true, true, true, false, false, false, false, true));
+    }
+
+    #[test]
+    fn player_overhead_y_handles_walk_horse_sit_and_jump() {
+        assert_eq!(player_overhead_y(false, 0.0, 0.0), (71.0, 82.0));
+        assert_eq!(player_overhead_y(true, 0.0, 0.0), (93.0, 104.0));
+        assert_eq!(player_overhead_y(false, PLAYER_SIT_DROP, 0.0), (45.0, 56.0));
+        assert_eq!(player_overhead_y(false, 0.0, 40.0), (111.0, 122.0));
+        // Sitting does not apply while mounted.
+        assert_eq!(player_overhead_y(true, PLAYER_SIT_DROP, 0.0), (93.0, 104.0));
+        // Jump height still adds when mounted.
+        assert_eq!(player_overhead_y(true, 0.0, 40.0), (133.0, 144.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn player_horse_lift_matches_shxt_head_sprites_for_both_sexes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let head_lift = |stand: &str, ride: &str| -> i32 {
+            let s = files.spr(stand).unwrap_or_else(|| panic!("missing {stand}"));
+            let r = files.spr(ride).unwrap_or_else(|| panic!("missing {ride}"));
+            let min_y = |spr: &jx_spr::Spr| spr.frames.iter().map(|fr| fr.offset_y as i32).min().unwrap();
+            min_y(&s) - min_y(&r)
+        };
+        let male = head_lift("spr/npcres/man/MA_HD_001_ST01.spr", "spr/npcres/man/MA_HD_001_RD01.spr");
+        let female = head_lift("spr/npcres/woman/FM_HD_001_ST01.spr", "spr/npcres/woman/FM_HD_001_RD01.spr");
+        assert!((20..=22).contains(&male), "unexpected male head lift: {male}");
+        assert!((20..=22).contains(&female), "unexpected female head lift: {female}");
+        assert!(PLAYER_HORSE_LIFT >= male as f32 && PLAYER_HORSE_LIFT >= female as f32);
+    }
+
+    #[test]
+    fn right_click_ground_cast_respects_target_only_and_never_auto_targets() {
+        let free_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: false,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let target_only_skill = hud_ui::SkillMeta {
+            target_only: true,
+            is_aura: false,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let aura_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: true,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let non_attack_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: false,
+            skill_style: 2,
+            ..Default::default()
+        };
+
+        assert!(skill_allows_ground_cast(Some(&free_skill)));
+        assert!(!skill_allows_ground_cast(Some(&target_only_skill)));
+        assert!(!skill_allows_ground_cast(Some(&aura_skill)));
+        assert!(!skill_allows_ground_cast(Some(&non_attack_skill)));
+        assert!(!skill_allows_ground_cast(None));
+
+        // Right-click on empty ground never auto-snaps to locked/nearest target.
+        assert!(!should_auto_target_on_empty_ground(true, false, true));
+        assert!(!should_auto_target_on_empty_ground(true, false, false));
+
+        // F2..F8 keeps #358 behavior: free skills ground-cast, TargetOnly skills keep auto-target fallback.
+        assert!(!should_auto_target_on_empty_ground(false, true, true));
+        assert!(should_auto_target_on_empty_ground(false, true, false));
     }
 }

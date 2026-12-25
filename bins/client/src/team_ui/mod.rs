@@ -120,6 +120,8 @@ pub struct TeamState {
     invite_hovered: Option<bool>,
     /// Party panel (`P`).
     pub panel_open: bool,
+    pub nearby_open: bool,
+    pub nearby_scroll: usize,
     /// Selected `MemberList` line (player id).
     pub selected: Option<u32>,
     panel_hovered: Option<PanelBtn>,
@@ -195,6 +197,7 @@ impl TeamState {
                         self.near_selected = None;
                     }
                     self.nearby = list;
+                    self.nearby_scroll = crate::nearby_ui::scroll_offset(self.nearby_scroll, self.nearby.len(), 0.0);
                 }
             }
             Some("team_hp") => {
