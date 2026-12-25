@@ -1681,13 +1681,14 @@ impl NpcInstance {
         if matches!(self.state, NpcState::Hurt { .. } | NpcState::Dead { .. }) {
             return false;
         }
-        if self.hit_recover >= 100 {
+        let eff_recover = self.hit_recover + self.status.curse_hit_recover_v(now);
+        if eff_recover >= 100 {
             return false;
         }
         if rng_percent(seed) < 50 {
             return false;
         }
-        let frames = (self.hurt_frame * (100 - self.hit_recover) / 100).max(1) as u64;
+        let frames = (self.hurt_frame * (100 - eff_recover) / 100).max(1) as u64;
         self.state = NpcState::Hurt { until: now + frames };
         true
     }
@@ -2578,8 +2579,9 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         role.stats.move_state = crate::player::MoveState::Stand;
     }
     if role.stats.life > 0 && dmg > 0 {
+        let eff_recover = eb.hit_recover + role.status.curse_hit_recover_v(now);
         role.status
-            .try_do_hurt(now, 10, eb.hit_recover, false, seed ^ 0x4855_5254);
+            .try_do_hurt(now, 10, eff_recover, false, seed ^ 0x4855_5254);
     }
     role.pending_events.push(format!("phit {npc_id} {dmg}"));
 
@@ -2590,7 +2592,10 @@ pub fn apply_npc_skill_hit_to_player_with_team(
                 (role.stats.mana + eb.dmg_to_mana * dmg / 100).min(role.stats.mana_max);
         }
         let (ret_flat, ret_pct) = if is_melee {
-            (eb.melee_ret, eb.melee_ret_pct)
+            (
+                eb.melee_ret,
+                (eb.melee_ret_pct + role.status.curse_melee_return_p(now)).max(0),
+            )
         } else {
             (eb.range_ret, eb.range_ret_pct)
         };
@@ -3206,6 +3211,15 @@ pub fn tick_npcs_with_skills(
                         },
                     };
                     npc.apply_base_elem_damage(&mut eval, seed ^ 0xBA5E);
+                    let phys_p = npc.status.curse_phys_dmg_p(now);
+                    if phys_p != 0 && eval.phys_dmg > 0 {
+                        eval.phys_dmg = (eval.phys_dmg as i64 * (100 + phys_p as i64).max(0) / 100) as i32;
+                    }
+                    let deadly_p = npc.status.curse_deadly_strike_p(now);
+                    if deadly_p != 0 {
+                        eval.deadly_pct = (eval.deadly_pct + deadly_p).max(0);
+                    }
+                    let eff_npc_ar = ((npc.ar as i64) * (100 + npc.status.curse_ar_pct(now) as i64).max(0) / 100) as i32;
                     let is_melee = sdef.map(|d| d.is_melee).unwrap_or(true);
                     let uses_ar = sdef.map(|d| d.is_use_ar).unwrap_or(true);
                     let flight = sdef
@@ -3221,7 +3235,7 @@ pub fn tick_npcs_with_skills(
                             npc_id: npc.id,
                             npc_world: npc.world,
                             npc_series: npc.series as i32,
-                            npc_ar: npc.ar,
+                            npc_ar: eff_npc_ar,
                             target_acct: acct.clone(),
                             skill_id: used_skill_id,
                             skill_lv: used_skill_lv,
@@ -3245,7 +3259,7 @@ pub fn tick_npcs_with_skills(
                             now,
                             npc.id,
                             npc.series as i32,
-                            npc.ar,
+                            eff_npc_ar,
                             Some(npc),
                             acct,
                             role,
