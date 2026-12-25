@@ -1293,3 +1293,13 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Dữ liệu `data/client/settings/skills.txt` (704 dòng): 685 dòng `SkillCostType=0` (Mana), 18 dòng `SkillCostType=2` (Life, nhóm kỹ năng Thiên Vương như 29-37, 40-42, 322-325, 407-408), 1 dòng `SkillCostType=1` (Stamina, kỹ năng 210 Khinh công với `CostValue=50`). 4 dòng lặp `skill_cost_v` (17, 218, 271, 272).
 - Lệnh `aura` trong `listen/commands.rs` chỉ bật/tắt trạng thái `active_aura` (không đi qua `KNpc::DoSkill`), nên không gọi `KNpc::Cost` khi chọn/tắt vòng sáng.
 
+
+---
+
+## Phần 20 - Cửa hàng chỉ bán đúng danh sách và đúng giá gốc (`#355`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KBuySell::Buy(int, int, int, int, int, int)` | `0x081fe950` | Chỉ bán món nằm trong cửa hàng đang mở (`buysell.txt`), tính giá theo `KGoods::GetPrice`. | `listen/commands.rs` (`buy`) |
+| `KGoods::GetPrice(CurrencyType)` | `0x082050e0` | Trả về giá bán của mặt hàng trong `goods.txt` (khi cột giá trống thì rơi về giá gốc của vật phẩm). | `item.rs` (`resolve_good_price`), `listen/commands.rs` (`buy` nhánh thuốc) |
+| `KBuySell::AddGoodsToPlayer(...)` | `0x081fc3c0` | Gọi `KItemSet::Add(pGoods, -1, ...)` giữ nguyên giá gốc của `KItem` từ bảng vật phẩm, không ghi đè bằng giá cửa hàng. | `item.rs` (`make_good_instance` đặt `ItemInstance.price = tpl.price`) |

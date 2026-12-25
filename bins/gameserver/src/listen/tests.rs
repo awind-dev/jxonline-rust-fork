@@ -4488,3 +4488,70 @@ end
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Open a shop containing medicine 638 (goods.txt price 3000, potion.txt price != 3000).
+    let shop_with_638 = world
+        .item_catalog
+        .shops
+        .iter()
+        .find(|(_, goods)| goods.contains(&638))
+        .map(|(&id, _)| id)
+        .expect("a shop selling good 638");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 100_000;
+        role.stats.set_fight_state(0);
+        role.open_shop_id = shop_with_638;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.open_ktc = false;
+    }
+
+    // 1) Non-allowlist legacy keys must be rejected without charging.
+    for key in [
+        "pot_0_1", "hp_pot", "mp_pot", "full_pot", "horse", "weapon", "armor", "boot", "belt",
+        "ring",
+    ] {
+        let reply = command(&format!("buy {key}"), &mut acct, 1, &world);
+        assert!(reply.contains("ok buy fail"), "key={key} reply={reply}");
+        assert_eq!(
+            world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+            100_000,
+            "key={key} must not charge"
+        );
+    }
+
+    // 2) Medicine good_638 must charge goods.txt price (3000), not potion.txt price (2000).
+    let reply = command("buy good_638", &mut acct, 1, &world);
+    assert!(reply.contains("ok buy good_638"), "reply={reply}");
+    assert_eq!(
+        world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+        97_000,
+        "good_638 must cost 3000 silver from goods.txt"
+    );
+
+    // 3) Item whose shop price differs from its item table base price keeps its base price for resale.
+    let (diff_gid, expected_shop_price, expected_base_price) = world
+        .item_catalog
+        .shops
+        .iter()
+        .flat_map(|(_, goods)| goods.iter().copied())
+        .find_map(|gid| {
+            let (it, shop_price) = world.item_catalog.make_good_instance(gid, 999_001)?;
+            (shop_price != it.price && it.price > 0).then_some((gid, shop_price, it.price))
+        })
+        .expect("a shop good whose goods.txt price differs from item table price");
+    let (it, buy_price) = world
+        .item_catalog
+        .make_good_instance(diff_gid, 999_002)
+        .expect("instantiate diff good");
+    assert_eq!(buy_price, expected_shop_price);
+    assert_eq!(it.price, expected_base_price);
+    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
+}
