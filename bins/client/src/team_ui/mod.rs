@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
-use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
+use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net, RemotePlayers};
 
 const TEXT_MAIN: Color = Color::srgb_u8(244, 235, 218);
@@ -410,6 +410,7 @@ pub fn update_team_ui(
 
 pub fn sync_team_ui(
     team: Res<TeamState>,
+    layout: Res<UiLayoutMetrics>,
     mut menu_q: Query<&mut Node, (With<TeamMenuRoot>, Without<TeamInviteRoot>, Without<PeopleItem>)>,
     mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor), Without<TeamInviteBtn>>,
     mut invite_q: Query<&mut Node, (With<TeamInviteRoot>, Without<TeamMenuRoot>, Without<PeopleItem>)>,
@@ -420,8 +421,10 @@ pub fn sync_team_ui(
         match &team.menu {
             Some(m) => {
                 set_if_neq!(n.display, Display::Flex);
-                set_if_neq!(n.left, Val::Px(m.pos.x + 2.0));
-                set_if_neq!(n.top, Val::Px(m.pos.y + 2.0));
+                let x = (m.pos.x + 2.0).clamp(4.0, (layout.win_w - 110.0).max(4.0)).floor();
+                let y = (m.pos.y + 2.0).clamp(4.0, (layout.win_h - 90.0).max(4.0)).floor();
+                set_if_neq!(n.left, Val::Px(x));
+                set_if_neq!(n.top, Val::Px(y));
             }
             None => set_if_neq!(n.display, Display::None),
         }
