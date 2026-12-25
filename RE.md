@@ -1517,3 +1517,16 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Cột kháng của `level_add.txt` vì vậy là giá trị ở cấp `100`, không phải giá trị cố định. Ví dụ hệ Mộc có kháng lôi `25`: cấp `1` là `0`, cấp `50` là `12`, cấp `90` là `22`.
 - Bonus trang bị và kỹ năng cộng vào kháng nền trước, sau đó mới áp giới hạn kháng tối đa (`KNpc::CalcDamage` `0x0809e790`, `CalcCurRes` `0x08090320`).
 - `BaseValue.ini` và các dòng dữ liệu của `level_add.txt` giống nhau ở client SHXT và server.
+
+---
+
+## Phần 23 - Đọc/ghi người chơi theo biến toàn cục `PlayerIndex` (`#361`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `SetPlayerIndex(lua_State*, int)` | `0x08115910` | Kiểm tra `(unsigned)(nIndex - 1) <= 0x4ae` (`1..=1199`, `MAX_PLAYER = 1200`), gọi `lua_pushnumber` + `lua_setglobal(L, "PlayerIndex")` (chuỗi tại `0x0824a7b5`). | `lua_vm/mod.rs` (`run_loaded_script` đặt `PlayerIndex = caller_pid` khớp `fnv1a(acct)` và `GetTeamMember`) |
+| `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
+| `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
+| Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |

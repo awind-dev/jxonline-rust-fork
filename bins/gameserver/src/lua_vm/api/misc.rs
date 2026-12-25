@@ -3,24 +3,34 @@ use super::*;
 lua_cb!(cb_get_last_faction_number, |ctx, lib, l| {
     if (lib.gettop)(l) != 0 {
         (lib.pushinteger)(l, -1);
+    } else if let Some(p) = ctx.cur_player(l) {
+        (lib.pushinteger)(l, p.stats.last_faction as i64);
     } else {
-        (lib.pushinteger)(l, ctx.player.stats.last_faction as i64);
+        (lib.pushinteger)(l, -1);
     }
     1
 });
 
 lua_cb!(cb_set_last_faction_number, |ctx, lib, l| {
     if (lib.gettop)(l) >= 1 {
-        ctx.player.stats.last_faction = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        let v = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.view.stats.last_faction = v;
+        }
     }
     0
 });
 
+// `LuaGetPlayerName` (`0x08124d50`): pushes `nil` when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_name, |ctx, lib, l| {
-    if ctx.player.name.is_empty() {
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushnil)(l);
+        return 1;
+    };
+    if p.name.is_empty() {
         (lib.pushnil)(l);
     } else {
-        push_str(lib, l, &ctx.player.name);
+        push_str(lib, l, &p.name);
     }
     1
 });
@@ -67,96 +77,123 @@ pub(in crate::lua_vm) unsafe fn arg_string(lib: &LuaLib, l: *mut c_void, idx: c_
 lua_cb!(cb_set_timer, |ctx, lib, l| {
     let frames = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u64;
     let timer_id = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u32;
-    if timer_id == 0 || frames == 0 {
-        ctx.player.stats.timer_task_id = 0;
-        ctx.player.stats.timer_rest_frames = 0;
-    } else {
-        ctx.player.stats.timer_task_id = timer_id;
-        ctx.player.stats.timer_rest_frames = frames;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        if timer_id == 0 || frames == 0 {
+            slot.view.stats.timer_task_id = 0;
+            slot.view.stats.timer_rest_frames = 0;
+        } else {
+            slot.view.stats.timer_task_id = timer_id;
+            slot.view.stats.timer_rest_frames = frames;
+        }
+        slot.outcome.timer_changed = true;
     }
-    ctx.outcome.timer_changed = true;
     0
 });
 
-lua_cb!(cb_stop_timer, |ctx, _lib, _l| {
-    ctx.player.stats.timer_task_id = 0;
-    ctx.player.stats.timer_rest_frames = 0;
-    ctx.outcome.timer_changed = true;
+lua_cb!(cb_stop_timer, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.timer_task_id = 0;
+        slot.view.stats.timer_rest_frames = 0;
+        slot.outcome.timer_changed = true;
+    }
     0
 });
 
 lua_cb!(cb_get_rest_time, |ctx, lib, l| {
     let arg_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
-    let rest = if arg_id == 0 || arg_id == ctx.player.stats.timer_task_id {
-        ctx.player.stats.timer_rest_frames
-    } else {
-        0
-    };
+    let rest = ctx
+        .cur_player(l)
+        .map(|p| {
+            if arg_id == 0 || arg_id == p.stats.timer_task_id {
+                p.stats.timer_rest_frames
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
     (lib.pushinteger)(l, rest as i64);
     1
 });
 
 lua_cb!(cb_get_timer_id, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.timer_task_id as i64);
+    let id = ctx.cur_player(l).map(|p| p.stats.timer_task_id).unwrap_or(0);
+    (lib.pushinteger)(l, id as i64);
     1
 });
 
 // --- Missing core player/world/NPC Lua APIs ---
 
-lua_cb!(cb_restore_life, |ctx, _lib, _l| {
-    ctx.player.stats.life = ctx.player.stats.life_max;
-    ctx.outcome.skills_changed = true;
+lua_cb!(cb_restore_life, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.life = slot.view.stats.life_max;
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
 // `KillPlayer()` (`0x08135e30`) + `KNpc::DoDeath` (`0x0809def0`):
 // deals 200,000,000 physical self-damage ignoring defense.
 // In non-fight mode (`fight_state == 0`), `KNpc::DoDeath` clamps life to 1 and returns alive.
-lua_cb!(cb_kill_player, |ctx, _lib, _l| {
-    if ctx.player.stats.life <= 0 {
+lua_cb!(cb_kill_player, |ctx, _lib, l| {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        return 0;
+    };
+    if slot.view.stats.life <= 0 {
         return 0;
     }
-    if ctx.player.stats.fight_state == 0 {
-        ctx.player.stats.life = 1;
+    if slot.view.stats.fight_state == 0 {
+        slot.view.stats.life = 1;
     } else {
-        ctx.player.stats.life = 0;
-        ctx.outcome.killed_player = true;
+        slot.view.stats.life = 0;
+        slot.outcome.killed_player = true;
     }
     0
 });
 
-lua_cb!(cb_restore_mana, |ctx, _lib, _l| {
-    ctx.player.stats.mana = ctx.player.stats.mana_max;
-    ctx.outcome.skills_changed = true;
+lua_cb!(cb_restore_mana, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.mana = slot.view.stats.mana_max;
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
-lua_cb!(cb_restore_stamina, |ctx, _lib, _l| {
-    ctx.player.stats.stamina = ctx.player.stats.stamina_max;
-    ctx.outcome.skills_changed = true;
+lua_cb!(cb_restore_stamina, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.stamina = slot.view.stats.stamina_max;
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
 lua_cb!(cb_add_prop, |ctx, lib, l| {
     let n = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.attr_points = ctx.player.stats.attr_points.saturating_add(n).max(0);
-    ctx.outcome.skills_changed = true;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.attr_points = slot.view.stats.attr_points.saturating_add(n).max(0);
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
 lua_cb!(cb_put_message, |ctx, lib, l| {
     let msg = arg_string(lib, l, 1);
     if !msg.is_empty() {
-        ctx.outcome.put_messages.push(msg.clone());
-        ctx.outcome.messages.push(msg);
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.outcome.put_messages.push(msg.clone());
+            slot.outcome.messages.push(msg);
+        }
     }
     0
 });
 
 lua_cb!(cb_get_pos, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.x as i64);
-    (lib.pushinteger)(l, ctx.player.y as i64);
-    (lib.pushinteger)(l, ctx.player.world as i64);
+    let (x, y, w) = ctx
+        .cur_player(l)
+        .map(|p| (p.x, p.y, p.world))
+        .unwrap_or((0, 0, 0));
+    (lib.pushinteger)(l, x as i64);
+    (lib.pushinteger)(l, y as i64);
+    (lib.pushinteger)(l, w as i64);
     3
 });
 
@@ -174,13 +211,17 @@ lua_cb!(cb_get_server_name, |_ctx, lib, l| {
 
 lua_cb!(cb_set_logout_rv, |ctx, lib, l| {
     let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.logout_rv = flag != 0;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.logout_rv = flag != 0;
+    }
     0
 });
 
 lua_cb!(cb_set_death_script, |ctx, lib, l| {
     let script = arg_string(lib, l, 1);
-    ctx.player.stats.death_script = script.replace('/', "\\");
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.death_script = script.replace('/', "\\");
+    }
     0
 });
 
@@ -425,23 +466,29 @@ lua_cb!(cb_tabfile_search, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_exp, |ctx, lib, l| {
-    (lib.pushnumber)(l, ctx.player.stats.exp as f64);
+    let v = ctx.cur_player(l).map(|p| p.stats.exp).unwrap_or(0);
+    (lib.pushnumber)(l, v as f64);
     1
 });
 
 lua_cb!(cb_get_pk, |ctx, lib, l| {
-    (lib.pushnumber)(l, ctx.player.stats.pk_value as f64);
+    let v = ctx.cur_player(l).map(|p| p.stats.pk_value).unwrap_or(0);
+    (lib.pushnumber)(l, v as f64);
     1
 });
 
 // SetPK(n): KPlayerPK::SetPKValue.
 lua_cb!(cb_set_pk, |ctx, lib, l| {
-    ctx.player.stats.set_pk_value((lib.tointegerx)(l, 1, ptr::null_mut()) as i32);
+    let v = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.set_pk_value(v);
+    }
     0
 });
 
 lua_cb!(cb_get_lucky, |ctx, lib, l| {
-    (lib.pushnumber)(l, ctx.player.stats.lucky() as f64);
+    let v = ctx.cur_player(l).map(|p| p.stats.lucky()).unwrap_or(0);
+    (lib.pushnumber)(l, v as f64);
     1
 });
 
@@ -450,17 +497,20 @@ lua_cb!(cb_have_common_item, |ctx, lib, l| {
     let detail = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     let particular = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
     let count = ctx
-        .player
-        .stats
-        .bag
-        .iter()
-        .filter(|it| {
-            it.genre == genre
-                && (detail < 0 || it.detail as i32 == detail)
-                && (particular < 0 || it.particular as i32 == particular)
+        .cur_player(l)
+        .map(|p| {
+            p.stats
+                .bag
+                .iter()
+                .filter(|it| {
+                    it.genre == genre
+                        && (detail < 0 || it.detail as i32 == detail)
+                        && (particular < 0 || it.particular as i32 == particular)
+                })
+                .map(|it| (it.count as i32).max(1))
+                .sum::<i32>()
         })
-        .map(|it| (it.count as i32).max(1))
-        .sum::<i32>();
+        .unwrap_or(0);
     (lib.pushnumber)(l, count as f64);
     1
 });
@@ -511,7 +561,11 @@ lua_cb!(cb_add_ver_item, |ctx, lib, l| {
     } else {
         None
     };
-    ctx.outcome.added_items.push(LuaAddItem {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.outcome.added_items.push(LuaAddItem {
         genre,
         detail,
         particular,
@@ -520,15 +574,19 @@ lua_cb!(cb_add_ver_item, |ctx, lib, l| {
         luck,
         magic_levels,
     });
-    (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
+    (lib.pushinteger)(l, slot.outcome.added_items.len() as i64);
     1
 });
 
 lua_cb!(cb_set_cur_durability, |ctx, lib, l| {
     let item_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let dur = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    ctx.outcome.durability_updates.push((item_id, dur));
-    if let Some(it) = ctx.player.stats.bag.iter_mut().find(|it| it.uid == item_id as u32) {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    slot.outcome.durability_updates.push((item_id, dur));
+    if let Some(it) = slot.view.stats.bag.iter_mut().find(|it| it.uid == item_id as u32) {
         it.durability = dur;
     }
     (lib.pushnumber)(l, 1.0);
@@ -546,8 +604,12 @@ lua_cb!(cb_add_skill_state, |ctx, lib, l| {
     } else {
         (lib.tointegerx)(l, 3, ptr::null_mut()) as i32
     };
-    ctx.outcome.skill_states.push((skill_id, level, frames));
-    ctx.outcome.skills_changed = true;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    slot.outcome.skill_states.push((skill_id, level, frames));
+    slot.outcome.skills_changed = true;
     (lib.pushnumber)(l, 1.0);
     1
 });
@@ -555,25 +617,37 @@ lua_cb!(cb_add_skill_state, |ctx, lib, l| {
 lua_cb!(cb_add_player_event, |ctx, lib, l| {
     let ev_type = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let cb = read_str(lib, l, 2).unwrap_or_default();
-    ctx.outcome.player_events.push((ev_type, cb));
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    slot.outcome.player_events.push((ev_type, cb));
     (lib.pushnumber)(l, 1.0);
     1
 });
 
 lua_cb!(cb_bt_get_data, |ctx, lib, l| {
     let key = (lib.tointegerx)(l, 1, ptr::null_mut());
-    let val = ctx.player.stats.tasks.get(&(9000 + key as i32)).copied().unwrap_or(0);
+    let val = ctx
+        .cur_player(l)
+        .and_then(|p| p.stats.tasks.get(&(9000 + key as i32)).copied())
+        .unwrap_or(0);
     (lib.pushnumber)(l, val as f64);
     1
 });
 
 lua_cb!(cb_calc_free_item_cell_count, |ctx, lib, l| {
-    let free = crate::item::grid_free_cells(
-        &ctx.player.stats.bag,
-        crate::item::BAG_TABS,
-        crate::item::BAG_GRID_W,
-        crate::item::BAG_GRID_H,
-    );
+    let free = ctx
+        .cur_player(l)
+        .map(|p| {
+            crate::item::grid_free_cells(
+                &p.stats.bag,
+                crate::item::BAG_TABS,
+                crate::item::BAG_GRID_W,
+                crate::item::BAG_GRID_H,
+            )
+        })
+        .unwrap_or(0);
     (lib.pushinteger)(l, free as i64);
     1
 });
@@ -582,7 +656,11 @@ lua_cb!(cb_give_item_ui, |ctx, lib, l| {
     let title = read_str(lib, l, 1).unwrap_or_else(|| "Giao vật phẩm".to_string());
     let prompt = read_str(lib, l, 2).unwrap_or_default();
     let cb = read_str(lib, l, 3).unwrap_or_default();
-    ctx.outcome.give_item_ui = Some((title, prompt, cb));
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    slot.outcome.give_item_ui = Some((title, prompt, cb));
     (lib.pushnumber)(l, 1.0);
     1
 });

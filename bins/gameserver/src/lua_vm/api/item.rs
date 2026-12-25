@@ -4,8 +4,11 @@ lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
     // `GetItemCountEx(questkey_id)` counts `questkey.txt` (`genre == 4`, `detail == id`) in bag
     // (e.g. Thủy Tinh 238/239/240, Tinh Hồng Bảo Thạch 353), with `event_items` fallback.
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    let bag_cnt: i32 = ctx
-        .player
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let bag_cnt: i32 = p
         .stats
         .bag
         .iter()
@@ -15,8 +18,7 @@ lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
     let total = if bag_cnt > 0 {
         bag_cnt
     } else {
-        ctx.player
-            .stats
+        p.stats
             .event_items
             .get(&id.to_string())
             .copied()
@@ -28,23 +30,27 @@ lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
 
 lua_cb!(cb_del_item_ex, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(pos) = ctx
-        .player
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    if let Some(pos) = slot
+        .view
         .stats
         .bag
         .iter()
         .position(|it| it.genre == 4 && it.detail as i32 == id)
     {
-        if ctx.player.stats.bag[pos].count > 1 {
-            ctx.player.stats.bag[pos].count -= 1;
+        if slot.view.stats.bag[pos].count > 1 {
+            slot.view.stats.bag[pos].count -= 1;
         } else {
-            ctx.player.stats.bag.remove(pos);
+            slot.view.stats.bag.remove(pos);
         }
         (lib.pushinteger)(l, 1);
         return 1;
     }
     let key = id.to_string();
-    if let Some(v) = ctx.player.stats.event_items.get_mut(&key) {
+    if let Some(v) = slot.view.stats.event_items.get_mut(&key) {
         if *v > 0 {
             *v -= 1;
             (lib.pushinteger)(l, 1);
@@ -61,8 +67,11 @@ lua_cb!(cb_calc_item_count, |ctx, lib, l| {
     let detail = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
     let particular = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
-    let count: i32 = ctx
-        .player
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let count: i32 = p
         .stats
         .bag
         .iter()
@@ -85,6 +94,10 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
     let detail = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
     let particular = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 6, ptr::null_mut()) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
     if need <= 0 {
         (lib.pushinteger)(l, 1);
         return 1;
@@ -95,8 +108,8 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
             && (particular < 0 || it.particular as i32 == particular)
             && (level < 0 || it.level == level)
     };
-    let avail: i32 = ctx
-        .player
+    let avail: i32 = slot
+        .view
         .stats
         .bag
         .iter()
@@ -109,15 +122,15 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
     }
     let mut rem = need;
     let mut i = 0;
-    while i < ctx.player.stats.bag.len() && rem > 0 {
-        if matches(&ctx.player.stats.bag[i]) {
-            let stack = (ctx.player.stats.bag[i].count as i32).max(1);
+    while i < slot.view.stats.bag.len() && rem > 0 {
+        if matches(&slot.view.stats.bag[i]) {
+            let stack = (slot.view.stats.bag[i].count as i32).max(1);
             if stack <= rem {
                 rem -= stack;
-                ctx.player.stats.bag.remove(i);
+                slot.view.stats.bag.remove(i);
                 continue;
             } else {
-                ctx.player.stats.bag[i].count = (stack - rem) as u16;
+                slot.view.stats.bag[i].count = (stack - rem) as u16;
                 rem = 0;
             }
         }
@@ -127,10 +140,12 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
     1
 });
 
-lua_cb!(cb_ask_client_for_number, |ctx, _lib, _l| {
-    ctx.outcome
-        .messages
-        .push("Hãy mở bảng Nhân Vật (phím F3) để trực tiếp cộng điểm tiềm năng.".to_string());
+lua_cb!(cb_ask_client_for_number, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome
+            .messages
+            .push("Hãy mở bảng Nhân Vật (phím F3) để trực tiếp cộng điểm tiềm năng.".to_string());
+    }
     0
 });
 
@@ -143,8 +158,12 @@ lua_cb!(cb_add_gold_item, |ctx, lib, l| {
     } else {
         0
     };
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
     if gold_id > 0 {
-        ctx.outcome.gold_items.push(gold_id);
+        slot.outcome.gold_items.push(gold_id);
         (lib.pushinteger)(l, 1);
     } else {
         (lib.pushinteger)(l, 0);
@@ -155,26 +174,34 @@ lua_cb!(cb_add_gold_item, |ctx, lib, l| {
 lua_cb!(cb_set_tire_time, |_ctx, _lib, _l| { 0 });
 
 lua_cb!(cb_add_event_item, |ctx, lib, l| {
-    if let Some(name) = read_str(lib, l, 1) {
-        let entry = ctx.player.stats.event_items.entry(name).or_insert(0);
-        *entry += 1;
-        (lib.pushinteger)(l, 1);
+    let Some(name) = read_str(lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
         return 1;
-    }
-    (lib.pushinteger)(l, 0);
+    };
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let entry = slot.view.stats.event_items.entry(name).or_insert(0);
+    *entry += 1;
+    (lib.pushinteger)(l, 1);
     1
 });
 
 lua_cb!(cb_add_item, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     if top < 2 {
-        if let Some(name) = read_str(lib, l, 1) {
-            let entry = ctx.player.stats.event_items.entry(name).or_insert(0);
-            *entry += 1;
-            (lib.pushinteger)(l, 1);
+        let Some(name) = read_str(lib, l, 1) else {
+            (lib.pushinteger)(l, 0);
             return 1;
-        }
-        (lib.pushinteger)(l, 0);
+        };
+        let Some(slot) = ctx.cur_slot_mut(l) else {
+            (lib.pushinteger)(l, 0);
+            return 1;
+        };
+        let entry = slot.view.stats.event_items.entry(name).or_insert(0);
+        *entry += 1;
+        (lib.pushinteger)(l, 1);
         return 1;
     }
     let genre = (lib.tointegerx)(l, 1, ptr::null_mut()).clamp(0, 255) as u8;
@@ -214,7 +241,11 @@ lua_cb!(cb_add_item, |ctx, lib, l| {
     } else {
         None
     };
-    ctx.outcome.added_items.push(LuaAddItem {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.outcome.added_items.push(LuaAddItem {
         genre,
         detail,
         particular,
@@ -223,17 +254,19 @@ lua_cb!(cb_add_item, |ctx, lib, l| {
         luck,
         magic_levels,
     });
-    (lib.pushinteger)(l, ctx.outcome.added_items.len() as i64);
+    (lib.pushinteger)(l, slot.outcome.added_items.len() as i64);
     1
 });
 
 lua_cb!(cb_del_item, |ctx, lib, l| {
     if let Some(name) = read_str(lib, l, 1) {
-        if let Some(v) = ctx.player.stats.event_items.get_mut(&name) {
-            if *v > 0 {
-                *v -= 1;
-                (lib.pushinteger)(l, 1);
-                return 1;
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            if let Some(v) = slot.view.stats.event_items.get_mut(&name) {
+                if *v > 0 {
+                    *v -= 1;
+                    (lib.pushinteger)(l, 1);
+                    return 1;
+                }
             }
         }
     }
@@ -244,7 +277,7 @@ lua_cb!(cb_del_item, |ctx, lib, l| {
 // `LuaGetTaskItemCount` (`0x0812cc30`)
 lua_cb!(cb_get_item_count, |ctx, lib, l| {
     let cnt = read_str(lib, l, 1)
-        .and_then(|name| ctx.player.stats.event_items.get(&name).copied())
+        .and_then(|name| ctx.cur_player(l)?.stats.event_items.get(&name).copied())
         .unwrap_or(0);
     (lib.pushinteger)(l, i64::from(cnt));
     1
@@ -254,7 +287,7 @@ lua_cb!(cb_get_item_count, |ctx, lib, l| {
 // `HaveItem(x) == 1`, so a count of 2 would stop the quest.
 lua_cb!(cb_have_item, |ctx, lib, l| {
     let has = read_str(lib, l, 1)
-        .and_then(|name| ctx.player.stats.event_items.get(&name).copied())
+        .and_then(|name| ctx.cur_player(l)?.stats.event_items.get(&name).copied())
         .is_some_and(|cnt| cnt > 0);
     (lib.pushinteger)(l, i64::from(has));
     1
@@ -262,26 +295,34 @@ lua_cb!(cb_have_item, |ctx, lib, l| {
 
 lua_cb!(cb_sale, |ctx, lib, l| {
     let shop_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.outcome.open_shop = Some(shop_id);
-    0
-});
-
-// `LuaFoundryItem` (`0x08128450`): tells the client to open the window.
-lua_cb!(cb_foundry_item, |ctx, _lib, _l| {
-    ctx.outcome.open_enchase = true;
-    0
-});
-
-lua_cb!(cb_open_box, |ctx, _lib, _l| {
-    // Mirrors `LuaOpenBox` (`0x0813ee70`): refuse when player is in fight mode (`m_FightMode != 0`).
-    if ctx.player.stats.fight_state == 0 {
-        ctx.outcome.open_box = true;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome.open_shop = Some(shop_id);
     }
     0
 });
 
-lua_cb!(cb_open_datau, |ctx, _lib, _l| {
-    ctx.outcome.open_datau = true;
+// `LuaFoundryItem` (`0x08128450`): tells the client to open the window.
+lua_cb!(cb_foundry_item, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome.open_enchase = true;
+    }
+    0
+});
+
+lua_cb!(cb_open_box, |ctx, _lib, l| {
+    // Mirrors `LuaOpenBox` (`0x0813ee70`): refuse when player is in fight mode (`m_FightMode != 0`).
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        if slot.view.stats.fight_state == 0 {
+            slot.outcome.open_box = true;
+        }
+    }
+    0
+});
+
+lua_cb!(cb_open_datau, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome.open_datau = true;
+    }
     0
 });
 
@@ -304,7 +345,10 @@ lua_cb!(cb_get_item_prop, |ctx, lib, l| {
     // Note: `ItemInstance` does not currently store `m_GeneratorParam.nLuck` (+0x200);
     // `seasonnpc.lua` / `tasklink_head.lua` ignore `nLuck`, so the 6th return value is 0.
     let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
-    if let Some(it) = ctx.player.stats.bag.iter().find(|it| it.uid == uid) {
+    if let Some(it) = ctx
+        .cur_player(l)
+        .and_then(|p| p.stats.bag.iter().find(|it| it.uid == uid))
+    {
         (lib.pushinteger)(l, it.genre as i64);
         (lib.pushinteger)(l, it.detail as i64);
         (lib.pushinteger)(l, it.particular as i64);
@@ -330,11 +374,12 @@ lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
     if let Some(m) = (1..=6)
         .contains(&idx)
         .then(|| {
-            ctx.player
-                .stats
-                .bag
-                .iter()
-                .find(|it| it.uid == uid && it.genre == crate::item::ITEM_GENRE_EQUIP)
+            ctx.cur_player(l).and_then(|p| {
+                p.stats
+                    .bag
+                    .iter()
+                    .find(|it| it.uid == uid && it.genre == crate::item::ITEM_GENRE_EQUIP)
+            })
         })
         .flatten()
         .and_then(|it| it.magic.get(idx as usize - 1))
@@ -358,9 +403,11 @@ lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
     // (does not decrement count by 1, and is not restricted to `GIVE_ITEMS`).
     let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
     let mut removed = false;
-    if let Some(pos) = ctx.player.stats.bag.iter().position(|it| it.uid == uid) {
-        ctx.player.stats.bag.remove(pos);
-        removed = true;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        if let Some(pos) = slot.view.stats.bag.iter().position(|it| it.uid == uid) {
+            slot.view.stats.bag.remove(pos);
+            removed = true;
+        }
     }
     (lib.pushinteger)(l, i64::from(removed));
     1
@@ -370,4 +417,3 @@ lua_cb!(cb_noop_zero, |_ctx, lib, l| {
     (lib.pushinteger)(l, 0);
     1
 });
-

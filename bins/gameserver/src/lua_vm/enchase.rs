@@ -220,9 +220,11 @@ pub fn run_enchase(
         (lib.pushinteger)(l, 0);
         3
     })?;
-    let paid = cash - ctx.player.stats.cash;
-    let mut messages = std::mem::take(&mut ctx.outcome.messages);
-    messages.extend(ctx.outcome.dialog.take().map(|d| match d {
+    let caller_slot = ctx.caller_slot_mut();
+    let paid = cash - caller_slot.view.stats.cash;
+    *player = caller_slot.view.clone();
+    let mut messages = std::mem::take(&mut caller_slot.outcome.messages);
+    messages.extend(caller_slot.outcome.dialog.take().map(|d| match d {
         LuaDialog::Select { text, .. } => text,
         LuaDialog::Talk { pages, .. } => pages.join(" "),
         LuaDialog::Prise { text, .. } => text,
@@ -327,7 +329,7 @@ pub fn preview_enchase(
         (lib.pushinteger)(l, 0);
         3
     })?;
-    Ok((ret[1] as i32, std::mem::take(&mut ctx.outcome.messages)))
+    Ok((ret[1] as i32, std::mem::take(&mut ctx.caller_slot_mut().outcome.messages)))
 }
 
 /// `GetDesc(item)` of the item's own script: the lines under the name in the tooltip.
@@ -353,9 +355,11 @@ pub fn describe_item(
 
 fn bench_ctx<'a>(
     env: EnchaseEnv<'a>,
-    player: &'a mut ScriptPlayerView,
+    player: &ScriptPlayerView,
     bench: Bench<'a>,
 ) -> Result<ScriptCtx<'a>, String> {
+    let mut players = HashMap::with_capacity(1);
+    players.insert(1, PlayerSlot::new(player.clone()));
     Ok(ScriptCtx {
         lib: lua_lib()?,
         root: env.root,
@@ -364,8 +368,12 @@ fn bench_ctx<'a>(
         included: HashSet::new(),
         tab_files: TAB_FILES.with(|t| t.borrow().clone()),
         ini_files: HashMap::new(),
-        player,
-        outcome: ScriptOutcome::default(),
+        caller_pid: 1,
+        players,
+        world_broadcasts: Vec::new(),
+        world_mission_ops: Vec::new(),
+        world_npc_ops: Vec::new(),
+        return_int: None,
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: Some(bench),
@@ -506,11 +514,14 @@ fn item_value(ctx: &mut ScriptCtx<'_>, q: ValueQuery) -> Result<f64, String> {
         return Ok(fixed);
     };
     let (env_root, env_tables, env_worlds, lib) = (ctx.root, ctx.tables, ctx.loaded_worlds, ctx.lib);
+    let caller_view = ctx.caller_view().clone();
     let bench = ctx.bench.as_mut().ok_or("no bench")?;
     let st = match bench.values.remove(&script) {
         Some(st) => st,
         None => bench_vm(bench.roll)?,
     };
+    let mut inner_players = HashMap::with_capacity(1);
+    inner_players.insert(1, PlayerSlot::new(caller_view));
     let mut inner = ScriptCtx {
         lib,
         root: env_root,
@@ -519,8 +530,12 @@ fn item_value(ctx: &mut ScriptCtx<'_>, q: ValueQuery) -> Result<f64, String> {
         included: HashSet::new(),
         tab_files: ctx.tab_files.clone(),
         ini_files: HashMap::new(),
-        player: &mut *ctx.player,
-        outcome: ScriptOutcome::default(),
+        caller_pid: 1,
+        players: inner_players,
+        world_broadcasts: Vec::new(),
+        world_mission_ops: Vec::new(),
+        world_npc_ops: Vec::new(),
+        return_int: None,
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,

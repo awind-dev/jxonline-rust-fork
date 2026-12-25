@@ -17,12 +17,20 @@ fn normalize_faction_id(raw: &str) -> &str {
 }
 
 lua_cb!(cb_get_faction, |ctx, lib, l| {
-    let fac = normalize_faction_id(&ctx.player.stats.faction);
+    let Some(p) = ctx.cur_player(l) else {
+        push_str(lib, l, "");
+        return 1;
+    };
+    let fac = normalize_faction_id(&p.stats.faction);
     push_str(lib, l, fac);
     1
 });
 
-lua_cb!(cb_get_account, |_ctx, lib, l| {
+lua_cb!(cb_get_account, |ctx, lib, l| {
+    if ctx.cur_player(l).is_none() {
+        push_str(lib, l, "");
+        return 1;
+    }
     push_str(lib, l, "player");
     1
 });
@@ -35,21 +43,25 @@ lua_cb!(cb_set_faction, |ctx, lib, l| {
     //    on success sets faction, last_faction, camp (and cur_camp), returns 1;
     //    on failure returns 0 (leaving current faction cleared and camp = 4).
     let name = read_str(lib, l, 1).unwrap_or_default();
-    ctx.player.stats.faction.clear();
-    ctx.player.stats.camp = 4;
-    ctx.player.stats.cur_camp = 4;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.view.stats.faction.clear();
+    slot.view.stats.camp = 4;
+    slot.view.stats.cur_camp = 4;
     if name.is_empty() {
         (lib.pushinteger)(l, 1);
         return 1;
     }
     let fid = crate::player::faction_id(&name);
-    if fid >= 0 && crate::player::faction_matches_series(ctx.player.stats.series, fid) {
+    if fid >= 0 && crate::player::faction_matches_series(slot.view.stats.series, fid) {
         let norm = normalize_faction_id(&name).to_string();
         let camp = crate::player::faction_camp(&norm);
-        ctx.player.stats.faction = norm;
-        ctx.player.stats.last_faction = fid;
-        ctx.player.stats.camp = camp;
-        ctx.player.stats.cur_camp = camp;
+        slot.view.stats.faction = norm;
+        slot.view.stats.last_faction = fid;
+        slot.view.stats.camp = camp;
+        slot.view.stats.cur_camp = camp;
         (lib.pushinteger)(l, 1);
     } else {
         (lib.pushinteger)(l, 0);
@@ -58,65 +70,108 @@ lua_cb!(cb_set_faction, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_series, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.series as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.series as i64);
     1
 });
 
+// `LuaGetLevel` (`0x08124430`): returns 0 values (`nil`) when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_level, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.level as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        return 0;
+    };
+    (lib.pushinteger)(l, p.stats.level as i64);
     1
 });
 
+// `LuaGetTeamSize` (`0x08127460`): returns 0 when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_team_size, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.team.size());
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.team.size());
     1
 });
 
 lua_cb!(cb_is_captain, |ctx, lib, l| {
-    let v = ctx.player.team.id != 0 && ctx.player.team.is_leader;
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let v = p.team.id != 0 && p.team.is_leader;
     (lib.pushinteger)(l, i64::from(v));
     1
 });
 
 lua_cb!(cb_get_team, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.team.id as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.team.id as i64);
     1
 });
 
+// `LuaGetTeamMemberId` (`0x08127510`): pushes `-1` when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_team_member, |ctx, lib, l| {
     let n = (lib.tointegerx)(l, 1, ptr::null_mut());
-    (lib.pushinteger)(l, ctx.player.team.member(n));
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, -1);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.team.member(n));
     1
 });
 
 // LeaveTeam(): leave now in the view (camp restored, R7); the caller applies it to the party.
-lua_cb!(cb_leave_team, |ctx, _lib, _l| {
-    if ctx.player.team.id != 0 {
-        ctx.player.team = ScriptTeamView::default();
-        ctx.player.stats.cur_camp = ctx.player.stats.camp;
-        ctx.outcome.leave_team = true;
+lua_cb!(cb_leave_team, |ctx, _lib, l| {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        return 0;
+    };
+    if slot.view.team.id != 0 {
+        slot.view.team = ScriptTeamView::default();
+        slot.view.stats.cur_camp = slot.view.stats.camp;
+        slot.outcome.leave_team = true;
     }
     0
 });
 
 lua_cb!(cb_add_repute, |ctx, lib, l| {
     let amount = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.add_repute(amount);
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.add_repute(amount);
+    }
     0
 });
 
 lua_cb!(cb_get_repute, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.repute() as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.repute() as i64);
     1
 });
 
 lua_cb!(cb_get_lead_level, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.lead_level as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.lead_level as i64);
     1
 });
 
 lua_cb!(cb_get_sex, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.sex as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.sex as i64);
     1
 });
 
@@ -188,44 +243,72 @@ lua_cb!(cb_pop_string, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_camp, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.camp as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.camp as i64);
     1
 });
 
 lua_cb!(cb_get_cur_camp, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.cur_camp as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.cur_camp as i64);
     1
 });
 
 lua_cb!(cb_set_camp, |ctx, lib, l| {
-    ctx.player.stats.camp = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let v = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.camp = v;
+    }
     0
 });
 
 lua_cb!(cb_set_cur_camp, |ctx, lib, l| {
-    ctx.player.stats.cur_camp = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let v = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.cur_camp = v;
+    }
     0
 });
 
 lua_cb!(cb_get_rank, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.rank as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.rank as i64);
     1
 });
 
 lua_cb!(cb_set_rank, |ctx, lib, l| {
-    ctx.player.stats.rank = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let v = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.rank = v;
+    }
     0
 });
 
 lua_cb!(cb_get_magic_point, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.skill_points as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.skill_points as i64);
     1
 });
 
 lua_cb!(cb_add_own_exp, |ctx, lib, l| {
     let amt = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let tables = ctx.tables;
     if amt > 0 {
-        ctx.player.stats.add_exp(amt, ctx.tables);
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.view.stats.add_exp(amt, tables);
+        }
     }
     0
 });
@@ -235,30 +318,44 @@ lua_cb!(cb_msg2faction, |ctx, lib, l| {
     let idx = if top >= 2 { 2 } else { 1 };
     if let Some(msg) = read_str(lib, l, idx) {
         if !msg.trim().is_empty() {
-            ctx.outcome.messages.push(msg);
+            if let Some(slot) = ctx.cur_slot_mut(l) {
+                slot.outcome.messages.push(msg);
+            }
         }
     }
     0
 });
 
+// `LuaGetTaskValue` (`0x0813aaf0`): pushes `nil` when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_task, |ctx, lib, l| {
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushnil)(l);
+        return 1;
+    };
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    let val = ctx.player.stats.tasks.get(&id).copied().unwrap_or(0);
+    let val = p.stats.tasks.get(&id).copied().unwrap_or(0);
     (lib.pushinteger)(l, val as i64);
     1
 });
 
+// `LuaSetTaskValue` (`0x08127fb0`): no-op when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_set_task, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let val = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    ctx.player.stats.tasks.insert(id, val);
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.tasks.insert(id, val);
+    }
     0
 });
 
 lua_cb!(cb_get_task_temp, |ctx, lib, l| {
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let val = if (0..=255).contains(&id) {
-        ctx.player.stats.task_temps.get(&id).copied().unwrap_or(0)
+        p.stats.task_temps.get(&id).copied().unwrap_or(0)
     } else {
         0
     };
@@ -270,20 +367,32 @@ lua_cb!(cb_set_task_temp, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let val = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
     if (0..=255).contains(&id) {
-        ctx.player.stats.task_temps.insert(id, val);
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.view.stats.task_temps.insert(id, val);
+        }
     }
     0
 });
 
+// `LuaGetPlayerCashMoney` (`0x081246c0`): returns 0 when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_get_cash, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.cash as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.cash as i64);
     1
 });
 
+// `LuaPlayerPayMoney` (`0x08129140`): returns 0 and leaves everyone untouched when invalid.
 lua_cb!(cb_pay, |ctx, lib, l| {
     let amt = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if amt >= 0 && ctx.player.stats.cash >= amt {
-        ctx.player.stats.cash -= amt;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    if amt >= 0 && slot.view.stats.cash >= amt {
+        slot.view.stats.cash -= amt;
         (lib.pushinteger)(l, 1);
     } else {
         (lib.pushinteger)(l, 0);
@@ -291,10 +400,13 @@ lua_cb!(cb_pay, |ctx, lib, l| {
     1
 });
 
+// `LuaPlayerEarnMoney` (`0x081290d0`): no-op when `GetPlayerIndex(L) <= 0`.
 lua_cb!(cb_earn, |ctx, lib, l| {
     let amt = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if amt > 0 {
-        ctx.player.stats.cash = ctx.player.stats.cash.saturating_add(amt);
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.view.stats.cash = slot.view.stats.cash.saturating_add(amt);
+        }
     }
     0
 });
@@ -324,22 +436,28 @@ lua_cb!(cb_add_magic, |ctx, lib, l| {
     } else {
         0
     };
-    ctx.player.stats.learn_magic(skill_id, level);
-    ctx.outcome.skills_changed = true;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.learn_magic(skill_id, level);
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
 lua_cb!(cb_del_magic, |ctx, _lib, l| {
     if let Some(skill_id) = resolve_skill_arg(ctx, l, 1) {
-        ctx.player.stats.del_magic(skill_id);
-        ctx.outcome.skills_changed = true;
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            slot.view.stats.del_magic(skill_id);
+            slot.outcome.skills_changed = true;
+        }
     }
     0
 });
 
 lua_cb!(cb_have_magic, |ctx, lib, l| {
-    let lv = resolve_skill_arg(ctx, l, 1)
-        .map(|sid| ctx.player.stats.have_magic(sid))
+    let skill_id = resolve_skill_arg(ctx, l, 1);
+    let lv = ctx
+        .cur_player(l)
+        .and_then(|p| skill_id.map(|sid| p.stats.have_magic(sid)))
         .unwrap_or(-1);
     (lib.pushinteger)(l, lv as i64);
     1
@@ -347,7 +465,9 @@ lua_cb!(cb_have_magic, |ctx, lib, l| {
 
 lua_cb!(cb_add_magic_point, |ctx, lib, l| {
     let pts = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.skill_points = ctx.player.stats.skill_points.saturating_add(pts).max(0);
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.skill_points = slot.view.stats.skill_points.saturating_add(pts).max(0);
+    }
     0
 });
 
@@ -355,34 +475,45 @@ lua_cb!(cb_rollback_skill, |ctx, lib, l| {
     // Mirrors `KSkillList::ClearSkillLevel(true)` (`KSkillList.cpp:574`):
     // reset non-physical skill levels to 0 while keeping every learned skill entry
     // so the player can re-allocate points without re-learning from the sect master.
-    let refunded = ctx.player.stats.reset_skill_levels();
-    ctx.outcome.skills_changed = true;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let refunded = slot.view.stats.reset_skill_levels();
+    slot.outcome.skills_changed = true;
     (lib.pushinteger)(l, refunded as i64);
     1
 });
 
-lua_cb!(cb_clear_magic_point, |ctx, _lib, _l| {
+lua_cb!(cb_clear_magic_point, |ctx, _lib, l| {
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        return 0;
+    };
     let mut refunded: i32 = 0;
-    for s in &mut ctx.player.stats.skills {
+    for s in &mut slot.view.stats.skills {
         if !matches!(s.id, 1 | 2 | 53 | 210 | 400) {
             refunded = refunded.saturating_add(s.level.max(0));
             s.level = 0;
         }
     }
-    ctx.player.stats.skill_points = ctx.player.stats.skill_points.saturating_add(refunded).max(0);
-    ctx.outcome.skills_changed = true;
+    slot.view.stats.skill_points = slot.view.stats.skill_points.saturating_add(refunded).max(0);
+    slot.outcome.skills_changed = true;
     0
 });
 
-lua_cb!(cb_kick_out_self, |ctx, _lib, _l| {
+lua_cb!(cb_kick_out_self, |ctx, _lib, l| {
     // Original JX1 `KickOutSelf()` forced a relog to re-sync skill/stat tables after Tẩy Tủy;
     // our server syncs skills live via `skills_changed`, so avoid dropping the connection.
-    ctx.outcome.skills_changed = true;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
-lua_cb!(cb_update_skill, |ctx, _lib, _l| {
-    ctx.outcome.skills_changed = true;
+lua_cb!(cb_update_skill, |ctx, _lib, l| {
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.outcome.skills_changed = true;
+    }
     0
 });
 
@@ -411,7 +542,7 @@ fn read_stat_for_lua(stats: &CharacterStats, kind: StatKind, mode: i32) -> Optio
 
 lua_cb!(cb_get_strg, |ctx, lib, l| {
     let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Strength, mode) {
+    if let Some(v) = ctx.cur_player(l).and_then(|p| read_stat_for_lua(&p.stats, StatKind::Strength, mode)) {
         (lib.pushinteger)(l, v as i64);
     } else {
         (lib.pushnil)(l);
@@ -421,7 +552,7 @@ lua_cb!(cb_get_strg, |ctx, lib, l| {
 
 lua_cb!(cb_get_dex, |ctx, lib, l| {
     let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Dexterity, mode) {
+    if let Some(v) = ctx.cur_player(l).and_then(|p| read_stat_for_lua(&p.stats, StatKind::Dexterity, mode)) {
         (lib.pushinteger)(l, v as i64);
     } else {
         (lib.pushnil)(l);
@@ -431,7 +562,7 @@ lua_cb!(cb_get_dex, |ctx, lib, l| {
 
 lua_cb!(cb_get_vit, |ctx, lib, l| {
     let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Vitality, mode) {
+    if let Some(v) = ctx.cur_player(l).and_then(|p| read_stat_for_lua(&p.stats, StatKind::Vitality, mode)) {
         (lib.pushinteger)(l, v as i64);
     } else {
         (lib.pushnil)(l);
@@ -441,7 +572,7 @@ lua_cb!(cb_get_vit, |ctx, lib, l| {
 
 lua_cb!(cb_get_eng, |ctx, lib, l| {
     let mode = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    if let Some(v) = read_stat_for_lua(&ctx.player.stats, StatKind::Energy, mode) {
+    if let Some(v) = ctx.cur_player(l).and_then(|p| read_stat_for_lua(&p.stats, StatKind::Energy, mode)) {
         (lib.pushinteger)(l, v as i64);
     } else {
         (lib.pushnil)(l);
@@ -450,42 +581,61 @@ lua_cb!(cb_get_eng, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_prop, |ctx, lib, l| {
-    (lib.pushinteger)(l, ctx.player.stats.attr_points as i64);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    (lib.pushinteger)(l, p.stats.attr_points as i64);
     1
 });
 
 lua_cb!(cb_add_strg, |ctx, lib, l| {
     let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.adjust_stat_delta(StatKind::Strength, delta, ctx.tables);
+    let tables = ctx.tables;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.adjust_stat_delta(StatKind::Strength, delta, tables);
+    }
     0
 });
 
 lua_cb!(cb_add_dex, |ctx, lib, l| {
     let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.adjust_stat_delta(StatKind::Dexterity, delta, ctx.tables);
+    let tables = ctx.tables;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.adjust_stat_delta(StatKind::Dexterity, delta, tables);
+    }
     0
 });
 
 lua_cb!(cb_add_vit, |ctx, lib, l| {
     let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.adjust_stat_delta(StatKind::Vitality, delta, ctx.tables);
+    let tables = ctx.tables;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.adjust_stat_delta(StatKind::Vitality, delta, tables);
+    }
     0
 });
 
 lua_cb!(cb_add_eng, |ctx, lib, l| {
     let delta = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.adjust_stat_delta(StatKind::Energy, delta, ctx.tables);
+    let tables = ctx.tables;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.adjust_stat_delta(StatKind::Energy, delta, tables);
+    }
     0
 });
 
 lua_cb!(cb_disabled_use_town_p, |ctx, lib, l| {
     let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.disabled_use_town_p = flag != 0;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.disabled_use_town_p = flag != 0;
+    }
     0
 });
 
 lua_cb!(cb_is_disabled_use_town_p, |ctx, lib, l| {
-    (lib.pushinteger)(l, if ctx.player.stats.disabled_use_town_p { 1 } else { 0 });
+    let disabled = ctx.cur_player(l).is_some_and(|p| p.stats.disabled_use_town_p);
+    (lib.pushinteger)(l, i64::from(disabled));
     1
 });
 
@@ -496,28 +646,36 @@ lua_cb!(cb_disabled_team, |ctx, lib, l| {
         return 1;
     }
     let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
-    ctx.player.stats.disabled_team = flag != 0;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    slot.view.stats.disabled_team = flag != 0;
     (lib.pushinteger)(l, 1);
     1
 });
 
 // `IsDisabledTeam()` (`0x08145740`): returns 1 if bit `0x0400` is set, else 0.
 lua_cb!(cb_is_disabled_team, |ctx, lib, l| {
-    (lib.pushinteger)(l, if ctx.player.stats.disabled_team { 1 } else { 0 });
+    let disabled = ctx.cur_player(l).is_some_and(|p| p.stats.disabled_team);
+    (lib.pushinteger)(l, i64::from(disabled));
     1
 });
 
 // `GetExpPercent()` (`0x0812e810` -> `KPlayer::GetExpPercent` `0x080bf7f0`): `-100..=100`.
 lua_cb!(cb_get_exp_percent, |ctx, lib, l| {
-    let pct = crate::pk::exp_percent(ctx.player.stats.exp, ctx.player.stats.next_exp);
+    let Some(p) = ctx.cur_player(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let pct = crate::pk::exp_percent(p.stats.exp, p.stats.next_exp);
     (lib.pushinteger)(l, pct as i64);
     1
 });
 
 lua_cb!(cb_get_player_rev, |ctx, lib, l| {
-    let (wid, rev_id) = ctx.player.stats.rev_pos;
+    let (wid, rev_id) = ctx.cur_player(l).map(|p| p.stats.rev_pos).unwrap_or((0, 0));
     (lib.pushinteger)(l, wid as i64);
     (lib.pushinteger)(l, rev_id as i64);
     2
 });
-
