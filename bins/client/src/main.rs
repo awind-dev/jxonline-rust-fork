@@ -623,6 +623,8 @@ fn main() {
         .insert_resource(hud_ui::PlayerStats::default())
         .insert_resource(hud_ui::InGameUiState::default())
         .insert_resource(hud_ui::HudActions::default())
+        .insert_resource(hud_ui::NetHealth::default())
+        .insert_resource(hud_ui::DateTimeState::default())
         .insert_resource(minimap::MinimapState::default())
         .insert_resource(pathfind::PathGrid::default())
         .insert_resource(inv_ui::InventoryState::default())
@@ -772,6 +774,8 @@ fn main() {
                     .chain(),
                 animate_player,
                 sync_player_hp_bar,
+                toggle_player_overhead_keys,
+                hud_ui::update_datetime_strip,
                 report,
                 (show_npcs, interpolate_npcs, animate_npcs, sync_map_objs, sync_ground_drops, sync_remote_players, sync_remote_player_name_colors, animate_remote_players).chain(),
                 animate_floating_text,
@@ -1009,6 +1013,7 @@ struct NetExtras<'w> {
     team: ResMut<'w, team_ui::TeamState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     rank: ResMut<'w, rank_ui::RankState>,
+    net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
 fn network(
@@ -1035,9 +1040,27 @@ fn network(
         mut team,
         mut pregame,
         mut rank,
+        mut net_health,
     } = extras;
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
+        if msg == "fail no reply" || msg == "bye" {
+            net_health.disconnected = true;
+            net_health.ping_ms = None;
+            net_health.pending_probe_at = None;
+        } else if msg.starts_with("ok npcs ") {
+            let now = std::time::Instant::now();
+            if let Some(sent) = net_health.pending_probe_at.take() {
+                net_health.ping_ms = Some(now.duration_since(sent).as_millis() as u32);
+            }
+            net_health.last_reply_at = Some(now);
+            net_health.disconnected = false;
+        } else if msg == "::connected" {
+            net_health.reset();
+        } else {
+            net_health.last_reply_at = Some(std::time::Instant::now());
+            net_health.disconnected = false;
+        }
         if f.skip_echoes > 0 {
             if msg == SKIP_ECHO {
                 f.skip_echoes -= 1;
@@ -4039,6 +4062,7 @@ fn report(
     dialog: Res<dialog_ui::DialogState>,
     net: Res<Net>,
     mut sync: ResMut<Sync>,
+    mut net_health: ResMut<hud_ui::NetHealth>,
     player: Query<&Player>,
 ) {
     if !f.in_game {
@@ -4083,6 +4107,9 @@ fn report(
         sync.last_npcs_rx = rx;
         sync.last_npcs_ry = ry;
         sync.last_npcs_pos = p.pos;
+        if net_health.pending_probe_at.is_none() {
+            net_health.pending_probe_at = Some(std::time::Instant::now());
+        }
         let _ = net.tx.send(format!("npcs {} {} {rx} {ry}", p.pos.x as i32, p.pos.y as i32));
     }
 }
@@ -4726,14 +4753,87 @@ fn paint_life_color(ratio: f32) -> Color {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct OverheadToggleParams<'w> {
+    f: Res<'w, Form>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    chat: ResMut<'w, chat_ui::ChatState>,
+    minimap: Res<'w, minimap::MinimapState>,
+    p0: Res<'w, p0_ui::P0State>,
+    dialog: Res<'w, dialog_ui::DialogState>,
+    options_ui: Res<'w, options_ui::OptionsUi>,
+    esc: Res<'w, esc_menu::EscMenuState>,
+    options: ResMut<'w, options::Options>,
+}
+
+fn apply_overhead_toggle_keys(
+    keys: &ButtonInput<KeyCode>,
+    typing: bool,
+    blocked: bool,
+    options: &mut options::Options,
+) -> (bool, bool) {
+    if typing || blocked {
+        return (false, false);
+    }
+    let mods = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ]);
+    if mods {
+        return (false, false);
+    }
+    let toggled_name = keys.just_pressed(KeyCode::KeyN);
+    let toggled_life = keys.just_pressed(KeyCode::KeyL);
+    if toggled_name {
+        options.show_player_name = !options.show_player_name;
+    }
+    if toggled_life {
+        options.show_player_life = !options.show_player_life;
+    }
+    (toggled_name, toggled_life)
+}
+
+fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
+    if !p.f.in_game {
+        return;
+    }
+    let blocked = p.minimap.blocks_keyboard()
+        || p.p0.blocks_keyboard()
+        || p.dialog.open
+        || p.dialog.dead
+        || p.options_ui.open
+        || p.esc.open;
+    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, p.chat.typing, blocked, &mut p.options);
+    if tn || tl {
+        p.options.save();
+    }
+    if tn {
+        p.chat.push_sys(if p.options.show_player_name {
+            "Đã bật hiển thị tên người chơi (N)."
+        } else {
+            "Đã tắt hiển thị tên người chơi (N)."
+        });
+    }
+    if tl {
+        p.chat.push_sys(if p.options.show_player_life {
+            "Đã bật hiển thị thanh máu người chơi (L)."
+        } else {
+            "Đã tắt hiển thị thanh máu người chơi (L)."
+        });
+    }
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
+    options: Res<options::Options>,
     player_res: Res<PlayerRes>,
     player_q: Query<&Player>,
-    mut bg_q: Query<&mut Transform, (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
+    mut bg_q: Query<(&mut Transform, &mut Visibility), (With<PlayerHpBg>, Without<PlayerHpFill>, Without<PlayerNameTag>)>,
     mut fill_q: Query<(&PlayerHpFill, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerHpBg>, Without<PlayerNameTag>)>,
-    mut name_q: Query<(&mut Transform, &mut WorldText), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
+    mut name_q: Query<(&mut Transform, &mut WorldText, &mut Visibility), (With<PlayerNameTag>, Without<PlayerHpBg>, Without<PlayerHpFill>)>,
 ) {
     if !f.in_game {
         return;
@@ -4753,19 +4853,33 @@ fn sync_player_hp_bar(
         .unwrap_or((0.0, 0.0));
     let hp_y = 71.0 - sit_drop + jump_h;
     let name_y = 82.0 - sit_drop + jump_h;
-    for mut tf in &mut bg_q {
+    for (mut tf, mut vis) in &mut bg_q {
         tf.translation.y = hp_y;
+        *vis = if options.show_player_life {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
     let name_color = hud_ui::camp_name_color(stats.cur_camp);
-    for (mut tf, mut tc) in &mut name_q {
+    for (mut tf, mut tc, mut vis) in &mut name_q {
         tf.translation.y = name_y;
         recolor(&mut tc, name_color);
+        *vis = if options.show_player_name {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
     let ratio = (stats.hp as f32 / stats.hp_max.max(1) as f32).clamp(0.0, 1.0);
     let color = paint_life_color(ratio);
     for (fill, mut sp, mut tf, mut vis) in &mut fill_q {
         tf.translation.y = hp_y;
-        *vis = if stats.hp > 0 { Visibility::Inherited } else { Visibility::Hidden };
+        *vis = if options.show_player_life && stats.hp > 0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         sp.custom_size = Some(Vec2::new((fill.max_w * ratio).max(1.0), SHOW_LIFE_HEIGHT));
         sp.color = color;
     }
@@ -4905,6 +5019,9 @@ fn return_to_login(world: &mut World) {
         remote.revenge = None;
     }
     world.insert_resource(char_ui::CharSelectState::default());
+    if let Some(mut nh) = world.get_resource_mut::<hud_ui::NetHealth>() {
+        nh.reset();
+    }
 
     {
         let mut f = world.resource_mut::<Form>();
@@ -5301,25 +5418,31 @@ fn pvp_block(
 
 fn sync_remote_player_name_colors(
     stats: Res<hud_ui::PlayerStats>,
+    options: Res<options::Options>,
     remote: Res<RemotePlayers>,
     team: Res<team_ui::TeamState>,
-    mut labels: Query<(&RemotePlayerName, &mut WorldText)>,
-    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), Without<RemotePlayerHpFill>>,
-    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), Without<RemotePlayerHpBg>>,
+    mut labels: Query<(&RemotePlayerName, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
+    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
 ) {
     let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
         stats.fight_state != 0
             && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
-    for (name, mut label) in &mut labels {
+    for (name, mut label, mut vis) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
         recolor(&mut label, hud_ui::camp_name_color(camp));
+        *vis = if options.show_player_name {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
     }
     for (bg, mut vis) in &mut hp_bgs {
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
-        *vis = if !dead && !can_fight(bg.0, camp, other_pk) {
+        *vis = if options.show_player_life && !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
@@ -5329,7 +5452,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
-        if !dead && !can_fight(fill.0, camp, other_pk) {
+        if options.show_player_life && !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
             sp.custom_size = Some(Vec2::new(SHOW_LIFE_WIDTH * ratio, SHOW_LIFE_HEIGHT));
@@ -5601,5 +5724,30 @@ mod tests {
         assert_eq!(sync.snap, Some(Snap { pos, obstacle: true }));
         sync.take_position_reply(&["ok", "move", "50944", "108064"]);
         assert_eq!(sync.snap, None);
+    }
+
+    #[test]
+    fn n_and_l_toggle_overhead_name_and_life_unless_typing_or_blocked() {
+        let mut opts = options::Options::default();
+        let mut keys = ButtonInput::<KeyCode>::default();
+
+        keys.press(KeyCode::KeyN);
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
+        assert!(opts.show_player_name);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
+        assert!(opts.show_player_name);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
+        assert!(!opts.show_player_name);
+        keys.clear_just_pressed(KeyCode::KeyN);
+
+        keys.press(KeyCode::KeyL);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
+        assert!(!opts.show_player_life);
+        keys.clear_just_pressed(KeyCode::KeyL);
+
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyN);
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
+        assert!(!opts.show_player_name);
     }
 }
