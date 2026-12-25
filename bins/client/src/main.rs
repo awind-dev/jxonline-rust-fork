@@ -902,6 +902,7 @@ fn spawn_net_reader(
                         || l.starts_with("itemdesc ")
                         || l == "datau_open"
                         || l.starts_with("datau ")
+                        || l.starts_with("prise_open ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
@@ -1063,6 +1064,10 @@ fn network(
             if msg == "box_open" {
                 ui_state.inventory_open = true;
                 ui_state.skills_open = false;
+            } else if msg.starts_with("prise_open ") {
+                dialog.open = false;
+                dialog.options.clear();
+                dialog.hovered = None;
             }
             continue;
         }
