@@ -1267,3 +1267,21 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KItemList::GetEquipEnhance(int nPlace, int bIgnoreAllActive)` | `0x08078f20` | Với cả hai nhánh `bIgnoreAllActive != 0` (`0x08078f42..0x08078f4a`) và `bIgnoreAllActive == 0` (`0x08078f69..0x08078f6f`), nếu `(unsigned)(nPlace - 10) <= 4` thì trả `3` trực tiếp trước khi tra `ms_ActivedEquip`. Trong phạm vi SHXT chỉ áp ô ngựa (`nPlace == 10`). | `player.rs` (`equip_active_count` trả `3` cho `slot == 10` khi không hỏng; giữ nguyên điều kiện đang cưỡi trong `compute_equip_bonuses`) |
 | `KItemList::GetActiveAttribNum(int nItemIdx)` | `0x08079030` | Duyệt các ô `0..15`, gọi `GetEquipEnhance(slot, 0)`. | `player.rs` (`equip_active_count`) |
 | `KItemList::ms_ActivedEquip` | `0x082b1080` | `slot 10: [10, 10]` (ô 11..14 là sau SHXT, không đưa vào). | `item.rs` (`ACTIVATED_BY[10] = [10, 10]`) |
+
+---
+
+## Chi phí thi triển kỹ năng (`#248`)
+
+Đối chiếu bằng `objdump -d` trên `re/dump/jx_linux_y` (chưa cấu hình REA/Ghidra MCP trong phiên này) và `re/dump/src/KNpc_combat.c`, `re/dump/src/KSkill.c`:
+
+- **`KNpc::Cost(NPCATTRIB, int, int)` (`0x080903f0`)**:
+  - Chỉ kiểm tra/trừ khi `m_Kind == 1` (`0x24(%edx) == 1`, người chơi); NPC luôn trả `1`.
+  - Ánh xạ `nType`: `0` = Mana (`+0x118c`), `1` = Stamina (`+0x1194`), `2` = Life (`+0x117c`), khác trả `0`.
+  - So sánh biên: `current >= cost` (`cmpl %ecx, %eax; jl 0x8090420`). Nếu `bOnlyCheck == 0`, trừ `cost` (`subl %ecx, %eax`) và trả `1`.
+- **`KSkill::GetSkillCost` (`0x08107e70`)**: trả `m_nCost` (`+0x98`).
+- **`KSkill::GetSkillCostType` (`0x08107e80`)**: trả `m_nSkillCostType` (`+0x9c`).
+- **`KSkill::AddMagicAttribute` (`0x081023e0`)**: thuộc tính `1` (`skill_cost_v`) ghi đè `m_nCost`, thuộc tính `2` (`skill_costtype_v`) ghi đè `m_nSkillCostType`; khai báo lặp ghi đè theo thứ tự xuất hiện (lần cuối thắng).
+- **`KNpc::DoSkill` (`0x0809c320`)**: kiểm tra `CanCast` và điều kiện/tầm đánh (`vptr[6]`) trước khi gọi `KNpc::Cost(this, nType, nCost, 0)`. Chỉ trừ một lần mỗi lần thi triển; missile con không tự gọi `Cost`.
+- Dữ liệu `data/client/settings/skills.txt` (704 dòng): 685 dòng `SkillCostType=0` (Mana), 18 dòng `SkillCostType=2` (Life, nhóm kỹ năng Thiên Vương như 29-37, 40-42, 322-325, 407-408), 1 dòng `SkillCostType=1` (Stamina, kỹ năng 210 Khinh công với `CostValue=50`). 4 dòng lặp `skill_cost_v` (17, 218, 271, 272).
+- Lệnh `aura` trong `listen/commands.rs` chỉ bật/tắt trạng thái `active_aura` (không đi qua `KNpc::DoSkill`), nên không gọi `KNpc::Cost` khi chọn/tắt vòng sáng.
+

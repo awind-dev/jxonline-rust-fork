@@ -4267,6 +4267,8 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
         role.stats.faction = "天王帮".into();
         role.stats.level = 50;
         role.stats.fight_state = 1;
+        role.stats.life_max = 500;
+        role.stats.life = 500;
         role.stats.mana_max = 500;
         role.stats.mana = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
@@ -4276,22 +4278,25 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
         npcs.push(test_npc(53, 9040, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, "Target40"));
     }
 
-    // `jump ... 40` must be rejected and must NOT move the player or spend mana.
+    // `jump ... 40` must be rejected and must NOT move the player or spend HP/mana.
     let jump_resp = run_cmd(&world, &format!("jump {} {} 40", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
     assert!(jump_resp.contains("fail invalid_skill"), "jump_resp={jump_resp}");
     {
         let accounts = world.accounts.lock().unwrap();
         let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
         assert_eq!((role.x, role.y), FLY_ORIGIN);
+        assert_eq!(role.stats.life, 500);
         assert_eq!(role.stats.mana, 500);
     }
 
-    // Single `attack` with skill 40 moves toward the target and deducts mana ONCE (10 at lv 1).
+    // Single `attack` with skill 40 moves toward the target and deducts cost ONCE.
+    // In SHXT skills.txt, skill 40 has `SkillCostType = 2` (HP), cost 10 at lv 1 (#248).
     let atk_resp = run_cmd(&world, "attack 9040 40");
     assert!(atk_resp.contains("ok attack 9040"), "atk_resp={atk_resp}");
     let accounts = world.accounts.lock().unwrap();
     let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
-    assert_eq!(role.stats.mana, 490, "skill 40 must deduct mana only once (10 at lv 1)");
+    assert_eq!(role.stats.life, 490, "skill 40 must deduct HP cost only once (10 at lv 1)");
+    assert_eq!(role.stats.mana, 500, "skill 40 costs HP (type 2), not mana");
     assert!(role.x > FLY_ORIGIN.0, "skill 40 must rush player toward target, x={}", role.x);
     assert!(role.x <= FLY_ORIGIN.0 + 200, "skill 40 must not overshoot target");
 }
