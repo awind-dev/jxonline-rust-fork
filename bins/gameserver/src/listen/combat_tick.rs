@@ -378,8 +378,13 @@ pub(super) fn distribute_npc_death_exp(
         }
         let exp_mult = role.stats.exp_multiplier();
         let exp_pct = role.stats.exp_bonus_pct();
-        let boosted = (share_exp.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32;
-        let (gained, levels) = role.stats.add_combat_exp(boosted, ev.npc_level as i32, &world.player_tables);
+        let (gained, levels) = role.stats.add_combat_exp_boosted(
+            share_exp,
+            ev.npc_level as i32,
+            exp_mult,
+            exp_pct,
+            &world.player_tables,
+        );
         role.stat_dirty = true;
         if party_acct == &ev.acct {
             killer_exp = (killer_exp.0 + gained, killer_exp.1 + levels);
