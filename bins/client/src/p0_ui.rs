@@ -114,6 +114,8 @@ pub struct DaTauState {
     pub need: i32,
     pub done: i32,
     pub reward_ready: bool,
+    pub prise_title: String,
+    pub prise_options: Vec<(String, u8)>,
 }
 
 impl DaTauState {
@@ -233,6 +235,20 @@ impl P0State {
         }
         if msg == "box_end" {
             self.box_items = std::mem::take(&mut self.incoming_box);
+            self.ui_dirty = true;
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("prise_open ") {
+            let mut parts = rest.split('|');
+            self.datau.prise_title = parts.next().unwrap_or("Ngươi hãy chọn phần thưởng!").trim().to_string();
+            self.datau.prise_options = parts
+                .filter_map(|p| {
+                    let (lbl, ic) = p.rsplit_once('~')?;
+                    Some((lbl.trim().to_string(), ic.trim().parse::<u8>().unwrap_or(0)))
+                })
+                .collect();
+            self.datau.reward_ready = true;
+            self.datau.open = true;
             self.ui_dirty = true;
             return true;
         }
@@ -646,7 +662,26 @@ pub fn rebuild_p0_panels(
                     BitmapText::label(dt.quest_desc(), 12.5, TEXT_MAIN).wrapped(400.0),
                 ));
 
-                if dt.reward_ready {
+                if !dt.prise_options.is_empty() {
+                    let heading = if !dt.prise_title.is_empty() {
+                        dt.prise_title.as_str()
+                    } else {
+                        "Ngươi hãy chọn phần thưởng!"
+                    };
+                    col.spawn((
+                        BitmapText::label(heading, 12.5, TEXT_GOLD).wrapped(400.0),
+                    ));
+                    for (idx, (lbl, _)) in dt.prise_options.iter().take(3).enumerate() {
+                        spawn_btn(
+                            col,
+                            format!("{}. {lbl}", idx + 1),
+                            P0Btn::DaTauReward(idx as u8),
+                            BTN_GOLD,
+                            TEXT_MAIN,
+                            12.0,
+                        );
+                    }
+                } else if dt.reward_ready {
                     col.spawn((
                         BitmapText::label("Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:", 12.5, TEXT_GOLD),
                     ));
@@ -947,6 +982,7 @@ pub fn handle_p0_buttons_and_keys(
                     p0.auto.settings_open = false;
                 } else if surf == UiSurfaceKind::DaTauPanel {
                     p0.datau.open = false;
+                    let _ = net.tx.send("dialog_close".into());
                 }
                 p0.ui_dirty = true;
             }
@@ -1000,7 +1036,14 @@ pub fn handle_p0_buttons_and_keys(
                 let _ = net.tx.send("datau_cancel".into());
             }
             P0Btn::DaTauReward(choice) => {
-                let _ = net.tx.send(format!("datau_reward {choice}"));
+                if !p0.datau.prise_options.is_empty() {
+                    p0.datau.open = false;
+                    p0.datau.prise_options.clear();
+                    p0.ui_dirty = true;
+                    let _ = net.tx.send(format!("choose {choice}"));
+                } else {
+                    let _ = net.tx.send(format!("datau_reward {choice}"));
+                }
             }
             P0Btn::SplitStep(delta) => {
                 if let Some(sp) = p0.split.as_mut() {

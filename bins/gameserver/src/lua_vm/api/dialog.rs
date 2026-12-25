@@ -225,6 +225,7 @@ lua_cb!(cb_prise, |ctx, lib, l| {
         let parts: Vec<&str> = raw.split('/').collect();
         if parts.len() >= 4 {
             let label = parts[0].trim().to_string();
+            let icon = parts[1].trim().parse::<u8>().unwrap_or(0);
             let args = parts[2].trim();
             let cb = parts[3].trim();
             let cb_call = if args.is_empty() {
@@ -232,12 +233,13 @@ lua_cb!(cb_prise, |ctx, lib, l| {
             } else {
                 format!("#{cb}({args})")
             };
-            options.push((label, cb_call));
+            options.push((label, cb_call, icon));
         } else {
-            options.push(split_opt(&raw));
+            let (l, c) = split_opt(&raw);
+            options.push((l, c, 0));
         }
     }
-    ctx.outcome.dialog = Some(LuaDialog::Select { text, options });
+    ctx.outcome.dialog = Some(LuaDialog::Prise { text, options });
     0
 });
 

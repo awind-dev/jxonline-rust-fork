@@ -903,6 +903,7 @@ fn spawn_net_reader(
                         || l.starts_with("itemdesc ")
                         || l == "datau_open"
                         || l.starts_with("datau ")
+                        || l.starts_with("prise_open ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
@@ -1064,6 +1065,11 @@ fn network(
             if msg == "box_open" {
                 ui_state.inventory_open = true;
                 ui_state.skills_open = false;
+            } else if msg.starts_with("prise_open ") {
+                dialog.open = false;
+                dialog.give_item_uids = None;
+                dialog.options.clear();
+                dialog.hovered = None;
             }
             continue;
         }
@@ -1443,6 +1449,8 @@ fn network(
             let mut ps = rest.splitn(3, '|');
             let title = ps.next().unwrap_or("Giao vật phẩm").trim();
             let prompt = ps.next().unwrap_or("").trim();
+            p0.datau.open = false;
+            p0.ui_dirty = true;
             let uids: Vec<u32> = inv.bag.iter().map(|it| it.uid).collect();
             let mut opts: Vec<String> = inv
                 .bag
@@ -1451,11 +1459,15 @@ fn network(
                 .collect();
             opts.push("Hủy bỏ".to_string());
             dialog.give_item_uids = Some(uids);
-            dialog.text = if prompt.is_empty() {
+            let mut body = if prompt.is_empty() {
                 title.to_string()
             } else {
-                format!("{title}\n{prompt}")
+                format!("{title}<enter>{prompt}")
             };
+            if inv.bag.is_empty() {
+                body.push_str("<enter>(Hành trang hiện chưa có vật phẩm nào để giao)");
+            }
+            dialog.text = body;
             dialog.options = opts;
             dialog.open = true;
             dialog.hovered = None;
@@ -1963,7 +1975,7 @@ fn enter_game(
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
-    quest_ui::spawn_quest_panel(&mut commands);
+    quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
     rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
@@ -3005,7 +3017,43 @@ fn walk(
                         p.last_click_cell = None;
                         p.hold_replan_cd = 0.0;
                     }
-                    None => {}
+                    None => {
+                        // Free ground cast on F2..F8 (`KSkill::CanCastSkill` `0x08101010`):
+                        // `TargetOnly == 0` casts at cursor ground position; `TargetOnly == 1` is ignored.
+                        if quick_cast.is_some() {
+                            if let Some(meta) = nav.catalog.0.get(&sid) {
+                                if !meta.target_only && !meta.is_aura && meta.skill_style == 0 {
+                                    let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                                    if rem_cd > 0.05 {
+                                        nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                                    } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
+                                        nav.chat.push_sys(horse_msg);
+                                    } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
+                                        nav.chat.push_sys(format!(
+                                            "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
+                                        ));
+                                    } else {
+                                        let target_scene = cursor_screen
+                                            .filter(|_| !ui_pointer.pointer_over_ui)
+                                            .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
+                                            .unwrap_or_else(|| {
+                                                p.pos + scene_dir_from_dir8(p.dir) * 240.0
+                                            });
+                                        let (tx, ty) = (
+                                            target_scene.x.round() as i32,
+                                            target_scene.y.round() as i32,
+                                        );
+                                        let cd_s = meta.cooldown_secs(stats.horse);
+                                        if cd_s > 0.0 {
+                                            p.skill_cds.insert(sid, cd_s);
+                                        }
+                                        p.sitting = false;
+                                        let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

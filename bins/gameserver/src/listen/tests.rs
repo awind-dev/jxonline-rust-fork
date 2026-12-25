@@ -44,6 +44,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         missions: Default::default(),
         projectiles: Default::default(),
         missiles: Default::default(),
+        pending_melee: Default::default(),
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -867,7 +868,12 @@ fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
 fn o3fl_configured_areas_spawn_at_target_and_expire() {
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/o3fl")).unwrap();
     let world = world_with_role_from_root("acc", root);
-    for (id, count, cells, life) in [(138, 10, 1, 5), (148, 1, 2, 9), (362, 1, 3, 4)] {
+    for (id, count, cells, life, alive_ticks) in [
+        (138, 10, 1, 5, 5u32),
+        // `WaitTime=2, LifeTime=7` under the shared `KMissle` rule (`u953`): 1 wait + 7 fly = 8 ticks.
+        (148, 1, 2, 9, 8u32),
+        (362, 1, 3, 4, 4u32),
+    ] {
         let skill = world.player_tables.skill_def(id).unwrap();
         assert!(skill.uses_server_missiles());
         spawn_skill_missiles(
@@ -885,11 +891,11 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
                 assert!((missile.y - (1.0 + offset)).abs() < 0.001);
             }
         }
-        for frame in 1..life {
+        for frame in 1..alive_ticks {
             tick_missiles(&world, u64::from(frame));
             assert_eq!(world.missiles.lock().unwrap().len(), count);
         }
-        tick_missiles(&world, u64::from(life));
+        tick_missiles(&world, u64::from(alive_ticks));
         assert!(world.missiles.lock().unwrap().is_empty());
     }
     {
@@ -941,6 +947,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         frames: AtomicU64::new(0),
         projectiles: Mutex::new(Vec::new()),
     missiles: Mutex::new(Vec::new()),
+    pending_melee: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
@@ -2037,10 +2044,10 @@ fn missiles_end_without_event_when_the_caster_changes_state_u953() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
-fn other_schools_keep_their_damage_rhythm_u953() {
+fn configured_damage_interval_does_not_depend_on_skill_id_252() {
     let Some(world) = world_for_missiles() else { return };
     add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
-    // The same data as 340, under an id that is not on the list.
+    // The same data as 340, under an id that is not on the old list.
     let sdef = {
         let root = world.root.lock().unwrap();
         world.player_tables.skill_def(340).unwrap().resolved_at_level(&root, 10)
@@ -2054,7 +2061,7 @@ fn other_schools_keep_their_damage_rhythm_u953() {
     let log = fly_for(&world, 40);
     let ticks: Vec<usize> =
         log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
-    assert_eq!(ticks[1] - ticks[0], 8, "{ticks:?}");
+    assert_eq!(ticks[1] - ticks[0], sdef.missle_dmg_interval as usize + 1, "{ticks:?}");
 }
 
 /// Registers a push channel for the caster and returns its receiving end.
@@ -2135,13 +2142,15 @@ fn a_missile_that_stops_at_its_target_ends_as_hit_afwf() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
-fn skills_off_the_list_send_no_missile_lines_afwf() {
+fn skill_outside_the_old_list_sends_missile_lifecycle_252() {
     let Some(world) = world_for_missiles() else { return };
     let rx = listen_to_pushes(&world);
     cast_at(&world, 357, 20, (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
     fly_until_gone(&world);
     let (new, end) = missile_lines(&rx);
-    assert!(new.is_empty() && end.is_empty());
+    assert!(!new.is_empty());
+    assert_eq!(new.len(), end.len());
+    assert!(new.iter().all(|(id, _)| end.iter().any(|(ended_id, _)| ended_id == id)));
 }
 
 /// `world_for_missiles` with a caster who has `skill_id` at level 5 and its weapon.
@@ -2672,9 +2681,69 @@ fn datau_talk_requires_proximity_and_opens_lua_dialog() {
     assert!(choose_res.contains("dlg_text ") && choose_res.contains("ok choose"), "{choose_res}");
 
     // Verify tasklink state persisted in role.stats.tasks (course == 1).
-    let accounts = world.accounts.lock().unwrap();
-    let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
-    assert_eq!(role.stats.tasks.get(&1028).copied(), Some(1));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&1028).copied(), Some(1));
+    }
+
+    // Re-login persistence check: Role::to_role_data retains tasklink tasks.
+    let saved_course = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let saved = role.to_role_data("acc");
+        saved.tasks.get(&1028).copied()
+    };
+    assert_eq!(saved_course, Some(1), "RoleData must keep tasklink course after relogin");
+
+    // End-to-end Type 1 BuyGoods item turn-in:
+    // talking shows dlg_opt 1, choosing it emits give_item_ui WITHOUT trailing dlg_close,
+    // and dlg_give submits the item and opens prise_open.
+    let (g, d, p, lvl, five) = {
+        let txt = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/server/settings/task/tasklink_buygoods.txt"
+        ))
+        .unwrap_or_default();
+        let row = txt.lines().nth(1).unwrap_or("");
+        let cols: Vec<&str> = row.split('\t').collect();
+        (
+            cols.get(1).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+            cols.get(2).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(3).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(4).and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(1),
+            cols.get(5).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+        )
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 1);
+        role.stats.tasks.insert(1030, 2);
+        let item = world
+            .item_catalog
+            .make_lua_item(g, d, p, lvl, five, 7099)
+            .unwrap_or_else(|| world.item_catalog.make_lua_item(0, 0, 0, lvl, five, 7099).unwrap());
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let talk_active = run(&format!("talk {npc_id}"));
+    assert!(
+        talk_active.contains("dlg_text ") && talk_active.contains("dlg_opt 1 "),
+        "active quest dialog must offer option 1 (complete): {talk_active}"
+    );
+    let give_res = run("choose 1");
+    let give_pos = give_res.find("give_item_ui ");
+    assert!(give_pos.is_some(), "complete on item quest must emit give_item_ui: {give_res}");
+    assert!(
+        !give_res[give_pos.unwrap()..].contains("dlg_close"),
+        "give_item_ui must not be immediately closed by dlg_close: {give_res}"
+    );
+    let submit_res = run("dlg_give 7099");
+    assert!(
+        submit_res.contains("ok dlg_give") && submit_res.contains("prise_open "),
+        "dlg_give must submit item and emit prise_open: {submit_res}"
+    );
 }
 
 #[test]
@@ -2844,4 +2913,473 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
     }
     let award_out = call_lua("PayPlayerLinkAward", vec![]);
     assert!(!award_out.added_items.is_empty() || !award_out.messages.is_empty(), "PayPlayerLinkAward should grant milestone reward");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
+    let Some(world) = world_for_missiles() else { return };
+    let (weapon, mana_before, mana_cost) = {
+        let sdef = world.player_tables.skill_def(318).unwrap();
+        let root = world.root.lock().unwrap();
+        let attribs = crate::lua_vm::eval_skill_script_attribs(
+            &root,
+            &sdef.lvl_set_script,
+            &sdef.lvl_settings,
+            10,
+        );
+        let cost = attribs
+            .get("skill_cost_v")
+            .map(|&(v, _, _)| v.max(0))
+            .unwrap_or_else(|| sdef.mana_cost(10));
+        (sdef.eqt_limit, 500, cost)
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.skills.push(crate::player::PlayerSkill { id: 318, level: 10, exp: 0 });
+        role.stats.mana = mana_before;
+        role.stats.fight_state = 1;
+        role.last_attack_at = None;
+        if weapon >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 1).remove(0);
+            w.particular = weapon as u16;
+            role.stats.equipped[2] = Some(w);
+        } else {
+            role.stats.equipped[2] = None;
+        }
+    }
+    let rx = listen_to_pushes(&world);
+    add_target(&world, 1, FLY_ORIGIN.0 + 32, FLY_ORIGIN.1);
+    let mut acct = Some("acc".to_string());
+    let resp = command("attack 1 318", &mut acct, 1, &world);
+    assert!(resp.contains("ok attack 1"), "{resp}");
+
+    // Mana deducted ONCE for both strikes.
+    let mana_after = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.mana;
+    assert_eq!(mana_after, mana_before - mana_cost);
+
+    // `318` has `MisslesForm=12, ChildSkillNum=2, MslsGenerate=1, MslsGenerateData=5` -> ticks 5 and 10.
+    assert_eq!(world.pending_melee.lock().unwrap().len(), 2);
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_pending_melee(&world, tick);
+        tick_missiles(&world, tick);
+    }
+    let (new, end) = missile_lines(&rx);
+    let child_317: Vec<_> = new.iter().filter(|(_, s)| *s == 317).collect();
+    assert_eq!(child_317.len(), 2, "318 must spawn 2 independent child-317 strikes: {new:?}");
+    assert_eq!(new.len(), end.len(), "every announced missile gets one mend: new={new:?} end={end:?}");
+    assert!(world.pending_melee.lock().unwrap().is_empty());
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn cast_spread_angles_and_level_params_336() {
+    let Some(world) = world_for_missiles() else { return };
+    let step_unit = std::f64::consts::TAU / 64.0;
+    let check_spread = |skill_id: u16, lv: i32| {
+        world.missiles.lock().unwrap().clear();
+        let sdef = {
+            let root = world.root.lock().unwrap();
+            world.player_tables.skill_def(skill_id).unwrap().resolved_at_level(&root, lv)
+        };
+        let (x, y) = FLY_ORIGIN;
+        let eval = crate::player::EvaluatedSkillDamage::default();
+        spawn_skill_missiles(
+            &world, "acc", 53, skill_id, x, y, x, y, x + 200, y, None, lv, &sdef,
+            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+        );
+        let missiles = world.missiles.lock().unwrap();
+        let n = sdef.child_skill_num.max(1) as usize;
+        assert_eq!(missiles.len(), n, "skill {skill_id} lv {lv} count");
+        let center = (n as i32) / 2;
+        for (i, m) in missiles.iter().enumerate() {
+            let expected = (i as i32 - center) as f64 * (sdef.param1 as f64 * step_unit);
+            assert!(
+                (m.angle - expected).abs() < 1e-6,
+                "skill {skill_id} lv {lv} missile {i}/{n}: got {} expected {} (p1={})",
+                m.angle,
+                expected,
+                sdef.param1
+            );
+        }
+        (n, sdef.param1)
+    };
+
+    // 128 Kháng Long Hữu Hối: `skill_param1_v` overrides Param1 by level.
+    let (_n1, _p1) = check_spread(128, 1);
+    let (_n11, _p11) = check_spread(128, 11);
+    let (n20, p20) = check_spread(128, 20);
+    assert_eq!((n20, p20), (15, 2), "128 Lv.20 must be 15 missiles spaced by 2/64 turn (11.25 deg)");
+
+    // 165 Vô Ngã Vô Kiếm: Param1=1 (5.625 deg).
+    let (_n165, p165) = check_spread(165, 1);
+    assert_eq!(p165, 1, "165 must use Param1=1");
+
+    // Explicit even-count check (`KSkill::CastSpread` `0x08105f00`: integer `n / 2`, not `(n - 1) / 2`).
+    {
+        world.missiles.lock().unwrap().clear();
+        let mut s_even = world.player_tables.skill_def(165).unwrap().clone();
+        s_even.missles_form = 2;
+        s_even.child_skill_num = 4;
+        s_even.param1 = 2;
+        let (x, y) = FLY_ORIGIN;
+        let eval = crate::player::EvaluatedSkillDamage::default();
+        spawn_skill_missiles(
+            &world, "acc", 53, 165, x, y, x, y, x + 200, y, None, 1, &s_even,
+            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+        );
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 4);
+        let want_steps = [-4.0, -2.0, 0.0, 2.0];
+        for (i, (m, step)) in missiles.iter().zip(want_steps).enumerate() {
+            assert!((m.angle - step * step_unit).abs() < 1e-6, "even[{i}]: {}", m.angle);
+        }
+    }
+
+    // 408 Truy Phong Quyết: odd count (3), Param1=8 (45 deg).
+    let (n408, p408) = check_spread(408, 1);
+    assert_eq!((n408, p408), (3, 8), "408 must be 3 missiles spaced by 8/64 turn (45 deg)");
+
+    // 125 Bổng Đả Ác Cẩu (ring, MisslesForm=3): `cast` resolves speed by level (28 at Lv.1, 32 at Lv.20).
+    for (lv, want_speed) in [(1, 28.0), (20, 32.0)] {
+        world.missiles.lock().unwrap().clear();
+        let (s125, weapon) = {
+            let sdef = world.player_tables.skill_def(125).unwrap();
+            let root = world.root.lock().unwrap();
+            (sdef.resolved_at_level(&root, lv), sdef.eqt_limit)
+        };
+        assert_eq!(s125.missle_speed as f64, want_speed, "125 Lv.{lv} resolved speed");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.skills.retain(|s| s.id != 125);
+            role.stats.skills.push(crate::player::PlayerSkill { id: 125, level: lv, exp: 0 });
+            role.stats.mana = 500;
+            role.stats.fight_state = 1;
+            role.last_attack_at = None;
+            let mut w = ItemCatalog::make_sect_gold_weapons("丐帮", &mut || 1).remove(0);
+            w.particular = weapon.max(0) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+        let mut acct = Some("acc".to_string());
+        let resp = command("cast 125", &mut acct, 1, &world);
+        assert!(resp.contains("ok cast 125"), "lv {lv}: {resp}");
+        let missiles = world.missiles.lock().unwrap();
+        assert!(!missiles.is_empty());
+        assert_eq!(missiles[0].speed, want_speed, "125 Lv.{lv} spawned ring speed");
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
+    let make_player = |world: &World, acct: &str, x: i32, y: i32, camp: i32, pk_mode: u8, fight: i32| {
+        add_role(world, acct, "少林派");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = x;
+        role.y = y;
+        role.stats.level = 50;
+        role.stats.cur_camp = camp;
+        role.stats.camp = camp;
+        role.stats.pk_mode = pk_mode;
+        role.stats.fight_state = fight;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    };
+
+    // 1. Straight missile (`339` Nhiếp Hồn Nguyệt Ảnh): delayed hit via `combat_tick`, emits `mnew` and `mend`.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let eqt = world.player_tables.skill_def(339).unwrap().eqt_limit;
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2; // đồ sát (can attack any non-safe player)
+        role.stats.fight_state = 1;
+        role.stats.life = 1000;
+        role.stats.life_max = 1000;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 339, level: 10, exp: 0 });
+        if eqt >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
+            w.detail = (eqt / 100) as u16;
+            w.particular = (eqt % 100) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+    }
+    make_player(&world, "victim", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 1);
+    make_player(&world, "ally_safe", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 0);
+    let rx = listen_to_pushes(&world);
+    let vhash = crate::team::fnv1a("victim");
+    let resp = attack_player_target(&world, "acc", vhash, 339, 0);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+    // No instant damage before missile ticks.
+    assert_eq!(world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life, 1000);
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let victim_hp = world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life;
+    let safe_hp = world.accounts.lock().unwrap().get("ally_safe").unwrap().role.as_ref().unwrap().stats.life;
+    assert!(victim_hp < 1000, "straight missile must hit victim after flight ticks");
+    assert_eq!(safe_hp, 1000, "fight_state=0 player must not be hit");
+    let (new, end) = missile_lines(&rx);
+    assert!(!new.is_empty(), "must emit mnew for PvP missile");
+    assert_eq!(new.len(), end.len(), "every PvP mnew must get one mend: new={new:?} end={end:?}");
+
+    // 1b. Non-piercing missile (`ColVanish = 1`): emits `mend ... hit` on first player collision.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "v_stop", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    let rx = listen_to_pushes(&world);
+    let mut s_stop = world.player_tables.skill_def(339).unwrap().clone();
+    s_stop.missle_col_vanish = true;
+    s_stop.missle_move_kind = 1;
+    s_stop.missle_speed = 24;
+    s_stop.missle_life_time = 20;
+    let eval_stop = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, 100, 7, false, 120, 0, None,
+        &eval_stop, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let (_, stop_end) = missile_lines(&rx);
+    assert!(stop_end.iter().any(|(_, r)| r == "hit"), "ColVanish=1 must emit mend hit: {stop_end:?}");
+
+    // 2. Piercing missile (`ColVanish = 0`): hits both victims in line.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+        role.stats.life = 1000;
+        role.stats.life_max = 1000;
+    }
+    make_player(&world, "p1", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    make_player(&world, "p2", FLY_ORIGIN.0 + 160, FLY_ORIGIN.1, 1, 0, 1);
+    let mut s_pierce = world.player_tables.skill_def(339).unwrap().clone();
+    s_pierce.missle_col_vanish = false;
+    s_pierce.missle_move_kind = 1;
+    s_pierce.missle_speed = 24;
+    s_pierce.missle_life_time = 20;
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let hp1 = world.accounts.lock().unwrap().get("p1").unwrap().role.as_ref().unwrap().stats.life;
+    let hp2 = world.accounts.lock().unwrap().get("p2").unwrap().role.as_ref().unwrap().stats.life;
+    assert!(hp1 < 1000 && hp2 < 1000, "piercing missile must hit both p1 ({hp1}) and p2 ({hp2})");
+
+    // 3. Standing area missile with `DmgInterval`: no double-hit within interval, hits again next interval.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "zone_v", FLY_ORIGIN.0 + 16, FLY_ORIGIN.1, 1, 0, 1);
+    let mut s_zone = world.player_tables.skill_def(340).unwrap().clone();
+    s_zone.missle_move_kind = 0;
+    s_zone.missle_life_time = 20;
+    s_zone.missle_dmg_interval = 8;
+    s_zone.missle_dmg_range = 2;
+    s_zone.missle_collid_range = 2;
+    s_zone.missle_col_vanish = false;
+    s_zone.wait_time = 0;
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 340, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, 100, 7, false, 100, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    let mut hit_ticks = Vec::new();
+    let mut prev_hp = 1000;
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+        let cur_hp = world.accounts.lock().unwrap().get("zone_v").unwrap().role.as_ref().unwrap().stats.life;
+        if cur_hp < prev_hp {
+            hit_ticks.push(tick);
+            prev_hp = cur_hp;
+        }
+    }
+    assert!(hit_ticks.len() >= 2, "expected repeated area hits: {hit_ticks:?}");
+    assert_eq!(hit_ticks[1] - hit_ticks[0], 9, "DmgInterval=8 must wait 9 ticks: {hit_ticks:?}");
+
+    // 4. PK blocked (same camp / pk_mode=0): missile passes without damaging.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cur_camp = 1;
+        role.stats.pk_mode = 0;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "peace", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    assert_eq!(
+        world.accounts.lock().unwrap().get("peace").unwrap().role.as_ref().unwrap().stats.life,
+        1000,
+        "pk_mode=0 must not damage peaceful same-camp player"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn ground_cast_target_only_and_skillexp_roll_358() {
+    // 1. 60% roll distribution (`g_Random(100) < 0x3c` at `0x080a2308`).
+    let hits = (0..10_000u64).filter(|&s| crate::player::roll_skill_exp_gain(s)).count();
+    assert!((5700..=6300).contains(&hits), "expected ~60% (5700..=6300), got {hits}");
+
+    // 2. Ground cast on a `TargetOnly == 0` skill spawns missiles and grants 0 SkillExp on empty air.
+    let Some(world) = world_for_missiles() else { return };
+    let free_id = world
+        .player_tables
+        .skills
+        .values()
+        .find(|s| {
+            !s.target_only
+                && !s.target_self
+                && !s.is_aura
+                && s.skill_style == 0
+                && s.uses_server_missiles()
+                && s.is_exp_skill
+                && s.missle_move_kind != 0
+                && s.eqt_limit == -2
+                && s.horse_limit == 0
+        })
+        .or_else(|| {
+            world.player_tables.skills.values().find(|s| {
+                !s.target_only
+                    && !s.target_self
+                    && !s.is_aura
+                    && s.skill_style == 0
+                    && s.uses_server_missiles()
+                    && s.missle_move_kind != 0
+            })
+        })
+        .map(|s| s.id)
+        .expect("need a TargetOnly=0 missile skill");
+    {
+        let eqt = world.player_tables.skill_def(free_id).unwrap().eqt_limit;
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: free_id, level: 1, exp: 0 });
+        if eqt >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
+            w.detail = (eqt / 100) as u16;
+            w.particular = (eqt % 100) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+    }
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let resp = command(
+        &format!("cast {free_id} {} {}", FLY_ORIGIN.0 + 180, FLY_ORIGIN.1),
+        &mut acct,
+        1,
+        &world,
+    );
+    assert!(resp.contains(&format!("ok cast {free_id}")), "free_id={free_id} resp={resp}");
+    for tick in 1..=25u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let (new, end) = missile_lines(&rx);
+    assert!(!new.is_empty(), "ground cast must emit mnew");
+    assert_eq!(new.len(), end.len(), "every ground-cast mnew gets one mend");
+    let exp_after = world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("acc")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .skills
+        .iter()
+        .find(|s| s.id == free_id)
+        .unwrap()
+        .exp;
+    assert_eq!(exp_after, 0, "hitting empty air must grant 0 SkillExp");
+
+    // 3. A `TargetOnly == 1, TargetSelf == 0` skill rejects ground coordinates without spending mana.
+    let target_only_id = world
+        .player_tables
+        .skills
+        .values()
+        .find(|s| s.target_only && !s.target_self && !s.is_aura && s.skill_style == 0 && s.eqt_limit == -2 && s.horse_limit == 0)
+        .map(|s| s.id)
+        .expect("need a TargetOnly=1 skill");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.mana = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: target_only_id, level: 1, exp: 0 });
+    }
+    let resp = command(
+        &format!("cast {target_only_id} {} {}", FLY_ORIGIN.0 + 100, FLY_ORIGIN.1),
+        &mut acct,
+        1,
+        &world,
+    );
+    assert_eq!(resp, "fail target_only\n");
+    assert_eq!(
+        world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.mana,
+        500,
+        "rejected TargetOnly ground cast must not deduct mana"
+    );
 }

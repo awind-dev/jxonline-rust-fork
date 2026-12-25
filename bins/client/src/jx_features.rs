@@ -3185,13 +3185,11 @@ fn spawn_skill_visuals(
                         ));
                     }
                 } else {
-                    let n = count.min(8);
-                    let cone = ((n.saturating_sub(1) as f32) * 12.0_f32.to_radians())
-                        .min(64.0_f32.to_radians());
+                    // `KSkill::CastSpread` (`0x08105f00`): integer `count / 2` center, `Param1` steps of 1/64 turn.
+                    let step_rad = meta.param1 as f32 * std::f32::consts::TAU / 64.0;
                     let fly_len = aim_dist.max(220.0);
-                    for i in 0..n {
-                        let frac = i as f32 / (n - 1) as f32;
-                        let angle = -cone * 0.5 + cone * frac;
+                    for i in 0..count {
+                        let angle = (i as i32 - (count as i32 / 2)) as f32 * step_rad;
                         let ray = rotate_iso(aim_unit * fly_len, angle);
                         trajectories.push((
                             from_scene,

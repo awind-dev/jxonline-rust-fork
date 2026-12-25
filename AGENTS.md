@@ -64,8 +64,15 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    ```rust
    #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
    ```
-5. **Finish.** Open the PR in Vietnamese with `gh pr create`. Write `Closes #<N>` in the description, and list there the conditions of the issue that you verified. If a condition is not met, write `Refs #<N>` instead and give the reason. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
-6. **Stop.** If the work stops before a PR, comment `/unclaim`.
+5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
+6. **Stop.** If the work stops before a PR, first comment on the issue which conditions are not met, then comment `/unclaim`.
+
+**Completion conditions.** These rules apply to every issue, also in a shared PR:
+
+- You must do and verify every condition under "Hoàn thành khi". Do not skip one, and do not change its text to make it pass.
+- With write access, tick the box of each condition that you verified in the issue. Without it, the list in the PR is sufficient. Never tick a condition that you did not verify.
+- A condition can stay unmet only because of a real blocker: missing data, a missing tool, or a decision or check that only a person can make. "Not tested" and "takes too long" are not blockers.
+- For each unmet condition, you must write a comment on the issue in Vietnamese: the condition, the blocker, what you tried, and the next step. A note in the PR or in the chat does not replace this comment. The issue stays open.
 
 **Shared PR.** Sometimes several people work on one large PR, for example #161. A PR is shared when its author or someone with write access says so in the PR, or when the user tells you to work on it. Then these rules replace the steps above:
 

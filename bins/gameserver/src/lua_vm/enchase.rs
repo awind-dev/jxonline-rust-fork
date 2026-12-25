@@ -225,6 +225,7 @@ pub fn run_enchase(
     messages.extend(ctx.outcome.dialog.take().map(|d| match d {
         LuaDialog::Select { text, .. } => text,
         LuaDialog::Talk { pages, .. } => pages.join(" "),
+        LuaDialog::Prise { text, .. } => text,
     }));
     let bench = ctx.bench.take().ok_or("bench is gone")?;
     let result = usize::try_from(ret[0] as i64).ok().filter(|i| *i > n_all).and_then(|i| bench.items.get(i - 1).cloned());

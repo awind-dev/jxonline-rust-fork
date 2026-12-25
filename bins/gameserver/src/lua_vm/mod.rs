@@ -860,6 +860,10 @@ pub enum LuaDialog {
         text: String,
         options: Vec<(String, String)>,
     },
+    Prise {
+        text: String,
+        options: Vec<(String, String, u8)>,
+    },
 }
 
 #[derive(Clone, Debug)]
