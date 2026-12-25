@@ -28,6 +28,7 @@ fn world(repair: bool) -> World {
     });
     world.insert_resource(crate::audio::Audio::silent());
     world.init_resource::<crate::dialog_ui::DialogState>();
+    world.init_resource::<crate::hud_ui::MagicItemCatalog>();
     world.insert_resource(ShopState {
         open: true,
         shop_id: 7,
