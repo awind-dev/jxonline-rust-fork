@@ -80,6 +80,7 @@ pub(crate) struct Role {
     /// Anti-cheat timing for movement and attacks (server wall clock).
     pub last_move_at: Option<Instant>,
     pub last_attack_at: Option<Instant>,
+    pub last_chat_tick: Option<u64>,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -686,6 +687,7 @@ impl Role {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,

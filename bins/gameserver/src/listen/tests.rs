@@ -418,6 +418,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -508,6 +509,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -3640,4 +3642,49 @@ fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
     let delay: u32 = p[10].parse().unwrap();
     assert_eq!((mx, my), (tx1, ty1), "362 must spawn at the monster's LIVE position, not stale frame 0");
     assert_eq!(delay, 0, "mnew released at IsReachFrame(60) starts falling immediately");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_near_cooldown_and_max_len_378() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "near_p", "少林派");
+    add_role(&world, "far_p", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (sw, sx, sy) = {
+            let s = accounts["sender"].role.as_ref().unwrap();
+            (s.world, s.x, s.y)
+        };
+        let n = accounts.get_mut("near_p").unwrap().role.as_mut().unwrap();
+        (n.world, n.x, n.y) = (sw, sx + 100, sy + 100);
+        let f = accounts.get_mut("far_p").unwrap().role.as_mut().unwrap();
+        (f.world, f.x, f.y) = (sw, sx + 5000, sy + 5000);
+        let o = accounts.get_mut("other_map").unwrap().role.as_mut().unwrap();
+        (o.world, o.x, o.y) = (sw + 1, sx, sy);
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) Near channel reaches only same-map nearby player.
+    world.frames.store(100, Ordering::Relaxed);
+    let reply = command("say near hello_near", &mut acct, 1, &world);
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["near_p"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("hello_near")));
+        assert!(accounts["far_p"].role.as_ref().unwrap().pending_events.is_empty());
+        assert!(accounts["other_map"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // 2) Cooldown: sending again before 20 ticks is rejected; at +20 ticks succeeds.
+    world.frames.store(110, Ordering::Relaxed);
+    assert!(command("say near too_fast", &mut acct, 1, &world).contains("fail chat_cooldown"));
+    world.frames.store(120, Ordering::Relaxed);
+    assert!(command("say near ok_again", &mut acct, 1, &world).contains("ok say"));
+
+    // 3) Message > 255 bytes is rejected.
+    world.frames.store(200, Ordering::Relaxed);
+    let long = "a".repeat(256);
+    assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
 }
