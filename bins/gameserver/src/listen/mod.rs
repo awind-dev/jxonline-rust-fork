@@ -957,6 +957,7 @@ pub fn serve(
     let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
     let mut next_tick = started;
+    let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1089,9 +1090,9 @@ pub fn serve(
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                let mut deaths = {
+                let deaths = {
                     let root = world.root.lock().expect("root");
-                    crate::aura::tick_auras(
+                    let mut d = crate::aura::tick_auras(
                         now,
                         &root,
                         &world.player_tables,
@@ -1100,20 +1101,33 @@ pub fn serve(
                         &mut npcs,
                         &mut pk_kills,
                         &team_leaders,
-                    )
+                    );
+                    d.extend(crate::combat::tick_npc_projectiles(
+                        now,
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &team_leaders,
+                    ));
+                    d.extend(crate::combat::tick_npcs_with_skills(
+                        now,
+                        Some(&root),
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.gold_templates,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &world.obstacles,
+                        &world.safe_zones,
+                        &team_leaders,
+                    ));
+                    d
                 };
-                deaths.extend(tick_npcs(
-                    now,
-                    &mut accounts,
-                    &mut npcs,
-                    &world.gold_templates,
-                    &world.player_tables,
-                    &mut ground,
-                    &world.next_uid,
-                    &world.obstacles,
-                    &world.safe_zones,
-                    &team_leaders,
-                ));
                 deaths
             };
             for (victim, killer) in &pk_kills {

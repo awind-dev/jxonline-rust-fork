@@ -1977,9 +1977,333 @@ pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a s
 }
 
 /// Advances all NPC state machines at 18 FPS. Lock order caller MUST keep: `accounts` -> `npcs` -> `ground_items`.
+/// In-flight projectile launched by an NPC toward a player (`#343`).
+#[derive(Clone, Debug)]
+pub struct PendingNpcProjectile {
+    pub npc_id: u32,
+    pub npc_world: i32,
+    pub npc_series: i32,
+    pub npc_ar: i32,
+    pub target_acct: String,
+    pub skill_id: u16,
+    pub skill_lv: i32,
+    pub start_x: i32,
+    pub start_y: i32,
+    pub aim_x: i32,
+    pub aim_y: i32,
+    pub hit_radius: f64,
+    pub arrive_tick: u64,
+    pub is_melee: bool,
+    pub uses_ar: bool,
+    pub eval: crate::player::EvaluatedSkillDamage,
+    pub seed: u64,
+}
+
+/// Applies an NPC's evaluated skill hit to a player with per-element resistances,
+/// five-element countering, status effects, stagger (`TryDoHurt`), and melee/ranged return.
+/// Does NOT apply `pk::rate` (per #341 / #343).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_npc_skill_hit_to_player(
+    now: u64,
+    npc_id: u32,
+    npc_series: i32,
+    npc_ar: i32,
+    npc_opt: Option<&mut NpcInstance>,
+    target_acct: &str,
+    role: &mut crate::listen::Role,
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    team_leaders: &HashMap<String, String>,
+    eval: &crate::player::EvaluatedSkillDamage,
+    is_melee: bool,
+    uses_ar: bool,
+    seed: u64,
+) -> Option<NpcDeathEvent> {
+    role.last_combat_tick = now;
+    let eff_def = (role.stats.defense() + role.status.curse_def_add(now)).max(0);
+    if uses_ar && !check_hit_target(npc_ar, eff_def, eval.ignore_def, seed) {
+        role.pending_events.push(format!("pmiss {npc_id}"));
+        return None;
+    }
+    let eb = role.stats.compute_equip_bonuses();
+    let (rphy, rcold, rlight, rfire, rpois) = role.stats.resistances(player_tables);
+    let series_delta = if eval.series_damage_p > 0
+        && crate::player::series_counters(
+            if eval.series >= 0 { eval.series } else { npc_series },
+            role.stats.series as i32,
+        )
+    {
+        -eval.series_damage_p
+    } else {
+        0
+    };
+    let mitigate = |amount: i32, elem: Option<crate::player::SkillElement>| -> i32 {
+        if amount <= 0 {
+            return 0;
+        }
+        let (base_res, armor) = match elem {
+            None => (rphy, eb.physics_armor_v),
+            Some(crate::player::SkillElement::Cold) => (rcold, eb.cold_armor_v),
+            Some(crate::player::SkillElement::Light) => (rlight, eb.light_armor_v),
+            Some(crate::player::SkillElement::Fire) => (rfire, eb.fire_armor_v),
+            Some(crate::player::SkillElement::Poison) => (rpois, eb.poison_armor_v),
+        };
+        let res_delta = role.status.curse_res_delta(now, elem);
+        let after_res = mitigate_channel(
+            amount,
+            base_res,
+            res_delta,
+            series_delta,
+            MIN_RESIST_FLOOR,
+            MAX_RESIST_CAP,
+        );
+        apply_elemental_armor(after_res, armor).0
+    };
+    let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), eval.deadly_pct, seed ^ 0xC817);
+    let total = (phys
+        + mitigate(eval.elem_dmg, eval.elem)
+        + mitigate(eval.eq_fire, Some(crate::player::SkillElement::Fire))
+        + mitigate(eval.eq_cold, Some(crate::player::SkillElement::Cold))
+        + mitigate(eval.eq_light, Some(crate::player::SkillElement::Light))
+        + mitigate(eval.eq_poison, Some(crate::player::SkillElement::Poison)))
+    .max(if eval.phys_dmg > 0 || eval.elem_dmg > 0 { 1 } else { 0 });
+
+    apply_hit_element_effects(
+        &mut role.status,
+        now,
+        target_acct,
+        eval,
+        eval.elem,
+        1,
+        eb.freeze_reduce,
+        eb.stun_reduce,
+        eb.poison_reduce,
+        eb.poison_dmg_reduce,
+        eval.eq_poison,
+        1,
+        1,
+        0,
+        seed,
+    );
+
+    let (dmg, new_mana) = apply_mana_shield(total, role.stats.mana, eb.mana_shield_pct);
+    role.stats.mana = new_mana;
+    role.stats.life = (role.stats.life - dmg).max(0);
+    if role.stats.move_state == crate::player::MoveState::Sit {
+        role.stats.move_state = crate::player::MoveState::Stand;
+    }
+    if role.stats.life > 0 && dmg > 0 {
+        role.status
+            .try_do_hurt(now, 10, eb.hit_recover, false, seed ^ 0x4855_5254);
+    }
+    role.pending_events.push(format!("phit {npc_id} {dmg}"));
+
+    let mut npc_death = None;
+    if dmg > 0 {
+        if eb.dmg_to_mana > 0 {
+            role.stats.mana =
+                (role.stats.mana + eb.dmg_to_mana * dmg / 100).min(role.stats.mana_max);
+        }
+        let (ret_flat, ret_pct) = if is_melee {
+            (eb.melee_ret, eb.melee_ret_pct)
+        } else {
+            (eb.range_ret, eb.range_ret_pct)
+        };
+        let reflect = calc_damage_return(ret_flat, ret_pct, total);
+        if reflect > 0 {
+            if let Some(npc) = npc_opt {
+                if npc.hp > 0 {
+                    if let Some(ref acct) = npc.aggro.clone() {
+                        let key = party_key_from(team_leaders, acct);
+                        npc.record_damage(key, reflect);
+                    }
+                    npc.hp = (npc.hp - reflect).max(0);
+                    role.pending_events
+                        .push(format!("hit {} {} {} {}", npc.id, reflect, npc.hp, npc.hp_max));
+                    if npc.hp <= 0 {
+                        npc.state = NpcState::Dead {
+                            death_tick: now,
+                            revive_at: now + npc.revive_ticks,
+                        };
+                        let damage_records = npc.death_calc_exp.take_entries();
+                        if let Some(acct) = npc.aggro.take() {
+                            let prev_temps = [
+                                role.stats.task_temps.get(&28).copied().unwrap_or(0),
+                                role.stats.task_temps.get(&29).copied().unwrap_or(0),
+                                role.stats.task_temps.get(&30).copied().unwrap_or(0),
+                            ];
+                            npc_death = Some(NpcDeathEvent {
+                                acct,
+                                npc_id: npc.id,
+                                exp: npc.exp,
+                                hp_max: npc.hp_max,
+                                npc_level: npc.level,
+                                npc_elite: npc.elite,
+                                npc_name: npc.name.clone(),
+                                npc_world: npc.world,
+                                npc_x: npc.x,
+                                npc_y: npc.y,
+                                has_drops: npc.has_drops,
+                                drop_rate_file: npc.drop_rate_file.clone(),
+                                treasure: npc.treasure,
+                                series: npc.series,
+                                script: npc.script.clone(),
+                                prev_temps,
+                                damage_records,
+                            });
+                        }
+                        npc.recover_gold_data();
+                    }
+                }
+            }
+        }
+    }
+
+    let (abraded, notices) =
+        role.stats
+            .abrade_equipped(crate::player::AbradeKind::Defend, seed ^ 0x4445_4641);
+    if abraded {
+        role.inv_dirty = true;
+        role.pending_msgs.extend(notices);
+    }
+    role.stat_dirty = true;
+    if role.stats.life <= 0 {
+        role.stats.clear_potion_states();
+        let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
+        role.stats.move_state = crate::player::MoveState::Stand;
+        role.dialog = None;
+        if dropped_money > 0 {
+            ground_items.push(GroundItem {
+                id: next_uid.fetch_add(1, Ordering::Relaxed),
+                world: role.world,
+                x: role.x,
+                y: role.y,
+                spawned_tick: now,
+                owner: None,
+                belong_until: 0,
+                life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
+                kind: GroundKind::Money(dropped_money),
+            });
+        }
+        role.pending_events
+            .push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
+        let mut parts = Vec::new();
+        if lost_exp > 0 {
+            parts.push(format!("mất {lost_exp} điểm kinh nghiệm"));
+        }
+        if lost_money > 0 {
+            if dropped_money > 0 {
+                parts.push(format!("mất {lost_money} lượng (rơi {dropped_money} lượng)"));
+            } else {
+                parts.push(format!("mất {lost_money} lượng"));
+            }
+        }
+        let detail = if parts.is_empty() {
+            "Bạn đã trọng thương! Hãy bấm Về thành dưỡng sức.".to_string()
+        } else {
+            format!(
+                "Bạn đã trọng thương ({})! Hãy bấm Về thành dưỡng sức.",
+                parts.join(", ")
+            )
+        };
+        role.pending_msgs.push(detail);
+    }
+    npc_death
+}
+
+/// Resolves in-flight NPC projectiles whose `arrive_tick <= now`.
+/// If the player moved out of the projectile path/impact radius, the shot misses.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_npc_projectiles(
+    now: u64,
+    projectiles: &mut Vec<PendingNpcProjectile>,
+    accounts: &mut HashMap<String, Account>,
+    npcs: &mut [NpcInstance],
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    team_leaders: &HashMap<String, String>,
+) -> Vec<NpcDeathEvent> {
+    let mut deaths = Vec::new();
+    let mut i = 0;
+    while i < projectiles.len() {
+        if projectiles[i].arrive_tick > now {
+            i += 1;
+            continue;
+        }
+        let proj = projectiles.swap_remove(i);
+        let Some(role) = accounts.get_mut(&proj.target_acct).and_then(|a| a.role.as_mut()) else {
+            continue;
+        };
+        if role.world != proj.npc_world || role.stats.fight_state == 0 || role.stats.is_dead() {
+            continue;
+        }
+        // Check if the player is still within `hit_radius` of the aimed impact point.
+        if scene_dist(role.x, role.y, proj.aim_x, proj.aim_y) > proj.hit_radius {
+            role.pending_events.push(format!("pmiss {}", proj.npc_id));
+            continue;
+        }
+        let npc_opt = npcs.iter_mut().find(|n| n.id == proj.npc_id);
+        if let Some(ev) = apply_npc_skill_hit_to_player(
+            now,
+            proj.npc_id,
+            proj.npc_series,
+            proj.npc_ar,
+            npc_opt,
+            &proj.target_acct,
+            role,
+            player_tables,
+            ground_items,
+            next_uid,
+            team_leaders,
+            &proj.eval,
+            proj.is_melee,
+            proj.uses_ar,
+            proj.seed,
+        ) {
+            deaths.push(ev);
+        }
+    }
+    deaths
+}
+
 /// Returns any NPCs killed by Poison DoT this tick so the caller can run unified death handling (`OnDeath`, drops, EXP, F12).
+#[allow(clippy::too_many_arguments)]
 pub fn tick_npcs(
     now: u64,
+    accounts: &mut HashMap<String, Account>,
+    npcs: &mut [NpcInstance],
+    gold_templates: &NpcGoldTemplateTable,
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
+    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    team_leaders: &HashMap<String, String>,
+) -> Vec<NpcDeathEvent> {
+    let mut local_projs = Vec::new();
+    tick_npcs_with_skills(
+        now,
+        None,
+        &mut local_projs,
+        accounts,
+        npcs,
+        gold_templates,
+        player_tables,
+        ground_items,
+        next_uid,
+        obstacles,
+        safe_zones,
+        team_leaders,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn tick_npcs_with_skills(
+    now: u64,
+    root: Option<&DataRoot>,
+    npc_projectiles: &mut Vec<PendingNpcProjectile>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
     gold_templates: &NpcGoldTemplateTable,
@@ -2233,126 +2557,83 @@ pub fn tick_npcs(
                     npc.state = NpcState::Attack { until: now + 10 };
                     role.last_combat_tick = now;
                     let seed = now ^ ((npc.id as u64) << 16);
-                    let eff_def = (role.stats.defense() + role.status.curse_def_add(now)).max(0);
-                    if check_hit_target(npc.ar, eff_def, 0, seed) {
-                        let eb = role.stats.compute_equip_bonuses();
-                        let (rphy, _, _, _, _) = role.stats.resistances(player_tables);
-                        let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
-                        // Mirrors KNpc::CalcDamage: nDamage = nDamage * (100 - nRes) / 100.
-                        let mitigated = (raw * (100 - rphy) / 100).max(1);
-                        let (after_armor, _) = apply_elemental_armor(mitigated, eb.physics_armor_v);
-                        let (dmg, new_mana) =
-                            apply_mana_shield(after_armor, role.stats.mana, eb.mana_shield_pct);
-                        role.stats.mana = new_mana;
-                        role.stats.life = (role.stats.life - dmg).max(0);
-                        if role.stats.move_state == crate::player::MoveState::Sit {
-                            role.stats.move_state = crate::player::MoveState::Stand;
+                    let raw = damage_roll(npc.min_dmg, npc.max_dmg, seed ^ 0x55AA);
+                    let (used_skill_id, used_skill_lv) = match follow_action {
+                        FollowAttackAction::CastSkill { skill_id, skill_lv } => (skill_id, skill_lv.max(1)),
+                        _ => (npc.skills[0].0, npc.skills[0].1.max(1)),
+                    };
+                    let sdef = (used_skill_id > 0)
+                        .then(|| player_tables.skill_def(used_skill_id))
+                        .flatten();
+                    let eval = match (root, sdef) {
+                        (Some(r), Some(d)) => crate::player::SkillDef::evaluate_skill_damage(
+                            r,
+                            Some(d),
+                            used_skill_id,
+                            raw,
+                            used_skill_lv,
+                            seed ^ 0x5A5A,
+                        ),
+                        _ => crate::player::EvaluatedSkillDamage {
+                            phys_dmg: raw,
+                            is_outer: true,
+                            series: npc.series as i32,
+                            ..Default::default()
+                        },
+                    };
+                    let is_melee = sdef.map(|d| d.is_melee).unwrap_or(true);
+                    let uses_ar = sdef.map(|d| d.is_use_ar).unwrap_or(true);
+                    let flight = sdef
+                        .filter(|d| !is_melee && d.missle_move_kind != 0 && d.missle_speed > 0)
+                        .map(|d| d.projectile_flight_frames(used_skill_id, dist).max(1))
+                        .unwrap_or(0);
+                    if flight > 0 {
+                        let hit_radius = sdef
+                            .map(|d| (d.missle_dmg_range.max(1) * 32) as f64)
+                            .unwrap_or(64.0)
+                            .max(48.0);
+                        npc_projectiles.push(PendingNpcProjectile {
+                            npc_id: npc.id,
+                            npc_world: npc.world,
+                            npc_series: npc.series as i32,
+                            npc_ar: npc.ar,
+                            target_acct: acct.clone(),
+                            skill_id: used_skill_id,
+                            skill_lv: used_skill_lv,
+                            start_x: npc.x,
+                            start_y: npc.y,
+                            aim_x: role.x,
+                            aim_y: role.y,
+                            hit_radius,
+                            arrive_tick: now + flight,
+                            is_melee: false,
+                            uses_ar,
+                            eval,
+                            seed,
+                        });
+                    } else {
+                        if let Some(ev) = apply_npc_skill_hit_to_player(
+                            now,
+                            npc.id,
+                            npc.series as i32,
+                            npc.ar,
+                            Some(npc),
+                            acct,
+                            role,
+                            player_tables,
+                            ground_items,
+                            next_uid,
+                            team_leaders,
+                            &eval,
+                            is_melee,
+                            uses_ar,
+                            seed,
+                        ) {
+                            poison_deaths.push(ev);
                         }
-                        role.pending_events.push(format!("phit {} {dmg}", npc.id));
-                        if dmg > 0 {
-                            // `magic_damagetomana_p` (`KNpc::CalcDamage`): mana += pct * damage taken / 100.
-                            if eb.dmg_to_mana > 0 {
-                                role.stats.mana =
-                                    (role.stats.mana + eb.dmg_to_mana * dmg / 100).min(role.stats.mana_max);
-                            }
-                            // `magic_meleedamagereturn_v/_p`: attacker takes unresisted magic damage
-                            // `flat + damage * pct / 100` (NPC hits are melee).
-                            let reflect = calc_damage_return(eb.melee_ret, eb.melee_ret_pct, dmg);
-                            if reflect > 0 && npc.hp > 0 {
-                                if let Some(ref acct) = npc.aggro.clone() {
-                                    let key = party_key_from(team_leaders, acct);
-                                    npc.record_damage(key, reflect);
-                                }
-                                npc.hp = (npc.hp - reflect).max(0);
-                                role.pending_events
-                                    .push(format!("hit {} {} {} {}", npc.id, reflect, npc.hp, npc.hp_max));
-                                if npc.hp <= 0 {
-                                    npc.state = NpcState::Dead {
-                                        death_tick: now,
-                                        revive_at: now + npc.revive_ticks,
-                                    };
-                                    let damage_records = npc.death_calc_exp.take_entries();
-                                    if let Some(acct) = npc.aggro.take() {
-                                        let prev_temps = [
-                                            role.stats.task_temps.get(&28).copied().unwrap_or(0),
-                                            role.stats.task_temps.get(&29).copied().unwrap_or(0),
-                                            role.stats.task_temps.get(&30).copied().unwrap_or(0),
-                                        ];
-                                        poison_deaths.push(NpcDeathEvent {
-                                            acct,
-                                            npc_id: npc.id,
-                                            exp: npc.exp,
-                                            hp_max: npc.hp_max,
-                                            npc_level: npc.level,
-                                            npc_elite: npc.elite,
-                                            npc_name: npc.name.clone(),
-                                            npc_world: npc.world,
-                                            npc_x: npc.x,
-                                            npc_y: npc.y,
-                                            has_drops: npc.has_drops,
-                                            drop_rate_file: npc.drop_rate_file.clone(),
-                                            treasure: npc.treasure,
-                                            series: npc.series,
-                                            script: npc.script.clone(),
-                                            prev_temps,
-                                            damage_records,
-                                        });
-                                    }
-                                    npc.recover_gold_data();
-                                }
-                            }
-                        }
-                        let (abraded, notices) =
-                            role.stats.abrade_equipped(crate::player::AbradeKind::Defend, seed ^ 0x4445_4641);
-                        if abraded {
-                            role.inv_dirty = true;
-                            role.pending_msgs.extend(notices);
-                        }
-                        role.stat_dirty = true;
                         if role.stats.life <= 0 {
-                            role.stats.clear_potion_states();
-                            let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
-                            role.stats.move_state = crate::player::MoveState::Stand;
-                            role.dialog = None;
-                            if dropped_money > 0 {
-                                ground_items.push(GroundItem {
-                                    id: next_uid.fetch_add(1, Ordering::Relaxed),
-                                    world: role.world,
-                                    x: role.x,
-                                    y: role.y,
-                                    spawned_tick: now,
-                                    owner: None,
-                                    belong_until: 0,
-                                    life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
-                                    kind: GroundKind::Money(dropped_money),
-                                });
-                            }
-                            role.pending_events
-                                .push(format!("pdead {lost_exp} {lost_money} {dropped_money}"));
-                            let mut parts = Vec::new();
-                            if lost_exp > 0 {
-                                parts.push(format!("mất {lost_exp} điểm kinh nghiệm"));
-                            }
-                            if lost_money > 0 {
-                                if dropped_money > 0 {
-                                    parts.push(format!("mất {lost_money} lượng (rơi {dropped_money} lượng)"));
-                                } else {
-                                    parts.push(format!("mất {lost_money} lượng"));
-                                }
-                            }
-                            let detail = if parts.is_empty() {
-                                "Bạn đã trọng thương! Hãy bấm Về thành dưỡng sức.".to_string()
-                            } else {
-                                format!(
-                                    "Bạn đã trọng thương ({})! Hãy bấm Về thành dưỡng sức.",
-                                    parts.join(", ")
-                                )
-                            };
-                            role.pending_msgs.push(detail);
                             npc.aggro = None;
                         }
-                    } else {
-                        role.pending_events.push(format!("pmiss {}", npc.id));
                     }
                 }
             } else if let Some((nx, ny)) = step_toward(
@@ -3711,5 +3992,193 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(is_hostile_camp(Some(1), 2));
         assert!(!is_hostile_camp(Some(1), 1));
         assert!(is_hostile_camp(None, 0));
+    }
+
+    #[test]
+    fn issue_343_npc_skill_elements_projectiles_and_return() {
+        use crate::item::{ItemInstance, MagicLine};
+        use crate::player::{CharacterStats, EvaluatedSkillDamage, PlayerTables, SkillElement};
+        use std::sync::atomic::AtomicU32;
+
+        // Negative pipe expression like `1|-40` clamps to >= 1 when applied at spawn.
+        assert_eq!(eval_pipe_level_expr("1|-40", 10, 1).max(1), 1);
+
+        let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let make_role = |x: i32, y: i32, extra_lines: Vec<MagicLine>| {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.life_max = 2000;
+            stats.life = 2000;
+            stats.fight_state = 1;
+            if !extra_lines.is_empty() {
+                stats.equipped[0] = Some(ItemInstance {
+                    uid: 1,
+                    name: "TestEquip".into(),
+                    genre: 0,
+                    count: 1,
+                    detail: 0,
+                    particular: 0,
+                    series: 0,
+                    level: 1,
+                    req_level: 1,
+                    req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_faction: None,
+                    quality: 1,
+                    price: 0,
+                    base_price: 0,
+                    icon: String::new(),
+                    obj_idx: 0,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    attack_rating_pct: 0,
+                    durability: 100,
+                    max_durability: 100,
+                    width: 1,
+                    height: 1,
+                    grid_x: 0,
+                    grid_y: 0,
+                    grid_tab: 0,
+                    gold_id: 0,
+                    ma_levels: [0; 6],
+                    gold_set_id: 0,
+                    gold_set_total: 0,
+                    magic_level_sum: 0,
+                    magic: extra_lines,
+                    magic_times: Vec::new(),
+                });
+            }
+            crate::listen::Role {
+                name: "Hero".into(),
+                world: 53,
+                x,
+                y,
+                stats,
+                stat_dirty: false,
+                inv_dirty: false,
+                last_combat_tick: 0,
+                last_trap_id: 0,
+                dialog: None,
+                pending_events: Vec::new(),
+                pending_msgs: Vec::new(),
+                pending_warp: None,
+                open_box_at: None,
+                open_shop_at: None,
+                open_shop_id: 0,
+                open_ktc: false,
+                active_aura: None,
+                status: CombatStatus::default(),
+                last_move_at: None,
+                last_attack_at: None,
+                last_chat_tick: None,
+                pk_switch_at: None,
+                revenge: None,
+                dir: 0,
+                last_pushed_sflags: 0,
+                team_id: 0,
+            }
+        };
+        let mline = |attr: u16, val: i32| MagicLine { attr_id: attr, val, param3: 0 };
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let leaders = HashMap::new();
+
+        // 1. Elemental resistance reduces Lightning, Fire, Cold, and Poison separately,
+        //    and applies Cold slow, Poison DoT, and Lightning stun.
+        let mut cases = [
+            (SkillElement::Light, 103, 100),  // lightingres_p
+            (SkillElement::Fire, 102, 100),   // fireres_p
+            (SkillElement::Cold, 105, 100),   // coldres_p
+            (SkillElement::Poison, 101, 100), // poisonres_p
+        ];
+        for (elem, res_attr, dmg) in &mut cases {
+            let mut role_no_res = make_role(100, 100, vec![]);
+            let mut role_res = make_role(100, 100, vec![mline(*res_attr, 50)]);
+            let eval = EvaluatedSkillDamage {
+                phys_dmg: 0,
+                elem_dmg: *dmg,
+                elem: Some(*elem),
+                poison_dmg: if *elem == SkillElement::Poison { 15 } else { 0 },
+                poison_ticks: if *elem == SkillElement::Poison { 4 } else { 0 },
+                poison_interval: 10,
+                slow_frames: if *elem == SkillElement::Cold { 36 } else { 0 },
+                stun_pct: if *elem == SkillElement::Light { 100 } else { 0 },
+                stun_frames: if *elem == SkillElement::Light { 9 } else { 0 },
+                ..Default::default()
+            };
+            apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "hero", &mut role_no_res, &tables, &mut ground, &next_uid, &leaders, &eval, false, false, 1,
+            );
+            apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "hero", &mut role_res, &tables, &mut ground, &next_uid, &leaders, &eval, false, false, 1,
+            );
+            let taken_no_res = 2000 - role_no_res.stats.life;
+            let taken_res = 2000 - role_res.stats.life;
+            assert!(taken_res < taken_no_res, "50% resist must reduce {elem:?} damage: {taken_res} vs {taken_no_res}");
+            match elem {
+                SkillElement::Cold => assert!(role_no_res.status.slow_until > 100, "cold must slow"),
+                SkillElement::Poison => assert_eq!(role_no_res.status.poison_dmg, 15, "poison must apply DoT"),
+                SkillElement::Light => assert_eq!(role_no_res.status.stun_until, 109, "lightning must stun"),
+                SkillElement::Fire => {}
+            }
+        }
+
+        // 2. Ranged NPC projectile has flight time and misses when the player leaves its path.
+        let mut projs = vec![PendingNpcProjectile {
+            npc_id: 77,
+            npc_world: 53,
+            npc_series: 0,
+            npc_ar: 1000,
+            target_acct: "hero".into(),
+            skill_id: 153,
+            skill_lv: 5,
+            start_x: 0,
+            start_y: 0,
+            aim_x: 200,
+            aim_y: 0,
+            hit_radius: 48.0,
+            arrive_tick: 120,
+            is_melee: false,
+            uses_ar: false,
+            eval: EvaluatedSkillDamage { phys_dmg: 80, ..Default::default() },
+            seed: 9,
+        }];
+        let mut accounts = HashMap::new();
+        accounts.insert(
+            "hero".into(),
+            Account { password: String::new(), role: Some(make_role(200, 0, vec![])), active_session: Some(1) },
+        );
+        let mut npcs = Vec::new();
+        // Before arrive_tick: no damage.
+        tick_npc_projectiles(110, &mut projs, &mut accounts, &mut npcs, &tables, &mut ground, &next_uid, &leaders);
+        assert_eq!(accounts.get("hero").unwrap().role.as_ref().unwrap().stats.life, 2000);
+        assert_eq!(projs.len(), 1);
+        // Player dodges away before arrive_tick: projectile misses.
+        accounts.get_mut("hero").unwrap().role.as_mut().unwrap().x = 500;
+        tick_npc_projectiles(120, &mut projs, &mut accounts, &mut npcs, &tables, &mut ground, &next_uid, &leaders);
+        assert_eq!(accounts.get("hero").unwrap().role.as_ref().unwrap().stats.life, 2000);
+        assert!(accounts.get("hero").unwrap().role.as_ref().unwrap().pending_events.iter().any(|e| e == "pmiss 77"));
+
+        // 3. Melee vs ranged damage return: melee_ret (117) only reflects melee, range_ret (119) only reflects ranged.
+        let mut role_melee = make_role(100, 100, vec![mline(117, 25)]);
+        let eval = EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+        let mut mob_melee = test_npc();
+        mob_melee.hp = 500;
+        mob_melee.hp_max = 500;
+        apply_npc_skill_hit_to_player(
+            100, 1, 0, 1000, Some(&mut mob_melee), "hero", &mut role_melee, &tables, &mut ground, &next_uid, &leaders, &eval, true, false, 1,
+        );
+        assert_eq!(mob_melee.hp, 475, "melee hit must trigger melee_ret (25)");
+
+        let mut role_ranged = make_role(100, 100, vec![mline(119, 40)]);
+        let mut mob_ranged = test_npc();
+        mob_ranged.hp = 500;
+        mob_ranged.hp_max = 500;
+        apply_npc_skill_hit_to_player(
+            100, 2, 0, 1000, Some(&mut mob_ranged), "hero", &mut role_ranged, &tables, &mut ground, &next_uid, &leaders, &eval, false, false, 1,
+        );
+        assert_eq!(mob_ranged.hp, 460, "ranged hit must trigger range_ret (40), not melee_ret");
     }
 }
