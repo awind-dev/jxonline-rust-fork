@@ -169,6 +169,42 @@ def edit_scripts(server: Path) -> int:
     if new != old:
         path.write_bytes(new)
         changed += 1
+
+    path = need(server, "settings/skills.txt")
+    old = path.read_bytes()
+    lines = old.splitlines(keepends=True)
+    if not lines:
+        raise SyncError(f"{path} trống")
+    header = lines[0].lstrip(BOM).rstrip(b"\r\n").split(b"\t")
+    try:
+        skill_col = header.index(b"SkillId")
+        req_level_col = header.index(b"ReqLevel")
+    except ValueError as err:
+        raise SyncError(f"{path} thiếu cột SkillId hoặc ReqLevel") from err
+
+    found: set[bytes] = set()
+    for index in range(1, len(lines)):
+        line = lines[index]
+        ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+        fields = line.removesuffix(ending).split(b"\t")
+        if len(fields) <= max(skill_col, req_level_col) or fields[skill_col] not in {b"336", b"337", b"338"}:
+            continue
+        skill_id = fields[skill_col]
+        if skill_id in found:
+            raise SyncError(f"{path} có nhiều dòng cho skill {skill_id.decode()}")
+        found.add(skill_id)
+        if fields[req_level_col] == b"90":
+            fields[req_level_col] = b"80"
+            lines[index] = b"\t".join(fields) + ending
+        elif fields[req_level_col] != b"80":
+            raise SyncError(f"{path}: ReqLevel skill {skill_id.decode()} là {fields[req_level_col]!r}, cần 80 hoặc 90")
+    if found != {b"336", b"337", b"338"}:
+        missing = ", ".join(sorted((b"336", b"337", b"338") - found).decode() for _ in [0])
+        raise SyncError(f"{path} thiếu skill {missing}")
+    new = b"".join(lines)
+    if new != old:
+        path.write_bytes(new)
+        changed += 1
     return changed
 
 
