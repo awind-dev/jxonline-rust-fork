@@ -2614,6 +2614,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 } else if x != old_x || y != old_y {
                     role.dir = dir8_from_delta((x - old_x) as f32, (y - old_y) as f32 * 0.5);
                 }
+                if x != old_x || y != old_y {
+                    let now = world.frames.load(Ordering::Relaxed);
+                    let abrade_seed = now ^ ((x as u64) << 16) ^ (y as u64) ^ 0x4D4F_5645;
+                    let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Move, abrade_seed);
+                    if abraded {
+                        role.inv_dirty = true;
+                        role.pending_msgs.extend(notices);
+                    }
+                }
 
                 let has_safe_zone = world.safe_zones.contains_key(&role.world);
                 let steps = ((x - old_x).abs().max((y - old_y).abs()) / 16).max(1);
