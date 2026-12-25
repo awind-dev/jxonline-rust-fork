@@ -3,8 +3,9 @@ use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::window::{CursorIcon, CursorOptions, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon};
 
+use crate::hud_ui::PlayerStats;
 use crate::inv_ui::InventoryState;
-use crate::item_hover::carried_item;
+use crate::item_hover::is_carrying_item;
 use crate::jx_features::ShopState;
 use crate::p0_ui::P0State;
 use crate::ui_manager::{UiPointerState, UiSurfaceKind};
@@ -124,9 +125,10 @@ pub(super) fn hide_behind_item(
     form: Res<Form>,
     inv: Res<InventoryState>,
     p0: Res<P0State>,
+    stats: Res<PlayerStats>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let visible = carried_item(&form, &inv, &p0).is_none();
+    let visible = !is_carrying_item(&form, &inv, &p0, &stats);
     for mut options in &mut windows {
         if options.visible != visible {
             options.visible = visible;

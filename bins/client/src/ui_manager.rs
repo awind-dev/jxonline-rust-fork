@@ -31,14 +31,14 @@ impl UiLayer {
     pub const HUD_CHAT: i32 = 14;
     pub const HUD_BOTTOM: i32 = 15;
     pub const HUD_QUICKBAR: i32 = 16;
-    pub const DOCK_LEFT: i32 = 25;
-    pub const DOCK_RIGHT: i32 = 26;
-    pub const DOCK_RIGHT_AUX: i32 = 27;
+    pub const DOCK_LEFT: i32 = 20;
+    pub const DOCK_RIGHT: i32 = 21;
+    pub const DOCK_RIGHT_AUX: i32 = 22;
     /// The front one of the movable windows (`window_drag`), which take the layers from `DOCK_LEFT`.
     pub const DOCK_FRONT: i32 = 33;
-    pub const SHOP_CONFIRM: i32 = 34;
-    pub const RANK: i32 = 35;
-    pub const POPUP: i32 = 37;
+    pub const SHOP_CONFIRM: i32 = 35;
+    pub const RANK: i32 = 36;
+    pub const POPUP: i32 = 38;
     pub const MODAL_MAP: i32 = 50;
     pub const MODAL_SHOP: i32 = 52;
     pub const MONEY_BOX: i32 = 58;
@@ -74,6 +74,7 @@ pub enum UiSurfaceKind {
     SkillPicker,
     WorldMapModal,
     ShopModal,
+    ShopConfirm,
     SplitModal,
     /// The "Số tiền" box of the chest and the bag.
     MoneyModal,
@@ -83,6 +84,7 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    NearbyPanel,
     RankPanel,
 }
 
@@ -228,13 +230,11 @@ pub fn compute_layout(
     let win_w = win_w.max(640.0);
     let win_h = win_h.max(480.0);
 
-    let right_open = inv_open || skills_open || storebox_open;
-    let right_content_w = if inv_open && storebox_open {
-        INV_PANEL_W + PANEL_GAP + STOREBOX_PANEL_W
+    let right_open = inv_open || skills_open;
+    let right_content_w = if inv_open && skills_open {
+        INV_PANEL_W.max(SKILLS_PANEL_W)
     } else if inv_open {
         INV_PANEL_W
-    } else if storebox_open {
-        STOREBOX_PANEL_W
     } else if skills_open {
         SKILLS_PANEL_W
     } else {
@@ -242,8 +242,12 @@ pub fn compute_layout(
     };
 
     let minimap_reserved = MINIMAP_STRIP_W + MINIMAP_GAP;
-    // Keep at least 332px clear on the left side when keeping Minimap expanded next to Right Dock.
-    let min_left_clear = 332.0;
+    // Keep at least the left-docked chest width clear on the left side when keeping Minimap expanded.
+    let min_left_clear = if storebox_open {
+        (LEFT_DOCK_LEFT + STOREBOX_PANEL_W + PANEL_GAP).max(332.0)
+    } else {
+        332.0
+    };
     let fits_beside_minimap = !right_open || (win_w >= minimap_reserved + right_content_w + min_left_clear);
 
     let (right_dock_right, minimap_auto_collapsed) = if fits_beside_minimap {
@@ -259,11 +263,8 @@ pub fn compute_layout(
     let covers_top_bar = win_w - MINIMAP_STRIP_W < top_bar_right;
     let minimap_top = if covers_top_bar && !minimap_auto_collapsed { TOP_BAR_H + 2.0 } else { MINIMAP_TOP };
 
-    let storebox_right = if inv_open {
-        right_dock_right + INV_PANEL_W + PANEL_GAP
-    } else {
-        right_dock_right
-    };
+    // StoreBox now docks on the left (`left_dock_left`), symmetric with F4 (`right_dock_right`).
+    let storebox_right = right_dock_right;
 
     // Compute available horizontal room for Left Dock panels (e.g. Quest Journal) without
     // colliding with the left edge of the Right Dock or Minimap.
@@ -408,6 +409,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::SplitModal)
     } else if p.p0.money_prompt().is_some() {
         Some(UiSurfaceKind::MoneyModal)
+    } else if p.shop.open && p.shop.confirm.is_some() {
+        Some(UiSurfaceKind::ShopConfirm)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else {
@@ -473,71 +476,15 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         return;
     }
 
-    // 1. Left Dock mutual exclusion: whichever Left Dock window just opened wins.
-    let status_opened = p.ui_state.status_open && !prev.status;
-    let quest_opened = p.quest.open && !prev.quest;
-    let auto_opened = p.p0.auto.settings_open && !prev.auto_settings;
-    let datau_opened = p.p0.datau.open && !prev.datau;
-
-    if datau_opened {
-        p.ui_state.status_open = false;
-        p.quest.open = false;
-        p.p0.auto.settings_open = false;
-        p.p0.ui_dirty = true;
-    } else if auto_opened {
-        p.ui_state.status_open = false;
-        p.quest.open = false;
-        if p.p0.datau.open {
-            p.p0.datau.open = false;
-            let _ = p.net.tx.send("dialog_close".into());
-        }
-        p.p0.ui_dirty = true;
-    } else if quest_opened {
-        p.ui_state.status_open = false;
-        if p.p0.auto.settings_open || p.p0.datau.open {
-            p.p0.auto.settings_open = false;
-            if p.p0.datau.open {
-                p.p0.datau.open = false;
-                let _ = p.net.tx.send("dialog_close".into());
-            }
-            p.p0.ui_dirty = true;
-        }
-    } else if status_opened {
-        p.quest.open = false;
-        if p.p0.auto.settings_open || p.p0.datau.open {
-            p.p0.auto.settings_open = false;
-            if p.p0.datau.open {
-                p.p0.datau.open = false;
-                let _ = p.net.tx.send("dialog_close".into());
-            }
-            p.p0.ui_dirty = true;
-        }
-    }
-
-    // 2. Right Dock mutual exclusion: Inventory [+ StoreBox] vs Skills.
-    let skills_opened = p.ui_state.skills_open && !prev.skills;
-    let inv_opened = p.ui_state.inventory_open && !prev.inventory;
+    // Non-modal HUD panels (F3, F4, F5, F12, Team, Rank, AutoSettings, DaTau, ...) open independently.
+    // Opening StoreBox or Enchase ensures Inventory is open alongside them without closing Skills.
     let box_opened = p.p0.box_open && !prev.storebox;
-
     let enchase_opened = p.p0.enchase.open && !prev.enchase;
-
     if box_opened || enchase_opened {
         p.ui_state.inventory_open = true;
-        p.ui_state.skills_open = false;
-    } else if skills_opened {
-        p.ui_state.inventory_open = false;
-        if p.p0.box_open {
-            let _ = p.net.tx.send("box_close".into());
-            p.p0.close_box();
-            if p.inv.held.is_some_and(|h| h.origin == HeldOrigin::StoreBox) {
-                p.inv.held = None;
-            }
-        }
-    } else if inv_opened {
-        p.ui_state.skills_open = false;
     }
 
-    // 3. Center Modal mutual exclusion: Shop vs WorldMap vs Expanded Minimap.
+    // Center Modal mutual exclusion: Shop vs WorldMap vs Expanded Minimap.
     let shop_opened = p.shop.open && !prev.shop;
     let wm_opened = p.wm.open && !prev.world_map;
     let mm_opened = p.minimap.expanded && !prev.minimap_expanded;
@@ -662,6 +609,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.minimap.expanded
         || p.quest.open
         || p.team.panel_open
+        || p.team.nearby_open
         || p.rank.open;
     if !any_open {
         return false;
@@ -695,6 +643,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.minimap.expanded = false;
     p.quest.open = false;
     p.team.panel_open = false;
+    p.team.nearby_open = false;
     p.rank.open = false;
     true
 }
@@ -709,6 +658,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     }
     if p.esc.open {
         p.esc.open = false;
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.shop.confirm.take().is_some() {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
@@ -783,23 +736,8 @@ pub struct DockLayoutParams<'w, 's> {
     >,
 }
 
-/// Applies [`UiLayoutMetrics`] to the docked panels on every frame. The bag, the chest, the
-/// skill window and the equipment window can be moved: `window_drag::place_windows` places them.
-pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
-    if !p.f.in_game {
-        return;
-    }
-    let m = *p.layout;
-
-    for mut n in &mut p.quest_q {
-        n.left = Val::Px(m.left_dock_left);
-        n.top = Val::Px(m.left_dock_top);
-    }
-    for mut n in &mut p.auto_q {
-        n.left = Val::Px(m.left_dock_left);
-        n.top = Val::Px(m.left_dock_top);
-    }
-}
+/// All movable HUD windows are now placed by `window_drag::place_windows`.
+pub fn sync_responsive_dock_layout(_p: DockLayoutParams) {}
 
 #[cfg(test)]
 mod tests {
@@ -902,16 +840,19 @@ mod tests {
                         m.minimap_auto_collapsed
                     );
                     if box_open {
+                        // StoreBox now docks on the left edge (`left_dock_left`), symmetric with F4 on the right.
                         let box_rect = Rect {
-                            x: w - m.storebox_right - STOREBOX_PANEL_W,
-                            y: m.right_dock_top,
+                            x: m.left_dock_left,
+                            y: m.left_dock_top,
                             w: STOREBOX_PANEL_W,
                             h: STOREBOX_PANEL_H,
                         };
-                        assert!(!inv_rect.intersects(box_rect), "inventory overlapped storebox at {w}x{h}");
+                        assert!(!auto_bar.intersects(box_rect), "auto_bar overlapped left-docked storebox at {w}x{h}");
+                        assert!(!inv_rect.intersects(box_rect), "inventory overlapped left-docked storebox at {w}x{h}");
                         assert!(!box_rect.intersects(minimap), "storebox overlapped minimap at {w}x{h}");
                         if w >= 1280.0 {
-                            assert!(!quest.intersects(box_rect), "quest overlapped storebox at {w}x{h}");
+                            let center_clear = inv_rect.x - (box_rect.x + box_rect.w);
+                            assert!(center_clear > 300.0, "center screen too cramped at {w}x{h}: {center_clear}");
                         }
                     } else if w >= 1024.0 {
                         assert!(!quest.intersects(inv_rect), "quest overlapped inventory at {w}x{h}");
@@ -974,6 +915,7 @@ mod tests {
         world.init_resource::<DialogState>();
         world.init_resource::<EscMenuState>();
         world.init_resource::<InventoryState>();
+        world.init_resource::<crate::hud_ui::MagicItemCatalog>();
         world.init_resource::<ShopState>();
         world.init_resource::<WorldMapState>();
         world.init_resource::<MinimapState>();
@@ -995,6 +937,27 @@ mod tests {
 
     fn menu_open(world: &World) -> bool {
         world.resource::<EscMenuState>().open
+    }
+
+    #[test]
+    fn escape_cancels_shop_confirmation_before_closing_shop() {
+        let (mut world, mut schedule, sent) = esc_world();
+        {
+            let mut shop = world.resource_mut::<ShopState>();
+            shop.open = true;
+            shop.confirm = Some(crate::jx_features::ShopConfirmState {
+                action: crate::jx_features::ShopConfirmAction::Buy("x".into()), name: "x".into(), unit_price: 1,
+                stackable: false, qty: 1, input: "1".into(), max_qty: 99, sale_quote: None,
+            });
+        }
+        press_esc(&mut world, &mut schedule);
+        assert!(world.resource::<ShopState>().confirm.is_none());
+        assert!(world.resource::<ShopState>().open);
+        assert!(!menu_open(&world));
+        assert!(sent.try_recv().is_err());
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<ShopState>().open);
+        assert_eq!(sent.try_recv().unwrap(), "shop_close");
     }
 
     /// Original `UiCloseWndsInGame(false)`: one Esc closes every open window.
@@ -1151,6 +1114,37 @@ mod tests {
     }
 
     /// The original has no Esc step for a dragged item: the windows close at once.
+    #[test]
+    fn non_modal_hud_windows_stay_open_together_while_trade_still_closes_them() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        schedule.add_systems(enforce_window_exclusivity);
+        {
+            let mut ui = world.resource_mut::<InGameUiState>();
+            ui.status_open = true;
+            ui.inventory_open = true;
+            ui.skills_open = true;
+        }
+        world.resource_mut::<QuestJournalState>().open = true;
+        world.resource_mut::<P0State>().auto.settings_open = true;
+        world.resource_mut::<P0State>().datau.open = true;
+        schedule.run(&mut world);
+
+        let ui = world.resource::<InGameUiState>();
+        assert!(ui.status_open && ui.inventory_open && ui.skills_open);
+        assert!(world.resource::<QuestJournalState>().open);
+        assert!(world.resource::<P0State>().auto.settings_open);
+        assert!(world.resource::<P0State>().datau.open);
+
+        // Opening Trade still closes other item and HUD windows.
+        world.resource_mut::<P0State>().trade.open = true;
+        schedule.run(&mut world);
+        let ui = world.resource::<InGameUiState>();
+        assert!(!ui.status_open && !ui.inventory_open && !ui.skills_open);
+        assert!(!world.resource::<QuestJournalState>().open);
+        assert!(!world.resource::<P0State>().auto.settings_open);
+        assert!(!world.resource::<P0State>().datau.open);
+    }
+
     #[test]
     fn esc_with_a_held_item_closes_the_windows_in_the_same_press() {
         let (mut world, mut schedule, _sent) = esc_world();

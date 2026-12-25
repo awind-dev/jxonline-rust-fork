@@ -33,7 +33,7 @@ macro_rules! set_if_neq {
 }
 
 mod hp;
-mod panel;
+pub(crate) mod panel;
 
 pub use hp::{spawn_team_hp, sync_team_hp};
 pub use panel::{spawn_team_panel, sync_team_panel, update_team_panel};
@@ -120,6 +120,8 @@ pub struct TeamState {
     invite_hovered: Option<bool>,
     /// Party panel (`P`).
     pub panel_open: bool,
+    pub nearby_open: bool,
+    pub nearby_scroll: usize,
     /// Selected `MemberList` line (player id).
     pub selected: Option<u32>,
     panel_hovered: Option<PanelBtn>,
@@ -195,6 +197,7 @@ impl TeamState {
                         self.near_selected = None;
                     }
                     self.nearby = list;
+                    self.nearby_scroll = crate::nearby_ui::scroll_offset(self.nearby_scroll, self.nearby.len(), 0.0);
                 }
             }
             Some("team_hp") => {

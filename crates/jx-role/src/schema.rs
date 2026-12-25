@@ -58,7 +58,9 @@ fn default_quick_genre() -> u8 {
 pub struct QuickPotionRef {
     #[serde(default = "default_quick_genre")]
     pub genre: u8,
-    pub detail: u8,
+    pub detail: u16,
+    #[serde(default)]
+    pub particular: u16,
     pub level: i32,
 }
 
@@ -298,7 +300,14 @@ pub type QuickPotions = [Option<QuickPotionRef>; QUICK_SLOTS];
 
 /// Level-1 life, mana and mixed potions in slots 1 to 3; the rest are empty.
 pub fn starter_quick_potions() -> QuickPotions {
-    std::array::from_fn(|i| (i < 3).then_some(QuickPotionRef { genre: 1, detail: i as u8, level: 1 }))
+    std::array::from_fn(|i| {
+        (i < 3).then_some(QuickPotionRef {
+            genre: 1,
+            detail: i as u16,
+            particular: 0,
+            level: 1,
+        })
+    })
 }
 
 /// Reads a fixed list of slots. Records saved when the list was shorter lack the last slots,

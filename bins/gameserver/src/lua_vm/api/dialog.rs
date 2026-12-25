@@ -205,7 +205,7 @@ lua_cb!(cb_show_ladder, |ctx, lib, l| {
     0
 });
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }

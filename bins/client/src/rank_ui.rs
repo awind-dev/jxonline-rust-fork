@@ -33,8 +33,6 @@ struct Board {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     Slider,
-    /// The window, held at this point of it.
-    Window(Vec2),
 }
 
 #[derive(Resource, Default)]
@@ -44,8 +42,6 @@ pub struct RankState {
     selected: usize,
     top: usize,
     drag: Option<Drag>,
-    /// Top left of the window after the player moved it.
-    moved_to: Option<Vec2>,
     /// Boards with a result. As in the original, they stay until the player leaves the game.
     results: HashMap<usize, Vec<(String, i64)>>,
     incoming: Vec<(String, i64)>,
@@ -114,7 +110,24 @@ pub struct RankLayout {
     boards: Vec<Board>,
 }
 
+pub const WINDOW_SIZE: Vec2 = Vec2::new(480.0, 300.0);
+
 impl RankLayout {
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.panel.w.max(1.0), self.panel.h.max(1.0))
+    }
+
+    pub fn is_bare_at(&self, p: Vec2) -> bool {
+        if p.x < 0.0 || p.y < 0.0 || p.x >= self.panel.w || p.y >= self.panel.h {
+            return false;
+        }
+        !self.close.contains(p)
+            && !self.index.contains(p)
+            && !self.index_slider.bar.contains(p)
+            && !self.rows.contains(p)
+            && !self.rows_slider.bar.contains(p)
+    }
+
     fn load(files: &Files) -> Self {
         let ini = Ini::load(files, "UiStrengthRank");
         let slider = |name: &str| {
@@ -291,6 +304,7 @@ pub fn update_rank_ui(
     audio: Res<Audio>,
     layout: Res<RankLayout>,
     metrics: Res<UiLayoutMetrics>,
+    windows: Res<crate::window_drag::MovedWindows>,
     mut state: ResMut<RankState>,
     mut ui_pointer: ResMut<UiPointerState>,
     mut pressed: Local<Option<UiSurfaceKind>>,
@@ -303,7 +317,7 @@ pub fn update_rank_ui(
     let now = Instant::now();
     let left_down = mouse.just_pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
-    let win = Vec2::new(metrics.win_w, metrics.win_h);
+    let _win = Vec2::new(metrics.win_w, metrics.win_h);
     if let Some(id) = state.requested_board.take() {
         if let Some(index) = layout.boards.iter().position(|board| board.id == id) {
             state.open = true;
@@ -319,7 +333,9 @@ pub fn update_rank_ui(
     // `KWndButton` fires only when the mouse goes down and up on the same control.
     let on_button = ui_pointer.allows_left(UiSurfaceKind::TopHud)
         && ui_pointer.cursor_phys.is_some_and(|pt| button.iter().any(|(cn, tf)| cn.contains_point(*tf, pt)));
-    let cursor = ui_pointer.cursor_logical.map(|p| p - layout.origin(state.moved_to, win));
+    let cursor = ui_pointer
+        .cursor_logical
+        .map(|p| p - windows.place(crate::window_drag::MovableWindow::Rank, &metrics));
     let inside = cursor.filter(|_| ui_pointer.allows_left(UiSurfaceKind::RankPanel));
     let on_close = inside.is_some_and(|p| layout.close.contains(p));
     if left_down {
@@ -360,11 +376,6 @@ pub fn update_rank_ui(
             None => {
                 if let Some(i) = layout.board_at(p, state.top) {
                     query = state.select(i, &layout.boards, now);
-                } else if !layout.index.contains(p)
-                    && !layout.rows.contains(p)
-                    && !layout.rows_slider.bar.contains(p)
-                {
-                    state.drag = Some(Drag::Window(p));
                 }
                 None
             }
@@ -378,10 +389,6 @@ pub fn update_rank_ui(
     if let Some((p, drag)) = cursor.zip(state.drag) {
         match drag {
             Drag::Slider => state.top = layout.index_slider.top_at(p.y, max_top),
-            Drag::Window(held) => {
-                let to = layout.origin(state.moved_to, win) + p - held;
-                state.moved_to = Some(layout.origin(Some(to), win));
-            }
         }
     }
     if let Some(q) = query {
@@ -396,6 +403,7 @@ pub fn sync_rank_ui(
     state: Res<RankState>,
     layout: Res<RankLayout>,
     metrics: Res<UiLayoutMetrics>,
+    windows: Res<crate::window_drag::MovedWindows>,
     ui_pointer: Res<UiPointerState>,
     button: Query<(&RankButton, &ComputedNode, &UiGlobalTransform)>,
     mut nodes: ParamSet<(
@@ -432,10 +440,9 @@ pub fn sync_rank_ui(
         }
     }
 
-    let origin = layout.origin(state.moved_to, win);
+    let origin = windows.place(crate::window_drag::MovableWindow::Rank, &metrics);
     for mut node in &mut nodes.p0() {
         node.display = if state.open { Display::Flex } else { Display::None };
-        (node.left, node.top) = (Val::Px(origin.x), Val::Px(origin.y));
     }
     if !state.open {
         return;

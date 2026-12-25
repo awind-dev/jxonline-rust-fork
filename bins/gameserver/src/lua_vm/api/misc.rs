@@ -109,6 +109,22 @@ lua_cb!(cb_restore_life, |ctx, _lib, _l| {
     0
 });
 
+// `KillPlayer()` (`0x08135e30`) + `KNpc::DoDeath` (`0x0809def0`):
+// deals 200,000,000 physical self-damage ignoring defense.
+// In non-fight mode (`fight_state == 0`), `KNpc::DoDeath` clamps life to 1 and returns alive.
+lua_cb!(cb_kill_player, |ctx, _lib, _l| {
+    if ctx.player.stats.life <= 0 {
+        return 0;
+    }
+    if ctx.player.stats.fight_state == 0 {
+        ctx.player.stats.life = 1;
+    } else {
+        ctx.player.stats.life = 0;
+        ctx.outcome.killed_player = true;
+    }
+    0
+});
+
 lua_cb!(cb_restore_mana, |ctx, _lib, _l| {
     ctx.player.stats.mana = ctx.player.stats.mana_max;
     ctx.outcome.skills_changed = true;
