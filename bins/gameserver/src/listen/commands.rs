@@ -557,6 +557,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         missions,
         world_mission_values,
         world_mission_strings,
+        revive_positions: world.revive_positions.clone(),
     }
 }
 
@@ -1298,6 +1299,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 record.active_session = Some(session_id);
                 // Match `KPlayerTask::ClearTempVar`: a new login session starts with clean temp vars.
                 existing.stats.task_temps.clear();
+                // New login session resets death revival point back to login `rev_pos`.
+                existing.stats.death_rev_pos = None;
                 let min_cells = if world.indoor_worlds.contains(&existing.world) {
                     1
                 } else {
@@ -4909,7 +4912,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.is_dead() {
                     return "fail not_dead\n".to_string();
                 }
-                let (rw, rx, ry) = world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world);
+                let (rw, rx, ry) = match role.stats.death_rev_pos {
+                    Some(d) => match d.mps {
+                        Some((x, y)) => (d.world, x, y),
+                        None => world.resolve_revive_pos(d.world, d.rev_id, role.world),
+                    },
+                    None => world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world),
+                };
                 role.world = rw;
                 role.x = rx;
                 role.y = ry;

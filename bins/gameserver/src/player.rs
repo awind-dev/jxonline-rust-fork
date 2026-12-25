@@ -1967,6 +1967,16 @@ pub struct PortalPos {
     pub remaining_frames: i32,
 }
 
+/// Session-only death/temporary revival point (`KPlayer::m_sDeathRevivalPos`).
+/// Initialized from `rev_pos` on login; NOT persisted in `RoleData`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeathRevPos {
+    pub world: i32,
+    pub rev_id: i32,
+    /// Resolved MPS `(x, y)` coordinates when set via `SetTempRevPos` or lookup.
+    pub mps: Option<(i32, i32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1998,6 +2008,8 @@ pub struct CharacterStats {
     pub sex: i32,
     pub cash: i32,
     pub rev_pos: (i32, i32),
+    /// Session-only death revival point (`KPlayer::m_sDeathRevivalPos`); `None` uses `rev_pos`.
+    pub death_rev_pos: Option<DeathRevPos>,
     pub fight_state: i32,
     /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
@@ -2219,6 +2231,7 @@ impl CharacterStats {
             sex: 0,
             cash: 0,
             rev_pos: (53, 0),
+            death_rev_pos: None,
             fight_state: 0,
             tasks: HashMap::new(),
             task_temps: HashMap::new(),
