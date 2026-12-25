@@ -1067,3 +1067,11 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
   - Không có logic phát thêm ngoài lịch khi mục tiêu mới vào vùng (`npc_missing_poison`).
 - Đã bỏ `npc_missing_poison` trong `bins/gameserver/src/aura.rs`, chỉ phát vòng sáng đúng nhịp `now % AURA_PULSE_INTERVAL_TICKS == 0` (10 frame).
 
+---
+
+## Độ chính xác theo kỹ năng (`#282`)
+
+Server giữ công thức tính tỉ lệ trúng hiện có. Mỗi lần tung chiêu lưu độ chính xác nền và tổng phần trăm từ trang bị hoặc trạng thái (`AttackRatingSnapshot`). Khi ghép thêm `attackrating_p` của kỹ năng, cộng phần trăm trước khi nhân, chia nguyên theo hướng làm tròn xuống và giới hạn độ chính xác trong `0..=i32::MAX`.
+
+Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chiêu. Sự kiện sinh đạn con dùng cùng chỉ số nền của lần tung chiêu đó, sau đó cộng phần trăm của kỹ năng con. Đích vẫn dùng phòng thủ và trạng thái tại thời điểm trúng. Khi `IsUseAR` tắt, đòn bỏ qua phép kiểm tra độ chính xác.
+

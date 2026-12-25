@@ -101,7 +101,7 @@ pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
 }
 
 fn blow(eval: &EvaluatedSkillDamage) -> Blow<'_> {
-    Blow { eval, is_melee: true, uses_ar: false, now: 100, seed: 7 }
+    Blow { eval, attack_rating: 0, is_melee: true, uses_ar: false, now: 100, seed: 7 }
 }
 
 #[test]
@@ -196,7 +196,8 @@ fn a_miss_takes_nothing() {
     let missed = (0..200).any(|seed| {
         b.status.clear();
         b.stats.life = 10_000;
-        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, seed: seed * 7919, ..blow(&eval) });
+        let attack_rating = a.stats.attack_rating_with(eval.ar_pct);
+        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, attack_rating, seed: seed * 7919, ..blow(&eval) });
         hit.is_none() && b.stats.life == 10_000 && b.status.poison_ticks == 0
     });
     assert!(missed);

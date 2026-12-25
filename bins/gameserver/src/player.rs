@@ -49,6 +49,29 @@ impl Default for SeriesGrowth {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AttackRatingSnapshot {
+    pub base: i64,
+    pub percent: i64,
+}
+
+impl AttackRatingSnapshot {
+    pub fn with_skill(self, skill_pct: i32) -> i32 {
+        let multiplier = (100 + self.percent + i64::from(skill_pct)).max(0);
+        (i128::from(self.base.max(0)) * i128::from(multiplier) / 100)
+            .min(i128::from(i32::MAX)) as i32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn issue282_attack_rating_rounds_down_and_clamps() {
+    let rating = AttackRatingSnapshot { base: 103, percent: 10 };
+    assert_eq!(rating.with_skill(3), 116);
+    assert_eq!(rating.with_skill(-120), 0);
+    assert_eq!(AttackRatingSnapshot { base: i64::from(i32::MAX), percent: 10 }.with_skill(i32::MAX), i32::MAX);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillElement {
     Cold,
@@ -2704,14 +2727,15 @@ impl CharacterStats {
 
     /// Attack rating of one skill: `KNpc::AppendSkillEffect` (`0x08092d30`) adds its `attackrating_p`.
     pub fn attack_rating_with(&self, skill_pct: i32) -> i32 {
-        let mut eb = self.compute_equip_bonuses();
-        eb.ar_pct += skill_pct;
-        let eff_dex = self.dexterity + eb.dex_b;
-        let base = (eff_dex * 4 - 28).max(0) + eb.ar;
-        if eb.ar_pct != 0 {
-            (base * (100 + eb.ar_pct).max(0) / 100).max(0)
-        } else {
-            base
+        self.attack_rating_snapshot().with_skill(skill_pct)
+    }
+
+    pub(crate) fn attack_rating_snapshot(&self) -> AttackRatingSnapshot {
+        let eb = self.compute_equip_bonuses();
+        let dex = i64::from(self.dexterity) + i64::from(eb.dex_b);
+        AttackRatingSnapshot {
+            base: (dex * 4 - 28).max(0) + i64::from(eb.ar),
+            percent: i64::from(eb.ar_pct),
         }
     }
 
