@@ -132,14 +132,14 @@ impl MinimapState {
         let p_px = self.scene_to_map_px(player_pos.x, player_pos.y);
         let pan = if self.expanded { self.pan_offset } else { Vec2::ZERO };
         let ox = if img_w <= vp_w {
-            (vp_w - img_w) * 0.5
+            ((vp_w - img_w) * 0.5).round()
         } else {
-            (vp_w * 0.5 - p_px.x + pan.x).clamp(vp_w - img_w, 0.0)
+            (vp_w * 0.5 - p_px.x + pan.x).clamp(vp_w - img_w, 0.0).round()
         };
         let oy = if img_h <= vp_h {
-            (vp_h - img_h) * 0.5
+            ((vp_h - img_h) * 0.5).round()
         } else {
-            (vp_h * 0.5 - p_px.y + pan.y).clamp(vp_h - img_h, 0.0)
+            (vp_h * 0.5 - p_px.y + pan.y).clamp(vp_h - img_h, 0.0).round()
         };
         (vp_w, vp_h, scale, ox, oy)
     }
@@ -1339,9 +1339,11 @@ pub fn sync_minimap_ui(
         }
     }
 
+    // Snap dot coordinates to the same integer pixel grid as `(ox, oy)` so dots never shimmer
+    // relative to the map image while walking.
     let to_vp = |sx: f32, sy: f32| -> Vec2 {
         let p = state.scene_to_map_px(sx, sy);
-        Vec2::new(ox + p.x * scale, oy + p.y * scale)
+        Vec2::new(ox + (p.x * scale).round(), oy + (p.y * scale).round())
     };
 
     if let Ok((mut node, mut vis)) = player_dot_q.single_mut() {
@@ -1359,8 +1361,8 @@ pub fn sync_minimap_ui(
         if let (true, Some(t)) = (state.has_image, player.path_goal.or(player.target)) {
             let p = to_vp(t.x, t.y);
             if p.x >= -4.0 && p.x <= vp_w + 4.0 && p.y >= -4.0 && p.y <= vp_h + 4.0 {
-                node.left = Val::Px(p.x - 3.5);
-                node.top = Val::Px(p.y - 3.5);
+                node.left = Val::Px(p.x - 3.0);
+                node.top = Val::Px(p.y - 3.0);
                 *vis = Visibility::Inherited;
             } else {
                 *vis = Visibility::Hidden;
@@ -1388,8 +1390,8 @@ pub fn sync_minimap_ui(
     }
     for (dot, mut node, mut bg, mut vis) in &mut npc_dots_q {
         if let Some(&(p, col)) = visible_npcs.get(dot.0) {
-            node.left = Val::Px(p.x - 2.5);
-            node.top = Val::Px(p.y - 2.5);
+            node.left = Val::Px(p.x - 2.0);
+            node.top = Val::Px(p.y - 2.0);
             bg.0 = col;
             *vis = Visibility::Inherited;
         } else {
