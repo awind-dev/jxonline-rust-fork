@@ -622,6 +622,23 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     now: u64,
     depth: u8,
 ) {
+    if !outcome.broadcasts.is_empty() {
+        for op in &outcome.broadcasts {
+            let line = match op {
+                crate::lua_vm::BroadcastOp::SystemInfo { msg } => {
+                    format!("msg {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalNews { msg } => {
+                    format!("news 0 {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalCountNews { msg, count } => {
+                    format!("news 1 {count} {}\n", msg.replace(['\r', '\n'], " "))
+                }
+            };
+            broadcast_all_online(world, &line);
+        }
+    }
+
     if !outcome.mission_ops.is_empty() {
         let mut msgs: Vec<(String, String)> = Vec::new();
         let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
