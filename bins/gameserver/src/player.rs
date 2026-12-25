@@ -190,6 +190,12 @@ pub struct EvaluatedCurse {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub melee_return_p: i32,
+    pub ar_pct: i32,
+    pub phys_dmg_p: i32,
+    pub hit_recover_v: i32,
+    pub life_replenish_v: i32,
+    pub deadly_strike_p: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -427,6 +433,12 @@ impl SkillDef {
                 "allres_p" => out.all_res_p += *v1,
                 "adddefense_v" => out.def_add += *v1,
                 "fastwalkrun_p" => out.walk_speed_p += *v1,
+                "meleedamagereturn_p" => out.melee_return_p += *v1,
+                "attackratingenhance_p" => out.ar_pct += *v1,
+                "addphysicsdamage_p" => out.phys_dmg_p += *v1,
+                "fasthitrecover_v" => out.hit_recover_v += *v1,
+                "lifereplenish_v" => out.life_replenish_v += *v1,
+                "deadlystrikeenhance_p" => out.deadly_strike_p += *v1,
                 _ => {}
             }
         }
@@ -7020,5 +7032,55 @@ mod tests {
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
         assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn tianren_buff_150_and_six_curses_evaluate_correctly_284() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        // Buff 150 (Thiên Ma Giải Thể): all attributes parsed via extract_timed_bonus_from_attrs
+        let s150 = tables.skill_def(150).expect("skill 150");
+        assert_eq!(s150.skill_style, 2);
+        let attrs150 = eval_skill_script_attribs(&root, &s150.lvl_set_script, &s150.lvl_settings, 20);
+        let (bonus, frames) = crate::aura::extract_timed_bonus_from_attrs(&attrs150);
+        assert!(frames > 0, "150 must have positive duration");
+        assert!(bonus.add_fire_dmg != 0 || bonus.add_fire_magic != 0 || bonus.fire_enhance_p != 0);
+        assert!(bonus.attack_speed != 0 || bonus.cast_speed != 0);
+        assert!(bonus.add_def > 0, "150 adds defense per tianren.lua");
+        assert!(bonus.ar_pct > 0, "150 adds AR% per tianren.lua");
+        assert!(bonus.hit_recover > 0, "150 adds hit recover per tianren.lua");
+
+        // All 6 Thiên Nhẫn curses (`is_curse() == true`, evaluate at lv 1/10/20, store in CombatStatus)
+        let mut status = crate::combat::CombatStatus::default();
+        for sid in [136u16, 137, 140, 143, 364, 391] {
+            let def = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(def.is_curse(), "skill {sid} must be is_curse()");
+            for lv in [1, 10, 20] {
+                let c = def.evaluate_curse(&root, sid, lv);
+                assert_eq!(c.skill_id, sid);
+                assert_eq!(c.level, lv);
+                assert!(c.duration_frames > 0);
+                let has_effect = c.melee_return_p != 0
+                    || c.ar_pct != 0
+                    || c.def_add != 0
+                    || c.phys_dmg_p != 0
+                    || c.hit_recover_v != 0
+                    || c.life_replenish_v != 0
+                    || c.deadly_strike_p != 0;
+                assert!(has_effect, "curse {sid} lv {lv} must carry at least one non-zero modifier");
+                status.apply_curse(100, &c);
+            }
+        }
+        assert!(status.curse_melee_return_p(101) != 0);
+        assert!(status.curse_ar_pct(101) != 0);
+        assert!(status.curse_def_add(101) != 0);
+        assert!(status.curse_phys_dmg_p(101) != 0);
+        assert!(status.curse_hit_recover_v(101) != 0);
+        assert!(status.curse_life_replenish_v(101) != 0);
+        assert!(status.curse_deadly_strike_p(101) != 0);
+        // After expiry, all modifiers return 0
+        assert_eq!(status.curse_def_add(u64::MAX / 2), 0);
     }
 }
