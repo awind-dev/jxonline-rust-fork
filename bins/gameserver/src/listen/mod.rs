@@ -160,6 +160,25 @@ pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
     }
 }
 
+pub(crate) fn broadcast_all_online(world: &World, line: &str) {
+    let sids: Vec<u64> = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let mut seen = HashSet::new();
+        accounts
+            .values()
+            .filter_map(|a| a.active_session)
+            .filter(|&sid| seen.insert(sid))
+            .collect()
+    };
+    let senders: Vec<_> = {
+        let txs = world.push_txs.lock().expect("push_txs");
+        sids.into_iter().filter_map(|sid| txs.get(&sid).cloned()).collect()
+    };
+    for tx in senders {
+        let _ = tx.send(line.to_string());
+    }
+}
+
 /// Lua attributes of `def` at `level`.
 fn skill_attribs(world: &World, def: &SkillDef, level: i32) -> HashMap<String, (i32, i32, i32)> {
     let script = def.lvl_set_script.replace('/', "\\");
@@ -474,12 +493,6 @@ impl Role {
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect::<BTreeMap<_, _>>(),
-            task_temps: self
-                .stats
-                .task_temps
-                .iter()
-                .map(|(&k, &v)| (k, v))
-                .collect::<BTreeMap<_, _>>(),
             event_items: self
                 .stats
                 .event_items
@@ -557,6 +570,7 @@ impl Role {
         stats.world_stat = data.world_stat.max(0);
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
+        stats.death_rev_pos = None;
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
@@ -576,7 +590,7 @@ impl Role {
             }
         }
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
-        stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
+        stats.task_temps.clear();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
@@ -938,6 +952,7 @@ pub fn serve(
     let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
     let mut next_tick = started;
+    let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1070,9 +1085,9 @@ pub fn serve(
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                let mut deaths = {
+                let deaths = {
                     let root = world.root.lock().expect("root");
-                    crate::aura::tick_auras(
+                    let mut d = crate::aura::tick_auras(
                         now,
                         &root,
                         &world.player_tables,
@@ -1081,20 +1096,33 @@ pub fn serve(
                         &mut npcs,
                         &mut pk_kills,
                         &team_leaders,
-                    )
+                    );
+                    d.extend(crate::combat::tick_npc_projectiles(
+                        now,
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &team_leaders,
+                    ));
+                    d.extend(crate::combat::tick_npcs_with_skills(
+                        now,
+                        Some(&root),
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.gold_templates,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &world.obstacles,
+                        &world.safe_zones,
+                        &team_leaders,
+                    ));
+                    d
                 };
-                deaths.extend(tick_npcs(
-                    now,
-                    &mut accounts,
-                    &mut npcs,
-                    &world.gold_templates,
-                    &world.player_tables,
-                    &mut ground,
-                    &world.next_uid,
-                    &world.obstacles,
-                    &world.safe_zones,
-                    &team_leaders,
-                ));
                 deaths
             };
             for (victim, killer) in &pk_kills {
