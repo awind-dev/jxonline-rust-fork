@@ -441,7 +441,10 @@ pub fn strike_detailed(
     if fatal_extra > 0 {
         target.stats.life = (target.stats.life - fatal_extra).max(0);
     }
-    if target.stats.life > 0 {
+    if target.stats.life > 0
+        && eval.do_hurt > 0
+        && (eval.do_hurt >= 100 || crate::combat::rng_percent(seed ^ 0xD048_5552) < eval.do_hurt)
+    {
         target
             .status
             .try_do_hurt(now, 10, tb.hit_recover, false, seed ^ 0x4855_5254);

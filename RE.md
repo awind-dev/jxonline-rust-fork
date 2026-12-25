@@ -1099,6 +1099,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Phần băng, hỏa, lôi và độc không được tính.
 - Chia nguyên làm tròn xuống, **có thể bằng 0** (bỏ mức tối thiểu 1 điểm).
 - Áp dụng đồng bộ trong `player.rs` (`apply_steal`), `listen/combat_tick.rs`, `listen/commands.rs` và `pk.rs`.
+
+---
+
+## Phần 20 - Tỉ lệ khựng hai bước theo `DoHurt` của skill (`#327`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`), `KNpc::CalcDamage` (`0x0809e790`), `KNpc::DoHurt` (`0x08099270`), `SSkillTableData::GetInfoFromTabFile` (`0x08101710`):
+1. **Bước 1 (`nDoHurt`):** đọc từ cột `DoHurt` trong `Skills.txt` (mặc định `100` khi trống), bị `skill_dohurt` trong Lua ghi đè (ví dụ skill `47` = `80`, skill `249` = `10` ở cấp 1 và `60` ở cấp 20). Phải qua `g_Random(100) < nDoHurt`; nếu `DoHurt = 0` thì không bao giờ khựng.
+2. **Bước 2 (`KNpc::DoHurt`):** kiểm tra `hit_recover < 100` và xác suất khựng `50%` (`g_Random(100) > 49`), thời gian khựng `(hurt_frame * (100 - hit_recover) / 100).max(1)`.
+- Áp dụng đồng bộ trong `player.rs`, `combat.rs`, `listen/combat_tick.rs`, `listen/commands.rs`, `pk.rs`.
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

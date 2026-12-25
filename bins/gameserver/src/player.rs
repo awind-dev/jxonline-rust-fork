@@ -168,6 +168,8 @@ pub struct SkillDef {
     pub target_no_npc: bool,
     /// `Skills.txt` `Series`: `-1` = no element, `0..=4` = Kim/Mộc/Thủy/Hỏa/Thổ.
     pub series: i32,
+    /// `Skills.txt` `DoHurt` (default 100 when empty; overridden by Lua `skill_dohurt`).
+    pub do_hurt: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
@@ -279,6 +281,8 @@ pub struct EvaluatedSkillDamage {
     pub knockback_pct: i32,
     /// Skill `fatallystrike_p` plus equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
     pub fatally_strike_pct: i32,
+    /// Stagger gate chance `nDoHurt` (`0..=100`): `Skills.txt` `DoHurt` or Lua `skill_dohurt`.
+    pub do_hurt: i32,
     /// Per-element split of `elem_dmg`: `[phys, cold, fire, light, poison]`.
     /// When all zeros, callers fall back to `(elem_dmg, elem)`.
     pub elem_channels: [i32; 5],
@@ -1339,6 +1343,10 @@ impl SkillDef {
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             series: d.series,
+            do_hurt: attrs
+                .get("skill_dohurt")
+                .map(|(v1, _, _)| (*v1).clamp(0, 100))
+                .unwrap_or(d.do_hurt),
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             elem_channels,
             ..Default::default()
@@ -1578,6 +1586,7 @@ impl PlayerTables {
                 let skill_cost_type = tab.get_int(row, "SkillCostType", 0).clamp(0, u8::MAX as i32) as u8;
                 let cost_value = tab.get_int(row, "CostValue", 0);
                 let series = tab.get_int(row, "Series", -1);
+                let do_hurt = tab.get_int(row, "DoHurt", 100).clamp(0, 100);
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
@@ -1656,6 +1665,7 @@ impl PlayerTables {
                         state_special_id,
                         is_aura,
                         is_exp_skill,
+                        do_hurt,
                         skill_cost_type,
                         cost_value,
                         target_self,
@@ -7403,6 +7413,29 @@ mod tests {
         // 3) Sufficient physical HP loss (40 * 5% = 2).
         s.apply_steal(40, 0, 0);
         assert_eq!((s.life, s.mana, s.stamina), (102, 102, 12));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn skill_dohurt_loads_47_and_lua_override_249_327() {
+        let Ok(root) = DataRoot::open("../../data/client") else { return };
+        let tables = PlayerTables::load(&root);
+        let s47 = tables.skill_def(47).expect("skill 47");
+        assert_eq!(s47.do_hurt, 80, "skill 47 DoHurt in skills.txt");
+        let e47 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s47), 47, 100, 1, 0, 1,
+        );
+        assert_eq!(e47.do_hurt, 80);
+
+        let s249 = tables.skill_def(249).expect("skill 249");
+        let e249_lv1 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s249), 249, 100, 1, 0, 1,
+        );
+        let e249_lv20 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s249), 249, 100, 20, 0, 1,
+        );
+        assert_eq!(e249_lv1.do_hurt, 10, "skill 249 skill_dohurt lv1");
+        assert_eq!(e249_lv20.do_hurt, 60, "skill 249 skill_dohurt lv20");
     }
 
     #[test]
