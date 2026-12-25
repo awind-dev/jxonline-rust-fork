@@ -102,7 +102,7 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
     --json number,title,headRefName,reviewDecision,reviews,comments \
     --jq '.[] | select(.reviewDecision == "CHANGES_REQUESTED" or (.reviews | length > 0) or (.comments | length > 0)) | "#\(.number) [\(.reviewDecision)] \(.headRefName) - \(.title)"'
   ```
-- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
+- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. If an approved PR has merge conflicts, the reviewer's agent may resolve the conflicts (merging `main`, never force-pushing), wait for CI (`test`) to go green, and merge it if it has merge access. After merging a PR, delete its remote branch (e.g. `gh pr merge --delete-branch`). Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
 
 ## Runtime data
 

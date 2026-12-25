@@ -493,12 +493,6 @@ impl Role {
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect::<BTreeMap<_, _>>(),
-            task_temps: self
-                .stats
-                .task_temps
-                .iter()
-                .map(|(&k, &v)| (k, v))
-                .collect::<BTreeMap<_, _>>(),
             event_items: self
                 .stats
                 .event_items
@@ -576,6 +570,7 @@ impl Role {
         stats.world_stat = data.world_stat.max(0);
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
+        stats.death_rev_pos = None;
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
@@ -595,7 +590,7 @@ impl Role {
             }
         }
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
-        stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
+        stats.task_temps.clear();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
