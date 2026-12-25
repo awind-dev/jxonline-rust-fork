@@ -998,6 +998,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Tính kháng riêng cho từng hệ trong một đòn (`#328`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`) và `KNpc::CalcDamage` (`0x0809e790`):
+- Mỗi hệ trong một đòn (vật lý, băng, hỏa, lôi, độc) được trừ kháng của chính hệ đó trước khi cộng tổng.
+- `EvaluatedSkillDamage.elem_channels: [i32; 5]` lưu tách biệt `[phys, cold, fire, light, poison]`. Khi mảng toàn 0 (các test dựng thủ công 1 hệ), tự rơi về `(elem_dmg, elem)`.
+- Dùng chung cho đánh quái (`combat.rs::apply_split_resist_eval`, `listen/combat_tick.rs`) và PK (`pk.rs::strike`).
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

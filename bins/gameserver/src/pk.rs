@@ -373,8 +373,17 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     };
     // Deadly strike doubles only the physical part.
     let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let elem_total = if eval.elem_channels.iter().any(|&v| v > 0) {
+        mitigate(eval.elem_channels[0], None)
+            + mitigate(eval.elem_channels[1], Some(SkillElement::Cold))
+            + mitigate(eval.elem_channels[2], Some(SkillElement::Fire))
+            + mitigate(eval.elem_channels[3], Some(SkillElement::Light))
+            + mitigate(eval.elem_channels[4], Some(SkillElement::Poison))
+    } else {
+        mitigate(eval.elem_dmg, eval.elem)
+    };
     let sum = phys
-        + mitigate(eval.elem_dmg, eval.elem)
+        + elem_total
         + mitigate(eval.eq_fire, Some(SkillElement::Fire))
         + mitigate(eval.eq_cold, Some(SkillElement::Cold))
         + mitigate(eval.eq_light, Some(SkillElement::Light))

@@ -505,10 +505,18 @@ pub(super) fn compute_npc_hit_damage(
     elem: Option<crate::player::SkillElement>,
     seed: u64,
 ) -> i32 {
-    let (m_phys, m_elem) = npc.apply_split_resist_channels(
+    let channels = if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
+        eval_dmg
+            .elem_channels
+            .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32)
+    } else {
+        eval_dmg.elem_channels
+    };
+    let (m_phys, m_elem) = npc.apply_split_resist_eval(
         phys_base,
         elem_base,
         elem,
+        channels,
         eval_dmg.series,
         eval_dmg.series_damage_p,
     );
