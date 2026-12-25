@@ -427,3 +427,38 @@ fn deadly_strike_doubles_only_the_physical_part_of_an_outer_skill() {
         assert_eq!(dmg, full * 20 / 100, "outer {is_outer}");
     }
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn pk_steal_uses_physical_hp_loss_only_and_clamps_to_remaining_hp_345() {
+    let t = tables();
+    let (mut a, mut b) = (person(&t, "A", 1, 1), person(&t, "B", 2, 1));
+    a.stats.life_max = 1000;
+    a.stats.life = 100;
+    b.stats.life_max = 1000;
+    b.stats.life = 1000;
+
+    // 1) Pure elemental hit (phys_dmg = 0) steals 0 HP even with steal_life = 50%.
+    let elem_only = EvaluatedSkillDamage {
+        phys_dmg: 0,
+        elem_dmg: 1000,
+        elem: Some(SkillElement::Fire),
+        steal_life: 50,
+        ..Default::default()
+    };
+    let _ = strike(&t, &mut a, "a", &mut b, "b", &blow(&elem_only)).unwrap();
+    assert_eq!(a.stats.life, 100, "elemental-only PK hit must steal 0");
+
+    // 2) Finishing blow with physical damage clamps steal to victim's remaining HP (40).
+    let (rphy, ..) = b.stats.resistances(&t);
+    b.stats.life = 40;
+    let lethal_phys = EvaluatedSkillDamage {
+        phys_dmg: 1000,
+        steal_life: 50,
+        ..Default::default()
+    };
+    let phys_after_rate = 1000 * (100 - rphy) / 100 * 20 / 100;
+    let expected_loss = phys_after_rate.min(40);
+    let _ = strike(&t, &mut a, "a", &mut b, "b", &blow(&lethal_phys)).unwrap();
+    assert_eq!(a.stats.life, 100 + expected_loss * 50 / 100);
+}

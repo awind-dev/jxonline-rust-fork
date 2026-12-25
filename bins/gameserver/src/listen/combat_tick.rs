@@ -494,6 +494,39 @@ pub(crate) fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::Evalu
 /// Applies per-channel resistance + `seriesdamage_p` counter reduction, rolls deadly strike
 /// ONLY on the physical channel (`jx_linux_y::KNpc::ReceiveDamage`), and applies element effects.
 #[allow(clippy::too_many_arguments)]
+pub(super) fn compute_npc_hit_damage_split(
+    npc: &mut crate::combat::NpcInstance,
+    now: u64,
+    caster_acct: &str,
+    skill_lv: i32,
+    stats: &CharacterStats,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    phys_base: i32,
+    elem_base: i32,
+    elem: Option<crate::player::SkillElement>,
+    seed: u64,
+) -> (i32, i32) {
+    let (m_phys, m_elem) = npc.apply_split_resist_channels(
+        phys_base,
+        elem_base,
+        elem,
+        eval_dmg.series,
+        eval_dmg.series_damage_p,
+    );
+    let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
+    let phys_hp_lost = crit_phys.clamp(0, npc.hp.max(0));
+    let fatal_extra = crate::combat::apply_fatally_strike(
+        npc.hp,
+        eval_dmg.fatally_strike_pct,
+        npc.phys_res,
+        seed ^ 0xFA7A,
+    );
+    let total = (crit_phys + m_elem + fatal_extra).max(1);
+    let final_dmg = apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
+    (final_dmg, phys_hp_lost)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_npc_hit_damage(
     npc: &mut crate::combat::NpcInstance,
     now: u64,
@@ -506,22 +539,10 @@ pub(super) fn compute_npc_hit_damage(
     elem: Option<crate::player::SkillElement>,
     seed: u64,
 ) -> i32 {
-    let (m_phys, m_elem) = npc.apply_split_resist_channels(
-        phys_base,
-        elem_base,
-        elem,
-        eval_dmg.series,
-        eval_dmg.series_damage_p,
-    );
-    let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
-    let fatal_extra = crate::combat::apply_fatally_strike(
-        npc.hp,
-        eval_dmg.fatally_strike_pct,
-        npc.phys_res,
-        seed ^ 0xFA7A,
-    );
-    let total = (crit_phys + m_elem + fatal_extra).max(1);
-    apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1)
+    compute_npc_hit_damage_split(
+        npc, now, caster_acct, skill_lv, stats, eval_dmg, phys_base, elem_base, elem, seed,
+    )
+    .0
 }
 
 pub(super) fn apply_skill_element_effect_inner(
@@ -595,7 +616,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                 npcs[primary_idx].y,
                 npcs[primary_idx].world,
             );
-            let mut primary_dmg: Option<i32> = None;
+            let mut primary_phys_lost: Option<i32> = None;
             {
                 let npc = &mut npcs[primary_idx];
                 let was_unaggroed = npc.aggro.is_none();
@@ -607,7 +628,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.seed,
                     )
                 {
-                    let dmg = compute_npc_hit_damage(
+                    let (dmg, phys_lost) = compute_npc_hit_damage_split(
                         npc,
                         now,
                         &proj.acct,
@@ -619,7 +640,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.elem,
                         proj.seed ^ 0xC817,
                     );
-                    primary_dmg = Some(dmg);
+                    primary_phys_lost = Some(phys_lost);
                     npc.record_damage(&proj_key, dmg);
                     npc.hp = (npc.hp - dmg).max(0);
                     if npc.hp <= 0 {
@@ -674,9 +695,9 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                 }
             }
 
-            if let Some(dmg) = primary_dmg {
+            if let Some(phys_lost) = primary_phys_lost {
                 role.stats
-                    .apply_steal(dmg, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
+                    .apply_steal(phys_lost, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
                 role.stat_dirty = true;
             }
 
@@ -695,7 +716,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), proj.aoe_cells) {
                         continue;
                     }
-                    let sdmg = compute_npc_hit_damage(
+                    let (sdmg, s_phys_lost) = compute_npc_hit_damage_split(
                         other,
                         now,
                         &proj.acct,
@@ -710,7 +731,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     other.record_damage(&proj_key, sdmg);
                     other.hp = (other.hp - sdmg).max(0);
                     role.stats
-                        .apply_steal(sdmg, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
+                        .apply_steal(s_phys_lost, proj.eval_dmg.steal_life, proj.eval_dmg.steal_mana);
                     if other.hp <= 0 {
                         other.state = NpcState::Dead {
                             death_tick: now,
@@ -1732,7 +1753,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             tseed,
                         )
                     {
-                        let dmg = compute_npc_hit_damage(
+                        let (dmg, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &m.acct,
@@ -1773,7 +1794,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             ));
                         }
                         role.stats
-                            .apply_steal(dmg, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
+                            .apply_steal(phys_lost, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
                         if npc.hp <= 0 {
                             npc.state = NpcState::Dead {
                                 death_tick: now,
@@ -1969,7 +1990,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             tseed,
                         )
                     {
-                        let dmg = compute_npc_hit_damage(
+                        let (dmg, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &m.acct,
@@ -2010,7 +2031,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             ));
                         }
                         role.stats
-                            .apply_steal(dmg, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
+                            .apply_steal(phys_lost, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
                         if npc.hp <= 0 {
                             npc.state = NpcState::Dead {
                                 death_tick: now,
