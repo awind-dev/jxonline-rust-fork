@@ -1847,6 +1847,11 @@ pub struct AuraStateBonus {
     pub speed_pct: i32,
     pub life_max_pct: i32,
     pub all_res_p: i32,
+    pub rphy: i32,
+    pub rcold: i32,
+    pub rfire: i32,
+    pub rlight: i32,
+    pub rpois: i32,
     pub hit_recover: i32,
     pub freeze_reduce: i32,
     pub poison_reduce: i32,
@@ -2516,11 +2521,11 @@ impl CharacterStats {
             b.freeze_reduce += ab.freeze_reduce;
             b.poison_reduce += ab.poison_reduce;
             b.stun_reduce += ab.stun_reduce;
-            b.rphy += ab.all_res_p;
-            b.rcold += ab.all_res_p;
-            b.rfire += ab.all_res_p;
-            b.rlight += ab.all_res_p;
-            b.rpois += ab.all_res_p;
+            b.rphy += ab.all_res_p + ab.rphy;
+            b.rcold += ab.all_res_p + ab.rcold;
+            b.rfire += ab.all_res_p + ab.rfire;
+            b.rlight += ab.all_res_p + ab.rlight;
+            b.rpois += ab.all_res_p + ab.rpois;
             b.def_flat += ab.add_def;
             b.ar_pct += ab.ar_pct;
             b.attack_speed += ab.attack_speed;
@@ -6427,6 +6432,43 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn buff_42_and_passive_66_per_element_resist_323() {
+        let Ok(root) = DataRoot::open("../../data/client") else { return };
+        let tables = PlayerTables::load(&root);
+        let mut s = CharacterStats::new_wood(&tables);
+        let base_res = s.resistances(&tables);
+
+        // 1) Skill 42 (Kim Chung Tráo) at lv 1 and lv 20.
+        let s42 = tables.skill_def(42).expect("skill 42");
+        for (lv, exp_phy, exp_cold, exp_fire) in [(1, 12, 7, -5), (20, 50, 45, -15)] {
+            let attrs = eval_skill_script_attribs(&root, &s42.lvl_set_script, &s42.lvl_settings, lv);
+            let (bonus, dur) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+            assert!(dur > 0, "lv {lv} must have duration");
+            assert_eq!((bonus.rphy, bonus.rcold, bonus.rfire), (exp_phy, exp_cold, exp_fire), "lv={lv}");
+            s.set_aura_bonus(42, bonus);
+            let active = s.resistances(&tables);
+            assert_eq!(active.0, (base_res.0 + exp_phy).clamp(-100, 75), "phy lv={lv}");
+            assert_eq!(active.1, (base_res.1 + exp_cold).clamp(-100, 75), "cold lv={lv}");
+            assert_eq!(active.3, (base_res.3 + exp_fire).clamp(-100, 75), "fire lv={lv}");
+            // Damage taken changes during buff and reverts after expiry.
+            let dmg_before = crate::combat::mitigate_channel(1000, base_res.0, 0, 0, -150, 75);
+            let dmg_during = crate::combat::mitigate_channel(1000, active.0, 0, 0, -150, 75);
+            assert!(dmg_during < dmg_before, "lv={lv}: {dmg_during} < {dmg_before}");
+            s.set_aura_bonus(42, AuraStateBonus::default());
+            assert_eq!(s.resistances(&tables), base_res, "reverts after buff expires");
+        }
+
+        // 2) Passive 66 (Tạp Nan Dược Kinh) adds poisonres_p.
+        let s66 = tables.skill_def(66).expect("skill 66");
+        let attrs66 = eval_skill_script_attribs(&root, &s66.lvl_set_script, &s66.lvl_settings, 1);
+        let (bonus66, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs66);
+        assert!(bonus66.rpois > 0, "66 must grant poisonres_p: {bonus66:?}");
+        s.set_aura_bonus(66, bonus66);
+        assert_eq!(s.resistances(&tables).4, (base_res.4 + bonus66.rpois).clamp(-100, 75));
     }
 
     #[test]
