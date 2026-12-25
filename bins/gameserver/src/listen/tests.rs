@@ -3890,6 +3890,7 @@ end
         projectiles: Default::default(),
         missiles: Default::default(),
         pending_melee: Default::default(),
+        pending_casts: Default::default(),
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
