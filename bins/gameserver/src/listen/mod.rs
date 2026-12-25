@@ -16,7 +16,7 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    apply_deadly_strike, build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
+    apply_deadly_strike, build_npcs, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
     NpcGoldTemplateTable, NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{
@@ -80,6 +80,7 @@ pub(crate) struct Role {
     /// Anti-cheat timing for movement and attacks (server wall clock).
     pub last_move_at: Option<Instant>,
     pub last_attack_at: Option<Instant>,
+    pub last_chat_tick: Option<u64>,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -155,6 +156,25 @@ pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
         txs.get(&sid).cloned()
     };
     if let Some(tx) = sender {
+        let _ = tx.send(line.to_string());
+    }
+}
+
+pub(crate) fn broadcast_all_online(world: &World, line: &str) {
+    let sids: Vec<u64> = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let mut seen = HashSet::new();
+        accounts
+            .values()
+            .filter_map(|a| a.active_session)
+            .filter(|&sid| seen.insert(sid))
+            .collect()
+    };
+    let senders: Vec<_> = {
+        let txs = world.push_txs.lock().expect("push_txs");
+        sids.into_iter().filter_map(|sid| txs.get(&sid).cloned()).collect()
+    };
+    for tx in senders {
         let _ = tx.send(line.to_string());
     }
 }
@@ -473,12 +493,6 @@ impl Role {
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect::<BTreeMap<_, _>>(),
-            task_temps: self
-                .stats
-                .task_temps
-                .iter()
-                .map(|(&k, &v)| (k, v))
-                .collect::<BTreeMap<_, _>>(),
             event_items: self
                 .stats
                 .event_items
@@ -556,6 +570,7 @@ impl Role {
         stats.world_stat = data.world_stat.max(0);
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
+        stats.death_rev_pos = None;
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
@@ -575,7 +590,7 @@ impl Role {
             }
         }
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
-        stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
+        stats.task_temps.clear();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
@@ -686,6 +701,7 @@ impl Role {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -936,6 +952,7 @@ pub fn serve(
     let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
     let mut next_tick = started;
+    let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1039,16 +1056,10 @@ pub fn serve(
             if now % 10 == 0 {
                 for acc in accounts.values_mut() {
                     if let Some(role) = acc.role.as_mut() {
+                        let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
                         role.stats.tick_update();
-                        role.stat_dirty = true;
-                    }
-                }
-            }
-            if now % 10 == 0 {
-                for acc in accounts.values_mut() {
-                    if let Some(role) = acc.role.as_mut() {
-                        let in_combat = now < role.last_combat_tick.saturating_add(54);
-                        if role.stats.tick_regen(in_combat) {
+                        let changed = role.stats.tick_regen(false);
+                        if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
                             role.stat_dirty = true;
                         }
                     }
@@ -1068,9 +1079,9 @@ pub fn serve(
             let poison_deaths = {
                 let mut npcs = world.npcs.lock().expect("npcs");
                 let mut ground = world.ground_items.lock().expect("ground_items");
-                let mut deaths = {
+                let deaths = {
                     let root = world.root.lock().expect("root");
-                    crate::aura::tick_auras(
+                    let mut d = crate::aura::tick_auras(
                         now,
                         &root,
                         &world.player_tables,
@@ -1079,20 +1090,33 @@ pub fn serve(
                         &mut npcs,
                         &mut pk_kills,
                         &team_leaders,
-                    )
+                    );
+                    d.extend(crate::combat::tick_npc_projectiles(
+                        now,
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &team_leaders,
+                    ));
+                    d.extend(crate::combat::tick_npcs_with_skills(
+                        now,
+                        Some(&root),
+                        &mut npc_projectiles,
+                        &mut accounts,
+                        &mut npcs,
+                        &world.gold_templates,
+                        &world.player_tables,
+                        &mut ground,
+                        &world.next_uid,
+                        &world.obstacles,
+                        &world.safe_zones,
+                        &team_leaders,
+                    ));
+                    d
                 };
-                deaths.extend(tick_npcs(
-                    now,
-                    &mut accounts,
-                    &mut npcs,
-                    &world.gold_templates,
-                    &world.player_tables,
-                    &mut ground,
-                    &world.next_uid,
-                    &world.obstacles,
-                    &world.safe_zones,
-                    &team_leaders,
-                ));
                 deaths
             };
             for (victim, killer) in &pk_kills {
