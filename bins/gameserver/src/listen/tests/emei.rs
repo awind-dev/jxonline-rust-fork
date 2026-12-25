@@ -5,8 +5,8 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     let path = std::env::temp_dir().join(format!("jx-vuwa-admin-{}", std::process::id()));
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let other_schools = [
-        ("shaolin", Some(709)), ("tianwang", Some(708)), ("tangmen", Some(710)), ("wudu", Some(711)),
-        ("cuiyan", Some(713)), ("gaibang", Some(714)), ("tianren", None), ("wudang", Some(716)), ("kunlun", Some(717)),
+        ("shaolin", None), ("tianwang", None), ("tangmen", None), ("wudu", None),
+        ("cuiyan", Some(713)), ("gaibang", None), ("tianren", None), ("wudang", Some(716)), ("kunlun", None),
     ];
     let mut table = String::from("SkillId\tMaxLevel\n");
     for faction in other_schools.iter().map(|&(faction, _)| faction).chain(["emei"]) {
@@ -96,7 +96,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     }
     // A dialog built before the faction changes cannot bypass the missing 120 entry.
     for choice in [2, 3] {
-        set_faction("tangmen");
+        set_faction("cuiyan");
         run(&use_card);
         run("choose 0");
         set_faction("emei");

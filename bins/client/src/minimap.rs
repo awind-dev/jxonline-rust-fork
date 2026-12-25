@@ -183,6 +183,17 @@ pub struct MinimapPathDot(pub usize);
 pub struct MinimapFooter;
 
 #[derive(Component)]
+pub struct MinimapPosRow;
+
+#[derive(Component)]
+pub struct MinimapPosText;
+
+/// Format scene coordinates in the same units as the expanded map title (`x / 256`, `y / 512`).
+pub fn format_scene_pos(scene_x: f32, scene_y: f32) -> String {
+    format!("{}/{}", scene_x as i32 / 256, scene_y as i32 / 512)
+}
+
+#[derive(Component)]
 pub struct MinimapCoordRow;
 
 #[derive(Component)]
@@ -416,6 +427,7 @@ pub fn spawn_minimap_ui(
     let small_vp_h = map_rect.and_then(|s| s.num("Height")).unwrap_or(COMPACT_VP_H);
     let shadow_color = Color::srgba_u8(38, 25, 13, 120);
     let shxt_green = Color::srgb_u8(0, 255, 0);
+    let pos_color = ini_sec("ScenePos").and_then(|s| s.color("Color")).unwrap_or(shxt_green);
     commands
         .spawn((
             Node {
@@ -621,6 +633,28 @@ pub fn spawn_minimap_ui(
                         BorderColor::all(Color::BLACK),
                         Visibility::Inherited,
                         MinimapPlayerDot,
+                    ));
+                });
+
+                // SHXT 2006 `[ScenePos]` readout (compact mode only; expanded title already shows coords)
+                root.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(15.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(shadow_color),
+                    MinimapPosRow,
+                ))
+                .with_children(|r| {
+                    r.spawn((
+                        BitmapText {
+                            align: crate::bitmap_font::Align::Center,
+                            ..BitmapText::label("0/0", 12.0, pos_color)
+                        },
+                        MinimapPosText,
                     ));
                 });
 
@@ -1145,12 +1179,14 @@ pub fn sync_minimap_ui(
             Without<MinimapCoordRow>,
         ),
     >,
-    mut title_q: Query<&mut BitmapText, (With<MinimapTitle>, Without<MinimapToggleLabel>)>,
-    mut toggle_lbl_q: Query<&mut BitmapText, (With<MinimapToggleLabel>, Without<MinimapTitle>)>,
+    mut labels_q: Query<
+        (&mut BitmapText, Option<&MinimapTitle>, Option<&MinimapToggleLabel>, Option<&MinimapPosText>),
+        Or<(With<MinimapTitle>, With<MinimapToggleLabel>, With<MinimapPosText>)>,
+    >,
     mut aux_q: Query<
-        (&mut Node, Option<&MinimapFooter>, Option<&MinimapCoordRow>),
+        (&mut Node, Option<&MinimapFooter>, Option<&MinimapCoordRow>, Option<&MinimapPosRow>),
         (
-            Or<(With<MinimapFooter>, With<MinimapCoordRow>)>,
+            Or<(With<MinimapFooter>, With<MinimapCoordRow>, With<MinimapPosRow>)>,
             Without<MinimapWrap>,
             Without<MinimapRoot>,
             Without<MinimapViewport>,
@@ -1300,21 +1336,24 @@ pub fn sync_minimap_ui(
     } else {
         map_name
     };
-    for mut t in &mut title_q {
-        t.text = title_str.clone();
+    let pos_str = format_scene_pos(player.pos.x, player.pos.y);
+    let toggle_str = if state.expanded { "Thu nhỏ".to_string() } else { String::new() };
+    for (mut t, is_title, is_toggle, is_pos) in &mut labels_q {
+        if is_title.is_some() {
+            t.text = title_str.clone();
+        } else if is_toggle.is_some() {
+            t.text = toggle_str.clone();
+        } else if is_pos.is_some() {
+            t.text = pos_str.clone();
+        }
     }
-    for mut t in &mut toggle_lbl_q {
-        t.text = if state.expanded {
-            "Thu nhỏ".into()
-        } else {
-            String::new()
-        };
-    }
-    for (mut node, is_footer, is_coord) in &mut aux_q {
+    for (mut node, is_footer, is_coord, is_pos) in &mut aux_q {
         if is_footer.is_some() {
             node.display = if state.expanded { Display::Flex } else { Display::None };
         } else if is_coord.is_some() {
             node.display = if collapsed { Display::None } else { Display::Flex };
+        } else if is_pos.is_some() {
+            node.display = if !state.expanded && !collapsed { Display::Flex } else { Display::None };
         }
     }
 }
@@ -1464,5 +1503,22 @@ mod tests {
         let (_, w, h, lt_x, lt_y) = load_map_jpg(&dir, None, &mut images).expect("vu di son 24.jpg");
         assert!(w > 0.0 && h > 0.0);
         assert_eq!((lt_x as i32, lt_y as i32), (52 * 512, 72 * 1024));
+    }
+
+    #[test]
+    fn format_scene_pos_matches_expanded_map_units() {
+        assert_eq!(format_scene_pos(51200.0, 102400.0), "200/200");
+        assert_eq!(format_scene_pos(51455.0, 102911.0), "200/200");
+        assert_eq!(format_scene_pos(51456.0, 102912.0), "201/201");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn small_minimap_ini_contains_scenepos_color() {
+        let files = crate::files::Files::scan_with_pak(Path::new("../../data/client"), None);
+        let Some(txt) = files.text(r"\Ui\ui3\小地图_小.ini") else { return };
+        let secs = crate::ui::parse_ini(&txt);
+        let sp = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ScenePos")).expect("ScenePos section");
+        assert_eq!(sp.color("Color"), Some(Color::srgb_u8(0, 255, 0)));
     }
 }
