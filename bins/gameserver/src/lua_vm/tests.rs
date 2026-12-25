@@ -2452,3 +2452,50 @@ fn tianren_client_shxt_grants_stop_before_715_u33b() {
     assert_tianren_lua_grants(&root, &tables, r"\script\u33b_client_skills.lua");
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn task_temp_bounds_and_independence() {
+    let dir = std::env::temp_dir().join(format!("jx-task-temp-288-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_task_temp_288.lua";
+    std::fs::write(
+        dir.join("script/test_task_temp_288.lua"),
+        r#"
+function main()
+    SetTaskTemp(0, 11)
+    SetTaskTemp(255, 222)
+    SetTaskTemp(256, 333)
+    SetTaskTemp(-1, 444)
+    SetTask(255, 777)
+    SetTask(256, 888)
+    assert(GetTaskTemp(0) == 11)
+    assert(GetTaskTemp(255) == 222)
+    assert(GetTaskTemp(256) == 0)
+    assert(GetTaskTemp(-1) == 0)
+    assert(GetTask(255) == 777)
+    assert(GetTask(256) == 888)
+    Msg2Player("ok")
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut pv = ScriptPlayerView {
+        team: Default::default(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let out = run_script(&root, &tables, &HashMap::new(), script, "main", &mut pv)
+        .expect("run task_temp test");
+    assert_eq!(out.messages, vec!["ok"]);
+    assert_eq!(pv.stats.task_temps.get(&0).copied(), Some(11));
+    assert_eq!(pv.stats.task_temps.get(&255).copied(), Some(222));
+    assert_eq!(pv.stats.task_temps.get(&256), None);
+    assert_eq!(pv.stats.task_temps.get(&-1), None);
+    assert_eq!(pv.stats.tasks.get(&255).copied(), Some(777));
+    assert_eq!(pv.stats.tasks.get(&256).copied(), Some(888));
+    let _ = std::fs::remove_dir_all(&dir);
+}

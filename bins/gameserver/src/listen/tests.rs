@@ -3087,3 +3087,93 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         "rejected TargetOnly ground cast must not deduct mana"
     );
 }
+
+#[test]
+fn task_temps_stay_in_session_and_clear_on_reenter() {
+    let dir = std::env::temp_dir().join(format!("jx-task-temps-listen-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let role_name = "TempTaskTester";
+    let acct = "temptask";
+    assert!(enter_role(&world, acct, role_name, 1).starts_with("ok "));
+
+    // Set same ID (255) in both persistent tasks and session-only task_temps.
+    let saved = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(255, 111);
+        role.stats.task_temps.insert(255, 222);
+        role.stats.task_temps.insert(30, 50);
+        role.to_role_data(acct)
+    };
+
+    // Mid-session save must omit task_temps from serialized data while keeping in-memory values intact.
+    let mut json = serde_json::to_value(&saved).unwrap();
+    assert!(json.as_object().unwrap().get("task_temps").is_none());
+    assert_eq!(saved.tasks.get(&255).copied(), Some(111));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+        assert_eq!(role.stats.task_temps.get(&255).copied(), Some(222));
+    }
+
+    // Legacy JSON carrying non-zero task_temps loads without restoring them.
+    json.as_object_mut()
+        .unwrap()
+        .insert("task_temps".into(), serde_json::json!({ "30": 50, "255": 999 }));
+    let legacy: jx_role::RoleData = serde_json::from_value(json).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.tasks.get(&255).copied(), Some(111));
+    assert!(loaded.stats.task_temps.is_empty());
+
+    // Re-entering the same cached role in memory starts a fresh session and clears task_temps.
+    assert!(enter_role(&world, acct, role_name, 2).starts_with("ok "));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+    assert!(role.stats.task_temps.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

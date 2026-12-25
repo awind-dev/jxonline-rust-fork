@@ -998,3 +998,18 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Biến task tạm (`KPlayerTask::ClearTempVar` / `task_temps`, `#288`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayerTask::GetClearVal(int)` | `0x080e3a40` | So sánh không dấu `id > 0xff` (`255`) thì trả `0`; ngược lại trả `nClear[id]` (256 phần tử `int`, `0x400` byte). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+| `KPlayerTask::SetClearVal(int, int)` | `0x080e3a60` | So sánh không dấu `id > 0xff` (`255`) thì bỏ qua; ngược lại ghi `nClear[id] = val`. | `lua_vm/api/player.rs` (`cb_set_task_temp`) |
+| `LuaSetTempTaskValue(lua_State*)` | `0x08130320` | Lấy `(id, val)` và `PlayerIndex`, nếu `idx > 0` gọi `SetClearVal(id, val)`. | `lua_vm/api/player.rs` (`cb_set_task_temp`) |
+| `LuaGetTempTaskValue(lua_State*)` | `0x081303f0` | Kiểm tra `id <= 255` rồi gọi `GetClearVal(id)` (ID âm cũng trả `0`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+| `KPlayerTask::ClearTempVar()` | `0x080e3cf0` | `memset(nClear, 0, 0x400)` — xóa toàn bộ 256 biến tạm về `0` (gọi qua `KPlayer::TaskClearTempVal` tại `0x080c2fc0`). | `listen/commands.rs` (`enter_role` xóa `task_temps` khi đăng nhập lại role trong bộ nhớ) |
+| `KPlayerTask::Save(TDBTaskData*, int)` | `0x080e3da0` | Chỉ duyệt `std::map` task thường ở offset `0x54c` (bỏ qua giá trị `0`), không lưu `nClear`. | `crates/jx-role/src/schema.rs` (bỏ trường `task_temps`), `listen/mod.rs` (`to_role_data` / `from_role_data`) |

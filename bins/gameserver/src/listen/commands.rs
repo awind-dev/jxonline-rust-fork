@@ -1285,6 +1285,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         if let Some(existing) = record.role.as_mut() {
             if existing.name == role_name {
                 record.active_session = Some(session_id);
+                // Match `KPlayerTask::ClearTempVar`: a new login session starts with clean temp vars.
+                existing.stats.task_temps.clear();
                 let min_cells = if world.indoor_worlds.contains(&existing.world) {
                     1
                 } else {
