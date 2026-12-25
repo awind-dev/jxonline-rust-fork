@@ -1775,14 +1775,17 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             }
         }
     }
-    let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
-        0
+    let (cost_type, skill_cost) = if CharacterStats::is_basic_attack(skill_id) {
+        (0u8, 0i32)
     } else {
+        let Some(d) = sdef else {
+            return "fail unknown_skill\n".to_string();
+        };
         let root = world.root.lock().expect("root");
-        sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
+        d.skill_cost_at_level(&root, skill_lv)
     };
-    if attacker.stats.mana < mana_cost {
-        return "fail no_mana\n".to_string();
+    if !attacker.stats.can_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
     }
     let max_range = {
         let root = world.root.lock().expect("root");
@@ -1791,8 +1794,10 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     if scene_dist(target.x, target.y, attacker.x, attacker.y) > max_range {
         return "fail too_far\n".to_string();
     }
+    if !attacker.stats.try_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+    }
     attacker.last_attack_at = Some(now_instant);
-    attacker.stats.mana -= mana_cost;
     if attacker.stats.move_state == MoveState::Sit {
         attacker.stats.move_state = MoveState::Stand;
     }
@@ -2096,11 +2101,11 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         .unwrap_or((x, y));
     let seed = now ^ ((skill_id as u64) << 12) ^ (x as u64);
     let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
-    let (mana_cost, resolved, eval_dmg) = {
+    let (cost_type, skill_cost, resolved, eval_dmg) = {
         let root = world.root.lock().expect("root");
-        let mana_cost = sdef.mana_cost_at_level(&root, lv);
-        if role.stats.mana < mana_cost {
-            return "fail no_mana\n".to_string();
+        let (cost_type, skill_cost) = sdef.skill_cost_at_level(&root, lv);
+        if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
         }
         let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
         let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
@@ -2116,10 +2121,12 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
             seed ^ 0x5A5A,
         );
         role.stats.snapshot_equip_elem_damage(&mut ev);
-        (mana_cost, sdef.resolved_at_level(&root, lv), ev)
+        (cost_type, skill_cost, sdef.resolved_at_level(&root, lv), ev)
     };
+    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+    }
     role.last_attack_at = Some(now_instant);
-    role.stats.mana -= mana_cost;
     if role.stats.move_state == MoveState::Sit {
         role.stats.move_state = MoveState::Stand;
     }
@@ -2756,18 +2763,19 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
-            if let Some(d) = world.player_tables.skill_def(skill_id) {
-                if let Err(err_msg) = d.check_horse(role.stats.horse) {
-                    return format!("msg {err_msg}\nfail horse_limit\n");
-                }
-            }
-            let mana_cost = match skill_id {
-                710 => 18,
-                40 => 12,
-                _ => 1,
+            let Some(d) = world.player_tables.skill_def(skill_id) else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.mana < mana_cost {
-                return "fail no_mana\n".to_string();
+            if let Err(err_msg) = d.check_horse(role.stats.horse) {
+                return format!("msg {err_msg}\nfail horse_limit\n");
+            }
+            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
+            let (cost_type, skill_cost) = {
+                let root = world.root.lock().expect("root");
+                d.skill_cost_at_level(&root, lv)
+            };
+            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
             }
             let Some((lx, ly)) = compute_jump_pos(
                 &world.obstacles,
@@ -2784,7 +2792,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let sx = role.x;
             let sy = role.y;
             let fworld = role.world;
-            role.stats.mana -= mana_cost;
+            if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+            }
             if role.stats.move_state == MoveState::Sit {
                 role.stats.move_state = MoveState::Stand;
             }
@@ -3107,14 +3117,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
             }
-            let attribs = sdef.map(|d| skill_attribs(world, d, lv)).unwrap_or_default();
-            // `skill_cost_v` in the skill's Lua is the mana cost of the original.
-            let mana_cost = match attribs.get("skill_cost_v") {
-                Some(&(cost, _, _)) => cost.max(0),
-                None => sdef.map(|d| d.mana_cost(lv)).unwrap_or(6),
+            let Some(sdef_ref) = sdef else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.mana < mana_cost {
-                return "fail no_mana\n".to_string();
+            let attribs = skill_attribs(world, sdef_ref, lv);
+            let (cost_type, skill_cost) = {
+                let root = world.root.lock().expect("root");
+                sdef_ref.skill_cost_at_level(&root, lv)
+            };
+            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
                 if role.stats.fight_state == 0 {
@@ -3181,13 +3193,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 let (worn, notices) =
                     role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
                 if worn {
                     role.inv_dirty = true;
                     role.pending_msgs.extend(notices);
                 }
-                role.stats.mana -= mana_cost;
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -3298,7 +3312,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let elem = eval_dmg.elem;
                 let uses_ar = d.is_use_ar;
 
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -3346,7 +3362,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.active_aura = Some((skill_id, lv));
                     "Vòng sáng hỗ trợ đang bật!".to_string()
                 } else {
-                    role.stats.mana -= mana_cost;
+                    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                    }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
                         .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
@@ -3356,7 +3374,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     "Đã bật vòng sáng hỗ trợ!".to_string()
                 }
             } else {
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
                         .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
@@ -3449,6 +3469,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                // Aura stance selection/toggle only (not `KNpc::DoSkill`), so it does not call `KNpc::Cost`.
                 if skill_id == 0 {
                     role.active_aura = None;
                     let ids = active_visual_state_ids(role, &world.player_tables, now);
@@ -3612,14 +3633,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
-                let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
-                    0
+                let (cost_type, skill_cost) = if CharacterStats::is_basic_attack(skill_id) {
+                    (0u8, 0i32)
                 } else {
+                    let Some(d) = sdef else {
+                        return "fail unknown_skill\n".to_string();
+                    };
                     let root = world.root.lock().expect("root");
-                    sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
+                    d.skill_cost_at_level(&root, skill_lv)
                 };
-                if role.stats.mana < mana_cost {
-                    return "fail no_mana\n".to_string();
+                if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                 }
                 let max_range = {
         let root = world.root.lock().expect("root");
@@ -3701,7 +3725,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
                 ));
 
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }

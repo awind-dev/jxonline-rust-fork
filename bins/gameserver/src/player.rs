@@ -130,6 +130,10 @@ pub struct SkillDef {
     pub state_special_id: u16,
     pub is_aura: bool,
     pub is_exp_skill: bool,
+    /// `Skills.txt` `SkillCostType`: `0` = Mana, `1` = Stamina, `2` = Life (`KNpc::Cost` `0x080903f0`).
+    pub skill_cost_type: u8,
+    /// `Skills.txt` `CostValue` (`KSkill::GetSkillCost` `0x08107e70`).
+    pub cost_value: i32,
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
@@ -676,22 +680,46 @@ impl SkillDef {
         out
     }
 
-    /// Mana cost from Lua `skill_cost_v` when declared, falling back to `self.mana_cost(level)`.
-    pub fn mana_cost_at_level(&self, root: &DataRoot, level: i32) -> i32 {
+    /// `(cost_type, cost)` from Lua `skill_costtype_v` / `skill_cost_v` when declared,
+    /// falling back to `Skills.txt` `SkillCostType` / `CostValue` (`KSkill::GetSkillCost` `0x08107e70`,
+    /// `KSkill::GetSkillCostType` `0x08107e80`, `KSkill::AddMagicAttribute` `0x081023e0`).
+    /// Duplicate `LvlSetting` entries apply in order (last declaration wins).
+    pub fn skill_cost_at_level(&self, root: &DataRoot, level: i32) -> (u8, i32) {
         let lv = level.max(1);
-        if self
+        let has_cost = self
             .lvl_settings
             .iter()
-            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_cost_v"))
-        {
-            let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
-            if let Some(&(v1, _, _)) = attrs.get("skill_cost_v") {
-                if v1 >= 0 {
-                    return v1;
-                }
-            }
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_cost_v"));
+        let has_type = self
+            .lvl_settings
+            .iter()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_costtype_v"));
+        if !has_cost && !has_type {
+            return (self.skill_cost_type, self.cost_value);
         }
-        self.mana_cost(lv)
+        let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
+        let cost_type = if has_type {
+            attrs
+                .get("skill_costtype_v")
+                .map(|&(v1, _, _)| v1.clamp(0, u8::MAX as i32) as u8)
+                .unwrap_or(self.skill_cost_type)
+        } else {
+            self.skill_cost_type
+        };
+        let cost = if has_cost {
+            attrs
+                .get("skill_cost_v")
+                .map(|&(v1, _, _)| v1)
+                .unwrap_or(self.cost_value)
+        } else {
+            self.cost_value
+        };
+        (cost_type, cost)
+    }
+
+    /// Skill cost value at `level` (delegates to `skill_cost_at_level`).
+    pub fn mana_cost_at_level(&self, root: &DataRoot, level: i32) -> i32 {
+        self.skill_cost_at_level(root, level).1
     }
 
     /// Practice EXP gain per hit from Lua `addskillexp1` (`v2`), defaulting to `1` per Bạch Kim 6.0.
@@ -1438,6 +1466,8 @@ impl PlayerTables {
                 let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
+                let skill_cost_type = tab.get_int(row, "SkillCostType", 0).clamp(0, u8::MAX as i32) as u8;
+                let cost_value = tab.get_int(row, "CostValue", 0);
                 let series = tab.get_int(row, "Series", -1);
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
@@ -1517,6 +1547,8 @@ impl PlayerTables {
                         state_special_id,
                         is_aura,
                         is_exp_skill,
+                        skill_cost_type,
+                        cost_value,
                         target_self,
                         target_ally,
                         target_enemy,
@@ -2310,6 +2342,47 @@ impl CharacterStats {
                 exp: s.exp,
             })
             .collect()
+    }
+
+    /// Failure code for `KNpc::Cost` (`0x080903f0`) resource types.
+    pub fn skill_cost_fail_code(cost_type: u8) -> &'static str {
+        match cost_type {
+            0 => "no_mana",
+            1 => "no_stamina",
+            2 => "no_hp",
+            _ => "invalid_cost_type",
+        }
+    }
+
+    /// Check-only `KNpc::Cost(type, cost, 1)` (`0x080903f0`).
+    /// `0` = Mana (`+0x118c`), `1` = Stamina (`+0x1194`), `2` = Life (`+0x117c`).
+    pub fn can_pay_skill_cost(&self, cost_type: u8, cost: i32) -> bool {
+        match cost_type {
+            0 => self.mana >= cost,
+            1 => self.stamina >= cost,
+            2 => self.life >= cost,
+            _ => false,
+        }
+    }
+
+    /// Check-and-deduct `KNpc::Cost(type, cost, 0)` (`0x080903f0`).
+    /// Returns `true` and deducts only when `current >= cost`.
+    pub fn try_pay_skill_cost(&mut self, cost_type: u8, cost: i32) -> bool {
+        match cost_type {
+            0 if self.mana >= cost => {
+                self.mana -= cost;
+                true
+            }
+            1 if self.stamina >= cost => {
+                self.stamina -= cost;
+                true
+            }
+            2 if self.life >= cost => {
+                self.life -= cost;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Equipment steal (`136`/`137`/`138` and aliases `66`/`67`/`68`) plus any skill steal on this hit.
@@ -6979,5 +7052,66 @@ mod tests {
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
         assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn skill_cost_types_boundaries_and_lua_eval_248() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        // Skill 210 (Khinh công): SkillCostType = 1 (Stamina), CostValue = 50
+        let s210 = tables.skill_def(210).expect("skill 210");
+        assert_eq!(s210.skill_cost_type, 1);
+        assert_eq!(s210.cost_value, 50);
+        assert_eq!(s210.skill_cost_at_level(&root, 1), (1, 50));
+
+        // Skill 32 (Vô Tâm Trảm, Thiên Vương): SkillCostType = 2 (Life)
+        let s32 = tables.skill_def(32).expect("skill 32");
+        assert_eq!(s32.skill_cost_type, 2);
+        let (t1, c1) = s32.skill_cost_at_level(&root, 1);
+        let (t10, c10) = s32.skill_cost_at_level(&root, 10);
+        let (t20, c20) = s32.skill_cost_at_level(&root, 20);
+        assert_eq!((t1, t10, t20), (2, 2, 2));
+        assert!(c1 >= 0 && c10 >= c1 && c20 >= c10);
+
+        // Skill 17 has duplicate `skill_cost_v` entries in skills.txt; evaluates cleanly (last wins)
+        let s17 = tables.skill_def(17).expect("skill 17");
+        let (t17, c17) = s17.skill_cost_at_level(&root, 1);
+        assert_eq!(t17, 0);
+        assert!(c17 >= 0);
+
+        // KNpc::Cost boundary checks: `<` fails without deducting, `==` and `>` succeed, `0` succeeds
+        let mut st = CharacterStats::new_wood(&tables);
+        st.mana = 49;
+        assert!(!st.try_pay_skill_cost(0, 50));
+        assert_eq!(st.mana, 49);
+        st.mana = 50;
+        assert!(st.try_pay_skill_cost(0, 50));
+        assert_eq!(st.mana, 0);
+        assert!(st.try_pay_skill_cost(0, 0));
+        assert_eq!(st.mana, 0);
+
+        st.stamina = 49;
+        assert!(!st.try_pay_skill_cost(1, 50));
+        assert_eq!(st.stamina, 49);
+        st.stamina = 50;
+        assert!(st.try_pay_skill_cost(1, 50));
+        assert_eq!(st.stamina, 0);
+
+        st.life = 19;
+        assert!(!st.try_pay_skill_cost(2, 20));
+        assert_eq!(st.life, 19);
+        st.life = 25;
+        assert!(st.try_pay_skill_cost(2, 20));
+        assert_eq!(st.life, 5);
+
+        // Invalid cost type always fails without deducting
+        assert!(!st.try_pay_skill_cost(9, 1));
+        assert_eq!(st.life, 5);
+        assert_eq!(CharacterStats::skill_cost_fail_code(0), "no_mana");
+        assert_eq!(CharacterStats::skill_cost_fail_code(1), "no_stamina");
+        assert_eq!(CharacterStats::skill_cost_fail_code(2), "no_hp");
+        assert_eq!(CharacterStats::skill_cost_fail_code(9), "invalid_cost_type");
     }
 }
