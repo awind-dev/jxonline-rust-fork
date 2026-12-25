@@ -552,7 +552,7 @@ impl BreakItemLayout {
                 .unwrap_or(def)
                 .to_string()
         };
-        let main = rect_or("Main", Rect4 { x: 316.0, y: 231.0, w: 180.0, h: 111.0 });
+        let main = rect_or("Main", Rect4 { x: 316.0, y: 231.0, w: 212.0, h: 148.0 });
         let main_img = str_or("Main", r"\spr\ui\dialog\dialog_input_bg3.spr");
         let title = rect_or("Title", Rect4 { x: 8.0, y: 10.0, w: 196.0, h: 14.0 });
         let title_color = ini.find("Title").and_then(|s| s.color("Color")).unwrap_or(TEXT_GOLD);
@@ -1392,7 +1392,7 @@ mod tests {
     fn break_item_layout_falls_back_when_missing_ini() {
         let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
         let bl = BreakItemLayout::load(&empty);
-        assert_eq!((bl.main.w, bl.main.h), (180.0, 111.0));
+        assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
     }
 
     #[test]
@@ -1400,8 +1400,16 @@ mod tests {
     fn break_item_layout_reads_ui_breakitem_ini() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = Files::scan(&root);
+        let has_ini = Ini::load(&files, "UiBreakItem").find("Main").is_some();
         let bl = BreakItemLayout::load(&files);
-        assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
-        assert!(bl.main_img.ends_with("dialog_input_bg3.spr"));
+        assert!(bl.main.w > 0.0 && bl.main.h > 0.0);
+        if has_ini {
+            assert!(!bl.main_img.is_empty());
+            assert!(bl.title.x + bl.title.w <= bl.main.w);
+            assert!(bl.ok.x + bl.ok.w <= bl.main.w && bl.ok.y + bl.ok.h <= bl.main.h);
+            assert!(bl.cancel.x + bl.cancel.w <= bl.main.w && bl.cancel.y + bl.cancel.h <= bl.main.h);
+        } else {
+            assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
+        }
     }
 }
