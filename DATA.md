@@ -506,3 +506,22 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
   - `武当接引弟子.lua`: gọi `add_wd(10)` thay cho `add_wd(GetLevel())`, theo bản 6.0.
   - `skills_table.lua`, `add_wd(90)`: 365 và 368 ở cấp 1, bỏ 716, 1078, 1079 (sau SHXT).
   - `wdnpc06.lua`: bỏ lựa chọn "Nhiệm vụ kỹ năng cấp 150".
+
+## Xác nhận cửa hàng và người chơi gần đó (#68)
+
+- Hộp bán/sửa dùng bố cục `ui/ui3/买卖确认.ini` của client SHXT 2006,
+  các phần `SaleImg`, `RepairImg`, `BuyNumber`, `Price`, `OkBtn`, `CancelBtn`.
+  Khung và các nút mua sẵn có giữ bộ hình `vltk_vi` mà cửa hàng hiện tại dùng.
+- Danh sách gần đó lấy bố cục và hình từ `ui/ui3/选择附近玩家.ini`:
+  Main 433×300, ba cột, danh sách tại (19,24), cỡ 381×176. Sprite chính cao
+  314 và nút cuối đến y=310, nên vùng nhận chuột chứa cả hàng nút cuối.
+- Tin danh sách vẫn là `team_nearby`. Những hành động đã có trong server
+  (giao dịch, mời đội, cừu sát) dùng lệnh hiện hành; các hành động chưa có để khóa.
+- Theo quyết định tách phần server sang #475, hộp bán cho chọn số lượng nhưng
+  chỉ gửi `sell <uid> <qty>` khi `shop_open <id> sell_qty=1` được quảng bá.
+  Máy chủ chưa quảng bá vẫn dùng `sell <uid>` cho nguyên chồng; bán ít hơn
+  bị khóa xác nhận và hiện thông báo. Giá xem trước dùng cách tính client
+  hiện tại; #475 phối hợp #353 để thống nhất giá khi triển khai bán một phần.
+- Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
+  VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
+  sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.

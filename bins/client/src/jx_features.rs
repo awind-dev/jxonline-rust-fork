@@ -1289,13 +1289,57 @@ impl ShopCatalog {
 }
 
 #[derive(Clone, Debug)]
+pub enum ShopConfirmAction {
+    Buy(String),
+    Sell(u32),
+    Repair(u32),
+}
+
+#[derive(Clone, Debug)]
 pub struct ShopConfirmState {
-    pub key: String,
+    pub action: ShopConfirmAction,
     pub name: String,
     pub unit_price: i32,
     pub stackable: bool,
     pub qty: u16,
     pub input: String,
+    pub max_qty: u16,
+}
+
+impl ShopConfirmState {
+    pub fn for_item(item: &crate::inv_ui::ClientItem, repair: bool) -> Self {
+        let qty = if repair { 1 } else { item.count.max(1) };
+        let mut single = item.clone();
+        single.count = 1;
+        Self {
+            action: if repair { ShopConfirmAction::Repair(item.uid) } else { ShopConfirmAction::Sell(item.uid) },
+            name: item.name.clone(), unit_price: if repair { item.repair_price() } else { single.sell_price() },
+            stackable: !repair && qty > 1, qty, input: qty.to_string(), max_qty: qty,
+        }
+    }
+
+    pub(crate) fn total(&self) -> i64 {
+        match self.action {
+            ShopConfirmAction::Buy(_) | ShopConfirmAction::Sell(_) => i64::from(self.unit_price.max(1)) * i64::from(self.qty.clamp(1, self.max_qty.max(1))),
+            _ => i64::from(self.unit_price.max(0)),
+        }
+    }
+
+    pub(crate) fn command(&self, inv: &crate::inv_ui::InventoryState, sell_quantity_supported: bool) -> Option<String> {
+        match &self.action {
+            ShopConfirmAction::Buy(key) => Some(if self.stackable && self.qty > 1 {
+                format!("buy {key} {}", self.qty.clamp(1, 99))
+            } else { format!("buy {key}") }),
+            ShopConfirmAction::Sell(uid) => inv.bag.iter().find(|i| i.uid == *uid)
+                .filter(|i| i.is_sellable() && i.quality < 2 && i.count.max(1) == self.max_qty
+                    && self.qty > 0 && self.qty <= i.count && i64::from(i.sell_price()) == i64::from(self.unit_price) * i64::from(self.max_qty)
+                    && (self.qty == self.max_qty || sell_quantity_supported))
+                .map(|_| if self.qty == self.max_qty { format!("sell {uid}") } else { format!("sell {uid} {}", self.qty) }),
+            ShopConfirmAction::Repair(uid) => inv.bag.iter().chain(inv.equipped.iter().flatten())
+                .find(|i| i.uid == *uid).filter(|i| i.can_be_repaired() && i.repair_price() == self.unit_price)
+                .map(|_| format!("repair {uid}")),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -1314,9 +1358,19 @@ pub struct ShopState {
     pub hovered_entry: Option<(i32, usize)>,
     pub confirm: Option<ShopConfirmState>,
     pub held_click: HeldClickGuard,
+    pub sell_quantity_supported: bool,
 }
 
 impl ShopState {
+    pub fn apply_open(&mut self, rest: &str) {
+        let mut words = rest.split_whitespace();
+        self.shop_id = words.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        self.sell_quantity_supported = words.any(|v| v == "sell_qty=1");
+        self.confirm = None;
+        self.loaded_shop_id = -1;
+        self.open = true;
+        self.qty = self.qty.max(1);
+    }
     /// Kỳ Trân Các (shop 0) has its own window (`ktc_ui`).
     pub fn ktc_open(&self) -> bool {
         self.open && self.shop_id == 0
@@ -1334,6 +1388,16 @@ pub struct ShopConfirmQtyText;
 
 #[derive(Component)]
 pub struct ShopConfirmPriceText;
+
+#[derive(Component)]
+pub struct ShopConfirmHeading {
+    buy: Handle<Image>,
+    sell: Option<Handle<Image>>,
+    repair: Option<Handle<Image>>,
+}
+
+#[derive(Component)]
+pub struct ShopConfirmHint;
 
 #[derive(Component)]
 pub struct ShopConfirmBtnArt {
@@ -1589,6 +1653,11 @@ fn spawn_shop_confirm_ui(
     let sc = crate::bag_layout::SCALE;
     let bg = crate::ui::load_spr_frame(files, images, CONFIRM_IMG, 0);
     let hdr = crate::ui::load_spr_frame(files, images, CONFIRM_BUY_IMG, 0);
+    let original = crate::ui::Ini::load(files, "买卖确认");
+    let mut heading = |section: &str| original.find(section).and_then(|s| s.str("Image"))
+        .and_then(|p| crate::ui::load_spr_frame(files, images, p, 0));
+    let sell = heading("SaleImg");
+    let repair = heading("RepairImg");
     commands
         .spawn((
             Node {
@@ -1601,6 +1670,7 @@ fn spawn_shop_confirm_ui(
             bg.map(ImageNode::new)
                 .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
             GlobalZIndex(UiLayer::SHOP_CONFIRM),
+            UiSurface::new(UiSurfaceKind::ShopConfirm, UiLayer::SHOP_CONFIRM),
             UiBlocker,
             ShopConfirmOverlay,
         ))
@@ -1613,9 +1683,15 @@ fn spawn_shop_confirm_ui(
                         top: Val::Px(CONFIRM_BUY_POS.1 * sc),
                         ..default()
                     },
-                    ImageNode::new(h),
+                    ImageNode::new(h.clone()),
+                    ShopConfirmHeading { buy: h, sell, repair },
                 ));
             }
+            p.spawn((
+                Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(116.0 * sc),
+                    width: Val::Px(CONFIRM_W * sc), height: Val::Px(15.0 * sc), ..default() },
+                BitmapText::label("", 10.0 * sc, Color::srgb_u8(255, 210, 100)), ShopConfirmHint,
+            ));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -2005,12 +2081,13 @@ pub fn update_shop_ui(
                     {
                         let init_qty = 1u16;
                         inp.shop.confirm = Some(ShopConfirmState {
-                            key: entry.buy_key.clone(),
+                            action: ShopConfirmAction::Buy(entry.buy_key.clone()),
                             name: entry.name.clone(),
                             unit_price: entry.price,
                             stackable: entry.stackable,
                             qty: init_qty,
                             input: init_qty.to_string(),
+                            max_qty: 99,
                         });
                         audio.play_ui(UiSound::WndOpenClose);
                     }
@@ -2023,6 +2100,8 @@ pub fn update_shop_ui(
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ShopConfirmQueries<'w, 's> {
+    hint_q: Query<'w, 's, &'static mut BitmapText, (With<ShopConfirmHint>, Without<ShopConfirmNameText>, Without<ShopConfirmQtyText>, Without<ShopConfirmPriceText>)>,
+    heading_q: Query<'w, 's, (&'static ShopConfirmHeading, &'static mut ImageNode), Without<ShopConfirmBtnArt>>,
     overlay_q: Query<'w, 's, &'static mut Node, (With<ShopConfirmOverlay>, Without<ShopConfirmBtnArt>)>,
     name_q: Query<
         'w,
@@ -2032,6 +2111,7 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmNameText>,
             Without<ShopConfirmQtyText>,
             Without<ShopConfirmPriceText>,
+            Without<ShopConfirmHint>,
         ),
     >,
     qty_q: Query<
@@ -2042,6 +2122,7 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmQtyText>,
             Without<ShopConfirmNameText>,
             Without<ShopConfirmPriceText>,
+            Without<ShopConfirmHint>,
         ),
     >,
     price_q: Query<
@@ -2052,6 +2133,7 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmPriceText>,
             Without<ShopConfirmNameText>,
             Without<ShopConfirmQtyText>,
+            Without<ShopConfirmHint>,
         ),
     >,
     btn_q: Query<
@@ -2074,6 +2156,7 @@ pub fn update_shop_confirm_ui(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     stats: Res<PlayerStats>,
+    inv: Res<crate::inv_ui::InventoryState>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -2106,11 +2189,12 @@ pub fn update_shop_confirm_ui(
     let mut action_ok = false;
     let mut action_cancel = false;
     if keys.just_pressed(KeyCode::Escape) {
-        action_cancel = true;
+        return; // Central Escape handler closes only this popup.
     } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
         action_ok = true;
     }
 
+    let confirmable = shop.confirm.as_ref().is_some_and(|c| c.command(&inv, shop.sell_quantity_supported).is_some());
     let stackable = shop.confirm.as_ref().is_some_and(|c| c.stackable);
     let mut qty_delta: i32 = 0;
 
@@ -2120,7 +2204,9 @@ pub fn update_shop_confirm_ui(
         if hidden {
             continue;
         }
-        let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        let enabled = art.btn != ConfirmBtn::Ok || confirmable;
+        img.color = if enabled { Color::WHITE } else { Color::srgb(0.45, 0.45, 0.45) };
+        let hot = enabled && cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
         let frame_idx = if hot && left_held {
             1
         } else if hot && art.frames.len() > 2 {
@@ -2131,7 +2217,7 @@ pub fn update_shop_confirm_ui(
         if let Some(h) = art.frames.get(frame_idx).or_else(|| art.frames.first()) {
             img.image = h.clone();
         }
-        if hot && left_released {
+        if hot && left_released && ui_pointer.allows_left(UiSurfaceKind::ShopConfirm) {
             ui_pointer.consume_left();
             match art.btn {
                 ConfirmBtn::Inc => qty_delta += 1,
@@ -2164,47 +2250,56 @@ pub fn update_shop_confirm_ui(
                 (KeyCode::Digit9, '9'), (KeyCode::Numpad9, '9'),
             ];
             for (kc, ch) in digits {
-                if keys.just_pressed(kc) && cfg.input.len() < 2 {
+                if keys.just_pressed(kc) && cfg.input.len() < cfg.max_qty.max(1).to_string().len() {
                     if cfg.input == "0" {
                         cfg.input.clear();
                     }
                     cfg.input.push(ch);
                     if let Ok(v) = cfg.input.parse::<u16>() {
-                        cfg.qty = v.clamp(1, 99);
+                        cfg.qty = v.clamp(1, cfg.max_qty.max(1));
                     }
                 }
             }
             if keys.just_pressed(KeyCode::Backspace) {
                 cfg.input.pop();
-                cfg.qty = cfg.input.parse::<u16>().unwrap_or(1).clamp(1, 99);
+                cfg.qty = cfg.input.parse::<u16>().unwrap_or(1).clamp(1, cfg.max_qty.max(1));
             }
             if qty_delta != 0 {
-                cfg.qty = (cfg.qty as i32 + qty_delta).clamp(1, 99) as u16;
+                cfg.qty = (cfg.qty as i32 + qty_delta).clamp(1, i32::from(cfg.max_qty.max(1))) as u16;
                 cfg.input = cfg.qty.to_string();
                 audio.play_ui(UiSound::PickPutItem);
             }
-        } else {
+        } else if !matches!(cfg.action, ShopConfirmAction::Sell(_)) {
             cfg.qty = 1;
             cfg.input = "1".to_string();
         }
     }
 
     if action_ok {
-        if let Some(cfg) = shop.confirm.take() {
-            let buy_qty = cfg.qty.clamp(1, 99);
-            if cfg.stackable && buy_qty > 1 {
-                let _ = net.tx.send(format!("buy {} {}", cfg.key, buy_qty));
-            } else {
-                let _ = net.tx.send(format!("buy {}", cfg.key));
-            }
+        if let Some(command) = shop.confirm.as_ref().and_then(|c| c.command(&inv, shop.sell_quantity_supported)) {
+            let _ = net.tx.send(command);
+            shop.confirm = None;
             audio.play_ui(UiSound::PickPutItem);
+            return;
         }
-        return;
     }
 
     if let Some(cfg) = shop.confirm.as_ref() {
-        let total = (cfg.unit_price.max(1) as i64).saturating_mul(cfg.qty.max(1) as i64);
-        let can_afford = (stats.cash as i64) >= total;
+        let hint = if cfg.command(&inv, shop.sell_quantity_supported).is_some() { "" }
+            else if matches!(cfg.action, ShopConfirmAction::Sell(_)) && cfg.qty != cfg.max_qty && !shop.sell_quantity_supported {
+                "Chưa hỗ trợ bán lẻ"
+            } else { "Vật phẩm đã thay đổi" };
+        for mut text in &mut q.hint_q { if text.text != hint { text.text = hint.into(); } }
+        let total = cfg.total();
+        let can_afford = matches!(cfg.action, ShopConfirmAction::Sell(_)) || (stats.cash as i64) >= total;
+        for (heading, mut image) in &mut q.heading_q {
+            let next = match cfg.action {
+                ShopConfirmAction::Buy(_) => &heading.buy,
+                ShopConfirmAction::Sell(_) => heading.sell.as_ref().unwrap_or(&heading.buy),
+                ShopConfirmAction::Repair(_) => heading.repair.as_ref().unwrap_or(&heading.buy),
+            };
+            if image.image != *next { image.image = next.clone(); }
+        }
         let qty_str = if cfg.input.is_empty() { "1".to_string() } else { cfg.input.clone() };
         let price_color = rgb_u8(if can_afford {
             CONFIRM_PRICE_RGB

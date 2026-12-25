@@ -9,6 +9,7 @@ mod bag_layout;
 mod bitmap_font;
 mod char_ui;
 mod chat_ui;
+mod nearby_ui;
 mod cursor;
 mod dialog_ui;
 mod esc_menu;
@@ -35,6 +36,8 @@ mod skill_tooltip;
 mod skill_ui;
 mod status_ui;
 mod shop_layout;
+#[cfg(test)]
+mod shop_confirm_tests;
 mod store_box_layout;
 mod enchase_ui;
 mod trade_ui;
@@ -713,7 +716,7 @@ fn main() {
                         minimap::update_minimap_input,
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
-                        team_ui::update_team_panel,
+                        (team_ui::update_team_panel, nearby_ui::update).chain(),
                         rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
@@ -759,6 +762,7 @@ fn main() {
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
                         team_ui::sync_team_hp,
+                        nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                     )
                         .chain(),
@@ -1435,12 +1439,7 @@ fn network(
             continue;
         }
         if let Some(rest) = msg.strip_prefix("shop_open ") {
-            shop.shop_id = rest.trim().parse().unwrap_or(0);
-            shop.loaded_shop_id = -1;
-            if shop.qty == 0 {
-                shop.qty = 1;
-            }
-            shop.open = true;
+            shop.apply_open(rest);
             dialog.open = false;
             continue;
         }
@@ -2006,6 +2005,7 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
+    nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);
     wm.current_world = wid;
     commands.spawn((
