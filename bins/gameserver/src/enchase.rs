@@ -208,6 +208,7 @@ fn player_view(world: &World, account: &str) -> Result<ScriptPlayerView, String>
         return Err("fail player_dead\n".into());
     }
     Ok(ScriptPlayerView {
+        name: role.name.clone(),
         team: Default::default(),
         world: role.world,
         x: role.x,

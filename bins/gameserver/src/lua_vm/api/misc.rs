@@ -1,25 +1,27 @@
 use super::*;
 
 lua_cb!(cb_get_last_faction_number, |ctx, lib, l| {
-    let num = match ctx.player.stats.faction.as_str() {
-        "少林派" | "shaolin" => 0,
-        "天王帮" | "tianwang" => 1,
-        "唐门" | "tangmen" => 2,
-        "五毒教" | "wudu" => 3,
-        "峨嵋派" | "emei" => 4,
-        "翠烟门" | "cuiyan" => 5,
-        "丐帮" | "gaibang" => 6,
-        "天忍教" | "tianren" => 7,
-        "武当派" | "wudang" => 8,
-        "昆仑派" | "kunlun" => 9,
-        _ => -1,
-    };
-    (lib.pushinteger)(l, num);
+    if (lib.gettop)(l) != 0 {
+        (lib.pushinteger)(l, -1);
+    } else {
+        (lib.pushinteger)(l, ctx.player.stats.last_faction as i64);
+    }
     1
 });
 
-lua_cb!(cb_get_name, |_ctx, lib, l| {
-    push_str(lib, l, "Thiếu hiệp");
+lua_cb!(cb_set_last_faction_number, |ctx, lib, l| {
+    if (lib.gettop)(l) >= 1 {
+        ctx.player.stats.last_faction = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    }
+    0
+});
+
+lua_cb!(cb_get_name, |ctx, lib, l| {
+    if ctx.player.name.is_empty() {
+        (lib.pushnil)(l);
+    } else {
+        push_str(lib, l, &ctx.player.name);
+    }
     1
 });
 
