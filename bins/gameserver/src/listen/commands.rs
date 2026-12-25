@@ -5965,15 +5965,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .and_then(|v| v.parse::<u16>().ok())
                 .unwrap_or(1)
                 .clamp(1, 20);
-            let pot_spec: Option<(u8, i32, u16)> = match item_key {
-                "hp_pot" => Some((0, 1, 5)),
-                "mp_pot" => Some((1, 1, 5)),
-                "full_pot" => Some((2, 1, 3)),
-                _ => item_key.strip_prefix("pot_").and_then(|rest| {
-                    let (d, l) = rest.split_once('_')?;
-                    Some((d.parse::<u8>().ok()?, l.parse::<i32>().ok()?, req_qty))
-                }),
-            };
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -5981,13 +5972,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 if !role.can_buy_shop() {
                     role.open_shop_at = None;
-                role.open_shop_id = 0;
+                    role.open_shop_id = 0;
                     if role.stats.fight_state != 0 {
                         role.open_ktc = false;
                     }
                     return "msg Hãy đến gặp NPC Tạp Hóa / Tiệm Thuốc / Thợ Rèn hoặc mở Kỳ Trân Các trong khu phi chiến đấu để mua hàng!\nfail need_npc\n".to_string();
                 }
-                if let Some(goods_id) = item_key.strip_prefix("good_").and_then(|s| s.parse::<usize>().ok()) {
+                // `KBuySell::Buy` (`0x081fe950`): only sell goods listed in the currently open shop.
+                let Some(goods_id) = item_key.strip_prefix("good_").and_then(|s| s.parse::<usize>().ok()) else {
+                    return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
+                };
+                {
                     let active_shop_id = if role.open_ktc && role.stats.fight_state == 0 {
                         0
                     } else if role.is_near_open_shop() {
@@ -5996,27 +5991,20 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         -1
                     };
                     if active_shop_id < 0 || !world.item_catalog.shop_contains(active_shop_id, goods_id) {
-                        return "msg Cửa hàng này không bán vật phẩm này!
-ok buy fail
-".to_string();
+                        return "msg Cửa hàng này không bán vật phẩm này!\nok buy fail\n".to_string();
                     }
                     let Some(spec) = world.item_catalog.good_spec(goods_id).copied() else {
-                        return "msg Mặt hàng không tồn tại.
-ok buy fail
-".to_string();
+                        return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
                     };
                     if spec.genre == ITEM_GENRE_MEDICINE {
                         let Some(tpl) = world.item_catalog.potion(spec.detail as u8, spec.level) else {
-                            return "msg Mặt hàng không tồn tại.
-ok buy fail
-".to_string();
+                            return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
                         };
-                        let total_cost = tpl.price.saturating_mul(req_qty as i32);
+                        let unit_price = crate::item::ItemCatalog::resolve_good_price(&spec, tpl.price);
+                        let total_cost = unit_price.saturating_mul(req_qty as i32);
                         if role.stats.cash < total_cost {
                             return format!(
-                                "msg Không đủ {total_cost} lượng bạc để mua x{req_qty} [{}]!
-ok buy fail
-",
+                                "msg Không đủ {total_cost} lượng bạc để mua x{req_qty} [{}]!\nok buy fail\n",
                                 tpl.name
                             );
                         }
@@ -6031,23 +6019,17 @@ ok buy fail
                                 role.stats.cash -= total_cost;
                                 role.stat_dirty = false;
                                 format!(
-                                    "msg Đã mua x{req_qty} [{}] (-{total_cost} lượng).
-{}{}ok buy {item_key}
-",
+                                    "msg Đã mua x{req_qty} [{}] (-{total_cost} lượng).\n{}{}ok buy {item_key}\n",
                                     t.name,
                                     role.stats.stat_line(&world.player_tables),
                                     role.stats.inv_lines()
                                 )
                             }
                             Err("bag_full") => {
-                                return "msg Hành trang đã đầy! Hãy dùng hoặc vứt bớt đồ trước khi mua.
-ok buy fail
-".to_string();
+                                return "msg Hành trang đã đầy! Hãy dùng hoặc vứt bớt đồ trước khi mua.\nok buy fail\n".to_string();
                             }
                             Err(_) => {
-                                return "msg Mặt hàng không tồn tại.
-ok buy fail
-".to_string();
+                                return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
                             }
                         }
                     } else {
@@ -6058,23 +6040,17 @@ ok buy fail
                         };
                         let probe_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
                         let Some((first_item, unit_price)) = world.item_catalog.make_good_instance(goods_id, probe_uid) else {
-                            return "msg Mặt hàng không tồn tại.
-ok buy fail
-".to_string();
+                            return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
                         };
                         let iname = first_item.name.clone();
                         let total_cost = unit_price.saturating_mul(buy_count as i32);
                         if role.stats.cash < total_cost {
                             return format!(
-                                "msg Không đủ {total_cost} lượng bạc để mua x{buy_count} [{iname}]!
-ok buy fail
-"
+                                "msg Không đủ {total_cost} lượng bạc để mua x{buy_count} [{iname}]!\nok buy fail\n"
                             );
                         }
                         if role.stats.add_to_bag(first_item).is_err() {
-                            return "msg Hành trang không đủ chỗ trống!
-fail bag_full
-".to_string();
+                            return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
                         }
                         let mut bought: u16 = 1;
                         while bought < buy_count {
@@ -6092,130 +6068,17 @@ fail bag_full
                         role.stat_dirty = false;
                         if bought > 1 {
                             format!(
-                                "msg Đã mua x{bought} [{iname}] (-{spent} lượng).
-{}{}ok buy {item_key}
-",
+                                "msg Đã mua x{bought} [{iname}] (-{spent} lượng).\n{}{}ok buy {item_key}\n",
                                 role.stats.stat_line(&world.player_tables),
                                 role.stats.inv_lines()
                             )
                         } else {
                             format!(
-                                "msg Đã mua [{iname}] (-{spent} lượng).
-{}{}ok buy {item_key}
-",
+                                "msg Đã mua [{iname}] (-{spent} lượng).\n{}{}ok buy {item_key}\n",
                                 role.stats.stat_line(&world.player_tables),
                                 role.stats.inv_lines()
                             )
                         }
-                    }
-                } else if let Some((detail, level, pot_qty)) = pot_spec {
-                    let Some(tpl) = world.item_catalog.potion(detail, level) else {
-                        return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
-                    };
-                    let total_cost = tpl.price.saturating_mul(pot_qty as i32);
-                    if role.stats.cash < total_cost {
-                        return format!(
-                            "msg Không đủ {total_cost} lượng bạc để mua x{pot_qty} [{}]!\nok buy fail\n",
-                            tpl.name
-                        );
-                    }
-                    let add_res = role.stats.add_potion(
-                        &world.item_catalog,
-                        detail,
-                        level,
-                        pot_qty,
-                        &mut || world.next_uid.fetch_add(1, Ordering::Relaxed),
-                    );
-                    match add_res {
-                        Ok(t) => {
-                            role.stats.cash -= total_cost;
-                            role.stat_dirty = false;
-                            format!(
-                                "msg Đã mua x{pot_qty} [{}] (-{total_cost} lượng).\n{}{}ok buy {item_key}\n",
-                                t.name,
-                                role.stats.stat_line(&world.player_tables),
-                                role.stats.inv_lines()
-                            )
-                        }
-                        Err("bag_full") => {
-                            return "msg Hành trang đã đầy! Hãy dùng hoặc vứt bớt đồ trước khi mua.\nok buy fail\n".to_string();
-                        }
-                        Err(_) => {
-                            return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string();
-                        }
-                    }
-                } else {
-                    match item_key {
-                        "horse" => {
-                            if role.stats.cash < 500 {
-                                return "msg Không đủ 500 lượng bạc để mua Chiến Mã!\nok buy fail\n".to_string();
-                            }
-                            let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                            let horse_item = crate::item::ItemCatalog::make_horse(
-                                uid,
-                                "赤兔",
-                                60,
-                                r"\spr\item\equip\horse\horse009.spr",
-                            );
-                            if role.stats.add_to_bag(horse_item).is_err() {
-                                return "msg Hành trang không đủ chỗ trống (Chiến Mã cần 2×3 ô)!\nfail bag_full\n".to_string();
-                            }
-                            role.stats.cash -= 500;
-                            role.stat_dirty = false;
-                            format!(
-                                "msg Đã mua [赤兔] (-500 lượng)! Mở Hành trang [I] để trang bị.\n{}{}ok buy horse\n",
-                                role.stats.stat_line(&world.player_tables),
-                                role.stats.inv_lines()
-                            )
-                        }
-                        "gold_set" => {
-                            if role.stats.cash < 10_000 {
-                                return "msg Không đủ 10.000 lượng bạc để mua Rương Hoàng Kim!\nok buy fail\n".to_string();
-                            }
-                            return "msg Tính năng Rương Hoàng Kim đã ngừng hỗ trợ.\nok buy fail\n".to_string();
-                            }
-                        "weapon" | "armor" | "boot" | "belt" | "ring" => {
-                            let (cost, want_detail) = match item_key {
-                                "weapon" => (100, 0u8),
-                                "armor" => (120, 2u8),
-                                "boot" => (80, 5u8),
-                                "belt" => (80, 6u8),
-                                _ => (150, 3u8),
-                            };
-                            if role.stats.cash < cost {
-                                return format!("msg Không đủ {cost} lượng bạc!\nok buy fail\n");
-                            }
-                            let seed = world.frames.load(Ordering::Relaxed).wrapping_add(role.stats.cash as u64);
-                            let mut rolled = None;
-                            for attempt in 0..48u64 {
-                                let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                                if let Some(it) = world.item_catalog.roll_equip_drop(
-                                    role.stats.level.max(1) as i16,
-                                    uid,
-                                    seed.wrapping_add(attempt * 97),
-                                ) {
-                                    if it.detail == want_detail as u16 || attempt == 47 {
-                                        rolled = Some(it);
-                                        break;
-                                    }
-                                }
-                            }
-                            let Some(it) = rolled else {
-                                return "msg Cửa hàng tạm hết món này.\nok buy fail\n".to_string();
-                            };
-                            let iname = it.name.clone();
-                            if role.stats.add_to_bag(it).is_err() {
-                                return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
-                            }
-                            role.stats.cash -= cost;
-                            role.stat_dirty = false;
-                            format!(
-                                "msg Đã mua [{iname}] (-{cost} lượng)!\n{}{}ok buy {item_key}\n",
-                                role.stats.stat_line(&world.player_tables),
-                                role.stats.inv_lines()
-                            )
-                        }
-                        _ => return "msg Mặt hàng không tồn tại.\nok buy fail\n".to_string(),
                     }
                 }
             };
