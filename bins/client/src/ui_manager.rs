@@ -1268,16 +1268,21 @@ mod tests {
                     );
                     assert!(!inv_rect.intersects(minimap), "inventory overlapped minimap at {w}x{h}");
                     if box_open {
+                        // StoreBox docks on the left edge (`left_dock_left`) since #509.
                         let box_rect = Rect {
-                            x: logical_w - m.storebox_right - STOREBOX_PANEL_W,
-                            y: m.right_dock_top,
+                            x: m.left_dock_left,
+                            y: m.left_dock_top,
                             w: STOREBOX_PANEL_W,
                             h: STOREBOX_PANEL_H,
                         };
                         assert!(
-                            box_rect.x >= -0.1 && box_rect.y + box_rect.h <= logical_h + 0.1,
+                            box_rect.x >= -0.1
+                                && box_rect.y >= -0.1
+                                && box_rect.x + box_rect.w <= logical_w + 0.1
+                                && box_rect.y + box_rect.h <= logical_h + 0.1,
                             "storebox clipped at {w}x{h} (logical {logical_w}x{logical_h})"
                         );
+                        assert!(!auto_bar.intersects(box_rect), "auto_bar overlapped storebox at {w}x{h}");
                         assert!(!inv_rect.intersects(box_rect), "inventory overlapped storebox at {w}x{h}");
                         assert!(!box_rect.intersects(minimap), "storebox overlapped minimap at {w}x{h}");
                     }
