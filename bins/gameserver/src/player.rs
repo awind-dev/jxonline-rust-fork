@@ -49,6 +49,29 @@ impl Default for SeriesGrowth {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AttackRatingSnapshot {
+    pub base: i64,
+    pub percent: i64,
+}
+
+impl AttackRatingSnapshot {
+    pub fn with_skill(self, skill_pct: i32) -> i32 {
+        let multiplier = (100 + self.percent + i64::from(skill_pct)).max(0);
+        (i128::from(self.base.max(0)) * i128::from(multiplier) / 100)
+            .min(i128::from(i32::MAX)) as i32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn issue282_attack_rating_rounds_down_and_clamps() {
+    let rating = AttackRatingSnapshot { base: 103, percent: 10 };
+    assert_eq!(rating.with_skill(3), 116);
+    assert_eq!(rating.with_skill(-120), 0);
+    assert_eq!(AttackRatingSnapshot { base: i64::from(i32::MAX), percent: 10 }.with_skill(i32::MAX), i32::MAX);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillElement {
     Cold,
@@ -69,7 +92,7 @@ pub fn roll_skill_exp_gain(seed: u64) -> bool {
 
 /// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
 pub fn is_trap_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 303 | 345 | 347 | 349 | 351)
+    matches!(skill_id, 303 | 343 | 345 | 347 | 349 | 351)
 }
 
 #[derive(Clone, Debug)]
@@ -2747,14 +2770,15 @@ impl CharacterStats {
 
     /// Attack rating of one skill: `KNpc::AppendSkillEffect` (`0x08092d30`) adds its `attackrating_p`.
     pub fn attack_rating_with(&self, skill_pct: i32) -> i32 {
-        let mut eb = self.compute_equip_bonuses();
-        eb.ar_pct += skill_pct;
-        let eff_dex = self.dexterity + eb.dex_b;
-        let base = (eff_dex * 4 - 28).max(0) + eb.ar;
-        if eb.ar_pct != 0 {
-            (base * (100 + eb.ar_pct).max(0) / 100).max(0)
-        } else {
-            base
+        self.attack_rating_snapshot().with_skill(skill_pct)
+    }
+
+    pub(crate) fn attack_rating_snapshot(&self) -> AttackRatingSnapshot {
+        let eb = self.compute_equip_bonuses();
+        let dex = i64::from(self.dexterity) + i64::from(eb.dex_b);
+        AttackRatingSnapshot {
+            base: (dex * 4 - 28).max(0) + i64::from(eb.ar),
+            percent: i64::from(eb.ar_pct),
         }
     }
 
@@ -7063,5 +7087,29 @@ mod tests {
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
         assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn all_six_tangmen_traps_including_343_are_recognized_326() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+        for (trap_id, child_id, expected_mid) in [
+            (303u16, 304u16, 127i32),
+            (343, 344, 153),
+            (345, 346, 155),
+            (347, 348, 157),
+            (349, 350, 159),
+            (351, 352, 161),
+        ] {
+            assert!(is_trap_skill(trap_id), "trap {trap_id} must be recognized");
+            let d = tables.skill_def(trap_id).expect("trap def");
+            assert_eq!(d.missles_form, 7);
+            assert_eq!(d.child_skill_id, expected_mid);
+            assert_eq!(d.collide_skill_id, child_id);
+            let cd = tables.skill_def(child_id).expect("trap child def");
+            assert_eq!(cd.missles_form, 6);
+            assert_eq!(cd.child_skill_num, 4);
+        }
     }
 }
