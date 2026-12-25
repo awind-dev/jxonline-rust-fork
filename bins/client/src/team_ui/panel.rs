@@ -323,6 +323,7 @@ pub fn spawn_team_panel(
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PanelKeys<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
+    options: Option<Res<'w, crate::options::Options>>,
     chat: Res<'w, crate::chat_ui::ChatState>,
     minimap: Res<'w, crate::minimap::MinimapState>,
     p0: Res<'w, crate::p0_ui::P0State>,
@@ -330,14 +331,18 @@ pub struct PanelKeys<'w> {
 }
 
 impl PanelKeys<'_> {
-    /// `P` toggles the panel when no text input or modal takes the keyboard.
+    /// Toggles the party panel (`P`) when no text input or modal takes the keyboard.
     fn toggle_pressed(&self) -> bool {
+        let set = self
+            .options
+            .as_deref()
+            .map_or(crate::options::ShortcutSet::Modern, |o| o.shortcut_set);
         !self.chat.typing
             && !self.minimap.blocks_keyboard()
             && !self.p0.blocks_keyboard()
             && !self.dialog.open
             && !self.dialog.dead
-            && self.keys.just_pressed(KeyCode::KeyP)
+            && crate::hotkeys::is_action_pressed(&self.keys, set, crate::hotkeys::HotkeyAction::ToggleTeam)
     }
 }
 

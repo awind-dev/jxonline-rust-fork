@@ -264,6 +264,7 @@ pub fn sync_skill_ui(
     catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mouse: Res<ButtonInput<MouseButton>>,
+    options: Option<Res<crate::options::Options>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
@@ -326,6 +327,9 @@ pub fn sync_skill_ui(
         }
     }
 
+    let shortcut_set = options
+        .as_deref()
+        .map_or(crate::options::ShortcutSet::Modern, |o| o.shortcut_set);
     let pressed = mouse.pressed(MouseButton::Left);
     for (kind, mut t) in &mut texts {
         let (text, color, border) = match *kind {
@@ -343,7 +347,10 @@ pub fn sync_skill_ui(
                 ("+".into(), color, PLUS_BORDER_RGB)
             }
             SkillText::Key(i) => {
-                let key = listed.get(i).and_then(|s| stats.hotkey_label(s.id)).unwrap_or_default();
+                let key = listed
+                    .get(i)
+                    .and_then(|s| stats.hotkey_label(s.id, shortcut_set))
+                    .unwrap_or_default();
                 (key.into(), KEY_RGB, (0, 0, 0))
             }
         };
@@ -563,10 +570,31 @@ mod tests {
         c.over(SkillHit::Cell(2));
         c.press(KeyCode::F5);
         assert!(c.ui().skills_open);
-        assert_eq!(c.stats().hotkey_label(103), Some("F5"));
+        assert_eq!(c.stats().hotkey_label(103, crate::options::ShortcutSet::Modern), Some("F5"));
         c.over(SkillHit::Btn(SkillBtn::Fight));
         c.press(KeyCode::F5);
         assert!(c.ui().skills_open);
+        assert_eq!(c.world.resource::<HudActions>().cast_skill, Some(103));
+    }
+
+    #[test]
+    fn default_mode_skill_hotkey_selects_right_skill_and_mix_mode_casts_directly() {
+        let mut c = client(SkillHit::Btn(SkillBtn::Fight));
+        c.world.insert_resource(crate::options::Options {
+            shortcut_set: crate::options::ShortcutSet::Default,
+            ..Default::default()
+        });
+        c.stats().bind_quick_key(0, 103); // Q in Default mode
+        c.world.resource_mut::<HudActions>().cast_skill = None;
+        c.press(KeyCode::KeyQ);
+        assert_eq!(c.stats().right_skill, Some(103));
+        assert_eq!(c.world.resource::<HudActions>().cast_skill, None);
+
+        // Mix mode casts F9/F10 directly (slots 7/8).
+        c.world.resource_mut::<crate::options::Options>().shortcut_set =
+            crate::options::ShortcutSet::Mix;
+        c.stats().bind_quick_key(7, 103);
+        c.press(KeyCode::F9);
         assert_eq!(c.world.resource::<HudActions>().cast_skill, Some(103));
     }
 

@@ -15,6 +15,7 @@ mod dialog_ui;
 mod esc_menu;
 mod team_ui;
 mod files;
+mod hotkeys;
 mod hud_ui;
 mod inv_ui;
 mod item_face;
@@ -2423,7 +2424,7 @@ fn send_actions(
 
 fn audio_hotkeys(
     f: Res<Form>,
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: hotkeys::Hotkeys,
     minimap: Res<minimap::MinimapState>,
     chat: Res<chat_ui::ChatState>,
     p0: Res<p0_ui::P0State>,
@@ -2433,13 +2434,13 @@ fn audio_hotkeys(
         return;
     }
     let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
-    if allow_keys && keys.just_pressed(KeyCode::KeyM) {
+    if allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleMute) {
         audio.toggle_mute();
     }
-    if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
+    if allow_keys && (hotkeys.keys.just_pressed(KeyCode::Minus) || hotkeys.keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
-    if allow_keys && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
+    if allow_keys && (hotkeys.keys.just_pressed(KeyCode::Equal) || hotkeys.keys.just_pressed(KeyCode::NumpadAdd)) {
         audio.adjust_volume(0.1);
     }
 }
@@ -2585,7 +2586,7 @@ fn can_continue_hold_walk(
 
 /// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
     time: Res<Time>,
@@ -2613,6 +2614,7 @@ fn walk(
         f.hold_walking = false;
         return;
     }
+    let keys = &hotkeys.keys;
     if ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
         f.mouse_armed = false;
         f.hold_walking = false;
@@ -2661,7 +2663,7 @@ fn walk(
 
     let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
 
-    if (allow_keys && keys.just_pressed(KeyCode::KeyR)) || std::mem::take(&mut actions.toggle_run) {
+    if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
         } else if stats.fight_state == 0 || (stats.sp > 0 && stats.sp_smooth >= 1.0) {
@@ -2679,7 +2681,7 @@ fn walk(
 
     if !nav.dialog.open
         && p.jump.is_none()
-        && ((allow_keys && keys.just_pressed(KeyCode::KeyV)) || std::mem::take(&mut actions.toggle_sit))
+        && ((allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)) || std::mem::take(&mut actions.toggle_sit))
     {
         if p.sitting {
             p.sitting = false;
@@ -4858,17 +4860,9 @@ fn apply_overhead_toggle_keys(
     if typing || blocked {
         return (false, false);
     }
-    let mods = keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::AltLeft,
-        KeyCode::AltRight,
-    ]);
-    if mods {
-        return (false, false);
-    }
-    let toggled_name = keys.just_pressed(KeyCode::KeyN);
-    let toggled_life = keys.just_pressed(KeyCode::KeyL);
+    let set = options.shortcut_set;
+    let toggled_name = hotkeys::is_action_pressed(keys, set, hotkeys::HotkeyAction::TogglePlayerName);
+    let toggled_life = hotkeys::is_action_pressed(keys, set, hotkeys::HotkeyAction::TogglePlayerLife);
     if toggled_name {
         options.show_player_name = !options.show_player_name;
     }
@@ -4892,18 +4886,19 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
     if tn || tl {
         p.options.save();
     }
+    let (name_key, life_key) = hotkeys::overhead_key_labels(p.options.shortcut_set);
     if tn {
         p.chat.push_sys(if p.options.show_player_name {
-            "Đã bật hiển thị tên người chơi (N)."
+            format!("Đã bật hiển thị tên người chơi ({name_key}).")
         } else {
-            "Đã tắt hiển thị tên người chơi (N)."
+            format!("Đã tắt hiển thị tên người chơi ({name_key}).")
         });
     }
     if tl {
         p.chat.push_sys(if p.options.show_player_life {
-            "Đã bật hiển thị thanh máu người chơi (L)."
+            format!("Đã bật hiển thị thanh máu người chơi ({life_key}).")
         } else {
-            "Đã tắt hiển thị thanh máu người chơi (L)."
+            format!("Đã tắt hiển thị thanh máu người chơi ({life_key}).")
         });
     }
 }
@@ -5885,6 +5880,24 @@ mod tests {
         keys.press(KeyCode::KeyN);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
         assert!(!opts.show_player_name);
+
+        // Default mode uses F7/F8.
+        let mut keys_def = ButtonInput::<KeyCode>::default();
+        opts.shortcut_set = options::ShortcutSet::Default;
+        keys_def.press(KeyCode::F7);
+        assert_eq!(apply_overhead_toggle_keys(&keys_def, false, false, &mut opts), (true, false));
+        keys_def.clear_just_pressed(KeyCode::F7);
+        keys_def.press(KeyCode::F8);
+        assert_eq!(apply_overhead_toggle_keys(&keys_def, false, false, &mut opts), (false, true));
+
+        // Mix mode uses L/B.
+        let mut keys_mix = ButtonInput::<KeyCode>::default();
+        opts.shortcut_set = options::ShortcutSet::Mix;
+        keys_mix.press(KeyCode::KeyL);
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (true, false));
+        keys_mix.clear_just_pressed(KeyCode::KeyL);
+        keys_mix.press(KeyCode::KeyB);
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (false, true));
     }
 
     #[test]

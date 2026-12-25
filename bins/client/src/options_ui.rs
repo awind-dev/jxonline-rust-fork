@@ -26,7 +26,6 @@ const ROW_X: f32 = 5.0;
 const ROW_W: f32 = 195.0;
 const ROW_H: f32 = 21.0;
 const BRIGHTNESS_ROW: f32 = 43.0;
-const SHORTCUT_ROW: f32 = 130.0;
 const SIZE_ROW: f32 = 189.0;
 const ROW_COLOR: Color = Color::srgb_u8(38, 37, 32);
 const DIM: Color = Color::srgba(0.12, 0.12, 0.1, 0.7);
@@ -45,6 +44,7 @@ enum Control {
     Slider(Volume),
     Less(Volume),
     More(Volume),
+    ShortcutSet,
     FullScreen,
     Windowed,
     SizePrev,
@@ -77,6 +77,9 @@ struct Places {
     panel: Vec2,
     music: Slider,
     sound: Slider,
+    shortcut: Rect4,
+    shortcut_color: (Color, Color),
+    shortcut_over: (Color, Color),
     /// Check box pictures and their labels, left and right.
     boxes: [Rect4; 2],
     labels: [Rect4; 2],
@@ -91,6 +94,20 @@ impl Places {
             let num = |k: &str| sec(name).and_then(|s| s.num(k)).unwrap_or(0.0);
             Slider { bar: rect(name), from: num("SlideBegin"), to: num("SlideEnd") }
         };
+        let sc = sec("ShortcutSet");
+        let shortcut = sc
+            .map(Section::rect)
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or(Rect4 { x: 77.0, y: 134.0, w: 105.0, h: 13.0 });
+        let color_or = |k: &str, fb: Color| sc.and_then(|s| s.color(k)).unwrap_or(fb);
+        let shortcut_color = (
+            color_or("Color", Color::srgb_u8(218, 255, 165)),
+            color_or("BorderColor", Color::srgb_u8(23, 68, 0)),
+        );
+        let shortcut_over = (
+            color_or("OverColor", Color::srgb_u8(255, 253, 122)),
+            color_or("OverBorderColor", Color::srgb_u8(255, 0, 0)),
+        );
         let gap = sec("ToggleBtn").and_then(|s| s.num("Interval")).unwrap_or(0.0);
         let pair = |r: Rect4| [r, Rect4 { x: r.x + gap, ..r }];
         let main = rect("Main");
@@ -98,6 +115,9 @@ impl Places {
             panel: Vec2::new(main.w, main.h),
             music: slider("Music"),
             sound: slider("Sound"),
+            shortcut,
+            shortcut_color,
+            shortcut_over,
             boxes: pair(rect("ToggleStatus")),
             labels: pair(rect("ToggleBtn")),
             close: rect("CloseBtn"),
@@ -123,6 +143,9 @@ impl Places {
             } else if side(bar.x + bar.w + 1.0).contains(p) {
                 return Some(Control::More(v));
             }
+        }
+        if self.shortcut.contains(p) {
+            return Some(Control::ShortcutSet);
         }
         for (i, c) in [Control::FullScreen, Control::Windowed].into_iter().enumerate() {
             if self.boxes[i].contains(p) || self.labels[i].contains(p) {
@@ -156,6 +179,7 @@ pub struct OptionsPanel;
 #[derive(Component)]
 pub enum Part {
     Knob(Volume),
+    ShortcutSet,
     /// 0 is full screen, 1 is a window.
     Box(usize, Vec<Handle<Image>>),
     Size,
@@ -206,6 +230,9 @@ pub fn update_options(
     match clicked {
         Some(Control::Less(v)) => step_volume(&mut opts, v, -VOLUME_STEP),
         Some(Control::More(v)) => step_volume(&mut opts, v, VOLUME_STEP),
+        Some(Control::ShortcutSet) => {
+            opts.shortcut_set = opts.shortcut_set.step(true);
+        }
         Some(Control::FullScreen) if !fullscreen => {
             ui.chosen = None;
             pending.cancel();
@@ -252,10 +279,10 @@ pub fn update_options(
         ui.open = false;
         (ui.hovered, ui.pressed) = (None, None);
     }
-    // The file is written when the window closes or a display choice is made, not on every
-    // step of a slider.
-    let display_changed = (opts.fullscreen, opts.size) != (before.fullscreen, before.size);
-    if close || display_changed {
+    // The file is written when the window closes, a display choice is made, or the shortcut set changes.
+    let setting_changed = (opts.fullscreen, opts.size, opts.shortcut_set)
+        != (before.fullscreen, before.size, before.shortcut_set);
+    if close || setting_changed {
         opts.save();
     }
 
@@ -371,9 +398,18 @@ pub fn sync_options_window(
                 p.spawn((node_at(value), label("", Align::Center), Part::Size));
 
                 p.spawn((node_at(row(SIZE_ROW)), BackgroundColor(DIM), Part::SizeDim));
-                for y in [BRIGHTNESS_ROW, SHORTCUT_ROW] {
-                    p.spawn((node_at(row(y)), BackgroundColor(DIM)));
-                }
+                p.spawn((node_at(row(BRIGHTNESS_ROW)), BackgroundColor(DIM)));
+                p.spawn((
+                    node_at(at.shortcut),
+                    BitmapText {
+                        size: 13,
+                        color: at.shortcut_color.0,
+                        border: at.shortcut_color.1,
+                        align: Align::Center,
+                        ..default()
+                    },
+                    Part::ShortcutSet,
+                ));
                 if let Some(h) = close.first() {
                     p.spawn((node_at(at.close), ImageNode::new(h.clone()), Part::Close(close.clone())));
                 }
@@ -399,6 +435,22 @@ pub fn sync_options_parts(
                 let left = Val::Px((ui.places.slider(*v).knob_center(value) - 13.5).round());
                 if node.left != left {
                     node.left = left;
+                }
+                None
+            }
+            Part::ShortcutSet => {
+                if let Some(mut t) = text {
+                    let want = opts.shortcut_set.label();
+                    let (color, border) = if ui.hovered == Some(Control::ShortcutSet) {
+                        ui.places.shortcut_over
+                    } else {
+                        ui.places.shortcut_color
+                    };
+                    if t.text != want || t.color != color || t.border != border {
+                        t.text = want.into();
+                        t.color = color;
+                        t.border = border;
+                    }
                 }
                 None
             }
@@ -458,9 +510,9 @@ mod tests {
         assert_eq!(hit(94.0, 170.0, false), Some(Control::FullScreen));
         assert_eq!(hit(120.0, 170.0, true), Some(Control::Windowed));
         assert_eq!(hit(100.0, 232.0, true), Some(Control::Close));
-        // Brightness and shortcuts do nothing.
+        // Brightness stays locked; ShortcutSet is active and cycles presets.
         assert_eq!(hit(130.0, 53.0, false), None);
-        assert_eq!(hit(130.0, 140.0, false), None);
+        assert_eq!(hit(130.0, 140.0, false), Some(Control::ShortcutSet));
     }
 
     #[test]

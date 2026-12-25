@@ -145,10 +145,11 @@ pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Asset
 /// Runs in `PreUpdate` after `InputSystems`.
 pub fn block_keys_under_esc_menu(
     esc: Res<EscMenuState>,
+    options: Res<OptionsUi>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut key_msgs: ResMut<Messages<KeyboardInput>>,
 ) {
-    if !esc.open {
+    if !esc.open && !options.open {
         return;
     }
     let esc_pressed = keys.just_pressed(KeyCode::Escape);

@@ -805,7 +805,7 @@ fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::chat_ui::ChatSta
 
 /// Handles coordinate input focus/typing, `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
 pub fn update_minimap_input(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     mut key_ev: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     f: Res<Form>,
@@ -952,7 +952,7 @@ pub fn update_minimap_input(
         }
     } else {
         for _ in key_ev.read() {}
-        if keys.just_pressed(KeyCode::Tab)
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleMinimap)
             && matches!(ui_pointer.active_modal, None | Some(UiSurfaceKind::Minimap))
         {
             state.expanded = !state.expanded;

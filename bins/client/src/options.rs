@@ -25,6 +25,51 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
         .map(|d| d.join("jxonline").join(name))
 }
 
+/// Shortcut key preset chosen in the Options window (`[ShortcutSet]`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ShortcutSet {
+    #[default]
+    Modern,
+    Default,
+    Mix,
+}
+
+impl ShortcutSet {
+    pub const ALL: [Self; 3] = [Self::Modern, Self::Default, Self::Mix];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Default => "Mặc định",
+            Self::Mix => "Kết hợp",
+        }
+    }
+
+    pub fn ini_value(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Default => "Default",
+            Self::Mix => "Mix",
+        }
+    }
+
+    pub fn parse_ini(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "modern" | "0" => Some(Self::Modern),
+            "default" | "1" | "mac_dinh" => Some(Self::Default),
+            "mix" | "2" | "ket_hop" => Some(Self::Mix),
+            _ => None,
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if forward { (idx + 1) % len } else { (idx + len - 1) % len };
+        Self::ALL[next]
+    }
+}
+
 #[derive(Resource, Clone, PartialEq, Debug)]
 pub struct Options {
     pub fullscreen: bool,
@@ -33,10 +78,12 @@ pub struct Options {
     pub music: u8,
     /// Percent.
     pub sound: u8,
-    /// Toggle overhead player name tags (`N`).
+    /// Toggle overhead player name tags.
     pub show_player_name: bool,
-    /// Toggle overhead player life bars (`L`).
+    /// Toggle overhead player life bars.
     pub show_player_life: bool,
+    /// Active hotkey preset (`Modern`, `Mặc định`, `Kết hợp`).
+    pub shortcut_set: ShortcutSet,
 }
 
 impl Default for Options {
@@ -48,6 +95,7 @@ impl Default for Options {
             sound: MAX_VOLUME,
             show_player_name: true,
             show_player_life: true,
+            shortcut_set: ShortcutSet::Modern,
         }
     }
 }
@@ -55,8 +103,11 @@ impl Default for Options {
 impl Options {
     fn parse(text: &str) -> Self {
         let sections = parse_ini(text);
+        let raw_str = |name: &str, key: &str| -> Option<&str> {
+            sections.iter().find(|s| s.name == name)?.str(key)
+        };
         let num = |name: &str, key: &str| -> Option<u32> {
-            sections.iter().find(|s| s.name == name)?.str(key)?.parse().ok()
+            raw_str(name, key)?.parse().ok()
         };
         let default = Self::default();
         let size = num("Display", "Width").zip(num("Display", "Height"));
@@ -68,6 +119,9 @@ impl Options {
             sound: volume("Sound").unwrap_or(default.sound),
             show_player_name: num("Interface", "ShowPlayerName").map_or(default.show_player_name, |v| v != 0),
             show_player_life: num("Interface", "ShowPlayerLife").map_or(default.show_player_life, |v| v != 0),
+            shortcut_set: raw_str("Interface", "ShortcutSet")
+                .and_then(ShortcutSet::parse_ini)
+                .unwrap_or(default.shortcut_set),
         }
     }
 
@@ -78,7 +132,7 @@ impl Options {
 
     fn to_ini(&self) -> String {
         format!(
-            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n\n[Interface]\nShowPlayerName={}\nShowPlayerLife={}\n",
+            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n\n[Interface]\nShowPlayerName={}\nShowPlayerLife={}\nShortcutSet={}\n",
             self.fullscreen as u8,
             self.size.0,
             self.size.1,
@@ -86,6 +140,7 @@ impl Options {
             self.sound,
             self.show_player_name as u8,
             self.show_player_life as u8,
+            self.shortcut_set.ini_value(),
         )
     }
 
@@ -209,11 +264,44 @@ mod tests {
             sound: 35,
             show_player_name: false,
             show_player_life: true,
+            shortcut_set: ShortcutSet::Mix,
         };
         o.write(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(Options::parse(&text), o);
+    }
+
+    #[test]
+    fn shortcut_set_parses_round_trips_and_defaults_safely() {
+        assert_eq!(Options::default().shortcut_set, ShortcutSet::Modern);
+        // Legacy options.ini without ShortcutSet defaults safely to Modern.
+        assert_eq!(
+            Options::parse("[Interface]\nShowPlayerName=0\nShowPlayerLife=1\n").shortcut_set,
+            ShortcutSet::Modern
+        );
+        // Invalid value falls back to Modern.
+        assert_eq!(
+            Options::parse("[Interface]\nShortcutSet=bogus\n").shortcut_set,
+            ShortcutSet::Modern
+        );
+        // Round-trip all 3 presets plus legacy/numeric aliases.
+        for set in ShortcutSet::ALL {
+            let o = Options { shortcut_set: set, ..default() };
+            assert_eq!(Options::parse(&o.to_ini()).shortcut_set, set);
+        }
+        assert_eq!(ShortcutSet::parse_ini("0"), Some(ShortcutSet::Modern));
+        assert_eq!(ShortcutSet::parse_ini("mac_dinh"), Some(ShortcutSet::Default));
+        assert_eq!(ShortcutSet::parse_ini("DEFAULT"), Some(ShortcutSet::Default));
+        assert_eq!(ShortcutSet::parse_ini("ket_hop"), Some(ShortcutSet::Mix));
+        assert_eq!(ShortcutSet::parse_ini("2"), Some(ShortcutSet::Mix));
+        // Cyclic stepping forward and backward.
+        assert_eq!(ShortcutSet::Modern.step(true), ShortcutSet::Default);
+        assert_eq!(ShortcutSet::Default.step(true), ShortcutSet::Mix);
+        assert_eq!(ShortcutSet::Mix.step(true), ShortcutSet::Modern);
+        assert_eq!(ShortcutSet::Modern.step(false), ShortcutSet::Mix);
+        assert_eq!(ShortcutSet::Mix.step(false), ShortcutSet::Default);
+        assert_eq!(ShortcutSet::Default.step(false), ShortcutSet::Modern);
     }
 
     #[test]
