@@ -368,7 +368,11 @@ pub fn strike_detailed(
     } else {
         0
     };
-    let ch = damage_channels(eval);
+    let mut ch = damage_channels(eval);
+    let phys_p = attacker.status.curse_phys_dmg_p(now);
+    if phys_p != 0 && ch[0] > 0 {
+        ch[0] = (ch[0] as i64 * (100 + phys_p as i64).max(0) / 100) as i32;
+    }
     let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
     let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
         if amount <= 0 {
@@ -399,7 +403,8 @@ pub fn strike_detailed(
     };
     // Deadly strike doubles only the physical part.
     let m_phys = mitigate(ch[0], None);
-    let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let deadly_pct = (hit_deadly_pct(&attacker.stats, eval) + attacker.status.curse_deadly_strike_p(now)).max(0);
+    let phys = apply_deadly_strike(m_phys, deadly_pct, seed ^ 0xC817);
     let crit = phys > m_phys;
     let m_skill_elem = mitigate(ch[1], Some(SkillElement::Cold))
         + mitigate(ch[2], Some(SkillElement::Fire))
@@ -444,7 +449,7 @@ pub fn strike_detailed(
     {
         target
             .status
-            .try_do_hurt(now, 10, tb.hit_recover, false, seed ^ 0x4855_5254);
+            .try_do_hurt(now, 10, tb.hit_recover + target.status.curse_hit_recover_v(now), false, seed ^ 0x4855_5254);
     }
     if roll_knockback(eval.knockback_pct, seed ^ 0x4B42) {
         let dx = target.x - attacker.x;
@@ -458,7 +463,14 @@ pub fn strike_detailed(
         target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);
     }
     // The returned part comes from the damage before `rate`, and then `rate` applies to it too.
-    let (flat, pct) = if blow.is_melee { (tb.melee_ret, tb.melee_ret_pct) } else { (tb.range_ret, tb.range_ret_pct) };
+    let (flat, pct) = if blow.is_melee {
+        (
+            tb.melee_ret,
+            (tb.melee_ret_pct + target.status.curse_melee_return_p(now)).max(0),
+        )
+    } else {
+        (tb.range_ret, tb.range_ret_pct)
+    };
     let returned = crate::combat::calc_damage_return(flat, pct, full) as i64 * tables.pk.rate as i64 / 100;
     if returned > 0 {
         attacker.stats.life = (attacker.stats.life - returned as i32).max(0);

@@ -2188,7 +2188,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 .clamp(180, 1200) as u32;
             let a_act = action_kind_for_skill(&world.player_tables, skill_id);
             let attacker_hash = crate::team::fnv1a(attacker_name);
-            let attack_rating = attacker.stats.attack_rating_snapshot();
+            let attack_rating = apply_curse_ar_snapshot(attacker.stats.attack_rating_snapshot(), &attacker.status, now);
             let prev_temps =
                 [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
             let uses_ar = resolved.is_use_ar;
@@ -2236,7 +2236,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
 
     let blow = crate::pk::Blow {
         eval: &eval,
-        attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
+        attack_rating: apply_curse_ar_snapshot(attacker.stats.attack_rating_snapshot(), &attacker.status, now).with_skill(eval.ar_pct),
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },
         // `KNpc::ReceiveDamage`: only `IsUseAR` of the skill decides if the hit is rolled.
         uses_ar: is_basic || sdef.is_some_and(|d| d.is_use_ar),
@@ -4442,14 +4442,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         eval_dmg.ignore_def,
                         seed,
                     ) {
+                        let eff_phys = apply_curse_phys_dmg(phys_base, &role.status, now);
+                        let mut eff_eval = eval_dmg.clone();
+                        eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &name,
                             skill_lv,
                             &role.stats,
-                            &eval_dmg,
-                            phys_base,
+                            &eff_eval,
+                            eff_phys,
                             elem_base,
                             elem,
                             seed ^ 0xC817,
@@ -4564,14 +4567,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
                             continue;
                         }
+                        let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
+                        let mut eff_s_eval = eval_dmg.clone();
+                        eff_s_eval.deadly_pct = (eff_s_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, s_phys_lost) = compute_npc_hit_damage_split(
                             other,
                             now,
                             &name,
                             skill_lv,
                             &role.stats,
-                            &eval_dmg,
-                            splash_phys,
+                            &eff_s_eval,
+                            eff_s_phys,
                             splash_elem,
                             elem,
                             seed ^ 0xC817 ^ (other.id as u64),
