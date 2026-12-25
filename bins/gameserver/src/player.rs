@@ -2924,14 +2924,13 @@ impl CharacterStats {
         self.equip_speed_bonus = new_rs;
     }
 
-    /// Abrade worn equipment matching original `KItemSet.cpp` (`Attack`: Weapon 1/256;
-    /// `Defend`: Head/Body/Belt/Cuff/Foot 1/64). Returns `(changed, notices)`.
-    /// Matches `data/client/settings/item/abraderate.ini` and `KItem::Abrade` (`0x08070380`) /
-    /// `KItemSet::GetAbradeRange` (`0x08081de0`):
+    /// Abrade worn equipment matching `data/client/settings/item/abraderate.ini`,
+    /// `KItem::Abrade` (`0x08070380`) and `KItemSet::GetAbradeRange` (`0x08081de0`):
     /// - `[Attack]`: Weapon=256 (all others 0)
     /// - `[Defend]`: Head/Body/Belt/Cuff=320, Foot=0
     /// - `[Move]`: Foot=2560, Horse=5120 (only when mounted)
     /// - `[Repair]`: WarningBaseline=5
+    /// Returns `(changed, notices)`.
     pub fn abrade_equipped(&mut self, kind: AbradeKind, seed: u64) -> (bool, Vec<String>) {
         let slots: &[(usize, u64)] = match kind {
             AbradeKind::Attack => &[(2, 256)],
@@ -6499,6 +6498,32 @@ mod tests {
         for seed in 0..6000u64 {
             assert!(!s.abrade_equipped(AbradeKind::Move, seed).0, "unmounted horse must not abrade");
         }
+
+        // Foot (slot 9) MUST abrade on Move (range 2560).
+        s.equipped[9] = Some(mk(9, 10));
+        let mut foot_wore = false;
+        for seed in 0..20_000u64 {
+            if s.abrade_equipped(AbradeKind::Move, seed).0 {
+                foot_wore = true;
+                break;
+            }
+        }
+        assert!(foot_wore, "Foot must abrade on Move with range 2560");
+        assert!(s.equipped[9].as_ref().unwrap().durability < 10);
+
+        // Horse (slot 10) MUST abrade on Move when mounted (range 5120).
+        s.equipped[9] = None;
+        s.equipped[10] = Some(mk(10, 10));
+        s.horse = true;
+        let mut horse_wore = false;
+        for seed in 0..40_000u64 {
+            if s.abrade_equipped(AbradeKind::Move, seed).0 {
+                horse_wore = true;
+                break;
+            }
+        }
+        assert!(horse_wore, "mounted horse must abrade on Move with range 5120");
+        assert!(s.equipped[10].as_ref().unwrap().durability < 10);
 
         // Defend abrading Head (slot 0) from 1 -> 0 emits broken notice and marks zero durability.
         s.equipped[0] = Some(mk(0, 1));
