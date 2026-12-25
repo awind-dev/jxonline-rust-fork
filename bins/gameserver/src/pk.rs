@@ -10,7 +10,7 @@ use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
     apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
-    check_hit_target, roll_knockback, scene_dist,
+    attack_connects, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -31,9 +31,6 @@ pub const MAX_PK_VALUE: i32 = 10;
 pub const REVENGE_COUNTDOWN: u64 = 180;
 /// `g_nEquipPower` in the slot order of this server (`EQUIP_SLOT_NAMES`); the horse never falls.
 const EQUIP_DROP_WEIGHT: [u64; crate::item::EQUIP_SLOT_COUNT] = [2, 1, 4, 4, 2, 1, 1, 1, 1, 1, 0];
-/// Most extra people that an area skill hits, and their part of the damage, as against monsters.
-const SPLASH_MAX: usize = 6;
-const SPLASH_PCT: i32 = 75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
@@ -51,6 +48,8 @@ pub struct Punish {
     pub item: i32,
     /// Chance that one worn item falls.
     pub equip: i32,
+    /// `死亡掉落经验上限` (`0` = no cap).
+    pub max_exp_loss: i32,
 }
 
 /// `PKRate.ini` and `PKPunish.txt`.
@@ -62,6 +61,10 @@ pub struct PkConfig {
     pub killer_add: i32,
     pub enmity_add: i32,
     pub be_killed_add: i32,
+    pub butcher_pk_exercise: i32,
+    pub not_sub_pk_exp_pct: i32,
+    pub not_enmity_exp_pct: i32,
+    pub not_fight_exp_pct: i32,
     pub punish: [Punish; MAX_PK_VALUE as usize + 1],
 }
 
@@ -79,6 +82,7 @@ impl PkConfig {
                         money: col("携带金钱"),
                         item: col("道具物品"),
                         equip: col("身上装备"),
+                        max_exp_loss: tab.get_int(i + 2, "死亡掉落经验上限", 0).max(0),
                     };
                 }
             }
@@ -90,6 +94,10 @@ impl PkConfig {
             killer_add: ini.get_int("PK", "KillerPKFaction", 1),
             enmity_add: ini.get_int("PK", "EnmityPK", 2),
             be_killed_add: ini.get_int("PK", "BeKilled", -1),
+            butcher_pk_exercise: ini.get_int("PK", "ButcherPKExercise", 1),
+            not_sub_pk_exp_pct: ini.get_int("PK", "NotSubPKExpPercent", -50),
+            not_enmity_exp_pct: ini.get_int("PK", "NotEnmityExpPercent", -50),
+            not_fight_exp_pct: ini.get_int("PK", "NotFightExpPercent", -80),
             punish,
         }
     }
@@ -323,6 +331,7 @@ pub fn tick(accounts: &mut HashMap<String, Account>, now: u64) {
 /// One attack of a player on players, evaluated once and used on each person that it hits.
 pub struct Blow<'a> {
     pub eval: &'a EvaluatedSkillDamage,
+    pub attack_rating: i32,
     pub is_melee: bool,
     pub uses_ar: bool,
     pub now: u64,
@@ -332,18 +341,28 @@ pub struct Blow<'a> {
 /// `KNpc::ReceiveDamage` and `KNpc::CalcDamage` between two players.
 /// Returns the damage, `None` for a miss. The caller settles the deaths.
 pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: &mut Role, t_acct: &str, blow: &Blow) -> Option<i32> {
+    strike_detailed(tables, attacker, a_acct, target, t_acct, blow).map(|r| r.dmg)
+}
+
+/// Same as [`strike`], preserving element/crit/fatal metadata for floating damage text.
+pub fn strike_detailed(
+    tables: &PlayerTables,
+    attacker: &mut Role,
+    a_acct: &str,
+    target: &mut Role,
+    t_acct: &str,
+    blow: &Blow,
+) -> Option<crate::combat::HitResult> {
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
-    if blow.uses_ar
-        && !check_hit_target(attacker.stats.attack_rating_with(eval.ar_pct), eff_def, eval.ignore_def, seed ^ 0x7711)
-    {
+    if !attack_connects(blow.uses_ar, blow.attack_rating, eff_def, eval.ignore_def, seed ^ 0x7711) {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
         return None;
     }
-    let (rphy, rcold, rlight, rfire, rpois) = target.stats.resistances(tables);
+    let res_pairs = target.stats.resistances_raw_and_max(tables);
     let tb = target.stats.compute_equip_bonuses();
-    // `seriesdamage_p`: the countering element lowers every resistance of the target.
+    // `seriesdamage_p`: the countering element lowers every resistance AND max resistance (`series_delta / 7`).
     let series_delta = if eval.series_damage_p > 0 && series_counters(eval.series, target.stats.series as i32) {
         -eval.series_damage_p
     } else {
@@ -353,12 +372,12 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         if amount <= 0 {
             return 0;
         }
-        let (base, armor) = match elem {
-            None => (rphy, tb.physics_armor_v),
-            Some(SkillElement::Cold) => (rcold, tb.cold_armor_v),
-            Some(SkillElement::Light) => (rlight, tb.light_armor_v),
-            Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
-            Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
+        let ((base, max_res), armor) = match elem {
+            None => (res_pairs[0], tb.physics_armor_v),
+            Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
+            Some(SkillElement::Light) => (res_pairs[2], tb.light_armor_v),
+            Some(SkillElement::Fire) => (res_pairs[3], tb.fire_armor_v),
+            Some(SkillElement::Poison) => (res_pairs[4], tb.poison_armor_v),
         };
         let res_delta = target.status.curse_res_delta(now, elem);
         let after_res = crate::combat::mitigate_channel(
@@ -367,14 +386,25 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             res_delta,
             series_delta,
             crate::combat::MIN_RESIST_FLOOR,
-            crate::combat::MAX_RESIST_CAP,
+            max_res,
         );
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.
-    let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let m_phys = mitigate(eval.phys_dmg, None);
+    let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let crit = phys > m_phys;
+    let m_skill_elem = if eval.elem_channels.iter().any(|&v| v > 0) {
+        mitigate(eval.elem_channels[0], None)
+            + mitigate(eval.elem_channels[1], Some(SkillElement::Cold))
+            + mitigate(eval.elem_channels[2], Some(SkillElement::Fire))
+            + mitigate(eval.elem_channels[3], Some(SkillElement::Light))
+            + mitigate(eval.elem_channels[4], Some(SkillElement::Poison))
+    } else {
+        mitigate(eval.elem_dmg, eval.elem)
+    };
     let sum = phys
-        + mitigate(eval.elem_dmg, eval.elem)
+        + m_skill_elem
         + mitigate(eval.eq_fire, Some(SkillElement::Fire))
         + mitigate(eval.eq_cold, Some(SkillElement::Cold))
         + mitigate(eval.eq_light, Some(SkillElement::Light))
@@ -400,7 +430,11 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         seed,
     );
 
+    let hp_before = target.stats.life.max(0);
     let (dmg, new_mana) = apply_mana_shield(scaled_dmg, target.stats.mana, tb.mana_shield_pct);
+    let (phys_after_shield, _) =
+        apply_mana_shield(tables.pk.scale(phys), target.stats.mana, tb.mana_shield_pct);
+    let phys_hp_lost = phys_after_shield.clamp(0, hp_before);
     target.stats.mana = new_mana;
     target.stats.life = (target.stats.life - dmg).max(0);
     let fatal_extra = apply_fatally_strike(target.stats.life, eval.fatally_strike_pct, 0, seed ^ 0xFA7A);
@@ -422,7 +456,7 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         target.x += (dx as f64 / len * 64.0) as i32;
         target.y += (dy as f64 / len * 64.0) as i32;
     }
-    attacker.stats.apply_steal(dmg, eval.steal_life, eval.steal_mana);
+    attacker.stats.apply_steal(phys_hp_lost, eval.steal_life, eval.steal_mana);
     if tb.dmg_to_mana > 0 {
         target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);
     }
@@ -440,7 +474,16 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     }
     target.stat_dirty = true;
     target.pending_events.push(format!("phit {} {dmg}", fnv1a(a_acct)));
-    Some(dmg)
+    Some(crate::combat::HitResult {
+        dmg,
+        elem: if m_skill_elem > 0 {
+            crate::combat::HitResult::elem_token(eval.elem)
+        } else {
+            "phys"
+        },
+        crit,
+        fatal: fatal_extra > 0,
+    })
 }
 
 /// Area part of an attack on `main`: other enemies near it, as against monsters.
@@ -474,12 +517,9 @@ pub fn splash(
         .map(|(k, r)| (scene_dist(r.x, r.y, center.x, center.y), k.clone()))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    near.truncate(SPLASH_MAX);
 
-    let mut eval = blow.eval.clone();
-    for part in [&mut eval.phys_dmg, &mut eval.elem_dmg, &mut eval.eq_fire, &mut eval.eq_cold, &mut eval.eq_light, &mut eval.eq_poison] {
-        *part = *part * SPLASH_PCT / 100;
-    }
+    // `KMissle::ProcessDamage` (`0x0808c720`): every target in the area takes 100% damage with no count cap.
+    let eval = blow.eval.clone();
     let mut hit = Vec::new();
     for (_, acct) in near {
         let [Some(a), Some(t)] = accounts.get_disjoint_mut([a_acct, acct.as_str()]) else {
@@ -492,8 +532,9 @@ pub fn splash(
             break;
         }
         let one = Blow { eval: &eval, uses_ar: false, seed: blow.seed ^ fnv1a(&acct) as u64, ..*blow };
-        if let Some(dmg) = strike(tables, a, a_acct, t, &acct, &one) {
-            a.pending_events.push(format!("hit {} {dmg} {} {}", fnv1a(&acct), t.stats.life, t.stats.life_max));
+        if let Some(res) = strike_detailed(tables, a, a_acct, t, &acct, &one) {
+            let tokens = res.tokens();
+            a.pending_events.push(format!("hit {} {} {} {} {tokens}", fnv1a(&acct), res.dmg, t.stats.life, t.stats.life_max));
         }
         hit.push(acct);
     }
@@ -510,15 +551,23 @@ fn roll(seed: u64, n: u64) -> u64 {
     (z ^ (z >> 31)) % n.max(1)
 }
 
-/// `KNpc::DeathCalcPKValue`: PK value that `killer` gets for the death of `victim`.
+/// `KPlayer::GetExpPercent` (`0x080bf7f0`): percent in `-100..=100`.
+pub fn exp_percent(exp: i32, next_exp: i32) -> i32 {
+    if next_exp <= 0 {
+        return 0;
+    }
+    ((exp as i64 * 100) / next_exp as i64).clamp(-100, 100) as i32
+}
+
+/// `KNpc::DeathCalcPKValue` (`0x080948c0`): PK value that `killer` gets for the death of `victim`.
 fn killer_gain(cfg: &PkConfig, victim: &Role, killer: &Role, k_acct: &str) -> i32 {
     if victim.revenge.as_ref().is_some_and(|r| r.active && r.aim == k_acct) {
         let launcher = killer.revenge.as_ref().is_some_and(|r| r.launcher);
         return if launcher { cfg.enmity_add } else { 0 };
     }
-    if victim.stats.level <= 50 && killer.stats.level * 2 >= victim.stats.level * 3 && victim.stats.pk_mode == 0 {
-        let free = base_camp(&killer.stats) == CAMP_FREE || killer.stats.pk_mode == 2;
-        return if free { cfg.killer_add } else { cfg.faction_add };
+    // Butcher (Đồ sát, mode 2) killing a Luyện công (mode 0) player grants `ButcherPKExercise` at ANY level.
+    if killer.stats.pk_mode == 2 && victim.stats.pk_mode == 0 {
+        return cfg.butcher_pk_exercise;
     }
     0
 }
@@ -529,7 +578,11 @@ fn punish(r: &mut Role, row: Punish, trading: bool, seed: u64) -> (i32, i32, Vec
     let part = |v: i32, permille: i32| (v.max(0) as i64 * permille as i64 / 1000) as i32;
     // `KPlayer::DirectAddExp`: EXP can go down to `-next_exp`. The level stays.
     let before = s.exp;
-    s.exp = (s.exp - part(s.next_exp, row.exp)).max(-s.next_exp);
+    let mut loss = part(s.next_exp, row.exp);
+    if row.max_exp_loss > 0 {
+        loss = loss.min(row.max_exp_loss);
+    }
+    s.exp = (s.exp - loss).max(-s.next_exp);
     let lost_exp = before - s.exp;
     let lost_money = part(s.cash, row.money);
     s.cash -= lost_money;
@@ -604,7 +657,13 @@ fn settle(
     let (lost_exp, lost_money, ground) = if by_player {
         let row = cfg.punish[v.stats.pk_value.clamp(0, MAX_PK_VALUE) as usize];
         let out = punish(v, row, trading, seed);
-        v.stats.set_pk_value(v.stats.pk_value + cfg.be_killed_add);
+        let pct_after = exp_percent(v.stats.exp, v.stats.next_exp);
+        if pct_after > cfg.not_sub_pk_exp_pct {
+            v.stats.set_pk_value(v.stats.pk_value + cfg.be_killed_add);
+        }
+        if pct_after <= cfg.not_fight_exp_pct {
+            v.stats.pk_mode = 0;
+        }
         out
     } else {
         let (exp, money, dropped) = v.stats.apply_npc_death_punish();
@@ -626,6 +685,7 @@ pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, vict
     let trading = crate::trade::is_trading(world, victim);
     let seed = now ^ (fnv1a(victim) as u64) << 21 ^ fnv1a(killer) as u64;
     let falls = settle(accounts, &world.player_tables, victim, killer, trading, seed);
+    crate::trade::close_for_player_locked(world, accounts, victim, "dead");
     let Some(v) = role(accounts, victim) else { return };
     let mut ground = world.ground_items.lock().expect("ground_items");
     for kind in falls {

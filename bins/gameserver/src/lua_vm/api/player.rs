@@ -22,6 +22,11 @@ lua_cb!(cb_get_faction, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_account, |_ctx, lib, l| {
+    push_str(lib, l, "player");
+    1
+});
+
 lua_cb!(cb_set_faction, |ctx, lib, l| {
     let name = read_str(lib, l, 1).unwrap_or_default();
     ctx.player.stats.faction = normalize_faction_id(&name).to_string();
@@ -229,7 +234,11 @@ lua_cb!(cb_set_task, |ctx, lib, l| {
 
 lua_cb!(cb_get_task_temp, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    let val = ctx.player.stats.task_temps.get(&id).copied().unwrap_or(0);
+    let val = if (0..=255).contains(&id) {
+        ctx.player.stats.task_temps.get(&id).copied().unwrap_or(0)
+    } else {
+        0
+    };
     (lib.pushinteger)(l, val as i64);
     1
 });
@@ -237,7 +246,9 @@ lua_cb!(cb_get_task_temp, |ctx, lib, l| {
 lua_cb!(cb_set_task_temp, |ctx, lib, l| {
     let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let val = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
-    ctx.player.stats.task_temps.insert(id, val);
+    if (0..=255).contains(&id) {
+        ctx.player.stats.task_temps.insert(id, val);
+    }
     0
 });
 
