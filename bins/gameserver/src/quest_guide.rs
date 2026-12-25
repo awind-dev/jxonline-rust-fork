@@ -554,7 +554,7 @@ impl QuestGuideIndex {
         }
     }
 
-    fn world_label(&self, wid: i32) -> String {
+    pub(crate) fn world_label(&self, wid: i32) -> String {
         self.world_names
             .get(&wid)
             .cloned()
