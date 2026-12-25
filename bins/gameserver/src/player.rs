@@ -1971,6 +1971,7 @@ pub struct CharacterStats {
 pub enum AbradeKind {
     Attack,
     Defend,
+    Move,
 }
 
 fn abrade_hash(mut z: u64) -> u64 {
@@ -2925,14 +2926,25 @@ impl CharacterStats {
 
     /// Abrade worn equipment matching original `KItemSet.cpp` (`Attack`: Weapon 1/256;
     /// `Defend`: Head/Body/Belt/Cuff/Foot 1/64). Returns `(changed, notices)`.
+    /// Matches `data/client/settings/item/abraderate.ini` and `KItem::Abrade` (`0x08070380`) /
+    /// `KItemSet::GetAbradeRange` (`0x08081de0`):
+    /// - `[Attack]`: Weapon=256 (all others 0)
+    /// - `[Defend]`: Head/Body/Belt/Cuff=320, Foot=0
+    /// - `[Move]`: Foot=2560, Horse=5120 (only when mounted)
+    /// - `[Repair]`: WarningBaseline=5
     pub fn abrade_equipped(&mut self, kind: AbradeKind, seed: u64) -> (bool, Vec<String>) {
         let slots: &[(usize, u64)] = match kind {
             AbradeKind::Attack => &[(2, 256)],
-            AbradeKind::Defend => &[(0, 64), (3, 64), (4, 64), (5, 64), (9, 64)],
+            AbradeKind::Defend => &[(0, 320), (3, 320), (4, 320), (5, 320)],
+            AbradeKind::Move => &[(9, 2560), (10, 5120)],
         };
+        let is_mounted = self.horse;
         let mut changed = false;
         let mut notices = Vec::new();
         for &(slot, range) in slots {
+            if range == 0 || (kind == AbradeKind::Move && slot == 10 && !is_mounted) {
+                continue;
+            }
             let Some(item) = self.equipped.get_mut(slot).and_then(Option::as_mut) else {
                 continue;
             };
@@ -2948,7 +2960,7 @@ impl CharacterStats {
                         "Trang bị [{}] đã hỏng (độ bền 0/{})!",
                         item.name, item.max_durability
                     ));
-                } else if item.durability <= 3 {
+                } else if item.durability <= 5 {
                     notices.push(format!(
                         "Trang bị [{}] sắp hỏng (độ bền {}/{})!",
                         item.name, item.durability, item.max_durability
@@ -6427,6 +6439,89 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn abrade_matches_client_abraderate_ini_296() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        let mk = |uid: u32, dur: i32| crate::item::ItemInstance {
+            uid,
+            name: format!("eq_{uid}"),
+            genre: 0,
+            count: 1,
+            detail: 2,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 0,
+            price: 100,
+            base_price: 100,
+            icon: String::new(),
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: dur,
+            max_durability: 100,
+            width: 1,
+            height: 1,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            obj_idx: 0,
+            magic: Vec::new(),
+        };
+
+        // Foot (slot 9) must NEVER abrade on Defend (Foot=0 in abraderate.ini).
+        s.equipped[9] = Some(mk(9, 10));
+        for seed in 0..2000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Defend, seed).0, "Foot must not abrade on Defend");
+        }
+        assert_eq!(s.equipped[9].as_ref().unwrap().durability, 10);
+
+        // Horse (slot 10) must NOT abrade on Move when unmounted.
+        s.equipped[10] = Some(mk(10, 10));
+        s.horse = false;
+        s.equipped[9] = None;
+        for seed in 0..6000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Move, seed).0, "unmounted horse must not abrade");
+        }
+
+        // Defend abrading Head (slot 0) from 1 -> 0 emits broken notice and marks zero durability.
+        s.equipped[0] = Some(mk(0, 1));
+        let mut broke = false;
+        for seed in 0..5000u64 {
+            let (ch, notices) = s.abrade_equipped(AbradeKind::Defend, seed);
+            if ch {
+                assert!(notices.iter().any(|n| n.contains("đã hỏng")));
+                broke = true;
+                break;
+            }
+        }
+        assert!(broke, "Head must abrade with range 320");
+        assert_eq!(s.equipped[0].as_ref().unwrap().durability, 0);
+        assert!(s.equipped[0].as_ref().unwrap().is_broken());
+
+        // Indestructible (-1) never abrading.
+        let mut ind = mk(2, -1);
+        ind.max_durability = 100;
+        s.equipped[2] = Some(ind);
+        for seed in 0..2000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Attack, seed).0);
+        }
     }
 
     #[test]
