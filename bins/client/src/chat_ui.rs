@@ -149,6 +149,27 @@ const SYSTEM_COLOR: Color = Color::srgb(1.0, 249.0 / 255.0, 148.0 / 255.0);
 const LIST_COLUMNS: usize = (280.0 / CHAR_W) as usize;
 
 impl ChatState {
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn moved(&self) -> Vec2 {
+        self.moved
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub fn apply_saved(&mut self, moved: Option<Vec2>, height: Option<f32>) {
+        if let Some(m) = moved {
+            self.moved = m;
+        }
+        if let Some(h) = height {
+            self.height = h.clamp(HEIGHT_MIN, HEIGHT_MAX);
+        }
+    }
+
     /// What a player said. Their text is shown as it is: tags in it do nothing.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
@@ -283,9 +304,9 @@ impl ChatLayout {
             send: at(self.send, origin),
             menu: Rect4 {
                 x: channel.x,
-                y: channel.y - CHANNELS.len() as f32 * MENU_ROW.y,
+                y: channel.y - (CHANNELS.len() + 1) as f32 * MENU_ROW.y,
                 w: MENU_ROW.x,
-                h: CHANNELS.len() as f32 * MENU_ROW.y,
+                h: (CHANNELS.len() + 1) as f32 * MENU_ROW.y,
             },
             channel,
             top,
@@ -424,7 +445,7 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         let path = format!(r"\Spr\Ui3\主界面\主界面按钮-{}频道选择.spr", channel.icon);
         art(ChatPart::MenuIcon(i), path, 32);
     }
-    for i in 0..CHANNELS.len() {
+    for i in 0..=CHANNELS.len() {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
     }
@@ -517,6 +538,25 @@ fn select_channel(chat: &mut ChatState, i: usize) {
     }
 }
 
+fn select_menu(chat: &mut ChatState, team: &mut crate::team_ui::TeamState, i: usize) -> Option<&'static str> {
+    if i == CHANNELS.len() {
+        team.nearby_open = true;
+        team.panel_open = false;
+        team.nearby_scroll = 0;
+        Some("team_nearby")
+    } else {
+        if i < CHANNELS.len() { select_channel(chat, i); }
+        None
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ChatUiRes<'w> {
+    layout: Res<'w, ChatLayout>,
+    metrics: Res<'w, UiLayoutMetrics>,
+    windows: Res<'w, crate::window_drag::MovedWindows>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_chat_ui(
     f: Res<Form>,
@@ -528,13 +568,14 @@ pub fn update_chat_ui(
     p0: Res<crate::p0_ui::P0State>,
     net: Res<Net>,
     audio: Res<Audio>,
-    layout: Res<ChatLayout>,
-    metrics: Res<UiLayoutMetrics>,
+    res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     remote: Res<crate::RemotePlayers>,
     inv: Res<crate::inv_ui::InventoryState>,
+    mut team: ResMut<crate::team_ui::TeamState>,
 ) {
+    let ChatUiRes { layout, metrics, windows } = res;
     let notches: f32 =
         wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
     if !f.in_game {
@@ -563,13 +604,16 @@ pub fn update_chat_ui(
 
     let pressed = mouse.just_pressed(MouseButton::Left);
     if !mouse.pressed(MouseButton::Left) {
+        if matches!(chat.drag, Some(Drag::Move(_) | Drag::Size(_))) {
+            windows.save_layout(chat.moved, chat.height);
+        }
         chat.drag = None;
     }
     if let Some(p) = cursor.filter(|_| pressed && ui_pointer.allows_left(UiSurfaceKind::Chat)) {
-        let menu_row = (0..CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
+        let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
         let was_open = std::mem::take(&mut chat.menu);
         if let Some(i) = menu_row {
-            select_channel(chat, i);
+            if let Some(command) = select_menu(chat, &mut team, i) { let _ = net.tx.send(command.into()); }
         } else if parts.channel.contains(p) {
             chat.menu = !was_open;
         } else if parts.send.contains(p) {
@@ -736,7 +780,7 @@ pub fn sync_chat_ui(
             ChatPart::Menu => chat.menu.then_some(parts.menu),
             ChatPart::MenuRow(i) => {
                 let row = parts.menu_row(i);
-                let hot = CHANNELS[i].open && cursor.is_some_and(|p| row.contains(p));
+                let hot = CHANNELS.get(i).is_none_or(|c| c.open) && cursor.is_some_and(|p| row.contains(p));
                 fill = Some(if hot { Color::srgba(1.0, 1.0, 1.0, 0.15) } else { Color::NONE });
                 chat.menu.then_some(row)
             }
@@ -745,12 +789,12 @@ pub fn sync_chat_ui(
                 chat.menu.then_some(Rect4 { x: row.x + 1.0, y: row.y + 1.0, w: 20.0, h: 20.0 })
             }
             ChatPart::MenuLabel(i) => {
-                let color = if !CHANNELS[i].open {
+                let color = if CHANNELS.get(i).is_some_and(|c| !c.open) {
                     DIM
                 } else {
                     layout.channel_colors.get(i).map_or(Color::WHITE, |c| c.0)
                 };
-                text = Some(BitmapText { text: CHANNELS[i].label.into(), size: FONT, color, ..default() });
+                text = Some(BitmapText { text: CHANNELS.get(i).map_or("Người gần đó", |c| c.label).into(), size: FONT, color, ..default() });
                 let row = parts.menu_row(i);
                 chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 26.0, h: LINE_H })
             }
@@ -882,5 +926,24 @@ mod tests {
         let state = ChatState { draft: "một hai ba".into(), ..default() };
         assert_eq!(state.draft_tail(6), "hai ba");
         assert_eq!(state.draft_tail(50), "một hai ba");
+    }
+}
+
+#[cfg(test)]
+mod nearby_menu_tests {
+    use super::*;
+    #[test]
+    fn nearby_menu_opens_window_and_requests_snapshot_without_changing_channel() {
+        let mut chat = ChatState::default();
+        chat.channel = 1;
+        let mut team = crate::team_ui::TeamState::default();
+        team.panel_open = true;
+        team.nearby_scroll = 5;
+        assert_eq!(select_menu(&mut chat, &mut team, CHANNELS.len()), Some("team_nearby"));
+        assert!(team.nearby_open && !team.panel_open);
+        assert_eq!(team.nearby_scroll, 0);
+        assert_eq!(chat.channel, 1);
+        assert_eq!(select_menu(&mut chat, &mut team, 0), None);
+        assert_eq!(chat.channel, 0);
     }
 }

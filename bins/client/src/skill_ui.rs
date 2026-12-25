@@ -406,6 +406,7 @@ mod tests {
         world.init_resource::<crate::minimap::MinimapState>();
         world.init_resource::<crate::p0_ui::P0State>();
         world.init_resource::<crate::inv_ui::InventoryState>();
+        world.init_resource::<crate::hud_ui::MagicItemCatalog>();
         let top_surface = Some(match hit {
             SkillHit::Tile(_) => UiSurfaceKind::SkillPicker,
             _ => UiSurfaceKind::SkillsPanel,
@@ -555,7 +556,7 @@ mod tests {
         assert!(!c.ui().skills_open);
         c.ui().inventory_open = true;
         c.press(KeyCode::F5);
-        assert!(c.ui().skills_open && !c.ui().inventory_open);
+        assert!(c.ui().skills_open && c.ui().inventory_open);
         c.press(KeyCode::F2);
         assert!(c.ui().skills_open, "only F5 opens the window");
 

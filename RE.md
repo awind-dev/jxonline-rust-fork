@@ -638,6 +638,12 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
 | `LuaKillPlayer` | `0x08135e30` | Gây `200_000_000` sát thương vật lý lên chính người chơi qua `ReceiveDamage` (`ignore_defense = 1`, `ar = 50000`); nếu `m_FightMode == 0` thì `KNpc::DoDeath` (`0x0809def0`) giữ lại `1` sinh lực |
+| `KNpc::DoKnockBack` | `0x08099b80` | Đẩy lùi theo hướng ngược từ kẻ đánh, dùng `TestMovePos` (`0x08099900`) để dừng ở vật cản, đặt trạng thái `do_knockback` (`0x18`) và thời lượng `nTime` (tối thiểu 1 frame), broadcast lệnh `0x18` |
+| `KNpcAttribModify::ReturnresP` | `0x080acfc0` | `0xcd` (205): cộng vào `m_CurrentReturnResist`; trong `KNpc::CalcDamage` (`0x0809e790`), `damage_return` bị chặn kháng tối đa `0x5f` (95%) rồi áp tỷ lệ PK và `m_CurrentManaShield` |
+| `KNpcAttribModify::FatallyStrikeResP` | `0x080ad840` | `0xad` (173): cộng vào `m_CurrentFatallyStrikeRes`, dùng ở `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`) cho cả quái và người chơi |
+| `KProtocolProcess::StoreMoneyCommand` | `0x080f1ee0` | Gọi `KPlayer::CheckTrading` (`0x080bf4b0`) trước khi gọi `KItemList::ExchangeMoney` (`0x08076f50`) |
+| `KItemList::ExchangeMoney` | `0x08076f50` | Từ chối chuyển tiền giữa hành trang và rương khi `m_FightMode != 0` |
+| `LuaOpenBox` | `0x0813ee70` | Chỉ mở rương khi `m_FightMode == 0` (offset `0x15a0`) |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
@@ -1114,6 +1120,19 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Hao mòn trang bị theo `abraderate.ini` (`#296`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` và dữ liệu `data/client/settings/item/abraderate.ini`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemSet::GetAbradeRange` | `0x08081de0` | Tra bảng `abraderate.ini` theo loại `Attack=0`/`Defend=1`/`Move=2` và ô trang bị (`0` = không roll). | `player.rs` (`AbradeKind`, `abrade_equipped`) |
+| `KItem::Abrade(int nRange)` | `0x08070380` | `nRange == 0` hoặc `durability == -1` (bất hoại) hoặc `<= 0` thì bỏ qua; còn lại `g_Random(nRange) == 0` trừ `1` độ bền. | `player.rs` (`abrade_equipped`) |
+
+- Giá trị client SHXT 2006 (`data/client/settings/item/abraderate.ini`): `[Attack]` `Weapon=256`; `[Defend]` `Head/Body/Belt/Cuff=320`, `Foot=0`; `[Move]` `Foot=2560`, `Horse=5120` (khi đang cưỡi); `[Repair]` `WarningBaseline=5`.
+
+---
+
 ## Kênh chat gần, thời gian chờ và giới hạn độ dài (`#378`)
 
 Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
@@ -1270,6 +1289,19 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 
 ---
 
+## Thông báo boss xuất hiện và bị hạ (`#276`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaAddNpcEx(lua_State*)` | `0x0812b900` | Không gọi `AddGlobalNews`, `BroadcastGlobal` hay `SendSystemInfo`. Chỉ gọi `KNpcSet::Add`, `KNpcGold::SetGoldTypeAndBackData`/`RandChangeGold`, `KNpc::AppendBossProp` (`0x0809f360`). Tin xuất hiện do script Lua tự phát (ví dụ `callboss_incity.lua`). | `listen/commands.rs` (`NpcOp::Add` với `is_boss != 0`): theo dõi số tin `GlobalNews`/`GlobalCountNews` script đã phát; chỉ bổ sung `news 0` khi thiếu. |
+| `LuaAddNpc(lua_State*)` | `0x0813cf70` | Tương tự `LuaAddNpcEx`, không tự phát tin toàn máy chủ. | Như trên. |
+| `KNpc::AppendBossProp()` | `0x0809f360` | Chỉ gắn kỹ năng boss qua `KSkillList::SetNpcSkill`, không phát tin. | Không phát tin. |
+| `KNpc::OnDeathProcess()` | `0x0809dad0` | Không phát tin toàn máy chủ; chỉ chạy script `OnDeath` qua `KPlayer::ExecuteScript` (`0x080c8d30`, `0x080c8590`, `0x080c7760`). (Hai lời gọi `SendSystemInfo` trong `KNpc::DoDeath` tại `0x0809e218`/`0x0809e3b0` là thông báo người chơi chết trước `KPlayer::Revive`.) | `listen/combat_tick.rs` (`run_ondeath_script`): chuyển tiếp `outcome.broadcasts` của script `OnDeath`; chỉ bổ sung `news 0` cho boss Hoàng Kim (`npc_elite >= 2`) khi script không tự phát `GlobalNews`/`GlobalCountNews`. |
+
+---
+
 ## `LuaGetPlayerName` / `GetName` (`#293`)
 
 Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
@@ -1380,6 +1412,7 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KBuySell::Buy(int, int, int, int, int, int)` | `0x081fe950` | Chỉ bán món nằm trong cửa hàng đang mở (`buysell.txt`), tính giá theo `KGoods::GetPrice`. | `listen/commands.rs` (`buy`) |
 | `KGoods::GetPrice(CurrencyType)` | `0x082050e0` | Trả về giá bán của mặt hàng trong `goods.txt` (khi cột giá trống thì rơi về giá gốc của vật phẩm). | `item.rs` (`resolve_good_price`), `listen/commands.rs` (`buy` nhánh thuốc) |
 | `KBuySell::AddGoodsToPlayer(...)` | `0x081fc3c0` | Gọi `KItemSet::Add(pGoods, -1, ...)` giữ nguyên giá gốc của `KItem` từ bảng vật phẩm, không ghi đè bằng giá cửa hàng. | `item.rs` (`make_good_instance` đặt `ItemInstance.price = tpl.price`) |
+| `KBuySell::Sell(int, int, int)` | `0x081fbd50` | Kiểm tra sở hữu, `m_FightMode == 0`, không phải vật phẩm nhiệm vụ (`nItemGenre != 4`), không khóa/cấm bán và khớp cửa hàng `m_nBuyIdx`. Tính giá `KItem::GetPrice(pItem) / 4` (chia nguyên có dấu về 0, không ép tối thiểu 1). Bản gốc luôn gọi `KItemList::Remove` + `KItemSet::Remove` để bán cả chồng. Mở rộng Rust (`#475`): hỗ trợ `sell <uid> <qty>` qua cờ `shop_open <id> sell_qty=1`, tính tiền theo đúng số lượng bán `(price * qty) / 4`, chỉ xóa vật phẩm khi bán hết. | `item.rs` (`sell_price_for_qty`), `listen/commands.rs` (`sell`, `shop_open`) |
 
 ---
 
@@ -1404,3 +1437,56 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
 | `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
 | `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |
+
+---
+
+## Phần 21 - Huyền Thiên Vô Cực (630) / `DynamicMagicShieldV` (`#350`)
+
+Đối chiếu `re/dump/src/KNpcAttribModify.c` và `re/dump/src/KNpc_combat.c` (`re/dump/jx_linux_y`, 6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAttribModify::DynamicMagicShieldV` | `0x080acb80` | Slot `0xb5` (`181`): cộng `pMagic->nValue[0]` vào `m_CurrentDynamicMagicShield`. Trong dữ liệu SHXT 2006 (`kunlun.lua`, `Skills.txt`), skill `630` ghi tên `magicshield` (giá trị `50` / `230` / `370` / `550` ở cấp `1` / `10` / `15` / `20`, `v2 = -1`). | `aura.rs` (`extract_timed_bonus_from_attrs` đọc `dynamicmagicshield_v` và `magicshield`), `player.rs` (`dynamic_magic_shield`, attr `181`) |
+| `KNpc::ReceiveDamage` | `0x080a1dd0` | Tính `nTotalDamage` là tổng trung bình `(min + max) / 2` dương của 4 kênh không phải độc (`damage_physics`, `damage_cold`, `damage_fire`, `damage_light`; bỏ qua `7 = damage_poison`). Truyền `&local_1c` cho các kênh này và `NULL` cho độc sát và phản đòn. | `combat.rs` (`damage_channels`, `apply_npc_skill_hit_to_player_with_team`), `pk.rs` (`strike_detailed`) |
+| `KNpc::CalcDamage` | `0x0809e790` | Khi `m_CurrentDynamicMagicShield > 0` và `nTotalDamage > 0`, giảm từng phần **trước khi tính kháng**: `dmg = dmg - (shield * avg) / nTotalDamage`, nếu `<= 0` thì giữ `1` cho phần đó. Khiên **không** bị tiêu hao. Không áp `returnres_p` (ngoài phạm vi SHXT). | `combat.rs` (`apply_dynamic_magic_shield`), `client/src/skill_tooltip.rs` (fallback `dynamicmagicshield_v` ↔ `magicshield`) |
+
+---
+
+## Điều kiện nâng cấp skill theo `LevelUpScript` (`#329`)
+
+Đối chiếu `KPlayer::AddSkillPoint` (`0x080ca3e0`) trong `re/dump/jx_linux_y`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::AddSkillPoint` | `0x080ca3e0` | Tìm skill trong `KSkillList` (`FindSame`), kiểm tra cờ không nâng cấp được và `IsExpSkill` (nếu `0` thì kiểm tra đủ điểm `m_nSkillPoint >= nAddPoint`). Lấy `ISkill::GetSkillLevelUpScriptId()` (vtable `+0x54`): nếu `!= 0`, gọi `KPlayer::ExecuteScript(scriptId, "main", nAddPoint, 0)`, đọc lại cấp từ `KSkillList`, gửi gói đồng bộ `0x5e` và **thoát ngay** (không chạy kiểm tra `max_level`, `req_level` hay `IncreaseLevel` / trừ điểm trong C++). Script tự gọi `AddMagic`, `AddMagicPoint(-1)` và `Msg2Player`. | `player.rs` (`SkillDef::level_up_script`), `listen/commands.rs` (`add_skill_with_script`) |
+| `KSkill::GetSkillLevelUpScriptId` | `0x08107e30` | Trả `m_dwSkillLevelUpScriptID` đọc từ cột `LevelUpScript` trong `Skills.txt` (5 skill SHXT: `332`, `351`, `390`, `391`, `394`). | `player.rs` (`PlayerTables::load`) |
+
+---
+
+## Thiên Nhẫn ngoại công Chiến Nhẫn 135, 141, 142, 361 (`#238`)
+
+Đối chiếu `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `data/client/settings/skills.txt`:
+
+| Kỹ năng | ID | `Child` | `Form` / `Num` | `Rad` | `EqtLimit` | `IsUseAR` | Hàm gốc liên quan |
+|---|---|---|---|---|---|---|---|
+| Tàn Dương Như Huyết | `135` | `54` | `1` / `1` | `270` | `3` (mâu) | `0` | `KSkill::Cast` (`0x08105b70`), `KSkill::CastMissles` (`0x081039e0`) |
+| Liệt Hỏa Tình Thiên | `141` | `56` | `3` / `16` | `300` | `3` (mâu) | `0` | `KSkill::CastCircle` (`0x08106490`) |
+| Thâu Thiên Hoán Nhật | `142` | `69` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+| Vân Long Kích | `361` | `169` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+
+- Cả 4 kỹ năng đều yêu cầu cầm mâu (`EqtLimit=3`, thiếu/sai vũ khí trả `fail wrong_weapon`).
+- Đạn vòng `141` tỏa đúng 16 viên theo `KSkill::CastCircle` (`0x08106490`) và bị chặn trong khu an toàn (`fight_state == 0` trả `fail safe_zone`).
+- `142` và `361` có `IsUseAR=1` (tung roll chính xác theo AR vs né tránh/def mục tiêu); `135` và `141` có `IsUseAR=0` (không trượt do AR).
+- Đã kiểm chứng đầy đủ qua scenario test headless `scenario_pve_tianren_238_full` trong `bins/gameserver/src/listen/tests/scenario.rs`.
+
+---
+
+## Phần 22 - Thanh ô nhanh 1-9 (`KItemList` immediacy bar, `#485`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemList::_CheckIsImmediaItemSkill` | `0x08075cb0` | Chỉ cho đặt vật phẩm `1×1` (`nWidth < 2 && nHeight < 2`) thuộc `nItemGenre == 1` (thuốc), `5` (Thổ Địa Phù), hoặc `6` (`magicscript`) khi `m_aryBaseAttrib[4].nValue[0] != 0` (cột `参数5(是否可放快捷栏)` trong `magicscript.txt`). Nếu `>= 2` gửi gói `0x8e` từ chối. | `bins/gameserver/src/item.rs` (`SimpleItemTemplate::quickbar_allowed`, `ItemCatalog::validate_quickbar_item`), `bins/client/src/hud_ui.rs` (`MagicItemCatalog::can_bind_item`) |
+| `KItemList::_CheckImmediaSameGDPItem` | `0x08075e40` | Quét `m_Room[5]` (`nX = 0..9`, bỏ qua ô trống và skill có bit `0x4000000`), trả `1` nếu đã tồn tại cùng bộ `(nItemGenre, nDetailType, nParticularType)`. | `bins/gameserver/src/player.rs` (`has_duplicate_quick_gdp`) |
+| `KItemList::_CheckImmediaExchange` | `0x08075ed0` | Từ chối khi `KPlayer::CheckTrading != 0`; kiểm tra `_CheckIsImmediaItemSkill(5, hand, 1)` và `!_CheckImmediaSameGDPItem(hand, 1)`. | `bins/gameserver/src/listen/commands.rs` (`bindpotion`) |
+| `KItemList::ExchangeItemHand` (`case 7`) | `0x0807e180` | Nhấc, đặt và hoán đổi vật phẩm `1×1` trong `m_Room[5]` (`nPlace = 7`); từ chối khi đang giao dịch (`CheckTrading`), kích thước `>= 2`, trùng GDP (`CheckSameParticularType`) hoặc `genre == 6` thiếu cờ `m_aryBaseAttrib[4].nValue[0]`. | `bins/gameserver/src/listen/commands.rs` (`swapqpot`, `clearqpot`), `bins/client/src/hud_ui.rs` (`HeldOrigin::QuickSlot`) |
+| `KItemList::EatMecidine` | `0x0807c190` / `0x0807c830` | Hỗ trợ `nPlace == 7` cho `genre == 1, 5, 6`. Với `genre == 6`, `detail == 1 \| 2`: gọi Lua `"main"`, tiêu hao 1 đơn vị khi script trả về `0` (nếu trả khác `0` hoặc gọi lỗi thì giữ nguyên); đứng dậy nếu đang `do_sit`. Ghi chú: nhánh `detail == 0` (thi triển skill theo `参数1`) và gắn skill vào ô nhanh (`SetImmediaObj` `nType == 4`) nằm ngoài phạm vi `#485`. | `bins/gameserver/src/listen/commands.rs` (`usepotion`, `execute_magic_script_item`) |

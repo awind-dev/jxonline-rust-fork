@@ -961,6 +961,28 @@ pub struct ScriptOutcome {
     pub npc_ops: Vec<NpcOp>,
 }
 
+impl ScriptOutcome {
+    /// Number of server-wide news broadcasts (`AddGlobalNews` / `AddGlobalCountNews`) emitted by this script call.
+    pub fn global_news_count(&self) -> usize {
+        self.broadcasts
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    BroadcastOp::GlobalNews { .. } | BroadcastOp::GlobalCountNews { .. }
+                )
+            })
+            .count()
+    }
+
+    /// True if this script call emitted at least one `AddGlobalNews` or `AddGlobalCountNews`.
+    pub fn has_global_news(&self) -> bool {
+        self.global_news_count() > 0
+    }
+}
+
+pub(crate) use api::dialog::truncate_utf8_bytes;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BroadcastOp {
     /// `Msg2SubWorld(msg)` (`0x0811bd10`) -> `KPlayerChat::SendSystemInfo(0, 0, ...)`.

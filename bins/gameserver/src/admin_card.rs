@@ -736,11 +736,18 @@ fn spawn_gold_boss(role: &Role, world: &World) -> (String, bool) {
     boss.apply_gold_template(tpl_idx, &world.gold_templates.rows[tpl_idx]);
     boss.elite = 2;
     boss.name = format!("[Hoàng Kim] {}", boss.base_name);
+    let boss_world = boss.world;
+    let boss_name = boss.name.clone();
     let msg = format!(
         "dlg_close\nmsg Đã triệu hồi {} (cấp {}, HP {}).\n",
         boss.name, boss.level, boss.hp_max
     );
     npcs.push(boss);
+    drop(npcs);
+    crate::listen::broadcast_global_news(
+        world,
+        &crate::listen::boss_spawn_news_msg(world, boss_world, &boss_name),
+    );
     (msg, false)
 }
 

@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(back.max_item_uid(), 43);
         assert_eq!(back.bag[0].genre, 1);
         assert_eq!(back.bag[0].count, 5);
-        assert_eq!(back.quick_potions[2], Some(QuickPotionRef { genre: 1, detail: 2, level: 1 }));
+        assert_eq!(back.quick_potions[2], Some(QuickPotionRef { genre: 1, detail: 2, particular: 0, level: 1 }));
 
         // Backwards-compatibility: legacy JSON without genre/count/quick_potions still loads cleanly.
         let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn quick_slots_load_from_three_or_nine_and_reject_more() {
         let mut role = sample_role();
-        role.quick_potions[8] = Some(QuickPotionRef { genre: 5, detail: 0, level: 1 });
+        role.quick_potions[8] = Some(QuickPotionRef { genre: 5, detail: 0, particular: 0, level: 1 });
         let mut json = serde_json::to_value(&role).unwrap();
         assert_eq!(json["quick_potions"].as_array().unwrap().len(), QUICK_SLOTS);
         assert_eq!(serde_json::from_value::<RoleData>(json.clone()).unwrap(), role);
@@ -224,6 +224,25 @@ mod tests {
 
         json["quick_potions"] = serde_json::json!(vec![(); QUICK_SLOTS + 1]);
         assert!(serde_json::from_value::<RoleData>(json).is_err());
+    }
+
+    #[test]
+    fn quick_potion_ref_loads_legacy_without_particular_or_genre_and_round_trips_magicscript() {
+        let mut role = sample_role();
+        role.quick_potions[4] = Some(QuickPotionRef { genre: 6, detail: 1, particular: 22, level: 1 });
+        let mut json = serde_json::to_value(&role).unwrap();
+        assert_eq!(serde_json::from_value::<RoleData>(json.clone()).unwrap(), role);
+
+        // Simulate legacy RoleData entries saved before `particular` (and even `genre`) existed.
+        let arr = json["quick_potions"].as_array_mut().unwrap();
+        arr[0] = serde_json::json!({ "detail": 0, "level": 3 });
+        arr[1] = serde_json::json!({ "genre": 5, "detail": 0, "level": 1 });
+        arr[2] = serde_json::json!({ "genre": 1, "detail": 2, "level": 5 });
+        let legacy: RoleData = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.quick_potions[0], Some(QuickPotionRef { genre: 1, detail: 0, particular: 0, level: 3 }));
+        assert_eq!(legacy.quick_potions[1], Some(QuickPotionRef { genre: 5, detail: 0, particular: 0, level: 1 }));
+        assert_eq!(legacy.quick_potions[2], Some(QuickPotionRef { genre: 1, detail: 2, particular: 0, level: 5 }));
+        assert_eq!(legacy.quick_potions[4], Some(QuickPotionRef { genre: 6, detail: 1, particular: 22, level: 1 }));
     }
 
     #[test]

@@ -65,13 +65,28 @@ impl TeamState {
 
 /// `[Main]` of `UiTeamManage.ini`, copied from the VLOFFLINE client with the original names.
 const PANEL_IMG: &str = r"\Spr\Ui3\组队\组队2.spr";
-const PANEL_W: f32 = 340.0;
+pub(crate) const PANEL_W: f32 = 340.0;
 /// The art height. `[Main]` says 257, but the art is 229 and has the buttons drawn in.
-const PANEL_H: f32 = 229.0;
+pub(crate) const PANEL_H: f32 = 229.0;
 /// Asks the server for the `NearbyList` lines.
 const NEARBY_CMD: &str = "team_nearby";
 /// Original pixels (800x600 UI) scaled like the Esc menu.
-const SCALE: f32 = 1.24;
+pub(crate) const SCALE: f32 = 1.24;
+
+pub(crate) fn is_bare_at(p_scaled: Vec2) -> bool {
+    let p = p_scaled / SCALE;
+    if p.x < 0.0 || p.y < 0.0 || p.x >= PANEL_W || p.y >= PANEL_H {
+        return false;
+    }
+    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
+    let on_members = inside(LIST_LEFT, LIST_TOP, LIST_W, 140.0);
+    let on_nearby = inside(NEAR_LEFT, LIST_TOP, NEAR_W, 140.0);
+    let on_btn = PanelBtn::ALL.into_iter().any(|b| {
+        let s = b.spec();
+        inside(s.left, s.top, s.w, s.h)
+    });
+    !(on_members || on_nearby || on_btn)
+}
 /// Above other windows, below the menu and the invite prompt.
 const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
 /// `[MemberList]`: 8 lines fit 140 px (leader + 7 members).
@@ -213,9 +228,8 @@ pub fn spawn_team_panel(
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Percent(50.0),
-                margin: UiRect { left: px(-PANEL_W / 2.0), top: px(-PANEL_H / 2.0), ..default() },
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
                 width: px(PANEL_W),
                 height: px(PANEL_H),
                 display: Display::None,
@@ -349,6 +363,7 @@ pub fn update_team_panel(
         team.panel_open = !team.panel_open;
         audio.play_ui(UiSound::WndOpenClose);
         if team.panel_open {
+            team.nearby_open = false;
             let _ = net.tx.send(NEARBY_CMD.into());
         }
     }

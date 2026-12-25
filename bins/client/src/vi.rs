@@ -431,6 +431,7 @@ pub fn skill_name(id: u16, raw: &str) -> String {
         182 => "Ngũ Lôi Chính Pháp",
         183 => "Tuế Nguyệt Vô Tình Phù",
         184 => "Kim Thiền Thoát Xác",
+        630 => "Huyền Thiên Vô Cực",
         // Khinh công & phụ trợ
         210 => "Khinh Công",
         229 => "Côn Bổng Công Kích",
