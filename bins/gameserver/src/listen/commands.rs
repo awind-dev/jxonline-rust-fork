@@ -3090,6 +3090,21 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.last_combat_tick = now;
                 role.stat_dirty = true;
 
+                let resolved = d.clone();
+                let mut out = String::new();
+                flush_pending(role, &world.player_tables, &mut out);
+                out.push_str(&format!(
+                    "{}ok cast {skill_id}\n",
+                    role.stats.stat_line(&world.player_tables)
+                ));
+                let caster_hash = crate::team::fnv1a(&name);
+                let aact = action_kind_for_skill(&world.player_tables, skill_id);
+                let srv = if resolved.uses_server_missiles() { " srv" } else { "" };
+                let cast_line =
+                    format!("pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}{srv}\n");
+                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+                // Release `accounts` before spawning: `spawn_skill_missiles` locks it to push `mnew`.
+                drop(accounts);
                 spawn_ring_missiles(
                     world,
                     &name,
@@ -3098,7 +3113,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     cx,
                     cy,
                     lv,
-                    d,
+                    &resolved,
                     player_ar,
                     seed,
                     uses_ar,
@@ -3109,19 +3124,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     prev_temps,
                     now,
                 );
-
-                let mut out = String::new();
-                flush_pending(role, &world.player_tables, &mut out);
-                out.push_str(&format!(
-                    "{}ok cast {skill_id}\n",
-                    role.stats.stat_line(&world.player_tables)
-                ));
-                let caster_hash = crate::team::fnv1a(&name);
-                let aact = action_kind_for_skill(&world.player_tables, skill_id);
-                let cast_line =
-                    format!("pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
-                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
-                drop(accounts);
                 return out;
             }
             let msg = if is_aura {
@@ -3456,8 +3458,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .clamp(180, 1200) as u32;
                 let aact = action_kind_for_skill(&world.player_tables, skill_id);
                 let caster_hash = crate::team::fnv1a(&name);
-                // `srv`: this cast has real missiles, which the client draws from `mnew`.
-                let srv = if crate::player::is_server_drawn_skill(skill_id) { " srv" } else { "" };
+                let missile = sdef
+                    .filter(|d| !CharacterStats::is_basic_attack(skill_id) && d.uses_server_missiles())
+                    .map(|d| {
+                        let root = world.root.lock().expect("root");
+                        d.resolved_at_level(&root, skill_lv)
+                    })
+                    .filter(|d| d.uses_server_missiles());
+                // `srv`: send the same decision to the client that the server uses to spawn missiles.
+                let srv = if missile.is_some() { " srv" } else { "" };
                 pending_cast_push = Some((
                     tworld,
                     format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
@@ -3520,18 +3529,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     || sdef.is_some_and(|d| d.is_use_ar);
 
                 // Persistent areas and moving missiles share the server tick path.
-                if let Some(d) = sdef.filter(|d| {
-                    !CharacterStats::is_basic_attack(skill_id)
-                        && (d.uses_server_missiles()
-                            || (d.child_skill_id > 0
-                                && crate::player::is_target_zone_skill(skill_id)
-                                && !d.client_send))
-                }) {
+                if let Some(resolved) = missile {
                     drop(npcs);
-                    let resolved = {
-                        let root = world.root.lock().expect("root");
-                        d.resolved_at_level(&root, skill_lv)
-                    };
                     let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
                     let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
                     if abraded {

@@ -85,7 +85,7 @@ pub(crate) struct ActiveMissile {
     pub angle: f64,
     pub orbit_radius: f64,
     pub rolled_back: bool,
-    /// Skill data at the cast level, only for `is_tangmen_missile_skill`: these missiles
+    /// Skill data at the cast level, for a configured server missile. These missiles
     /// follow the `KMissle` timing and event rules exactly.
     pub exact: Option<std::sync::Arc<crate::player::SkillDef>>,
     /// Camp and PK mode of the caster (`m_btOwerCamp`, `m_btOwerPKFlag`), read on the first tick.
@@ -793,8 +793,7 @@ pub(super) fn spawn_skill_missiles(
     event_depth: u8,
     now: u64,
 ) {
-    let exact = crate::player::is_tangmen_missile_skill(skill_id)
-        .then(|| std::sync::Arc::new(sdef.clone()));
+    let exact = sdef.uses_server_missiles().then(|| std::sync::Arc::new(sdef.clone()));
     let side = sdef.child_skill_num.max(1) as usize;
     // `KSkill::CastZone` (`0x08107340`): `ChildSkillNum` is the side of a square of cells.
     let is_grid = exact.is_some() && matches!(sdef.missles_form, 5..=7);
@@ -825,7 +824,7 @@ pub(super) fn spawn_skill_missiles(
     } else {
         0
     };
-    let drawn = crate::player::is_server_drawn_skill(skill_id);
+    let drawn = exact.is_some();
     let caster = crate::team::fnv1a(acct);
     let mut announce: Vec<String> = Vec::new();
     let is_trap = crate::player::is_trap_skill(skill_id);
@@ -865,7 +864,7 @@ pub(super) fn spawn_skill_missiles(
             }
             // 2: SKILL_MF_Spread — fan spread around aim direction
             2 => {
-                let step_rad = if matches!(skill_id, 336 | 341 | 342) {
+                let step_rad = if exact.is_some() {
                     // `KSkill::CastSpread` (`0x08105f00`): `Param1` counts steps of 1/64 turn.
                     sdef.param1 as f64 * std::f64::consts::TAU / 64.0
                 } else if sdef.param1 > 0 {
@@ -1746,11 +1745,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         let Some(esdef) = world.player_tables.skill_def(ev.event_skill_id) else {
             continue;
         };
-        let resolved = crate::player::is_tangmen_missile_skill(ev.event_skill_id).then(|| {
+        let resolved = {
             let root = world.root.lock().expect("root");
             esdef.resolved_at_level(&root, ev.event_skill_lv)
-        });
-        let esdef = resolved.as_ref().unwrap_or(esdef);
+        };
+        let esdef = &resolved;
         let (eval_dmg, player_ar) = {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
