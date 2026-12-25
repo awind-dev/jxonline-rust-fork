@@ -1916,6 +1916,47 @@ pub fn apply_mana_shield(dmg: i32, mana: i32, mana_shield_pct: i32) -> (i32, i32
     }
 }
 
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`, `m_CurrentDynamicMagicShield`):
+/// reduces each non-poison damage channel before resistance by
+/// `shield * dmg / total_non_poison_dmg`, clamped to at least `1` when `dmg > 0`.
+/// Never consumes the shield pool.
+pub fn apply_dynamic_magic_shield(dmg: i32, shield: i32, total_dmg: i32) -> i32 {
+    if dmg <= 0 || shield <= 0 || total_dmg <= 0 {
+        return dmg;
+    }
+    let reduce = (i64::from(shield) * i64::from(dmg) / i64::from(total_dmg)) as i32;
+    (dmg - reduce).max(1)
+}
+
+/// Consolidates evaluated hit damage into `[phys, cold, fire, light, poison]`,
+/// folding `elem_channels` (or `(elem_dmg, elem)` fallback) and `eq_*` lines.
+pub fn damage_channels(eval: &crate::player::EvaluatedSkillDamage) -> [i32; 5] {
+    let mut ch = [
+        eval.phys_dmg.max(0),
+        eval.eq_cold.max(0),
+        eval.eq_fire.max(0),
+        eval.eq_light.max(0),
+        eval.eq_poison.max(0),
+    ];
+    if eval.elem_channels.iter().any(|&v| v > 0) {
+        ch[0] = ch[0].saturating_add(eval.elem_channels[0].max(0));
+        ch[1] = ch[1].saturating_add(eval.elem_channels[1].max(0));
+        ch[2] = ch[2].saturating_add(eval.elem_channels[2].max(0));
+        ch[3] = ch[3].saturating_add(eval.elem_channels[3].max(0));
+        ch[4] = ch[4].saturating_add(eval.elem_channels[4].max(0));
+    } else if eval.elem_dmg > 0 {
+        let idx = match eval.elem {
+            None => 0,
+            Some(crate::player::SkillElement::Cold) => 1,
+            Some(crate::player::SkillElement::Fire) => 2,
+            Some(crate::player::SkillElement::Light) => 3,
+            Some(crate::player::SkillElement::Poison) => 4,
+        };
+        ch[idx] = ch[idx].saturating_add(eval.elem_dmg);
+    }
+    ch
+}
+
 /// Mirrors elemental armor absorption (`KNpc.cpp:2156-2225`, attrs `129..=133`):
 /// returns `(remaining_damage, remaining_armor)`.
 pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
@@ -2332,10 +2373,17 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     } else {
         0
     };
+    let ch = damage_channels(eval);
+    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
     let mitigate = |amount: i32, elem: Option<crate::player::SkillElement>| -> i32 {
         if amount <= 0 {
             return 0;
         }
+        let amount = if elem == Some(crate::player::SkillElement::Poison) {
+            amount
+        } else {
+            apply_dynamic_magic_shield(amount, eb.dynamic_magic_shield, total_non_poison)
+        };
         let (base_res, armor) = match elem {
             None => (rphy, eb.physics_armor_v),
             Some(crate::player::SkillElement::Cold) => (rcold, eb.cold_armor_v),
@@ -2354,16 +2402,14 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         );
         apply_elemental_armor(after_res, armor).0
     };
-    let m_phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), eval.deadly_pct, seed ^ 0xC817);
-    let m_elem = mitigate(eval.elem_dmg, eval.elem);
-    let m_eq_fire = mitigate(eval.eq_fire, Some(crate::player::SkillElement::Fire));
-    let m_eq_cold = mitigate(eval.eq_cold, Some(crate::player::SkillElement::Cold));
-    let m_eq_light = mitigate(eval.eq_light, Some(crate::player::SkillElement::Light));
-    let m_eq_poison = mitigate(eval.eq_poison, Some(crate::player::SkillElement::Poison));
-    let phys = m_phys;
-    let channels = [m_phys, m_elem, m_eq_fire, m_eq_cold, m_eq_light, m_eq_poison];
-    let total = (phys + m_elem + m_eq_fire + m_eq_cold + m_eq_light + m_eq_poison)
-        .max(if eval.phys_dmg > 0 || eval.elem_dmg > 0 { 1 } else { 0 });
+    let phys = apply_deadly_strike(mitigate(ch[0], None), eval.deadly_pct, seed ^ 0xC817);
+    let m_cold = mitigate(ch[1], Some(crate::player::SkillElement::Cold));
+    let m_fire = mitigate(ch[2], Some(crate::player::SkillElement::Fire));
+    let m_light = mitigate(ch[3], Some(crate::player::SkillElement::Light));
+    let m_poison = mitigate(ch[4], Some(crate::player::SkillElement::Poison));
+    let channels = [phys, m_cold, m_fire, m_light, m_poison];
+    let total = (phys + m_cold + m_fire + m_light + m_poison)
+        .max(if ch.iter().any(|&v| v > 0) { 1 } else { 0 });
 
     apply_hit_element_effects(
         &mut role.status,
@@ -5074,5 +5120,195 @@ pc\战斗_wul20_罗宵七鬼.lua"
         let empty = HashMap::new();
         let (fx, fy) = knockback_pos(start_x, start_y, atk_x, atk_y, 64, 53, &empty);
         assert_eq!((fx, fy), (164, 100));
+    }
+
+    #[test]
+    fn dynamic_magic_shield_formula_and_pve_350() {
+        use crate::item::{ItemInstance, MagicLine};
+        use crate::player::{AuraStateBonus, CharacterStats, EvaluatedSkillDamage, PlayerTables, SkillElement};
+        use std::sync::atomic::AtomicU32;
+
+        // Pure formula checks for lv 1 (50), lv 10 (230), lv 20 (550).
+        for (shield, want_single) in [(50, 950), (230, 770), (550, 450)] {
+            assert_eq!(apply_dynamic_magic_shield(1000, shield, 1000), want_single);
+            let p = apply_dynamic_magic_shield(600, shield, 1000);
+            let l = apply_dynamic_magic_shield(400, shield, 1000);
+            assert_eq!(p + l, want_single);
+        }
+        assert_eq!(apply_dynamic_magic_shield(300, 550, 300), 1);
+        assert_eq!(apply_dynamic_magic_shield(100, 550, 300), 1);
+        assert_eq!(apply_dynamic_magic_shield(200, 550, 300), 1);
+        assert_eq!(apply_dynamic_magic_shield(100, 0, 100), 100);
+
+        let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let make_role = |shield: i32, extra_lines: Vec<MagicLine>| {
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.life_max = 5000;
+            stats.life = 5000;
+            stats.fight_state = 1;
+            if shield > 0 {
+                stats.passive_bonuses.push((
+                    630,
+                    1,
+                    AuraStateBonus {
+                        dynamic_magic_shield: shield,
+                        ..Default::default()
+                    },
+                ));
+            }
+            if !extra_lines.is_empty() {
+                stats.equipped[0] = Some(ItemInstance {
+                    uid: 1,
+                    name: "TestEquip".into(),
+                    genre: 0,
+                    count: 1,
+                    detail: 0,
+                    particular: 0,
+                    series: 0,
+                    level: 1,
+                    req_level: 1,
+                    req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
+                    req_faction: None,
+                    quality: 1,
+                    price: 0,
+                    base_price: 0,
+                    icon: String::new(),
+                    obj_idx: 0,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    attack_rating_pct: 0,
+                    durability: 100,
+                    max_durability: 100,
+                    width: 1,
+                    height: 1,
+                    grid_x: 0,
+                    grid_y: 0,
+                    grid_tab: 0,
+                    gold_id: 0,
+                    ma_levels: [0; 6],
+                    gold_set_id: 0,
+                    gold_set_total: 0,
+                    magic_level_sum: 0,
+                    magic: extra_lines,
+                    magic_times: Vec::new(),
+                });
+            }
+            crate::listen::Role {
+                name: "Kunlun".into(),
+                world: 53,
+                x: 100,
+                y: 100,
+                stats,
+                stat_dirty: false,
+                inv_dirty: false,
+                last_combat_tick: 0,
+                last_trap_id: 0,
+                dialog: None,
+                pending_events: Vec::new(),
+                pending_msgs: Vec::new(),
+                pending_warp: None,
+                open_box_at: None,
+                open_shop_at: None,
+                open_shop_id: 0,
+                open_ktc: false,
+                active_aura: None,
+                status: CombatStatus::default(),
+                last_move_at: None,
+                last_attack_at: None,
+                last_chat_tick: None,
+                pk_switch_at: None,
+                revenge: None,
+                dir: 0,
+                last_pushed_sflags: 0,
+                team_id: 0,
+            }
+        };
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let leaders = HashMap::new();
+
+        // Single-element and two-element hits at lv 1 (50), 10 (230), 20 (550).
+        let (base_rphy, _, base_rlight, _, base_rpois) = make_role(0, vec![]).stats.resistances(&tables);
+        for shield in [50, 230, 550] {
+            let mut r1 = make_role(shield, vec![]);
+            let single = EvaluatedSkillDamage {
+                phys_dmg: 1000,
+                ..Default::default()
+            };
+            let want_single = (1000 - shield) * (100 - base_rphy) / 100;
+            apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "kl", &mut r1, &tables, &mut ground, &next_uid, &leaders, &single, false, false, 1,
+            );
+            assert_eq!(5000 - r1.stats.life, want_single, "PvE single shield={shield}");
+
+            // Shield is NOT consumed across consecutive hits.
+            apply_npc_skill_hit_to_player(
+                120, 1, 0, 1000, None, "kl", &mut r1, &tables, &mut ground, &next_uid, &leaders, &single, false, false, 2,
+            );
+            assert_eq!(5000 - r1.stats.life, want_single * 2, "PvE shield must persist");
+
+            // Two-element hit with +50% phys resist (attr 104) proves shield runs BEFORE resistance.
+            let mut r2 = make_role(shield, vec![MagicLine { attr_id: 104, val: 50, param3: 0 }]);
+            let (r2_phy, _, r2_light, ..) = r2.stats.resistances(&tables);
+            let p_after_shield = 600 - shield * 600 / 1000;
+            let l_after_shield = 400 - shield * 400 / 1000;
+            let want_two_with_res = p_after_shield * (100 - r2_phy) / 100 + l_after_shield * (100 - r2_light) / 100;
+            let two = EvaluatedSkillDamage {
+                phys_dmg: 600,
+                elem_dmg: 400,
+                elem: Some(SkillElement::Light),
+                ..Default::default()
+            };
+            apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "kl", &mut r2, &tables, &mut ground, &next_uid, &leaders, &two, false, false, 1,
+            );
+            assert_eq!(5000 - r2.stats.life, want_two_with_res, "PvE two-elem shield={shield}");
+        }
+
+        // Below-shield hits leave 1 point (before resist) for each non-poison channel.
+        let mut r_low1 = make_role(550, vec![]);
+        let low_single = EvaluatedSkillDamage { phys_dmg: 300, ..Default::default() };
+        apply_npc_skill_hit_to_player(
+            100, 1, 0, 1000, None, "kl", &mut r_low1, &tables, &mut ground, &next_uid, &leaders, &low_single, false, false, 1,
+        );
+        assert_eq!(5000 - r_low1.stats.life, (1 * (100 - base_rphy) / 100).max(1));
+
+        let mut r_low2 = make_role(550, vec![]);
+        let low_two = EvaluatedSkillDamage {
+            phys_dmg: 100,
+            elem_dmg: 200,
+            elem: Some(SkillElement::Light),
+            ..Default::default()
+        };
+        apply_npc_skill_hit_to_player(
+            100, 1, 0, 1000, None, "kl", &mut r_low2, &tables, &mut ground, &next_uid, &leaders, &low_two, false, false, 1,
+        );
+        assert_eq!(
+            5000 - r_low2.stats.life,
+            (1 * (100 - base_rphy) / 100).max(1) + (1 * (100 - base_rlight) / 100).max(1)
+        );
+
+        // Poison channel is excluded from total_non_poison and is NOT reduced by dynamic shield.
+        let mut r_pois = make_role(230, vec![]);
+        let with_poison = EvaluatedSkillDamage {
+            phys_dmg: 600,
+            elem_dmg: 400,
+            elem: Some(SkillElement::Poison),
+            ..Default::default()
+        };
+        apply_npc_skill_hit_to_player(
+            100, 1, 0, 1000, None, "kl", &mut r_pois, &tables, &mut ground, &next_uid, &leaders, &with_poison, false, false, 1,
+        );
+        assert_eq!(
+            5000 - r_pois.stats.life,
+            370 * (100 - base_rphy) / 100 + 400 * (100 - base_rpois) / 100
+        );
     }
 }

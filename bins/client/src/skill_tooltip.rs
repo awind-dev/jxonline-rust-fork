@@ -511,7 +511,15 @@ impl SkillTexts {
     }
 
     fn attrib(&self, attr: &SkillAttrib) -> Option<String> {
-        let text = self.magic.get(&attr.name).filter(|t| !t.is_empty())?;
+        let text = self
+            .magic
+            .get(&attr.name)
+            .or_else(|| match attr.name.as_str() {
+                "dynamicmagicshield_v" => self.magic.get("magicshield"),
+                "magicshield" => self.magic.get("dynamicmagicshield_v"),
+                _ => None,
+            })
+            .filter(|t| !t.is_empty())?;
         Some(magic_text(text, attr))
     }
 }
@@ -972,6 +980,33 @@ mod tests {
         assert_eq!(text("Thời gian choáng: #d1~%", 5), "Thời gian choáng: -5%");
         assert_eq!(text("Thời gian trúng độc: #d1~%", -100), "Thời gian trúng độc: -100%");
         assert_eq!(text("Băng sát: #d1- đến #d3- điểm", 2), "Băng sát: 2 đến 9 điểm");
+    }
+
+    #[test]
+    fn dynamic_magic_shield_falls_back_between_magicshield_keys_350() {
+        let mut texts = SkillTexts::default();
+        texts.magic.insert("magicshield".into(), "Nội lực hộ thân: #d1+ điểm".into());
+        for name in ["magicshield", "dynamicmagicshield_v"] {
+            let attr = SkillAttrib { name: name.into(), v1: 230, v2: -1, v3: 0 };
+            assert_eq!(texts.attrib(&attr).as_deref(), Some("Nội lực hộ thân: +230 điểm"));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn kunlun_630_tooltip_shows_magicshield_values_350() {
+        let Some(mut d) = data() else { return };
+        if skill_lua_lib().is_err() {
+            return;
+        }
+        for (level, want) in [(1, 50), (10, 230), (15, 370), (20, 550)] {
+            let tip = d.tip(630, level, 0);
+            let line = format!("Nội lực hộ thân: +{want} điểm");
+            assert!(
+                texts(&tip).contains(&line.as_str()),
+                "skill 630 lv {level} missing {line:?}: {tip:#?}"
+            );
+        }
     }
 
     #[test]

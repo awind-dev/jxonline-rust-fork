@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
-    apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
-    attack_connects, roll_knockback, scene_dist,
+    apply_deadly_strike, apply_dynamic_magic_shield, apply_elemental_armor, apply_fatally_strike,
+    apply_mana_shield, attack_connects, damage_channels, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -368,10 +368,17 @@ pub fn strike_detailed(
     } else {
         0
     };
+    let ch = damage_channels(eval);
+    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
     let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
         if amount <= 0 {
             return 0;
         }
+        let amount = if elem == Some(SkillElement::Poison) {
+            amount
+        } else {
+            apply_dynamic_magic_shield(amount, tb.dynamic_magic_shield, total_non_poison)
+        };
         let ((base, max_res), armor) = match elem {
             None => (res_pairs[0], tb.physics_armor_v),
             Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
@@ -391,26 +398,15 @@ pub fn strike_detailed(
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.
-    let m_phys = mitigate(eval.phys_dmg, None);
+    let m_phys = mitigate(ch[0], None);
     let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
     let crit = phys > m_phys;
-    let m_skill_elem_channels = if eval.elem_channels.iter().any(|&v| v > 0) {
-        [
-            mitigate(eval.elem_channels[0], None),
-            mitigate(eval.elem_channels[1], Some(SkillElement::Cold)),
-            mitigate(eval.elem_channels[2], Some(SkillElement::Fire)),
-            mitigate(eval.elem_channels[3], Some(SkillElement::Light)),
-            mitigate(eval.elem_channels[4], Some(SkillElement::Poison)),
-        ]
-    } else {
-        [mitigate(eval.elem_dmg, eval.elem), 0, 0, 0, 0]
-    };
-    let m_skill_elem: i32 = m_skill_elem_channels.iter().sum();
-    let m_eq_fire = mitigate(eval.eq_fire, Some(SkillElement::Fire));
-    let m_eq_cold = mitigate(eval.eq_cold, Some(SkillElement::Cold));
-    let m_eq_light = mitigate(eval.eq_light, Some(SkillElement::Light));
-    let m_eq_poison = mitigate(eval.eq_poison, Some(SkillElement::Poison));
-    let sum = phys + m_skill_elem + m_eq_fire + m_eq_cold + m_eq_light + m_eq_poison;
+    let m_cold = mitigate(ch[1], Some(SkillElement::Cold));
+    let m_fire = mitigate(ch[2], Some(SkillElement::Fire));
+    let m_light = mitigate(ch[3], Some(SkillElement::Light));
+    let m_poison = mitigate(ch[4], Some(SkillElement::Poison));
+    let m_skill_elem = m_cold + m_fire + m_light + m_poison;
+    let sum = phys + m_skill_elem;
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
@@ -470,17 +466,7 @@ pub fn strike_detailed(
     // The returned part comes from each non-zero damage channel before `rate`, then passes
     // through the attacker's `returnres_p` (max 95%), PK `rate`, and `manashield_p`.
     let (flat, pct) = if blow.is_melee { (tb.melee_ret, tb.melee_ret_pct) } else { (tb.range_ret, tb.range_ret_pct) };
-    let mut ret_channels = [0i32; 10];
-    ret_channels[0] = phys;
-    ret_channels[1] = m_skill_elem_channels[0];
-    ret_channels[2] = m_skill_elem_channels[1];
-    ret_channels[3] = m_skill_elem_channels[2];
-    ret_channels[4] = m_skill_elem_channels[3];
-    ret_channels[5] = m_skill_elem_channels[4];
-    ret_channels[6] = m_eq_fire;
-    ret_channels[7] = m_eq_cold;
-    ret_channels[8] = m_eq_light;
-    ret_channels[9] = m_eq_poison;
+    let ret_channels = [phys, m_cold, m_fire, m_light, m_poison];
     let ab = attacker.stats.compute_equip_bonuses();
     let returned_raw = crate::combat::calc_return_damage_mitigated(
         flat,

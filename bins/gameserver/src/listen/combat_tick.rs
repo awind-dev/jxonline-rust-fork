@@ -131,36 +131,57 @@ pub(crate) struct ActiveMissile {
 }
 
 /// Runs the NPC's `OnDeath` Lua script (if any) without holding `accounts` or `npcs` locks,
-/// commits the resulting `stats` snapshot back to the killer's role, and returns any
-/// death messages plus whether learned skills changed.
+/// commits the resulting `stats` snapshot back to the killer's role, forwards any script
+/// broadcasts (`Msg2SubWorld` / `AddGlobalNews` / `AddGlobalCountNews`), emits fallback boss
+/// death news for Hoàng Kim bosses (`npc_elite >= 2`) when the script did not emit global news,
+/// and returns any death messages plus whether learned skills changed.
 pub(super) fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<String>, bool) {
-    if ev.script.is_empty() {
-        return (Vec::new(), false);
-    }
-    let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") else {
-        return (Vec::new(), false);
-    };
-    let mut death_msgs = outcome.messages;
-    let death_skills_changed = outcome.skills_changed;
-    let mut accounts = world.accounts.lock().expect("accounts");
-    if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
-        role.stats = snap.stats;
-        for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
-            .iter()
-            .enumerate()
-        {
-            let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
-            if cur > ev.prev_temps[idx] {
-                if cur >= 50 {
-                    let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
-                    death_msgs.push(format!(
-                        "Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"
-                    ));
-                } else {
-                    death_msgs.push(format!("Luyện công {label}: {cur}/50"));
+    let mut death_msgs = Vec::new();
+    let mut death_skills_changed = false;
+    let mut script_announced_news = false;
+    if !ev.script.is_empty() {
+        if let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") {
+            script_announced_news = outcome.has_global_news();
+            // `run_role_script` already forwards `outcome.broadcasts` via `apply_mission_and_npc_ops_depth`.
+            death_msgs = outcome.messages;
+            death_skills_changed = outcome.skills_changed;
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
+                role.stats = snap.stats;
+                for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
+                    .iter()
+                    .enumerate()
+                {
+                    let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
+                    if cur > ev.prev_temps[idx] {
+                        if cur >= 50 {
+                            let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
+                            death_msgs.push(format!(
+                                "Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"
+                            ));
+                        } else {
+                            death_msgs.push(format!("Luyện công {label}: {cur}/50"));
+                        }
+                    }
                 }
             }
         }
+    }
+    if ev.npc_elite >= 2 && !script_announced_news {
+        let killer_name = {
+            let accounts = world.accounts.lock().expect("accounts");
+            accounts
+                .get(&ev.acct)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| ev.acct.clone())
+        };
+        let display_npc = {
+            let root = world.root.lock().expect("root");
+            crate::combat::translate_npc_name_vi(&root, &ev.npc_name)
+        };
+        let msg = boss_death_news_msg(world, ev.npc_world, &killer_name, &display_npc);
+        broadcast_global_news(world, &msg);
     }
     (death_msgs, death_skills_changed)
 }

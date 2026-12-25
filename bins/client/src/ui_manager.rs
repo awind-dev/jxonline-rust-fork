@@ -74,6 +74,7 @@ pub enum UiSurfaceKind {
     SkillPicker,
     WorldMapModal,
     ShopModal,
+    ShopConfirm,
     SplitModal,
     /// The "Số tiền" box of the chest and the bag.
     MoneyModal,
@@ -83,6 +84,7 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    NearbyPanel,
     RankPanel,
 }
 
@@ -408,6 +410,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::SplitModal)
     } else if p.p0.money_prompt().is_some() {
         Some(UiSurfaceKind::MoneyModal)
+    } else if p.shop.open && p.shop.confirm.is_some() {
+        Some(UiSurfaceKind::ShopConfirm)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else {
@@ -662,6 +666,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.minimap.expanded
         || p.quest.open
         || p.team.panel_open
+        || p.team.nearby_open
         || p.rank.open;
     if !any_open {
         return false;
@@ -695,6 +700,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.minimap.expanded = false;
     p.quest.open = false;
     p.team.panel_open = false;
+    p.team.nearby_open = false;
     p.rank.open = false;
     true
 }
@@ -709,6 +715,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     }
     if p.esc.open {
         p.esc.open = false;
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.shop.confirm.take().is_some() {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
@@ -974,6 +984,7 @@ mod tests {
         world.init_resource::<DialogState>();
         world.init_resource::<EscMenuState>();
         world.init_resource::<InventoryState>();
+        world.init_resource::<crate::hud_ui::MagicItemCatalog>();
         world.init_resource::<ShopState>();
         world.init_resource::<WorldMapState>();
         world.init_resource::<MinimapState>();
@@ -995,6 +1006,27 @@ mod tests {
 
     fn menu_open(world: &World) -> bool {
         world.resource::<EscMenuState>().open
+    }
+
+    #[test]
+    fn escape_cancels_shop_confirmation_before_closing_shop() {
+        let (mut world, mut schedule, sent) = esc_world();
+        {
+            let mut shop = world.resource_mut::<ShopState>();
+            shop.open = true;
+            shop.confirm = Some(crate::jx_features::ShopConfirmState {
+                action: crate::jx_features::ShopConfirmAction::Buy("x".into()), name: "x".into(), unit_price: 1,
+                stackable: false, qty: 1, input: "1".into(), max_qty: 99, sale_quote: None,
+            });
+        }
+        press_esc(&mut world, &mut schedule);
+        assert!(world.resource::<ShopState>().confirm.is_none());
+        assert!(world.resource::<ShopState>().open);
+        assert!(!menu_open(&world));
+        assert!(sent.try_recv().is_err());
+        press_esc(&mut world, &mut schedule);
+        assert!(!world.resource::<ShopState>().open);
+        assert_eq!(sent.try_recv().unwrap(), "shop_close");
     }
 
     /// Original `UiCloseWndsInGame(false)`: one Esc closes every open window.

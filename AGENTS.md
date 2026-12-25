@@ -40,13 +40,13 @@ GitHub Issues in `huynq55-v3/jxonline-rust` is the only task tracker. Do not use
 
 The user usually gives an issue URL ("implement this issue") or says "implement open tasks". Do all the steps yourself: the user does not have to know them.
 
-1. **Find.** An issue is ready when it is open, has no assignee, has a priority label (`P1` first, `P4` last), has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. List the ready issues, best first:
+1. **Find.** An issue is ready when it is open, has no assignee, has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. A priority label (`P1` first, `P4` last, unlabeled after `P4`) is optional for claiming. List the ready issues, best first:
 
    ```bash
    gh issue list -R huynq55-v3/jxonline-rust --state open --limit 200 \
-     --search 'no:assignee -is:blocked -label:blocked label:P1,P2,P3,P4 sort:created-asc' \
+     --search 'no:assignee -is:blocked -label:blocked sort:created-asc' \
      --json number,title,labels,subIssuesSummary \
-     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by([.labels[].name | select(test("^P[1-4]$"))][0]) | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
+     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by(([.labels[].name | select(test("^P[1-4]$"))][0]) // "P9") | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
    ```
 
    - With an issue URL, take that issue. If it is not ready, tell the user why, and propose a ready issue: first from the same epic, then from the top of the list. If the issue is already assigned to the user, continue it.
@@ -64,6 +64,8 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    ```rust
    #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
    ```
+
+   - **Headless scenario harness (PvE & PvP/PK):** For gameplay rules that would otherwise require manual in-game testing (skills, weapon gates, safe zones, missile layouts, `IsUseAR`, level scaling, PK modes, PvP damage/death), add a scenario test in `bins/gameserver/src/listen/tests/scenario.rs` using `ScenarioWorld`, `PlayerCfg`, `DummyCfg`, `exec`, `tick`, and `ScenarioReport` (see `README.md`). Run it with `--nocapture` and paste the resulting Markdown table as proof in the PR. Reserve manual in-game checks for client rendering/VFX/UI.
 5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. For UI tasks, post before/after in-game screenshots in the PR when possible. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
 6. **Stop.** If the work stops before a PR, first comment on the issue which conditions are not met, then comment `/unclaim`.
 

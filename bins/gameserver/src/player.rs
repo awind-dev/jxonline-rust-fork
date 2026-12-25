@@ -8,8 +8,8 @@ use crate::lua_vm::{eval_skill_script_attribs, eval_skill_script_attribs_ordered
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit, plan_exchange,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
-    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MEDICINE,
-    ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC,
+    ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
     STORE_BOX_GRID_H, STORE_BOX_GRID_W, STORE_BOX_TABS,
 };
 
@@ -171,6 +171,7 @@ pub struct SkillDef {
     /// `Skills.txt` `DoHurt` (default 100 when empty; overridden by Lua `skill_dohurt`).
     pub do_hurt: i32,
     pub lvl_set_script: String,
+    pub level_up_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
 
@@ -1594,6 +1595,7 @@ impl PlayerTables {
                 let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
                 let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
+                let level_up_script = tab.get(row, "LevelUpScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
                 for idx in 1..=20 {
                     let s_col = format!("LvlSetting{idx}");
@@ -1676,6 +1678,7 @@ impl PlayerTables {
                         target_no_npc,
                         series,
                         lvl_set_script,
+                        level_up_script,
                         lvl_settings,
                     },
                 );
@@ -2042,6 +2045,8 @@ pub struct AuraStateBonus {
     pub range_ret_pct: i32,
     /// `manashield_p` (e.g. 157 Tọa Vọng Vô Ngã).
     pub mana_shield_pct: i32,
+    /// `dynamicmagicshield_v` / `magicshield` (e.g. 630 Huyền Thiên Vô Cực).
+    pub dynamic_magic_shield: i32,
     /// `manamax_p` (e.g. 166 Thái Cực Thần Công).
     pub mana_max_pct: i32,
     /// `manareplenish_v` (from passive skills only; auras tick `heal_mana` on their own).
@@ -2168,6 +2173,7 @@ pub struct CharacterStats {
 pub enum AbradeKind {
     Attack,
     Defend,
+    Move,
 }
 
 fn abrade_hash(mut z: u64) -> u64 {
@@ -2246,6 +2252,8 @@ pub struct EquipBonuses {
     pub dmg_to_mana: i32,
     /// `149` (`magic_manashield_p`): mana shield `%`.
     pub mana_shield_pct: i32,
+    /// `181` (`magic_dynamicmagicshield_v` / `magicshield`): flat damage reduction per hit (not consumed).
+    pub dynamic_magic_shield: i32,
     /// `129..=133` (`magic_*armor_v`): flat elemental damage absorption shields.
     pub physics_armor_v: i32,
     pub cold_armor_v: i32,
@@ -2796,6 +2804,7 @@ impl CharacterStats {
                     172 => b.in_poison_dmg += line.val,
                     173 => b.fatally_strike_res += line.val,
                     176 => b.exp_pct += line.val,
+                    181 => b.dynamic_magic_shield += line.val,
                     205 => b.return_res_p += line.val,
                     _ => {}
                 }
@@ -2820,6 +2829,7 @@ impl CharacterStats {
             b.melee_ret_pct += ab.melee_ret_pct;
             b.range_ret_pct += ab.range_ret_pct;
             b.mana_shield_pct += ab.mana_shield_pct;
+            b.dynamic_magic_shield += ab.dynamic_magic_shield;
             b.mp_pct += ab.mana_max_pct;
             b.mp_regen += ab.mana_regen;
             b.return_res_p += ab.return_res_p;
@@ -3269,16 +3279,26 @@ impl CharacterStats {
         self.equip_speed_bonus = new_rs;
     }
 
-    /// Abrade worn equipment matching original `KItemSet.cpp` (`Attack`: Weapon 1/256;
-    /// `Defend`: Head/Body/Belt/Cuff/Foot 1/64). Returns `(changed, notices)`.
+    /// Abrade worn equipment matching `data/client/settings/item/abraderate.ini`,
+    /// `KItem::Abrade` (`0x08070380`) and `KItemSet::GetAbradeRange` (`0x08081de0`):
+    /// - `[Attack]`: Weapon=256 (all others 0)
+    /// - `[Defend]`: Head/Body/Belt/Cuff=320, Foot=0
+    /// - `[Move]`: Foot=2560, Horse=5120 (only when mounted)
+    /// - `[Repair]`: WarningBaseline=5
+    /// Returns `(changed, notices)`.
     pub fn abrade_equipped(&mut self, kind: AbradeKind, seed: u64) -> (bool, Vec<String>) {
         let slots: &[(usize, u64)] = match kind {
             AbradeKind::Attack => &[(2, 256)],
-            AbradeKind::Defend => &[(0, 64), (3, 64), (4, 64), (5, 64), (9, 64)],
+            AbradeKind::Defend => &[(0, 320), (3, 320), (4, 320), (5, 320)],
+            AbradeKind::Move => &[(9, 2560), (10, 5120)],
         };
+        let is_mounted = self.horse;
         let mut changed = false;
         let mut notices = Vec::new();
         for &(slot, range) in slots {
+            if range == 0 || (kind == AbradeKind::Move && slot == 10 && !is_mounted) {
+                continue;
+            }
             let Some(item) = self.equipped.get_mut(slot).and_then(Option::as_mut) else {
                 continue;
             };
@@ -3294,7 +3314,7 @@ impl CharacterStats {
                         "Trang bị [{}] đã hỏng (độ bền 0/{})!",
                         item.name, item.max_durability
                     ));
-                } else if item.durability <= 3 {
+                } else if item.durability <= 5 {
                     notices.push(format!(
                         "Trang bị [{}] sắp hỏng (độ bền {}/{})!",
                         item.name, item.durability, item.max_durability
@@ -4036,13 +4056,37 @@ impl CharacterStats {
         true
     }
 
+    pub fn bag_gdp_count(&self, genre: u8, detail: u16, particular: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|i| i.genre == genre && i.detail == detail && i.particular == particular)
+            .map(|i| i.count as i32)
+            .sum()
+    }
+
+    pub fn has_duplicate_quick_gdp(
+        &self,
+        exclude_slot_idx: usize,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+    ) -> bool {
+        self.quick_potions.iter().enumerate().any(|(idx, slot)| {
+            idx != exclude_slot_idx
+                && slot.is_some_and(|q| {
+                    q.genre == genre && q.detail == detail && q.particular == particular
+                })
+        })
+    }
+
     pub fn quick_potion_count(&self, slot_idx: usize) -> i32 {
         self.quick_potions
             .get(slot_idx)
             .and_then(|o| *o)
             .map(|q| match q.genre {
-                ITEM_GENRE_MEDICINE => self.potion_count(q.detail, q.level),
+                ITEM_GENRE_MEDICINE => self.potion_count(q.detail as u8, q.level),
                 ITEM_GENRE_TOWNPORTAL => self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
+                ITEM_GENRE_MAGIC => self.bag_gdp_count(ITEM_GENRE_MAGIC, q.detail, q.particular),
                 _ => 0,
             })
             .unwrap_or(0)
@@ -4098,8 +4142,15 @@ impl CharacterStats {
         }
         if detail <= 2 {
             let slot_idx = detail as usize;
-            if self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0 {
-                self.quick_potions[slot_idx] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level });
+            if (self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0)
+                && !self.has_duplicate_quick_gdp(slot_idx, ITEM_GENRE_MEDICINE, detail as u16, 0)
+            {
+                self.quick_potions[slot_idx] = Some(QuickPotionRef {
+                    genre: ITEM_GENRE_MEDICINE,
+                    detail: detail as u16,
+                    particular: 0,
+                    level,
+                });
             }
         }
         Ok(tpl)
@@ -4591,8 +4642,13 @@ impl CharacterStats {
         };
         let qpot = |opt: Option<QuickPotionRef>| -> String {
             match opt {
-                Some(q) if q.genre == ITEM_GENRE_MEDICINE => format!("{}:{}", q.detail, q.level),
-                Some(q) => format!("{}:{}:{}", q.genre, q.detail, q.level),
+                Some(q) if q.genre == ITEM_GENRE_MEDICINE && q.particular == 0 => {
+                    format!("{}:{}", q.detail, q.level)
+                }
+                Some(q) if q.genre == ITEM_GENRE_TOWNPORTAL && q.particular == 0 => {
+                    format!("{}:{}:{}", q.genre, q.detail, q.level)
+                }
+                Some(q) => format!("{}:{}:{}:{}", q.genre, q.detail, q.particular, q.level),
                 None => "none".to_string(),
             }
         };
@@ -7038,19 +7094,21 @@ mod tests {
             + if e48.elem_channels[4] > 0 { (e48.elem_channels[4] * 50 / 100).max(1) } else { 0 };
         assert_eq!(m48, expected_48);
 
-        // 3) Inner physics+element split: skill 111 (bihai_chaosheng: physicsdamage_v + colddamage_v)
-        //    has real LvlData in skills.txt; 50% cold resist reduces ONLY cold (ch[1]), not physics (ch[0]).
-        let s111 = tables.skill_def(111).expect("skill 111");
-        let e111 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s111), 111, 100, 1, 0, 1,
-        );
-        assert!(e111.elem_channels[0] > 0 && e111.elem_channels[1] > 0, "111 channels: {:?}", e111.elem_channels);
+        // 3) Inner physics+element split: skills 111 (Bích Hải Triều Sinh) and 337 (Băng Tâm Tiên Tử)
+        //    have real LvlData in skills.txt; 50% cold resist reduces ONLY cold (ch[1]), not physics (ch[0]).
         npc.poison_res = 0;
         npc.cold_res = 50;
-        let (_, m111) = npc.apply_split_resist_eval(
-            e111.phys_dmg, e111.elem_dmg, e111.elem, e111.elem_channels, e111.series, e111.series_damage_p,
-        );
-        assert_eq!(m111, e111.elem_channels[0] + (e111.elem_channels[1] * 50 / 100).max(1));
+        for sid in [111u16, 337] {
+            let sdef = tables.skill_def(sid).unwrap_or_else(|| panic!("skill {sid}"));
+            let ev = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                &root, Some(&tables), &[], Some(sdef), sid, 100, 1, 0, 1,
+            );
+            assert!(ev.elem_channels[0] > 0 && ev.elem_channels[1] > 0, "{sid} channels: {:?}", ev.elem_channels);
+            let (_, m_dmg) = npc.apply_split_resist_eval(
+                ev.phys_dmg, ev.elem_dmg, ev.elem, ev.elem_channels, ev.series, ev.series_damage_p,
+            );
+            assert_eq!(m_dmg, ev.elem_channels[0] + (ev.elem_channels[1] * 50 / 100).max(1), "skill {sid}");
+        }
 
         // Note: skill 117 has empty LvlData in data/server/settings/skills.txt; after #302 removed
         // ID-based element fallback, it evaluates as physical without panicking.
@@ -7550,6 +7608,118 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn abrade_matches_client_abraderate_ini_296() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        let mk = |uid: u32, dur: i32| crate::item::ItemInstance {
+            uid,
+            name: format!("eq_{uid}"),
+            genre: 0,
+            count: 1,
+            detail: 2,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 0,
+            price: 100,
+            base_price: 100,
+            icon: String::new(),
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: dur,
+            max_durability: 100,
+            width: 1,
+            height: 1,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            obj_idx: 0,
+            magic: Vec::new(),
+        };
+
+        // Foot (slot 9) must NEVER abrade on Defend (Foot=0 in abraderate.ini).
+        s.equipped[9] = Some(mk(9, 10));
+        for seed in 0..2000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Defend, seed).0, "Foot must not abrade on Defend");
+        }
+        assert_eq!(s.equipped[9].as_ref().unwrap().durability, 10);
+
+        // Horse (slot 10) must NOT abrade on Move when unmounted.
+        s.equipped[10] = Some(mk(10, 10));
+        s.horse = false;
+        s.equipped[9] = None;
+        for seed in 0..6000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Move, seed).0, "unmounted horse must not abrade");
+        }
+
+        // Foot (slot 9) MUST abrade on Move (range 2560).
+        s.equipped[9] = Some(mk(9, 10));
+        let mut foot_wore = false;
+        for seed in 0..20_000u64 {
+            if s.abrade_equipped(AbradeKind::Move, seed).0 {
+                foot_wore = true;
+                break;
+            }
+        }
+        assert!(foot_wore, "Foot must abrade on Move with range 2560");
+        assert!(s.equipped[9].as_ref().unwrap().durability < 10);
+
+        // Horse (slot 10) MUST abrade on Move when mounted (range 5120).
+        s.equipped[9] = None;
+        s.equipped[10] = Some(mk(10, 10));
+        s.horse = true;
+        let mut horse_wore = false;
+        for seed in 0..40_000u64 {
+            if s.abrade_equipped(AbradeKind::Move, seed).0 {
+                horse_wore = true;
+                break;
+            }
+        }
+        assert!(horse_wore, "mounted horse must abrade on Move with range 5120");
+        assert!(s.equipped[10].as_ref().unwrap().durability < 10);
+
+        // Defend abrading Head (slot 0) from 1 -> 0 emits broken notice and marks zero durability.
+        s.equipped[0] = Some(mk(0, 1));
+        let mut broke = false;
+        for seed in 0..5000u64 {
+            let (ch, notices) = s.abrade_equipped(AbradeKind::Defend, seed);
+            if ch {
+                assert!(notices.iter().any(|n| n.contains("đã hỏng")));
+                broke = true;
+                break;
+            }
+        }
+        assert!(broke, "Head must abrade with range 320");
+        assert_eq!(s.equipped[0].as_ref().unwrap().durability, 0);
+        assert!(s.equipped[0].as_ref().unwrap().is_broken());
+
+        // Indestructible (-1) never abrading.
+        let mut ind = mk(2, -1);
+        ind.max_durability = 100;
+        s.equipped[2] = Some(ind);
+        for seed in 0..2000u64 {
+            assert!(!s.abrade_equipped(AbradeKind::Attack, seed).0);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn cold_slow_duration_matches_jx_linux_y_7hc7() {
         assert_eq!(cold_time_from_add_cold_damage_v(0), 0);
         assert_eq!(cold_time_from_add_cold_damage_v(1), 10);
@@ -7688,6 +7858,18 @@ mod tests {
         assert_eq!((s105.missle_height, s105.missle_z_speed, s105.missle_z_acc), (450, 0, 1024));
         assert_eq!((s362.missle_height, s362.missle_z_speed, s362.missle_z_acc), (320, -40960, 1024));
         assert_eq!((s45.missle_height, s45.missle_z_speed, s45.missle_z_acc), (10, 10240, 5120));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn cuiyan_9x_req_level_is_80() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        for sid in [336u16, 337, 338] {
+            let sdef = tables.skill_def(sid).unwrap_or_else(|| panic!("skill {sid}"));
+            assert_eq!(sdef.req_level, 80, "skill {sid} ReqLevel must be 80 (SHXT #131)");
+        }
     }
 
     #[test]
