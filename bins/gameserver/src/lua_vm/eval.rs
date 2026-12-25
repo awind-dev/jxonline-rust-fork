@@ -305,7 +305,21 @@ pub fn eval_skill_script_attribs(
     settings: &[(String, String)],
     level: i32,
 ) -> HashMap<String, (i32, i32, i32)> {
-    let mut out = HashMap::new();
+    eval_skill_script_attribs_ordered(root, script_vpath, settings, level)
+        .into_iter()
+        .collect()
+}
+
+/// Evaluates `GetSkillLevelData` preserving the exact `LvlSetting1..N` declaration order.
+/// Needed for `KSkill::AddMagicAttribute` (`re/dump/src/KSkill.c:776-783`) where later attributes
+/// sharing `m_DamageAttribs[2]` overwrite earlier ones.
+pub fn eval_skill_script_attribs_ordered(
+    root: &DataRoot,
+    script_vpath: &str,
+    settings: &[(String, String)],
+    level: i32,
+) -> Vec<(String, (i32, i32, i32))> {
+    let mut out = Vec::new();
     let lv = level.max(1);
     let trimmed = script_vpath.trim();
     if trimmed.is_empty() || settings.is_empty() {
@@ -327,7 +341,7 @@ pub fn eval_skill_script_attribs(
             continue;
         }
         if let Some(vals) = call_get_skill_level_data(&st, s_name, data.trim(), lv) {
-            out.insert(s_name.to_ascii_lowercase(), vals);
+            out.push((s_name.to_ascii_lowercase(), vals));
         }
     }
     out
