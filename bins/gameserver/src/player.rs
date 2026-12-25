@@ -2626,14 +2626,16 @@ impl CharacterStats {
 
     pub fn damage_min(&self) -> i32 {
         let eb = self.compute_equip_bonuses();
-        // Mirrors KPlayer::SetNpcPhysicsDamage(): ranged weapons scale with Dexterity / 5, melee & unarmed with Strength / 5.
+        // Mirrors `KPlayer::SetNpcPhysicsDamage` (`0x080c38a0`) + `KItemList::GetWeaponDamage` (`0x08077d70`):
+        // ranged weapons add `m_nCurDexterity / 5`, melee & unarmed add `m_nCurStrength / 5` (no `+ 1`).
+        // Percent scaling truncates toward zero (`/ 100`, no `+ 50`).
         let scaling_stat = if self.has_ranged_weapon() {
             self.dexterity + eb.dex_b
         } else {
             self.strength + eb.str_b
         };
-        let eq = ((eb.base_min_dmg + eb.flat_dmg) * (100 + eb.dmg_pct) + 50) / 100;
-        scaling_stat / 5 + 1 + eq
+        let eq = ((eb.base_min_dmg + eb.flat_dmg) * (100 + eb.dmg_pct)) / 100;
+        scaling_stat / 5 + eq
     }
 
     pub fn damage_max(&self) -> i32 {
@@ -2643,8 +2645,8 @@ impl CharacterStats {
         } else {
             self.strength + eb.str_b
         };
-        let eq = ((eb.base_max_dmg + eb.flat_dmg) * (100 + eb.dmg_pct) + 50) / 100;
-        scaling_stat / 5 + 1 + eq
+        let eq = ((eb.base_max_dmg + eb.flat_dmg) * (100 + eb.dmg_pct)) / 100;
+        scaling_stat / 5 + eq
     }
 
     /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
@@ -4497,8 +4499,8 @@ mod tests {
         assert_eq!(stats.life_max, 41);
         assert_eq!(stats.mana_max, 38);
         assert_eq!(stats.stamina_max, 100);
-        assert_eq!(stats.damage_min(), 5);
-        assert_eq!(stats.damage_max(), 5);
+        assert_eq!(stats.damage_min(), 4);
+        assert_eq!(stats.damage_max(), 4);
         assert_eq!(stats.attack_rating(), 112);
         assert_eq!(stats.defense(), 8);
     }
@@ -5253,7 +5255,7 @@ mod tests {
         let Some(tables) = load_tables() else { return };
         let mut stats = CharacterStats::new_wood(&tables);
         // Wood starter: str=20 (20/5=4), dex=35 (35/5=7), eng=25, mana_max=38, mana_per_energy=3
-        assert_eq!(stats.damage_min(), 20 / 5 + 1);
+        assert_eq!(stats.damage_min(), 20 / 5);
         assert_eq!(stats.mana_max, 38);
 
         // Equip ranged weapon (detail = 1, phi tiêu) with min=10, max=14 and +10 Nội công (attr 100)
@@ -5299,8 +5301,8 @@ mod tests {
 
         assert!(stats.has_ranged_weapon());
         // Ranged weapon scales with dex / 5 (= 7), not str / 5 (= 4)
-        assert_eq!(stats.damage_min(), 35 / 5 + 1 + 10);
-        assert_eq!(stats.damage_max(), 35 / 5 + 1 + 14);
+        assert_eq!(stats.damage_min(), 35 / 5 + 10);
+        assert_eq!(stats.damage_max(), 35 / 5 + 14);
         // +10 Nội công -> +30 mana_max for Wood (mana_per_energy = 3) and eng=35 in stat_line
         assert_eq!(stats.mana_max, 38 + 30);
         assert!(stats.stat_line(&tables).contains("eng=35 "));
@@ -5308,13 +5310,13 @@ mod tests {
         // Adding 5 dex points increases ranged damage by +1 (5 / 5)
         stats.attr_points = 5;
         stats.add_stat(StatKind::Dexterity, 5, &tables).unwrap();
-        assert_eq!(stats.damage_min(), 40 / 5 + 1 + 10);
-        assert_eq!(stats.damage_max(), 40 / 5 + 1 + 14);
+        assert_eq!(stats.damage_min(), 40 / 5 + 10);
+        assert_eq!(stats.damage_max(), 40 / 5 + 14);
 
         // Unequip reverts to unarmed (str / 5) and base mana_max
         stats.unequip_slot(2, &tables).unwrap();
         assert!(!stats.has_ranged_weapon());
-        assert_eq!(stats.damage_min(), 20 / 5 + 1);
+        assert_eq!(stats.damage_min(), 20 / 5);
         assert_eq!(stats.mana_max, 38);
         assert!(stats.stat_line(&tables).contains("eng=25 "));
     }
@@ -7563,5 +7565,82 @@ mod tests {
         let mut attrs = HashMap::new();
         attrs.insert("poisondamage_v".to_string(), (10, 50, 10));
         assert_eq!(SkillDef::detect_element_from_attrs(&attrs, 9999), Some(SkillElement::Poison));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn base_damage_and_attack_rating_match_jx_linux_y_268() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+        let mut st = CharacterStats::new_wood(&tables);
+        st.strength = 27; // 27 / 5 = 5 (no +1)
+        st.dexterity = 20; // AR = 20*4 - 28 = 52
+        assert_eq!(st.damage_min(), 5);
+        assert_eq!(st.damage_max(), 5);
+        assert_eq!(st.attack_rating(), 52);
+
+        // Melee weapon with non-divisible % scaling: (11 + 2) * (100 + 15) / 100 = 1495 / 100 = 14 (trunc, NOT 15)
+        st.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 9101,
+            name: "test blade".into(),
+            genre: 0,
+            count: 1,
+            detail: 0,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 0,
+            min_dmg: 11,
+            max_dmg: 17,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 10,
+            max_durability: 10,
+            width: 1,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            magic: vec![
+                crate::item::MagicLine { attr_id: 121, val: 2, param3: 0 },
+                crate::item::MagicLine { attr_id: 126, val: 15, param3: 6 },
+                crate::item::MagicLine { attr_id: 166, val: 13, param3: 0 },
+                crate::item::MagicLine { attr_id: 167, val: 25, param3: 0 },
+            ],
+            magic_times: Vec::new(),
+        });
+        // Full gold set (1/1) activates all 4 magic lines without needing extra armor pieces.
+        if let Some(w) = st.equipped[2].as_mut() {
+            w.gold_id = 1;
+            w.gold_set_id = 1;
+            w.gold_set_total = 1;
+        }
+        assert_eq!(st.damage_min(), 5 + 14);
+        // (17 + 2) * 115 / 100 = 2185 / 100 = 21 (trunc, NOT 22)
+        assert_eq!(st.damage_max(), 5 + 21);
+        // AR = (52 + 13) * 125 / 100 = 8125 / 100 = 81
+        assert_eq!(st.attack_rating(), 81);
+
+        // Broken weapon does not contribute dmg or ranged scaling
+        if let Some(w) = st.equipped[2].as_mut() {
+            w.detail = 1;
+            w.durability = 0;
+        }
+        assert!(!st.has_ranged_weapon());
+        assert_eq!(st.damage_min(), 5);
     }
 }

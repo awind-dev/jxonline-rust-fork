@@ -1201,3 +1201,19 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
 | `KNpc::CalcLightAttribDamage(const KMagicAttrib*, KMagicAttrib*, int, int)` | `0x08092960` | Chỉ áp `m_CurrentLightEnhance` (`+0x1388`) để kéo `min` tiến về `max` trên `lightingdamage_v` của kỹ năng (`min += (max - min) * enh / 100`, `0x080929b8..0x080929fb`). Không áp cho `addlightingdamage_v` (`+0x1218/+0x1220`), `addlightingmagic_v` (`+0x11d8/+0x11e0`) hay sát thương sét từ trang bị. | `player.rs` (`weapon_light` -> `eval.eq_light`, `snapshot_equip_elem_damage`), `listen/combat_tick.rs`, `pk.rs` |
+
+## Sát thương vật lý và chính xác cơ bản (`#268`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này):
+
+- **`KPlayer::SetNpcPhysicsDamage` (`0x080c38a0`)**:
+  - Gọi `KItemList::GetWeaponDamage(&min, &max)` (`0x08077d70`) và `KItemList::GetWeaponType()` (`0x08075210`).
+  - Loại `0` (cận chiến / tay không): cộng `m_nCurStrength / 5` (cắt phần thập phân về 0, **không** cộng `+ 1`).
+  - Loại `1` (tầm xa): cộng `m_nCurDexterity / 5` (cắt phần thập phân về 0, **không** cộng `+ 1`).
+  - Lưu trực tiếp vào `KNpc` qua `SetPhysicsDamage(min, max)` (`0x080906b0`, offset `+0x11a8`/`+0x11b0`).
+- **`KItemList::GetWeaponDamage` (`0x08077d70`)**:
+  - Cộng sát thương vũ khí cơ bản (`+0x88`/`+0x98`) và flat attr, rồi nhân `(100 + pct) / 100` cắt phần thập phân về 0 (`imull $0x51eb851f; sarl $5; sub sign`), **không** dùng `+ 50`.
+- **`KPlayer::SetNpcAttackRating` (`0x080c3860`) & `SetBaseAttackRating` (`0x080bf640`)**:
+  - `base_ar = m_nDexterity * 4 - 28` (`leal -0x1c(,%eax,4)`), `ChangeCurDexterity` (`0x080c3960`) cộng `delta * 4` vào `+0x1244`.
+- Đã bỏ `+ 1` và `+ 50` trong `damage_min` / `damage_max` ở `bins/gameserver/src/player.rs`.
+
