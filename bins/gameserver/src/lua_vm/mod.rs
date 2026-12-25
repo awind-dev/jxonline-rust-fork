@@ -1314,7 +1314,10 @@ fn register_jx_api(st: &LuaState) {
         ("Msg2MSPlayer", cb_msg2ms_player),
         ("SetPropState", cb_noop_zero),
         ("IncludeLib", cb_noop_zero),
+        ("IL", cb_noop_zero),
         ("IncludeForRegionVer", cb_noop_zero),
+        ("ST_GetTransLifeCount", cb_noop_zero),
+        ("Ladder_NewLadder", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
         ("BT_LeaveBattle", cb_noop_zero),
@@ -1495,6 +1498,10 @@ fn run_loaded_script(
         // Original KPlayer sets SCRIPT_PLAYERINDEX before NPC scripts run.
         (st.lib.pushnumber)(st.ptr, 1.0);
         (st.lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
+        // SHXT has no chuyển sinh/trùng sinh; `task_addplayerexp.lua` strips the
+        // post-SHXT `metempsychosis/task_head.lua` include that defined this cap.
+        (st.lib.pushinteger)(st.ptr, 0);
+        (st.lib.setglobal)(st.ptr, c"NTRANSLIFE_MAX".as_ptr());
     }
 
     let exec_res = if reload_script {

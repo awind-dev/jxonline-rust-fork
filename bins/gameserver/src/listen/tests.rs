@@ -1106,6 +1106,7 @@ fn only_the_people_of_a_channel_read_it() {
     assert!(say("say faction a").starts_with("chat faction Tester a\n"));
     assert_eq!(readers(), ["kin"]);
     world.teams.lock().unwrap().make_for_test("me", &["mate"]);
+    world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
 }
@@ -1127,6 +1128,7 @@ fn death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner() {
             r.stats.level = 10;
             r.stats.exp = 0;
             r.stats.next_exp = 10000;
+            r.stats.fight_state = 1;
         }
     }
     world.teams.lock().unwrap().make_for_test("top", &["mate"]);
@@ -3068,7 +3070,7 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         let mut pv = crate::lua_vm::ScriptPlayerView {
-            name: String::new(),
+            name: role.name.clone(),
             team: Default::default(),
             world: role.world,
             x: role.x,

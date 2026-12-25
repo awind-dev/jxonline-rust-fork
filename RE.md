@@ -482,6 +482,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `SetPropState` | `LuaSetObjPropState` | `0x811cfc0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `IncludeLib` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `IL` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Alias của `IncludeLib` (`cb_noop_zero`) |
+| `ST_GetTransLifeCount` | `LuaGetRenascenceCount` | `0x81d5b10` | 🟡 Một phần | Stub trả `0` (`cb_noop_zero`, SHXT không có chuyển sinh) |
+| `Ladder_NewLadder` | `Lua_SDBLadder_NewLadderData` | `0x81704f0` | 🟡 Một phần | Stub (`cb_noop_zero`, chưa có relay ladder) |
 | `AddNote` | `LuaAddNote` | `0x8131850` | ✅ Có | `cb_add_note` |
 | `GetLastFactionNumber` | `LuaGetLastAddFactionNumber` | `0x8121ff0` | ✅ Có | `cb_get_last_faction_number` |
 | `SetLastFactionNumber` | `LuaSetLastAddFactionNumber` | `0x8121f70` | 🟡 Một phần | Stub (`cb_noop_zero`) |

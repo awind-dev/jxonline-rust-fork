@@ -1072,6 +1072,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
 
     // 2. newtaskprize.lua grants gold_id 184 (Kim Phong boots) when Uworld1001 == 50, Chính phái (shaolin -> camp 0)
     pv.stats.faction = "shaolin".into();
+    pv.stats.last_faction = 0;
     pv.stats.camp = 1;
     pv.stats.tasks.insert(1001, 50);
     let o_prize = run_script(
@@ -1462,6 +1463,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     };
     pv2.stats.level = 10;
     pv2.stats.faction = "wudu".to_string();
+    pv2.stats.last_faction = 3;
     pv2.stats.tasks.insert(1000, 240);
 
     let o_talk = run_script(&root, &tables, &loaded_worlds, wudu_guide, "main", &mut pv2)
@@ -1526,6 +1528,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
         stats: CharacterStats::new_wood(&tables),
     };
     pv.stats.faction = "wudu".into();
+    pv.stats.last_faction = 3;
     pv.stats.level = 20;
     pv.stats.tasks.insert(1000, 300);
 
