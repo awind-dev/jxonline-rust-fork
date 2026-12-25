@@ -7208,4 +7208,32 @@ mod tests {
         assert_eq!(eval.elem_dmg, 0, "181 must deal 0 lightning damage even with 168/275");
         assert!(eval.stun_pct > 0 && eval.stun_frames > 0, "181 must still apply stun");
     }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn shaolin_at_firer_skills_11_14_20_319_and_child_22_319() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        for (sid, expect_mid, expect_wait, expect_ar) in [
+            (11u16, 86i32, 0i32, true),
+            (14, 66, 5, false),
+            (20, 77, 5, false),
+            (319, 135, 5, true),
+        ] {
+            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
+            assert_eq!(d.missles_form, 7, "skill {sid} must be MisslesForm=7 (AtFirer)");
+            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
+            assert_eq!(d.wait_time, expect_wait, "skill {sid} WaitTime");
+            assert_eq!(d.is_use_ar, expect_ar, "skill {sid} IsUseAR");
+        }
+
+        // 20 -> 22 always at level 1 (32 visual ring missiles)
+        let s20 = tables.skill_def(20).expect("skill 20").resolved_at_level(&root, 20);
+        assert_eq!(s20.start_event_skill_for(20), Some((22, 1)));
+        let s22 = tables.skill_def(22).expect("skill 22");
+        assert_eq!(s22.missles_form, 3);
+        assert_eq!(s22.child_skill_num, 32);
+    }
 }
