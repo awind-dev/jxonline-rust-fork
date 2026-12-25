@@ -1034,8 +1034,17 @@ pub const QUICK_SLOT_KEYS: [KeyCode; QUICK_SLOTS] = [
     KeyCode::Digit9,
 ];
 
-/// 1-based quick slot whose key was pressed this frame.
+/// 1-based quick slot whose key was pressed this frame (ignored while Alt/Ctrl is held so
+/// `Alt+1`..`Alt+9` send chat quick phrases instead of drinking potions).
 pub fn pressed_quick_slot(keys: &ButtonInput<KeyCode>) -> Option<u8> {
+    if keys.any_pressed([
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+    ]) {
+        return None;
+    }
     QUICK_SLOT_KEYS.iter().position(|&k| keys.just_pressed(k)).map(|i| i as u8 + 1)
 }
 

@@ -704,6 +704,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }
+    if p.chat.close_popups() {
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
     // Only the focus goes; the draft stays for the next Enter (original `KUiPlayerBar`).
     if p.chat.typing {
         p.chat.typing = false;

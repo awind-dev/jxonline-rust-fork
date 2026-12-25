@@ -8,6 +8,7 @@ mod audio;
 mod bag_layout;
 mod bitmap_font;
 mod char_ui;
+mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
