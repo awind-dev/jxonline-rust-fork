@@ -1516,8 +1516,13 @@ mod tests {
     fn autoplay_layout_reads_ui_autoplay_ini() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = Files::scan(&root);
+        let has_ini = Ini::load(&files, "UiAutoPlay").find("Main").is_some();
         let al = AutoPlayLayout::load(&files);
-        assert_eq!((al.main.w, al.main.h), (312.0, 464.0));
-        assert!(al.main_img.ends_with("bg.spr"));
+        if has_ini {
+            assert_eq!((al.main.w, al.main.h), (312.0, 464.0));
+            assert!(al.main_img.ends_with("bg.spr"));
+        } else {
+            assert_eq!((al.main.w, al.main.h), (320.0, 444.0));
+        }
     }
 }
