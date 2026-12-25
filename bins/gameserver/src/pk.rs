@@ -10,7 +10,7 @@ use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
     apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
-    check_hit_target, roll_knockback, scene_dist,
+    attack_connects, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -31,9 +31,6 @@ pub const MAX_PK_VALUE: i32 = 10;
 pub const REVENGE_COUNTDOWN: u64 = 180;
 /// `g_nEquipPower` in the slot order of this server (`EQUIP_SLOT_NAMES`); the horse never falls.
 const EQUIP_DROP_WEIGHT: [u64; crate::item::EQUIP_SLOT_COUNT] = [2, 1, 4, 4, 2, 1, 1, 1, 1, 1, 0];
-/// Most extra people that an area skill hits, and their part of the damage, as against monsters.
-const SPLASH_MAX: usize = 6;
-const SPLASH_PCT: i32 = 75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
@@ -334,6 +331,7 @@ pub fn tick(accounts: &mut HashMap<String, Account>, now: u64) {
 /// One attack of a player on players, evaluated once and used on each person that it hits.
 pub struct Blow<'a> {
     pub eval: &'a EvaluatedSkillDamage,
+    pub attack_rating: i32,
     pub is_melee: bool,
     pub uses_ar: bool,
     pub now: u64,
@@ -346,15 +344,13 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
-    if blow.uses_ar
-        && !check_hit_target(attacker.stats.attack_rating_with(eval.ar_pct), eff_def, eval.ignore_def, seed ^ 0x7711)
-    {
+    if !attack_connects(blow.uses_ar, blow.attack_rating, eff_def, eval.ignore_def, seed ^ 0x7711) {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
         return None;
     }
-    let (rphy, rcold, rlight, rfire, rpois) = target.stats.resistances(tables);
+    let res_pairs = target.stats.resistances_raw_and_max(tables);
     let tb = target.stats.compute_equip_bonuses();
-    // `seriesdamage_p`: the countering element lowers every resistance of the target.
+    // `seriesdamage_p`: the countering element lowers every resistance AND max resistance (`series_delta / 7`).
     let series_delta = if eval.series_damage_p > 0 && series_counters(eval.series, target.stats.series as i32) {
         -eval.series_damage_p
     } else {
@@ -364,12 +360,12 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         if amount <= 0 {
             return 0;
         }
-        let (base, armor) = match elem {
-            None => (rphy, tb.physics_armor_v),
-            Some(SkillElement::Cold) => (rcold, tb.cold_armor_v),
-            Some(SkillElement::Light) => (rlight, tb.light_armor_v),
-            Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
-            Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
+        let ((base, max_res), armor) = match elem {
+            None => (res_pairs[0], tb.physics_armor_v),
+            Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
+            Some(SkillElement::Light) => (res_pairs[2], tb.light_armor_v),
+            Some(SkillElement::Fire) => (res_pairs[3], tb.fire_armor_v),
+            Some(SkillElement::Poison) => (res_pairs[4], tb.poison_armor_v),
         };
         let res_delta = target.status.curse_res_delta(now, elem);
         let after_res = crate::combat::mitigate_channel(
@@ -378,7 +374,7 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             res_delta,
             series_delta,
             crate::combat::MIN_RESIST_FLOOR,
-            crate::combat::MAX_RESIST_CAP,
+            max_res,
         );
         apply_elemental_armor(after_res, armor).0
     };
@@ -482,12 +478,9 @@ pub fn splash(
         .map(|(k, r)| (scene_dist(r.x, r.y, center.x, center.y), k.clone()))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    near.truncate(SPLASH_MAX);
 
-    let mut eval = blow.eval.clone();
-    for part in [&mut eval.phys_dmg, &mut eval.elem_dmg, &mut eval.eq_fire, &mut eval.eq_cold, &mut eval.eq_light, &mut eval.eq_poison] {
-        *part = *part * SPLASH_PCT / 100;
-    }
+    // `KMissle::ProcessDamage` (`0x0808c720`): every target in the area takes 100% damage with no count cap.
+    let eval = blow.eval.clone();
     let mut hit = Vec::new();
     for (_, acct) in near {
         let [Some(a), Some(t)] = accounts.get_disjoint_mut([a_acct, acct.as_str()]) else {
