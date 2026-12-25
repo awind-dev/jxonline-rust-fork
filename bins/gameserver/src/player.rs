@@ -4124,19 +4124,58 @@ impl CharacterStats {
         changed
     }
 
+    /// Exact match to `jx_linux_y::_CalcPlayerExpByLevel` (`0x080bf2b0`).
+    pub fn calc_player_exp_by_level(raw_exp: i32, player_level: i32, target_level: i32) -> i32 {
+        if raw_exp <= 0 {
+            return 0;
+        }
+        if player_level >= 100 && target_level < 90 {
+            return 1;
+        }
+        let d = player_level - target_level;
+        let gained = if d <= -70 {
+            raw_exp
+        } else if d <= -55 {
+            ((raw_exp as i64) * (-19 * d as i64 - 1030) / 300) as i32
+        } else {
+            let abs_d = d.abs();
+            if abs_d <= 5 {
+                raw_exp
+            } else if abs_d <= 15 {
+                ((raw_exp as i64) * (25 - abs_d as i64) / 20) as i32
+            } else {
+                raw_exp / 2
+            }
+        };
+        gained.max(1)
+    }
+
     pub fn add_combat_exp(&mut self, raw_exp: i32, target_level: i32, tables: &PlayerTables) -> (i32, i32) {
         if raw_exp <= 0 {
             return (0, 0);
         }
-        let sub = self.level - target_level;
-        let gained = if sub <= 5 {
-            raw_exp
-        } else if sub <= 15 {
-            raw_exp * (295 - 19 * sub) / 200
-        } else {
-            raw_exp / 20
+        let gained = Self::calc_player_exp_by_level(raw_exp, self.level, target_level);
+        let levels = self.add_exp(gained, tables);
+        (gained, levels)
+    }
+
+    /// Mirrors `KPlayer::AddSelfExp` (`0x080c9840`):
+    /// - Grants no combat EXP when `fight_state == 0` or dead.
+    /// - Applies `_CalcPlayerExpByLevel` FIRST, then `exp_mult` and `exp_bonus_pct`.
+    pub fn add_combat_exp_boosted(
+        &mut self,
+        raw_exp: i32,
+        target_level: i32,
+        exp_mult: i32,
+        exp_pct: i32,
+        tables: &PlayerTables,
+    ) -> (i32, i32) {
+        if raw_exp <= 0 || self.fight_state == 0 || self.is_dead() {
+            return (0, 0);
         }
-        .max(1);
+        let by_lv = Self::calc_player_exp_by_level(raw_exp, self.level, target_level);
+        let gained = ((by_lv.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64) / 100)
+            .max(1) as i32;
         let levels = self.add_exp(gained, tables);
         (gained, levels)
     }
@@ -6773,6 +6812,44 @@ mod tests {
         assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
         assert_eq!(s.add_exp(10_000, &tables), 0);
         assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn exp_by_level_and_add_self_exp_match_original_363() {
+        let Some(tables) = load_tables() else { return };
+        let f = CharacterStats::calc_player_exp_by_level;
+        // Boundary checks for `d = player_level - target_level` with raw_exp = 1000.
+        assert_eq!(f(1000, 10, 80), 1000); // d = -70
+        assert_eq!(f(1000, 11, 80), (1000i64 * (-19 * -69 - 1030) / 300) as i32); // d = -69
+        assert_eq!(f(1000, 25, 80), (1000i64 * (-19 * -55 - 1030) / 300) as i32); // d = -55
+        assert_eq!(f(1000, 26, 80), 500); // d = -54
+        assert_eq!(f(1000, 64, 80), 500); // d = -16
+        assert_eq!(f(1000, 65, 80), 500); // d = -15 -> (25-15)/20 = 50%
+        assert_eq!(f(1000, 74, 80), 950); // d = -6  -> (25-6)/20 = 95%
+        assert_eq!(f(1000, 75, 80), 1000); // d = -5
+        assert_eq!(f(1000, 85, 80), 1000); // d = 5
+        assert_eq!(f(1000, 86, 80), 950); // d = 6
+        assert_eq!(f(1000, 95, 80), 500); // d = 15
+        assert_eq!(f(1000, 96, 80), 500); // d = 16
+
+        // Level 99/100 vs monster level 89/90.
+        assert_eq!(f(1000, 99, 89), 750); // d = 10 -> 15/20 = 75%
+        assert_eq!(f(1000, 99, 90), 800); // d = 9  -> 16/20 = 80%
+        assert_eq!(f(1000, 100, 89), 1);  // >=100 vs <90 -> 1
+        assert_eq!(f(1000, 100, 90), 750); // d = 10 -> 75%
+
+        // Non-combat state grants 0; combat state applies level diff FIRST then multiplier/bonus.
+        let mut s = CharacterStats::new_wood(&tables);
+        s.level = 10;
+        s.next_exp = 100_000;
+        s.fight_state = 0;
+        assert_eq!(s.add_combat_exp_boosted(100, 10, 2, 50, &tables), (0, 0));
+        s.fight_state = 1;
+        // raw=101, d=16 (lv 26 vs 10): by_lv = 101 / 2 = 50 -> 50 * 2 * 150 / 100 = 150
+        // (reversed order would have given 101 * 2 * 150 / 100 = 303 -> 303 / 2 = 151)
+        s.level = 26;
+        assert_eq!(s.add_combat_exp_boosted(101, 10, 2, 50, &tables), (150, 0));
     }
 
     #[test]

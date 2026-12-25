@@ -1048,6 +1048,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - `aura.rs::extract_timed_bonus_from_attrs` bổ sung đọc `physicsres_p`, `coldres_p`, `fireres_p`, `lightingres_p`, `poisonres_p` vào `AuraStateBonus`.
 - `player.rs::compute_equip_bonuses` cộng các kháng từng hệ (có thể âm, ví dụ 42 Kim Chung Tráo trừ kháng hỏa `-5%` / `-15%`) vào `rphy`, `rcold`, `rfire`, `rlight`, `rpois` trước khi áp giới hạn kháng hiện có.
 - Không thay đổi đường bùa chú (đã đọc sẵn các dòng này).
+
+---
+
+## Phần 20 - Kinh nghiệm theo chênh lệch cấp (`#363`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `_CalcPlayerExpByLevel(int, int, int)` | `0x080bf2b0` | `player_lv >= 100 && target_lv < 90` -> `1`. Gọi `d = player_lv - target_lv`: `d <= -70` -> `100%`; `-69..-55` -> `(-19 * d - 1030) / 300`; `|d| <= 5` -> `100%`; `6 <= |d| <= 15` -> `(25 - |d|) / 20`; còn lại (`d >= 16` hoặc `-54..-16`) -> `50%`. Kết quả tối thiểu `1`. | `player.rs` (`calc_player_exp_by_level`, `add_combat_exp`) |
+| `KPlayer::AddSelfExp(int, int)` | `0x080c9840` | Không cộng khi `m_FightMode == 0` (`0x080c9888`). Áp `_CalcPlayerExpByLevel` **trước**, sau đó mới nhân hệ số thưởng EXP. Bỏ `Add120SkillExp` (ngoài phạm vi SHXT). | `player.rs` (`add_combat_exp_boosted`), `listen/combat_tick.rs`, `team/glue.rs` |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 
