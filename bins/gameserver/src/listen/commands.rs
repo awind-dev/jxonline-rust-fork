@@ -1839,6 +1839,80 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     let is_pure_curse =
         is_curse_skill && eval.phys_dmg <= 0 && eval.elem_dmg <= 0 && eval.poison_dmg <= 0;
     let is_basic = CharacterStats::is_basic_attack(skill_id);
+
+    // Unified PvP missile path (`#253`): configured missile skills fly through `combat_tick.rs`
+    // and emit `mnew`/`mend` identically to PvE, colliding via `pk::can_attack` + `pk::strike`.
+    if !is_basic && !is_pure_curse && !is_curse_skill {
+        let resolved_missile = sdef
+            .filter(|d| d.uses_server_missiles())
+            .map(|d| {
+                let root = world.root.lock().expect("root");
+                d.resolved_at_level(&root, skill_lv)
+            })
+            .filter(|d| d.uses_server_missiles());
+        if let Some(resolved) = resolved_missile {
+            let (worn, notices) =
+                attacker.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
+            if worn {
+                attacker.inv_dirty = true;
+                attacker.pending_msgs.extend(notices);
+            }
+            let (a_x, a_y, t_x, t_y) = (attacker.x, attacker.y, target.x, target.y);
+            let a_world = attacker.world;
+            let a_dir = if t_x != a_x || t_y != a_y {
+                dir8_from_delta((t_x - a_x) as f32, (t_y - a_y) as f32 * 0.5)
+            } else {
+                attacker.dir
+            };
+            attacker.dir = a_dir;
+            let a_dur_ms = attacker
+                .stats
+                .attack_interval_ms(&world.player_tables, skill_id)
+                .clamp(180, 1200) as u32;
+            let a_act = action_kind_for_skill(&world.player_tables, skill_id);
+            let attacker_hash = crate::team::fnv1a(attacker_name);
+            let player_ar = attacker.stats.attack_rating();
+            let prev_temps =
+                [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
+            let uses_ar = resolved.is_use_ar;
+            attacker.stat_dirty = true;
+            let mut out = String::new();
+            flush_pending(attacker, &world.player_tables, &mut out);
+            out.push_str(&format!("ok attack {target_hash}\n"));
+            let cast_line = format!(
+                "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y} srv\n"
+            );
+            push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
+            drop(accounts);
+            spawn_skill_missiles(
+                world,
+                attacker_name,
+                a_world,
+                skill_id,
+                a_x,
+                a_y,
+                a_x,
+                a_y,
+                t_x,
+                t_y,
+                None,
+                skill_lv,
+                &resolved,
+                player_ar,
+                seed,
+                uses_ar,
+                eval.phys_dmg,
+                eval.elem_dmg,
+                eval.elem,
+                &eval,
+                prev_temps,
+                0,
+                now,
+            );
+            return out;
+        }
+    }
+
     let blow = crate::pk::Blow {
         eval: &eval,
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },

@@ -2775,3 +2775,201 @@ fn cast_spread_angles_and_level_params_336() {
         assert_eq!(missiles[0].speed, want_speed, "125 Lv.{lv} spawned ring speed");
     }
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
+    let make_player = |world: &World, acct: &str, x: i32, y: i32, camp: i32, pk_mode: u8, fight: i32| {
+        add_role(world, acct, "少林派");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = x;
+        role.y = y;
+        role.stats.level = 50;
+        role.stats.cur_camp = camp;
+        role.stats.camp = camp;
+        role.stats.pk_mode = pk_mode;
+        role.stats.fight_state = fight;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    };
+
+    // 1. Straight missile (`339` Nhiếp Hồn Nguyệt Ảnh): delayed hit via `combat_tick`, emits `mnew` and `mend`.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let eqt = world.player_tables.skill_def(339).unwrap().eqt_limit;
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2; // đồ sát (can attack any non-safe player)
+        role.stats.fight_state = 1;
+        role.stats.life = 1000;
+        role.stats.life_max = 1000;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 339, level: 10, exp: 0 });
+        if eqt >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
+            w.detail = (eqt / 100) as u16;
+            w.particular = (eqt % 100) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+    }
+    make_player(&world, "victim", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 1);
+    make_player(&world, "ally_safe", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 0);
+    let rx = listen_to_pushes(&world);
+    let vhash = crate::team::fnv1a("victim");
+    let resp = attack_player_target(&world, "acc", vhash, 339, 0);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+    // No instant damage before missile ticks.
+    assert_eq!(world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life, 1000);
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let victim_hp = world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life;
+    let safe_hp = world.accounts.lock().unwrap().get("ally_safe").unwrap().role.as_ref().unwrap().stats.life;
+    assert!(victim_hp < 1000, "straight missile must hit victim after flight ticks");
+    assert_eq!(safe_hp, 1000, "fight_state=0 player must not be hit");
+    let (new, end) = missile_lines(&rx);
+    assert!(!new.is_empty(), "must emit mnew for PvP missile");
+    assert_eq!(new.len(), end.len(), "every PvP mnew must get one mend: new={new:?} end={end:?}");
+
+    // 1b. Non-piercing missile (`ColVanish = 1`): emits `mend ... hit` on first player collision.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "v_stop", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    let rx = listen_to_pushes(&world);
+    let mut s_stop = world.player_tables.skill_def(339).unwrap().clone();
+    s_stop.missle_col_vanish = true;
+    s_stop.missle_move_kind = 1;
+    s_stop.missle_speed = 24;
+    s_stop.missle_life_time = 20;
+    let eval_stop = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, 100, 7, false, 120, 0, None,
+        &eval_stop, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let (_, stop_end) = missile_lines(&rx);
+    assert!(stop_end.iter().any(|(_, r)| r == "hit"), "ColVanish=1 must emit mend hit: {stop_end:?}");
+
+    // 2. Piercing missile (`ColVanish = 0`): hits both victims in line.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+        role.stats.life = 1000;
+        role.stats.life_max = 1000;
+    }
+    make_player(&world, "p1", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    make_player(&world, "p2", FLY_ORIGIN.0 + 160, FLY_ORIGIN.1, 1, 0, 1);
+    let mut s_pierce = world.player_tables.skill_def(339).unwrap().clone();
+    s_pierce.missle_col_vanish = false;
+    s_pierce.missle_move_kind = 1;
+    s_pierce.missle_speed = 24;
+    s_pierce.missle_life_time = 20;
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let hp1 = world.accounts.lock().unwrap().get("p1").unwrap().role.as_ref().unwrap().stats.life;
+    let hp2 = world.accounts.lock().unwrap().get("p2").unwrap().role.as_ref().unwrap().stats.life;
+    assert!(hp1 < 1000 && hp2 < 1000, "piercing missile must hit both p1 ({hp1}) and p2 ({hp2})");
+
+    // 3. Standing area missile with `DmgInterval`: no double-hit within interval, hits again next interval.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "唐门".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "zone_v", FLY_ORIGIN.0 + 16, FLY_ORIGIN.1, 1, 0, 1);
+    let mut s_zone = world.player_tables.skill_def(340).unwrap().clone();
+    s_zone.missle_move_kind = 0;
+    s_zone.missle_life_time = 20;
+    s_zone.missle_dmg_interval = 8;
+    s_zone.missle_dmg_range = 2;
+    s_zone.missle_collid_range = 2;
+    s_zone.missle_col_vanish = false;
+    s_zone.wait_time = 0;
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    spawn_skill_missiles(
+        &world, "acc", 53, 340, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, 100, 7, false, 100, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    let mut hit_ticks = Vec::new();
+    let mut prev_hp = 1000;
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+        let cur_hp = world.accounts.lock().unwrap().get("zone_v").unwrap().role.as_ref().unwrap().stats.life;
+        if cur_hp < prev_hp {
+            hit_ticks.push(tick);
+            prev_hp = cur_hp;
+        }
+    }
+    assert!(hit_ticks.len() >= 2, "expected repeated area hits: {hit_ticks:?}");
+    assert_eq!(hit_ticks[1] - hit_ticks[0], 9, "DmgInterval=8 must wait 9 ticks: {hit_ticks:?}");
+
+    // 4. PK blocked (same camp / pk_mode=0): missile passes without damaging.
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cur_camp = 1;
+        role.stats.pk_mode = 0;
+        role.stats.fight_state = 1;
+    }
+    make_player(&world, "peace", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
+    spawn_skill_missiles(
+        &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    assert_eq!(
+        world.accounts.lock().unwrap().get("peace").unwrap().role.as_ref().unwrap().stats.life,
+        1000,
+        "pk_mode=0 must not damage peaceful same-camp player"
+    );
+}
