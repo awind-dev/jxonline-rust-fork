@@ -998,6 +998,20 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Điểm PK Đồ sát, trần kinh nghiệm và giới hạn âm (`#357`)
+
+Đối chiếu `data/server/settings/npc/PKRate.ini` và `data/server/settings/npc/player/PKPunish.txt`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DeathCalcPKValue` | `0x080948c0` | Đồ sát (`pk_mode == 2`) giết Luyện công (`pk_mode == 0`) cộng `ButcherPKExercise` (`1`) ở mọi cấp (bỏ nhánh cấp `<= 50`). | `pk.rs` (`killer_gain`) |
+| `KPlayer::GetExpPercent` | `0x080bf7f0` | `exp * 100 / next_exp`, kẹp `-100..=100`. | `pk.rs` (`exp_percent`) |
+| `KPlayer::PkPunish` | `0x080cd340` | Đọc trần `死亡掉落经验上限` (`PKPunish.txt`: PK 0 = `500000`, khác để trống = không trần). Khi `pct <= NotSubPKExpPercent` (`-50`), không giảm điểm PK. | `pk.rs` (`punish`, `settle`) |
+| `c2sPKApplyEnmity` | `0x080f36c0` | Từ chối cừu sát khi `pct <= NotEnmityExpPercent` (`-50`). | `listen/commands.rs` |
+| `c2sPKApplyChangeNormalFlag` | `0x080f1d20` | Từ chối bật Chiến đấu/Đồ sát và đưa về Luyện công khi `pct <= NotFightExpPercent` (`-80`). | `listen/commands.rs`, `pk.rs` (`settle`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

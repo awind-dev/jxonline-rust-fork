@@ -2658,6 +2658,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
+                if next != 0 {
+                    let pct = crate::pk::exp_percent(role.stats.exp, role.stats.next_exp);
+                    if pct <= world.player_tables.pk.not_fight_exp_pct {
+                        return format!(
+                            "msg Kinh nghiệm âm quá mức ({pct}%), không thể chuyển sang Chiến đấu hay Đồ sát!\nfail exp_too_low\n"
+                        );
+                    }
+                }
                 if cur == 0 && next != 0 {
                     role.pk_switch_at = Some(now_secs);
                 } else if next == 0 {
@@ -2698,6 +2706,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .find(|(k, a)| a.role.is_some() && crate::team::fnv1a(k) == hash)
                 .map(|(k, _)| k.clone())
                 .unwrap_or_default();
+            if let Some(me) = accounts.get(&name).and_then(|a| a.role.as_ref()) {
+                let pct = crate::pk::exp_percent(me.stats.exp, me.stats.next_exp);
+                if pct <= world.player_tables.pk.not_enmity_exp_pct {
+                    return format!(
+                        "msg Kinh nghiệm âm quá mức ({pct}%), không thể mở cừu sát!\nfail exp_too_low\n"
+                    );
+                }
+            }
             if let Err(msg) = crate::pk::open_revenge(&mut accounts, &name, &aim, now) {
                 return format!("msg {msg}\nfail pk_revenge\n");
             }
