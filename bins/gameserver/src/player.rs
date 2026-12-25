@@ -7213,6 +7213,42 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn kunlun_zone_skills_179_182_375_and_collide_387_340() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        for (sid, expect_side, expect_gen, expect_gen_data) in [
+            (179u16, 1i32, 0i32, 0i32),
+            (182, 4, 3, 5),
+            (375, 4, 3, 5),
+            (387, 1, 0, 0),
+        ] {
+            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
+            assert_eq!(d.missles_form, 6, "skill {sid} must be MisslesForm=6 (CastZone)");
+            assert_eq!(d.child_skill_num, expect_side, "skill {sid} grid side");
+            assert_eq!(d.msls_generate, expect_gen, "skill {sid} MslsGenerate");
+            assert_eq!(d.msls_generate_data, expect_gen_data, "skill {sid} MslsGenerateData");
+        }
+
+        // 375 -> 387 CollideEvent: off at lv 10, on at lv 11 and 20 with parent level
+        let s375 = tables.skill_def(375).expect("skill 375");
+        assert_eq!(
+            s375.resolved_at_level(&root, 10).event_skill_for(MissleEventKind::Collide, 10),
+            None
+        );
+        assert_eq!(
+            s375.resolved_at_level(&root, 11).event_skill_for(MissleEventKind::Collide, 11),
+            Some((387, 11))
+        );
+        assert_eq!(
+            s375.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Collide, 20),
+            Some((387, 20))
+        );
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn kunlun_curses_175_392_393_394_and_stun_181_match_spec_339() {
         let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
         let tables = PlayerTables::load(&root);
