@@ -550,6 +550,13 @@ fn select_menu(chat: &mut ChatState, team: &mut crate::team_ui::TeamState, i: us
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ChatUiRes<'w> {
+    layout: Res<'w, ChatLayout>,
+    metrics: Res<'w, UiLayoutMetrics>,
+    windows: Res<'w, crate::window_drag::MovedWindows>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_chat_ui(
     f: Res<Form>,
@@ -561,15 +568,14 @@ pub fn update_chat_ui(
     p0: Res<crate::p0_ui::P0State>,
     net: Res<Net>,
     audio: Res<Audio>,
-    layout: Res<ChatLayout>,
-    metrics: Res<UiLayoutMetrics>,
-    windows: Res<crate::window_drag::MovedWindows>,
+    res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     remote: Res<crate::RemotePlayers>,
     inv: Res<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
+    let ChatUiRes { layout, metrics, windows } = res;
     let notches: f32 =
         wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
     if !f.in_game {
