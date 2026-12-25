@@ -13,14 +13,22 @@ import sync_quest_data as common
 MANIFEST = Path(__file__).with_name("sect_room_manifest.json")
 NAMES = {b"429": ('"V驍 '.encode(), '"Vũ”'.encode()),
          b"432": ('"T瓟 '.encode(), '"Tư”'.encode())}
+QUEST_COLUMNS = tuple(name.encode() for name in
+                      ("名称", "道具种类", "具体类别", "动画文件名", "对应物件索引",
+                       "宽度", "高度", "说明文字", "详细类别"))
 
 
 def fix_names(raw: bytes) -> bytes:
+    lines = raw.splitlines(keepends=True)
+    if not lines or tuple(lines[0].removeprefix(common.BOM).rstrip(b"\r\n").split(b"\t")) != QUEST_COLUMNS:
+        raise common.SyncError("questkey.txt: header không đúng bảng UTF-8 chín cột đã đối chiếu")
     counts = {key: 0 for key in NAMES}
     result = []
-    for line in raw.splitlines(keepends=True):
+    for line in lines:
         fields = line.split(b"\t")
         if len(fields) > 2 and fields[1] == b"4" and fields[2] in NAMES:
+            if len(fields) != len(QUEST_COLUMNS):
+                raise common.SyncError(f"questkey.txt: dòng 4/{fields[2].decode()} thiếu/thừa cột")
             key = fields[2]
             counts[key] += 1
             original, wanted = NAMES[key]

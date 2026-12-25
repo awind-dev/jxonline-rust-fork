@@ -23,10 +23,10 @@ class RoomSyncTests(unittest.TestCase):
         self.registry = self.put(self.out, "server/maps/worldset.ini", b"[Init]\nCount=1\n[World]\nWorld00=53\n")
         rows = "[List]\n" + "\n".join(f"{mid}={folder}" for mid, folder in self.manifest["maps"].items())
         self.put(self.out, "server/settings/maplist.ini", rows.encode())
-        self.quest = (b'\xef\xbb\xbfName\tKind\tCode\r\n'
-                      + sync.NAMES[b"429"][0] + b'\t4\t429\textra A\r\n'
-                      + sync.NAMES[b"432"][0] + b'\t4\t432\textra B\r\n'
-                      + b'Other\t4\t400\tkeep\r\n')
+        self.quest = (b'\xef\xbb\xbf' + '名称\t道具种类\t具体类别\t动画文件名\t对应物件索引\t宽度\t高度\t说明文字\t详细类别\r\n'.encode()
+                      + sync.NAMES[b"429"][0] + b'\t4\t429\tspr/a.spr\t378\t1\t1\tdesc A\t1\r\n'
+                      + sync.NAMES[b"432"][0] + b'\t4\t432\tspr/b.spr\t378\t1\t1\tdesc B\t1\r\n'
+                      + b'Other\t4\t400\tspr/c.spr\t378\t1\t1\tkeep\t1\r\n')
         for side in ("client", "server"):
             self.put(self.out, side + "/settings/item/questkey.txt", self.quest)
 
@@ -76,6 +76,20 @@ class RoomSyncTests(unittest.TestCase):
         self.assertEqual(self.run_cli(), 1)
         self.assertEqual(self.registry.read_bytes(), before)
         self.assertFalse((self.out / "server/maps" / (self.manifest["maps"]["107"] + ".wor")).exists())
+
+    def test_wrong_header_aborts_before_room_or_item_writes(self):
+        bad = self.quest.replace('名称'.encode(), b'UnknownColumn', 1)
+        self.put(self.out, "client/settings/item/questkey.txt", bad)
+        before = {str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(self.run_cli(), 1)
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()})
+
+    def test_truncated_target_row_aborts_before_room_or_item_writes(self):
+        bad = self.quest.replace(b'desc A\t1\r\n', b'desc A\r\n')
+        self.put(self.out, "server/settings/item/questkey.txt", bad)
+        before = {str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(self.run_cli(), 1)
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()})
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ task 1000 đi 240→250→260; không đổi luật nhập môn hoặc dựng he
 loại 4, mã 429 là `"Vũ”`, mã 432 là `"Tư”`. Các cột khác, BOM và CRLF giữ nguyên;
 tên hiện tại khác cả bản lỗi đã đối chiếu lẫn bản đã sửa thì báo lỗi thay vì
 ghi đè tùy ý. Có thể chạy trên checkout đầy đủ của `jxonline-data` hoặc runtime.
+Bảng phải có header UTF-8 chín cột đã đối chiếu; hai dòng đích phải đủ số cột.
+Header sai hoặc dòng bị cắt cũng dừng trước khi ghi bất kỳ phòng/vật phẩm nào.
 
 ```sh
 python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --check --report /tmp/sect-rooms.json
@@ -50,6 +52,7 @@ có nghĩa đã hoàn tất cả tám. Hai lần áp dụng tập bốn phòng t
 cho thấy lần hai không cần ghi thêm; WorldSet tăng 497→501, giữ các map cũ.
 Test dữ liệu thật nạp bốn phòng cùng map cha 103/154, kiểm tra hash trap được
 đặt thực và chạy Lua `main` vào/ra đúng map; ItemCatalog đọc đúng hai tên mới.
+Test đặt người chơi tại ô trap và kiểm tra tọa độ đích nằm trong vùng đã nạp.
 Chưa thử di chuyển qua trap trong client, chưa có nguồn bốn phòng còn lại và
 chưa coi issue #394 hoàn tất.
 

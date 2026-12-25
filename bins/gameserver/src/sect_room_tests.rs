@@ -64,12 +64,17 @@ fn restored_active_sect_rooms_load_and_connect_both_ways() {
             assert_eq!(parse_newworld_target(&text), Some(to), "{script}");
             let vpath = format!("\\{}", script.replace('/', "\\"));
             let trap = jx_pak::file_name_to_id(&jx_data::encode_gbk(&vpath));
-            assert!(maps[&from].traps.values().any(|tid| *tid == trap), "map {from} thiếu trap {script}");
+            let (&(gx, gy), _) = maps[&from].traps.iter().find(|(_, tid)| **tid == trap)
+                .unwrap_or_else(|| panic!("map {from} thiếu trap {script}"));
             player.world = from;
+            player.x = gx * 32;
+            player.y = gy * 32;
             let outcome = run_script(&root, &tables, &loaded_worlds, &script, "main", &mut player)
                 .expect(&script);
             assert!(matches!(outcome.warped, Some((id, _, _)) if id == to), "Lua {script}: {:?}", outcome.warped);
             assert_eq!(player.world, to);
+            assert!(maps[&to].real_regions.contains(&(player.x.div_euclid(512), player.y.div_euclid(1024))),
+                "Lua {script} đưa tới vùng chưa nạp: map {to}, {}, {}", player.x, player.y);
         }
     }
 }
