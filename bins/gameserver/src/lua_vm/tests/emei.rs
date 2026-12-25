@@ -9,6 +9,7 @@ fn assert_emei_shxt_grants_vuwa(root: &DataRoot, tables: &PlayerTables, script: 
         }
         for previously_learned in [false, true] {
             let mut player = ScriptPlayerView {
+                name: String::new(),
                 team: Default::default(), world: 53, x: 0, y: 0,
                 stats: CharacterStats::new_wood(tables),
             };

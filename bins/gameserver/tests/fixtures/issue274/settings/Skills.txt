@@ -1,0 +1,10 @@
+SkillId	SkillStyle	IsPhysical	LvlSetScript	LvlSetting1	LvlData1	LvlSetting2	LvlData2	LvlSetting3	LvlData3
+950	0	1	damage.lua	physicsdamage_v	30
+951	0	1	damage.lua	physicsenhance_p	50
+952	0	1	damage.lua	physicsdamage_v	30	physicsenhance_p	50
+953	3	0	damage.lua	addphysicsdamage_p	20,0,3
+954	3	0	damage.lua	addphysicsdamage_p	10,0,9
+955	3	0	damage.lua	addphysicsdamage_v	10
+956	0	1	damage.lua	physicsenhance_p	50	addphysicsdamage_p	20,0,3
+957	0	1	damage.lua	addskilldamage1	951,0,50
+958	0	1	damage.lua	physicsenhance_p	50	physicsdamage_v	30
