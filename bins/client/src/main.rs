@@ -2940,13 +2940,26 @@ fn walk(
                     Player(u32, Vec2),
                     Npc(u32),
                 }
+                let allows_ground_cast = quick_cast.is_some()
+                    && nav
+                        .catalog
+                        .0
+                        .get(&sid)
+                        .is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0);
                 let chosen = hovered_remote
                     .filter(|(rid, _)| nav.remote.positions.contains_key(rid))
                     .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
                     .or_else(|| hovered_monster.map(SkillTarget::Npc))
-                    .or_else(|| locked_player.map(|(rid, rpos)| SkillTarget::Player(rid, rpos)))
-                    .or_else(|| locked_monster.map(SkillTarget::Npc))
-                    .or_else(|| nearest_monster().map(SkillTarget::Npc));
+                    .or_else(|| {
+                        if allows_ground_cast {
+                            None
+                        } else {
+                            locked_player
+                                .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
+                                .or_else(|| locked_monster.map(SkillTarget::Npc))
+                                .or_else(|| nearest_monster().map(SkillTarget::Npc))
+                        }
+                    });
                 match chosen {
                     Some(SkillTarget::Npc(nid)) => {
                         p.sitting = false;
