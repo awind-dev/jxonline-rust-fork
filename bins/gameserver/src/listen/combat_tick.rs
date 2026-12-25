@@ -863,16 +863,10 @@ pub(super) fn spawn_skill_missiles(
                 (px, py, base_angle, origin_x as f64, origin_y as f64, 0.0)
             }
             // 2: SKILL_MF_Spread — fan spread around aim direction
+            // `KSkill::CastSpread` (`0x08105f00`): integer `count / 2` center, `Param1` steps of 1/64 turn.
             2 => {
-                let step_rad = if exact.is_some() {
-                    // `KSkill::CastSpread` (`0x08105f00`): `Param1` counts steps of 1/64 turn.
-                    sdef.param1 as f64 * std::f64::consts::TAU / 64.0
-                } else if sdef.param1 > 0 {
-                    (sdef.param1 as f64).to_radians().clamp(0.08, 0.45)
-                } else {
-                    12.0_f64.to_radians()
-                };
-                let offset = (i as f64 - (count as f64 - 1.0) * 0.5) * step_rad;
+                let step_rad = sdef.param1 as f64 * std::f64::consts::TAU / 64.0;
+                let offset = (i as i32 - (count as i32 / 2)) as f64 * step_rad;
                 let ang = base_angle + offset;
                 let px = origin_x as f64 + ang.cos() * first_step;
                 let py = origin_y as f64 + ang.sin() * first_step;

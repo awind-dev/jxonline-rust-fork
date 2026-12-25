@@ -2676,3 +2676,102 @@ fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
     assert_eq!(new.len(), end.len(), "every announced missile gets one mend: new={new:?} end={end:?}");
     assert!(world.pending_melee.lock().unwrap().is_empty());
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn cast_spread_angles_and_level_params_336() {
+    let Some(world) = world_for_missiles() else { return };
+    let step_unit = std::f64::consts::TAU / 64.0;
+    let check_spread = |skill_id: u16, lv: i32| {
+        world.missiles.lock().unwrap().clear();
+        let sdef = {
+            let root = world.root.lock().unwrap();
+            world.player_tables.skill_def(skill_id).unwrap().resolved_at_level(&root, lv)
+        };
+        let (x, y) = FLY_ORIGIN;
+        let eval = crate::player::EvaluatedSkillDamage::default();
+        spawn_skill_missiles(
+            &world, "acc", 53, skill_id, x, y, x, y, x + 200, y, None, lv, &sdef,
+            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+        );
+        let missiles = world.missiles.lock().unwrap();
+        let n = sdef.child_skill_num.max(1) as usize;
+        assert_eq!(missiles.len(), n, "skill {skill_id} lv {lv} count");
+        let center = (n as i32) / 2;
+        for (i, m) in missiles.iter().enumerate() {
+            let expected = (i as i32 - center) as f64 * (sdef.param1 as f64 * step_unit);
+            assert!(
+                (m.angle - expected).abs() < 1e-6,
+                "skill {skill_id} lv {lv} missile {i}/{n}: got {} expected {} (p1={})",
+                m.angle,
+                expected,
+                sdef.param1
+            );
+        }
+        (n, sdef.param1)
+    };
+
+    // 128 Kháng Long Hữu Hối: `skill_param1_v` overrides Param1 by level.
+    let (_n1, _p1) = check_spread(128, 1);
+    let (_n11, _p11) = check_spread(128, 11);
+    let (n20, p20) = check_spread(128, 20);
+    assert_eq!((n20, p20), (15, 2), "128 Lv.20 must be 15 missiles spaced by 2/64 turn (11.25 deg)");
+
+    // 165 Vô Ngã Vô Kiếm: Param1=1 (5.625 deg).
+    let (_n165, p165) = check_spread(165, 1);
+    assert_eq!(p165, 1, "165 must use Param1=1");
+
+    // Explicit even-count check (`KSkill::CastSpread` `0x08105f00`: integer `n / 2`, not `(n - 1) / 2`).
+    {
+        world.missiles.lock().unwrap().clear();
+        let mut s_even = world.player_tables.skill_def(165).unwrap().clone();
+        s_even.missles_form = 2;
+        s_even.child_skill_num = 4;
+        s_even.param1 = 2;
+        let (x, y) = FLY_ORIGIN;
+        let eval = crate::player::EvaluatedSkillDamage::default();
+        spawn_skill_missiles(
+            &world, "acc", 53, 165, x, y, x, y, x + 200, y, None, 1, &s_even,
+            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+        );
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 4);
+        let want_steps = [-4.0, -2.0, 0.0, 2.0];
+        for (i, (m, step)) in missiles.iter().zip(want_steps).enumerate() {
+            assert!((m.angle - step * step_unit).abs() < 1e-6, "even[{i}]: {}", m.angle);
+        }
+    }
+
+    // 408 Truy Phong Quyết: odd count (3), Param1=8 (45 deg).
+    let (n408, p408) = check_spread(408, 1);
+    assert_eq!((n408, p408), (3, 8), "408 must be 3 missiles spaced by 8/64 turn (45 deg)");
+
+    // 125 Bổng Đả Ác Cẩu (ring, MisslesForm=3): `cast` resolves speed by level (28 at Lv.1, 32 at Lv.20).
+    for (lv, want_speed) in [(1, 28.0), (20, 32.0)] {
+        world.missiles.lock().unwrap().clear();
+        let (s125, weapon) = {
+            let sdef = world.player_tables.skill_def(125).unwrap();
+            let root = world.root.lock().unwrap();
+            (sdef.resolved_at_level(&root, lv), sdef.eqt_limit)
+        };
+        assert_eq!(s125.missle_speed as f64, want_speed, "125 Lv.{lv} resolved speed");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.skills.retain(|s| s.id != 125);
+            role.stats.skills.push(crate::player::PlayerSkill { id: 125, level: lv, exp: 0 });
+            role.stats.mana = 500;
+            role.stats.fight_state = 1;
+            role.last_attack_at = None;
+            let mut w = ItemCatalog::make_sect_gold_weapons("丐帮", &mut || 1).remove(0);
+            w.particular = weapon.max(0) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+        let mut acct = Some("acc".to_string());
+        let resp = command("cast 125", &mut acct, 1, &world);
+        assert!(resp.contains("ok cast 125"), "lv {lv}: {resp}");
+        let missiles = world.missiles.lock().unwrap();
+        assert!(!missiles.is_empty());
+        assert_eq!(missiles[0].speed, want_speed, "125 Lv.{lv} spawned ring speed");
+    }
+}

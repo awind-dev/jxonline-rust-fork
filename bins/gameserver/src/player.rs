@@ -522,6 +522,12 @@ impl SkillDef {
                 out.missle_life_time = v1;
             }
         }
+        if let Some(&(v1, _, _)) = attrs.get("skill_param1_v") {
+            out.param1 = v1;
+        }
+        if let Some(&(v1, _, _)) = attrs.get("skill_param2_v") {
+            out.param2 = v1;
+        }
         if let Some(&(v1, _, v3)) = attrs.get("skill_startevent") {
             out.start_event = v1 > 0;
             out.start_skill_id = v3.max(0) as u16;
