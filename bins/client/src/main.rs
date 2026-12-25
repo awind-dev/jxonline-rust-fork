@@ -1935,7 +1935,7 @@ fn enter_game(
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
-    quest_ui::spawn_quest_panel(&mut commands);
+    quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
     rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
