@@ -1051,9 +1051,9 @@ impl NpcInstance {
         ai_add_life_time: &mut i32,
         rng: &mut impl FnMut(u32) -> u32,
     ) -> AiDecision {
-        // Types 1..=3 scan for enemies in `KeepActiveRange`; 4..=6 stay idle until aggroed.
+        // Types 1..=3 scan for enemies in `KeepActiveRange`; 4..=6 and out-of-range modes (0, 9, 700) stay idle until aggroed.
         if !has_target {
-            if self.ai_mode >= 4 {
+            if !matches!(self.ai_mode, 1..=3) {
                 let p0 = self.ai_params[0];
                 if p0 > 0 && (rng(100) as i32) < p0 {
                     return AiDecision::CommonAction;
@@ -1072,6 +1072,10 @@ impl NpcInstance {
 
         if self.keep_active_range().is_some() {
             return AiDecision::ReturnToOrigin;
+        }
+
+        if !matches!(self.ai_mode, 1..=6) {
+            return AiDecision::FollowAttack { skill_slot: 0 };
         }
 
         let hp_max = self.hp_max.max(1) as i64;
@@ -1993,7 +1997,7 @@ pub fn tick_npcs(
     let mut poison_deaths = Vec::new();
     // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
     // can scan nearby targets in O(players_on_map) without scanning accounts on empty maps.
-    let mut combat_players: HashMap<i32, Vec<(String, i32, i32)>> = HashMap::new();
+    let mut combat_players: HashMap<i32, Vec<(String, i32, i32, i32)>> = HashMap::new();
     for (acct, acc) in accounts.iter() {
         let Some(role) = acc.role.as_ref() else {
             continue;
@@ -2010,7 +2014,7 @@ pub fn tick_npcs(
         combat_players
             .entry(role.world)
             .or_default()
-            .push((acct.clone(), role.x, role.y));
+            .push((acct.clone(), role.x, role.y, role.stats.cur_camp));
     }
     for npc in npcs.iter_mut() {
         let action_busy = match npc.state {
@@ -2149,7 +2153,10 @@ pub fn tick_npcs(
             if let Some(players) = combat_players.get(&npc.world) {
                 let vision = npc.vision_radius as f64;
                 let mut best: Option<(f64, &str)> = None;
-                for (acct, px, py) in players {
+                for (acct, px, py, pcamp) in players {
+                    if !is_hostile_camp(None, *pcamp) {
+                        continue;
+                    }
                     let dist = scene_dist(npc.x, npc.y, *px, *py);
                     if dist > vision {
                         continue;
@@ -2169,32 +2176,145 @@ pub fn tick_npcs(
             }
         }
 
+        let mut ai_rng_state = now
+            ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ (npc.ai_max_time as u64);
+        let mut ai_rng = |n: u32| -> u32 {
+            if n <= 1 {
+                return 0;
+            }
+            ai_rng_state = ai_rng_state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((ai_rng_state >> 32) % n as u64) as u32
+        };
+        let mut ai_add_life_time = 0i32;
+
         if let Some(ref acct) = npc.aggro.clone() {
             npc.patrol_target = None;
             if npc.max_dmg <= 0 {
                 npc.aggro = None;
                 continue;
             }
-            let target = accounts
-                .get_mut(acct)
-                .and_then(|a| a.role.as_mut())
-                .filter(|r| {
-                    r.world == npc.world
-                        && r.stats.fight_state != 0
-                        && !r.stats.is_dead()
+            let (target_dead, target_peaceful, target_valid) = match accounts.get(acct).and_then(|a| a.role.as_ref()) {
+                Some(r) => {
+                    let dead = r.stats.is_dead();
+                    let peaceful = r.stats.fight_state == 0;
+                    let valid = r.world == npc.world
+                        && !dead
+                        && !peaceful
                         && !safe_zones
                             .get(&npc.world)
                             .is_some_and(|s| s.contains(&(r.x.div_euclid(32), r.y.div_euclid(32))))
-                        && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= leash
-                });
-            let Some(role) = target else {
+                        && scene_dist(r.x, r.y, npc.spawn_x, npc.spawn_y) <= leash;
+                    (dead, peaceful, valid)
+                }
+                None => (true, false, false),
+            };
+            npc.check_attack_target(None, target_dead, target_peaceful);
+            if !target_valid || npc.aggro.is_none() {
+                npc.aggro = None;
+                continue;
+            }
+            let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) else {
                 npc.aggro = None;
                 continue;
             };
             let dist = scene_dist(npc.x, npc.y, role.x, role.y);
-            let skill_atk_radius = if npc.skills[0].0 > 0 {
+            let default_atk_radius = if npc.skills[0].0 > 0 {
                 player_tables
                     .skill_def(npc.skills[0].0)
+                    .map(|d| d.attack_radius)
+                    .unwrap_or(112)
+                    .max(112)
+            } else {
+                112
+            };
+            let dist_sq = {
+                let dx = (role.x - npc.x) as i64;
+                let dy = (role.y - npc.y) as i64;
+                dx * dx + dy * dy
+            };
+            let atk_range_sq = (default_atk_radius as i64) * (default_atk_radius as i64);
+            let decision = npc.process_ai_type(
+                true,
+                dist_sq,
+                atk_range_sq,
+                role.x,
+                role.y,
+                &mut ai_add_life_time,
+                &mut ai_rng,
+            );
+            let chosen_slot = match decision {
+                AiDecision::Idle => {
+                    npc.state = NpcState::Stand;
+                    continue;
+                }
+                AiDecision::CommonAction => {
+                    if let Some((px, py)) = npc.common_action(&mut ai_rng) {
+                        let in_safe = safe_zones
+                            .get(&npc.world)
+                            .is_some_and(|sz| sz.contains(&(px.div_euclid(32), py.div_euclid(32))));
+                        if !in_safe && walkable(obstacles, npc.world, px, py) {
+                            if let Some((nx, ny)) = step_toward(npc.x, npc.y, px, py, npc.walk_speed.max(3), npc.world, obstacles, false) {
+                                npc.x = nx;
+                                npc.y = ny;
+                                npc.state = NpcState::Walk;
+                            }
+                        }
+                    } else {
+                        npc.state = NpcState::Stand;
+                    }
+                    continue;
+                }
+                AiDecision::ReturnToOrigin => {
+                    npc.aggro = None;
+                    if let Some((nx, ny)) = step_toward(npc.x, npc.y, npc.spawn_x, npc.spawn_y, npc.walk_speed.max(5), npc.world, obstacles, false) {
+                        npc.x = nx;
+                        npc.y = ny;
+                        npc.state = NpcState::Walk;
+                    } else {
+                        npc.state = NpcState::Stand;
+                    }
+                    continue;
+                }
+                AiDecision::Flee(fx, fy) => {
+                    let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
+                    let spd = if now < npc.status.slow_until { (spd / 2).max(2) } else { spd };
+                    if let Some((nx, ny)) = step_toward(npc.x, npc.y, fx, fy, spd, npc.world, obstacles, false) {
+                        let enters_safe = safe_zones
+                            .get(&npc.world)
+                            .is_some_and(|s| s.contains(&(nx.div_euclid(32), ny.div_euclid(32))));
+                        if !enters_safe {
+                            npc.x = nx;
+                            npc.y = ny;
+                            npc.state = NpcState::Walk;
+                        } else {
+                            npc.state = NpcState::Stand;
+                        }
+                    } else {
+                        npc.state = NpcState::Stand;
+                    }
+                    continue;
+                }
+                AiDecision::SelfHealSkill(_slot) => {
+                    if now >= npc.next_attack_tick {
+                        npc.hp = (npc.hp + npc.hp_max / 4).min(npc.hp_max);
+                        npc.next_attack_tick = now + npc.cast_frame.max(npc.attack_frame).max(1);
+                        npc.state = NpcState::Attack { until: now + 10 };
+                    }
+                    continue;
+                }
+                AiDecision::FollowAttack { skill_slot } => skill_slot,
+            };
+            let active_slot = if chosen_slot >= 1 && chosen_slot <= 4 && npc.skills[chosen_slot - 1].0 > 0 {
+                chosen_slot
+            } else {
+                1
+            };
+            let skill_atk_radius = if npc.skills[active_slot - 1].0 > 0 {
+                player_tables
+                    .skill_def(npc.skills[active_slot - 1].0)
                     .map(|d| d.attack_radius)
                     .unwrap_or(112)
                     .max(112)
@@ -2204,7 +2324,7 @@ pub fn tick_npcs(
             let follow_action = npc.follow_attack(
                 role.x,
                 role.y,
-                1,
+                active_slot,
                 skill_atk_radius,
                 false,
                 false,
@@ -2387,17 +2507,44 @@ pub fn tick_npcs(
                 npc.state = NpcState::Stand;
             }
         } else if npc.walk_speed > 0 && npc.max_dmg > 0 {
+            let idle_decision = npc.process_ai_type(
+                false,
+                i64::MAX,
+                0,
+                npc.spawn_x,
+                npc.spawn_y,
+                &mut ai_add_life_time,
+                &mut ai_rng,
+            );
+            if idle_decision == AiDecision::ReturnToOrigin {
+                if let Some((nx, ny)) = step_toward(npc.x, npc.y, npc.spawn_x, npc.spawn_y, npc.walk_speed.max(5), npc.world, obstacles, false) {
+                    npc.x = nx;
+                    npc.y = ny;
+                    npc.state = NpcState::Walk;
+                } else {
+                    npc.state = NpcState::Stand;
+                }
+                continue;
+            }
             if npc.patrol_target.is_none() && now >= npc.next_patrol_tick {
-                let s = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9));
-                let ox = (rng_percent(s) * 256 / 100) - 128;
-                let oy = (rng_percent(s ^ 0x5A5A_A5A5) * 256 / 100) - 128;
-                let px = npc.spawn_x + ox;
-                let py = npc.spawn_y + oy;
-                let in_safe = safe_zones
-                    .get(&npc.world)
-                    .is_some_and(|sz| sz.contains(&(px.div_euclid(32), py.div_euclid(32))));
-                if !in_safe && walkable(obstacles, npc.world, px, py) && ox.abs().max(oy.abs()) >= 32 {
-                    npc.patrol_target = Some((px, py));
+                let candidate = if idle_decision == AiDecision::CommonAction {
+                    npc.common_action(&mut ai_rng)
+                } else {
+                    let s = now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9));
+                    let ox = (rng_percent(s) * 256 / 100) - 128;
+                    let oy = (rng_percent(s ^ 0x5A5A_A5A5) * 256 / 100) - 128;
+                    Some((npc.spawn_x + ox, npc.spawn_y + oy))
+                };
+                if let Some((px, py)) = candidate {
+                    let in_safe = safe_zones
+                        .get(&npc.world)
+                        .is_some_and(|sz| sz.contains(&(px.div_euclid(32), py.div_euclid(32))));
+                    let moved = (px - npc.spawn_x).abs().max((py - npc.spawn_y).abs()) >= 32;
+                    if !in_safe && walkable(obstacles, npc.world, px, py) && moved {
+                        npc.patrol_target = Some((px, py));
+                    } else {
+                        npc.next_patrol_tick = now + 54;
+                    }
                 } else {
                     npc.next_patrol_tick = now + 54;
                 }
@@ -3711,5 +3858,155 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(is_hostile_camp(Some(1), 2));
         assert!(!is_hostile_camp(Some(1), 1));
         assert!(is_hostile_camp(None, 0));
+    }
+
+    #[test]
+    fn tick_npcs_exercises_all_6_ai_types_and_low_hp_and_skills() {
+        use crate::listen::Account;
+        use crate::player::{CharacterStats, PlayerTables};
+        use std::sync::atomic::AtomicU32;
+
+        let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let make_world = |px: i32, py: i32| {
+            let mut accounts = HashMap::new();
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.life_max = 1000;
+            stats.life = 1000;
+            stats.fight_state = 1;
+            stats.cur_camp = 1;
+            let role = crate::listen::Role {
+                name: "Hero".into(),
+                world: 53,
+                x: px,
+                y: py,
+                stats,
+                stat_dirty: false,
+                inv_dirty: false,
+                last_combat_tick: 0,
+                last_trap_id: 0,
+                dialog: None,
+                pending_events: Vec::new(),
+                pending_msgs: Vec::new(),
+                pending_warp: None,
+                open_box_at: None,
+                open_shop_at: None,
+                open_shop_id: 0,
+                open_ktc: false,
+                active_aura: None,
+                status: CombatStatus::default(),
+                last_move_at: None,
+                last_attack_at: None,
+                last_chat_tick: None,
+                pk_switch_at: None,
+                revenge: None,
+                dir: 0,
+                last_pushed_sflags: 0,
+                team_id: 0,
+            };
+            accounts.insert(
+                "hero".to_string(),
+                Account {
+                    password: String::new(),
+                    role: Some(role),
+                    active_session: Some(1),
+                },
+            );
+            let mut obs = HashMap::new();
+            for rx in 0..4 {
+                for ry in 0..4 {
+                    obs.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
+                }
+            }
+            (accounts, obs)
+        };
+        let make_mob = |mode: i32, hp: i32, params: [i32; 9]| {
+            let mut npc = test_npc();
+            npc.id = 100 + mode as u32;
+            npc.world = 53;
+            npc.spawn_x = 500;
+            npc.spawn_y = 500;
+            npc.x = 500;
+            npc.y = 500;
+            npc.hp = hp;
+            npc.hp_max = 1000;
+            npc.min_dmg = 10;
+            npc.max_dmg = 20;
+            npc.walk_speed = 8;
+            npc.vision_radius = 400;
+            npc.active_radius = 700;
+            npc.current_active_radius = 700;
+            npc.ai_mode = mode;
+            npc.ai_params = params;
+            npc.ai_max_time = 25;
+            npc.attack_frame = 10;
+            npc.cast_frame = 10;
+            npc.skills = [(101, 1), (102, 1), (103, 1), (104, 1)];
+            npc
+        };
+
+        let gold = NpcGoldTemplateTable::default();
+        let safe = HashMap::new();
+        let leaders = HashMap::new();
+        let next_uid = AtomicU32::new(1);
+
+        // 1. Type 1 (aggressive) acquires target proactively and attacks with AIParam-selected skill slot 2.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut npcs = [make_mob(1, 1000, [0, 0, 100, 0, 0, 0, 0, 0, 0])];
+        let mut ground = Vec::new();
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert_eq!(npcs[0].aggro.as_deref(), Some("hero"), "type 1 must proactively aggro");
+        tick_npcs(20, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(matches!(npcs[0].state, NpcState::Attack { .. }), "type 1 must attack via skill slot 2");
+
+        // 2. Type 2 (low HP) flees away from the player through tick_npcs.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut mob2 = make_mob(2, 100, [0, 50, 100, 0, 100, 0, 0, 0, 0]);
+        mob2.aggro = Some("hero".into());
+        let mut npcs = [mob2];
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(npcs[0].x < 500, "type 2 at low HP must flee away from player at x=560, got x={}", npcs[0].x);
+        assert_eq!(npcs[0].state, NpcState::Walk);
+
+        // 3. Type 3 (low HP) uses skill 1 instead of fleeing when p[3] = 100.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut mob3 = make_mob(3, 100, [0, 50, 100, 100, 100, 0, 0, 0, 0]);
+        mob3.aggro = Some("hero".into());
+        let mut npcs = [mob3];
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(matches!(npcs[0].state, NpcState::Attack { .. }), "type 3 at low HP must attack with skill 1");
+
+        // 4. Type 4 (passive) does NOT proactively aggro, attacks when aggroed using AIParam skill slot 4.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut npcs = [make_mob(4, 1000, [0, 0, 0, 0, 100, 0, 0, 0, 0])];
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert_eq!(npcs[0].aggro, None, "type 4 must not proactively aggro");
+        npcs[0].aggro = Some("hero".into());
+        tick_npcs(20, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(matches!(npcs[0].state, NpcState::Attack { .. }), "type 4 must attack with slot 4");
+
+        // 5. Type 5 (passive low HP) flees when aggroed at low HP.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut mob5 = make_mob(5, 100, [0, 50, 100, 0, 100, 0, 0, 0, 0]);
+        mob5.aggro = Some("hero".into());
+        let mut npcs = [mob5];
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(npcs[0].x < 500, "type 5 at low HP must flee");
+
+        // 6. Type 6 (passive low HP) attacks with skill 1 when p[3] = 100.
+        let (mut acc, obs) = make_world(560, 500);
+        let mut mob6 = make_mob(6, 100, [0, 50, 100, 100, 100, 0, 0, 0, 0]);
+        mob6.aggro = Some("hero".into());
+        let mut npcs = [mob6];
+        tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        assert!(matches!(npcs[0].state, NpcState::Attack { .. }), "type 6 at low HP must attack with skill 1");
+
+        // Out-of-range AIMode values (0, 9, 700) must not panic or proactively aggro.
+        for bad_mode in [0i32, 9, 700] {
+            let (mut acc, obs) = make_world(560, 500);
+            let mut npcs = [make_mob(bad_mode, 1000, [0; 9])];
+            tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+            assert_eq!(npcs[0].aggro, None, "mode {bad_mode} must not proactively aggro");
+        }
     }
 }
