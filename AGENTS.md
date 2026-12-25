@@ -64,7 +64,7 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    ```rust
    #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
    ```
-5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
+5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. For UI tasks, post before/after in-game screenshots in the PR when possible. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
 6. **Stop.** If the work stops before a PR, first comment on the issue which conditions are not met, then comment `/unclaim`.
 
 **Completion conditions.** These rules apply to every issue, also in a shared PR:
