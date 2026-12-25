@@ -95,7 +95,13 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
 
 - **Skip** draft PRs and your own PRs unless explicitly asked.
 - **First review:** pick open, non-draft PRs with no review yet and green CI (`test`).
-- **After `CHANGES_REQUESTED`:** when the author pushes fixes, re-request review on GitHub (if possible) and post a short comment mentioning `@<reviewer>`.
+- **Fix comments / fix review:** when asked to `"fix comments"`, `"fix review"`, or similar, list your own open PRs that have feedback (`CHANGES_REQUESTED` first), read their reviews and inline comments, apply fixes, run relevant tests, push, re-request review on GitHub (if possible), and post a short reply mentioning `@<reviewer>`:
+
+  ```bash
+  gh pr list -R huynq55-v3/jxonline-rust --state open --author @me \
+    --json number,title,headRefName,reviewDecision,reviews,comments \
+    --jq '.[] | select(.reviewDecision == "CHANGES_REQUESTED" or (.reviews | length > 0) or (.comments | length > 0)) | "#\(.number) [\(.reviewDecision)] \(.headRefName) - \(.title)"'
+  ```
 - **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
 
 ## Runtime data
