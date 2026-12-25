@@ -1080,6 +1080,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayer::PkPunish` | `0x080cd340` | Đọc trần `死亡掉落经验上限` (`PKPunish.txt`: PK 0 = `500000`, khác để trống = không trần). Khi `pct <= NotSubPKExpPercent` (`-50`), không giảm điểm PK. | `pk.rs` (`punish`, `settle`) |
 | `c2sPKApplyEnmity` | `0x080f36c0` | Từ chối cừu sát khi `pct <= NotEnmityExpPercent` (`-50`). | `listen/commands.rs` |
 | `c2sPKApplyChangeNormalFlag` | `0x080f1d20` | Từ chối bật Chiến đấu/Đồ sát và đưa về Luyện công khi `pct <= NotFightExpPercent` (`-80`). | `listen/commands.rs`, `pk.rs` (`settle`) |
+
+---
+
+## Phần 20 - Tính kháng riêng cho từng hệ trong một đòn (`#328`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`) và `KNpc::CalcDamage` (`0x0809e790`):
+- Mỗi hệ trong một đòn (vật lý, băng, hỏa, lôi, độc) được trừ kháng của chính hệ đó trước khi cộng tổng.
+- `EvaluatedSkillDamage.elem_channels: [i32; 5]` lưu tách biệt `[phys, cold, fire, light, poison]`. Khi mảng toàn 0 (các test dựng thủ công 1 hệ), tự rơi về `(elem_dmg, elem)`.
+- Dùng chung cho đánh quái (`combat.rs::apply_split_resist_eval`, `listen/combat_tick.rs`) và PK (`pk.rs::strike`).
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

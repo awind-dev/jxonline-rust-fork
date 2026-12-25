@@ -1375,12 +1375,15 @@ impl NpcInstance {
     }
 
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
-    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
-    pub fn apply_split_resist_channels(
+    /// resistance reduction (`seriesdamage_p`). When `elem_channels` is non-zero, each element
+    /// `[phys, cold, fire, light, poison]` is mitigated against its own resistance independently.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_split_resist_eval(
         &self,
         phys_dmg: i32,
         elem_dmg: i32,
         elem: Option<crate::player::SkillElement>,
+        elem_channels: [i32; 5],
         atk_series: i32,
         series_damage_p: i32,
     ) -> (i32, i32) {
@@ -1396,15 +1399,41 @@ impl NpcInstance {
         } else {
             0
         };
-        let m_elem = if elem_dmg > 0 {
-            match elem {
-                Some(_) => self.apply_resist_with_delta(elem_dmg, elem, series_delta),
-                None => self.apply_resist_with_delta(elem_dmg, None, series_delta),
+        let m_elem = if elem_channels.iter().any(|&v| v > 0) {
+            use crate::player::SkillElement;
+            let specs = [
+                (elem_channels[0], None),
+                (elem_channels[1], Some(SkillElement::Cold)),
+                (elem_channels[2], Some(SkillElement::Fire)),
+                (elem_channels[3], Some(SkillElement::Light)),
+                (elem_channels[4], Some(SkillElement::Poison)),
+            ];
+            let mut sum = 0i32;
+            for (raw, ch_elem) in specs {
+                if raw > 0 {
+                    sum += self.apply_resist_with_delta(raw, ch_elem, series_delta);
+                }
             }
+            sum
+        } else if elem_dmg > 0 {
+            self.apply_resist_with_delta(elem_dmg, elem, series_delta)
         } else {
             0
         };
         (m_phys, m_elem)
+    }
+
+    /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
+    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
+    pub fn apply_split_resist_channels(
+        &self,
+        phys_dmg: i32,
+        elem_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        atk_series: i32,
+        series_damage_p: i32,
+    ) -> (i32, i32) {
+        self.apply_split_resist_eval(phys_dmg, elem_dmg, elem, [0; 5], atk_series, series_damage_p)
     }
 
     /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope: strips post-SHXT

@@ -279,6 +279,9 @@ pub struct EvaluatedSkillDamage {
     pub knockback_pct: i32,
     /// Skill `fatallystrike_p` plus equipment `152` (`magic_fatallystrikeenhance_p`) snapshotted at cast time.
     pub fatally_strike_pct: i32,
+    /// Per-element split of `elem_dmg`: `[phys, cold, fire, light, poison]`.
+    /// When all zeros, callers fall back to `(elem_dmg, elem)`.
+    pub elem_channels: [i32; 5],
 }
 
 /// Authentic JX1 five-element counter check (`0x0808b420`):
@@ -1080,6 +1083,8 @@ impl SkillDef {
         let mut weapon_enh_phys = 0i32;
         let mut elem_dmg = 0i32;
         let mut passive_elem_dmg = 0i32;
+        let mut elem_channels = [0i32; 5]; // [phys, cold, fire, light, poison]
+        let mut passive_channels = [0i32; 5];
         let mut weapon_fire = 0i32;
         let mut weapon_light = 0i32;
         let mut light_gap = 0i32;
@@ -1102,27 +1107,34 @@ impl SkillDef {
             phys_dmg = outer_phys.max(1);
         } else {
             if let Some(t) = physical.flat {
-                elem_dmg += Self::roll_triple(t, seed ^ 0x2201);
+                let rolled = Self::roll_triple(t, seed ^ 0x2201);
+                elem_dmg += rolled;
+                elem_channels[0] += rolled;
             }
             // `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): only for a skill with physical damage.
             let has_phys = physical.flat.is_some_and(|(v1, _, _)| v1 > 0);
             if let Some(&t) = attrs.get("addphysicsmagic_v").filter(|_| has_phys) {
-                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
+                let rolled = Self::roll_triple(t, seed ^ 0x2202);
+                passive_elem_dmg += rolled;
+                passive_channels[0] += rolled;
             }
             if let Some(&(pct, _, _)) = attrs.get("magicdamage_p") {
-                elem_dmg += (lv * 10 * (100 + pct).max(0)) / 100;
+                let rolled = (lv * 10 * (100 + pct).max(0)) / 100;
+                elem_dmg += rolled;
+                elem_channels[0] += rolled;
             }
         }
 
-        for (key, salt) in [
-            ("colddamage_v", 0x3301u64),
-            ("firedamage_v", 0x3304),
-            ("lightingdamage_v", 0x3307),
-            ("magicdamage_v", 0x330A),
+        for (key, salt, ch_idx) in [
+            ("colddamage_v", 0x3301u64, 1usize),
+            ("firedamage_v", 0x3304, 2usize),
+            ("lightingdamage_v", 0x3307, 3usize),
+            ("magicdamage_v", 0x330A, 0usize),
         ] {
             if let Some(&t) = attrs.get(key) {
                 let rolled = Self::roll_triple(t, seed ^ salt);
                 elem_dmg += rolled;
+                elem_channels[ch_idx] += rolled;
                 if key == "lightingdamage_v" {
                     light_gap = (t.2 - rolled).max(0);
                 }
@@ -1133,32 +1145,46 @@ impl SkillDef {
         }
         if is_outer {
             if let Some(&t) = attrs.get("addcolddamage_v") {
-                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3302);
+                let rolled = Self::roll_triple(t, seed ^ 0x3302);
+                passive_elem_dmg += rolled;
+                passive_channels[1] += rolled;
             }
             weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
             weapon_light = attrs.get("addlightingdamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3308));
         } else {
             if let Some(&t) = attrs.get("addcoldmagic_v") {
-                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3303u64);
+                let rolled = Self::roll_triple(t, seed ^ 0x3303u64);
+                passive_elem_dmg += rolled;
+                passive_channels[1] += rolled;
             }
             // `KNpc::CalcLightAttribDamage` (`0x08092960`): `addlightingmagic_v` only applies when
             // the skill itself has `lightingdamage_v` with `nValue[0] > 0`.
             if attrs.get("lightingdamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
                 if let Some(&t) = attrs.get("addlightingmagic_v") {
-                    passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3309);
+                    let rolled = Self::roll_triple(t, seed ^ 0x3309);
+                    passive_elem_dmg += rolled;
+                    passive_channels[3] += rolled;
                 }
             }
             // `CalcColdAttribDamage` (`0x08092810`), `CalcFireAttribDamage` (`0x08092c10`),
             // and `CalcLightAttribDamage` (`0x08092960`) all add Energy for inner skills.
-            for key in ["colddamage_v", "firedamage_v", "lightingdamage_v"] {
+            for (key, ch_idx) in [
+                ("colddamage_v", 1usize),
+                ("firedamage_v", 2usize),
+                ("lightingdamage_v", 3usize),
+            ] {
                 if attrs.get(key).is_some_and(|(v1, _, _)| *v1 > 0) {
-                    passive_elem_dmg += energy.max(0);
+                    let e = energy.max(0);
+                    passive_elem_dmg += e;
+                    passive_channels[ch_idx] += e;
                 }
             }
             if attrs.get("firedamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
-                passive_elem_dmg += attrs
+                let f = attrs
                     .get("addfiremagic_v")
                     .map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3306));
+                passive_elem_dmg += f;
+                passive_channels[2] += f;
             }
         }
 
@@ -1180,6 +1206,7 @@ impl SkillDef {
                 // outer poison skills must not fold a tick fraction into instant `elem_dmg`.
                 if !is_outer {
                     elem_dmg += v1;
+                    elem_channels[4] += v1;
                 }
             }
         }
@@ -1255,6 +1282,11 @@ impl SkillDef {
             if elem_dmg > 0 {
                 elem_dmg = (elem_dmg * mult / 100).max(1);
             }
+            for ch in &mut elem_channels {
+                if *ch > 0 {
+                    *ch = (*ch * mult / 100).max(1);
+                }
+            }
             light_gap = light_gap * mult / 100;
             fire_max = fire_max * mult / 100;
             if poison_dmg > 0 {
@@ -1266,6 +1298,11 @@ impl SkillDef {
         }
         if passive_elem_dmg != 0 {
             elem_dmg = (elem_dmg + passive_elem_dmg).max(0);
+        }
+        for i in 0..5 {
+            if passive_channels[i] != 0 {
+                elem_channels[i] = (elem_channels[i] + passive_channels[i]).max(0);
+            }
         }
 
         EvaluatedSkillDamage {
@@ -1303,6 +1340,7 @@ impl SkillDef {
             poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             series: d.series,
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            elem_channels,
             ..Default::default()
         }
     }
@@ -2796,6 +2834,10 @@ impl CharacterStats {
             let bonus = i64::from(eval.fire_max).saturating_mul(fire_enh) / 100;
             eval.elem_dmg = (i64::from(eval.elem_dmg).saturating_add(bonus))
                 .min(i64::from(i32::MAX)) as i32;
+            if eval.elem_channels.iter().any(|&v| v > 0) {
+                eval.elem_channels[2] = (i64::from(eval.elem_channels[2]).saturating_add(bonus))
+                    .min(i64::from(i32::MAX)) as i32;
+            }
         }
         let eq_cold_enh: i32 = eb.cold_enhance.max(0);
         let total_cold_enh: i32 = (eq_cold_enh + eval.cold_enh).max(0);
@@ -2803,21 +2845,29 @@ impl CharacterStats {
         // For a value that is already rolled, this closes the same part of its distance to the maximum.
         let light_enh = eval.light_enh + eb.light_enhance;
         if light_enh > 0 && eval.elem == Some(SkillElement::Light) {
-            eval.elem_dmg += (eval.light_gap as i64 * light_enh as i64 / 100) as i32;
+            let add = (eval.light_gap as i64 * light_enh as i64 / 100) as i32;
+            eval.elem_dmg += add;
+            if eval.elem_channels.iter().any(|&v| v > 0) {
+                eval.elem_channels[3] += add;
+            }
         }
         if !eval.is_outer {
             // Inner (nội công) skills: only the matching-element inner line adds to the skill's
             // own elemental damage (attrs 168..172: Kim=physics, Thủy=cold, Hỏa=fire, Thổ=light, Mộc=poison).
             if eval.elem_dmg > 0 {
-                let add = match eval.elem {
-                    None => eb.in_phys_dmg,
-                    Some(SkillElement::Cold) => eb.in_cold_dmg,
-                    Some(SkillElement::Fire) if eval.fire_max > 0 => eb.in_fire_dmg,
-                    Some(SkillElement::Fire) => 0,
-                    Some(SkillElement::Light) => eb.in_light_dmg,
-                    Some(SkillElement::Poison) => eb.in_poison_dmg,
+                let (add, ch_idx) = match eval.elem {
+                    None => (eb.in_phys_dmg, 0usize),
+                    Some(SkillElement::Cold) => (eb.in_cold_dmg, 1usize),
+                    Some(SkillElement::Fire) if eval.fire_max > 0 => (eb.in_fire_dmg, 2usize),
+                    Some(SkillElement::Fire) => (0, 2usize),
+                    Some(SkillElement::Light) => (eb.in_light_dmg, 3usize),
+                    Some(SkillElement::Poison) => (eb.in_poison_dmg, 4usize),
                 };
-                eval.elem_dmg += add.max(0);
+                let add = add.max(0);
+                eval.elem_dmg += add;
+                if eval.elem_channels.iter().any(|&v| v > 0) {
+                    eval.elem_channels[ch_idx] += add;
+                }
                 // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
                 // `CalcLightAttribDamage` (`0x08092960`): `light_enhance` pulls min toward max (`apply_light_enhance`), NOT flat %.
             }
@@ -6826,6 +6876,75 @@ mod tests {
         assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
         assert_eq!(s.add_exp(10_000, &tables), 0);
         assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn per_element_resist_splits_351_48_and_117_328() {
+        let Ok(root) = DataRoot::open("../../data/server") else { return };
+        let tables = PlayerTables::load(&root);
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 10_000);
+        npc.phys_res = 0;
+        npc.cold_res = 0;
+        npc.fire_res = 0;
+        npc.light_res = 0;
+        npc.poison_res = 50;
+
+        // 1) Skill 351 (Loạn Hoàn Kích): has all 5 elements. Monster with ONLY 50% poison resist
+        //    must reduce ONLY the poison channel, leaving physics/cold/fire/light at 100%.
+        let s351 = tables.skill_def(351).expect("skill 351");
+        let e351 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s351), 351, 100, 1, 0, 1,
+        );
+        let ch = e351.elem_channels;
+        assert!(ch[0] > 0 && ch[1] > 0 && ch[2] > 0 && ch[3] > 0 && ch[4] > 0, "351 channels: {ch:?}");
+        let (_, m_elem) = npc.apply_split_resist_eval(
+            e351.phys_dmg, e351.elem_dmg, e351.elem, ch, e351.series, e351.series_damage_p,
+        );
+        let expected_351 = ch[0] + ch[1] + ch[2] + ch[3] + (ch[4] * 50 / 100).max(1);
+        assert_eq!(m_elem, expected_351);
+
+        // 2) Passive 48 (Tâm Nhãn) with an outer poison skill (339 Nhiếp Hồn Nguyệt Ảnh):
+        //    cold added by 48 sits in channel 1 (cold), NOT reduced by 50% poison resist.
+        let s339 = tables.skill_def(339).expect("skill 339");
+        let passives = [PlayerSkill { id: 48, level: 10, exp: 0 }];
+        let e48 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &passives, Some(s339), 339, 100, 1, 0, 1,
+        );
+        assert!(e48.elem_channels[1] > 0, "48 must add cold channel: {:?}", e48.elem_channels);
+        let (_, m48) = npc.apply_split_resist_eval(
+            e48.phys_dmg, e48.elem_dmg, e48.elem, e48.elem_channels, e48.series, e48.series_damage_p,
+        );
+        let expected_48 = e48.elem_channels[0]
+            + e48.elem_channels[1]
+            + e48.elem_channels[2]
+            + e48.elem_channels[3]
+            + if e48.elem_channels[4] > 0 { (e48.elem_channels[4] * 50 / 100).max(1) } else { 0 };
+        assert_eq!(m48, expected_48);
+
+        // 3) Inner physics+element split: skill 111 (bihai_chaosheng: physicsdamage_v + colddamage_v)
+        //    has real LvlData in skills.txt; 50% cold resist reduces ONLY cold (ch[1]), not physics (ch[0]).
+        let s111 = tables.skill_def(111).expect("skill 111");
+        let e111 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s111), 111, 100, 1, 0, 1,
+        );
+        assert!(e111.elem_channels[0] > 0 && e111.elem_channels[1] > 0, "111 channels: {:?}", e111.elem_channels);
+        npc.poison_res = 0;
+        npc.cold_res = 50;
+        let (_, m111) = npc.apply_split_resist_eval(
+            e111.phys_dmg, e111.elem_dmg, e111.elem, e111.elem_channels, e111.series, e111.series_damage_p,
+        );
+        assert_eq!(m111, e111.elem_channels[0] + (e111.elem_channels[1] * 50 / 100).max(1));
+
+        // Note: skill 117 has empty LvlData in data/server/settings/skills.txt; after #302 removed
+        // ID-based element fallback, it evaluates as physical without panicking.
+        let s117 = tables.skill_def(117).expect("skill 117");
+        let e117 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &[], Some(s117), 117, 100, 1, 0, 1,
+        );
+        assert_eq!(e117.elem, None);
+        assert_eq!(e117.elem_dmg, 0);
+        assert!(e117.phys_dmg > 0);
     }
 
     #[test]
