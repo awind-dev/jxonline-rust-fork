@@ -149,6 +149,27 @@ const SYSTEM_COLOR: Color = Color::srgb(1.0, 249.0 / 255.0, 148.0 / 255.0);
 const LIST_COLUMNS: usize = (280.0 / CHAR_W) as usize;
 
 impl ChatState {
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn moved(&self) -> Vec2 {
+        self.moved
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub fn apply_saved(&mut self, moved: Option<Vec2>, height: Option<f32>) {
+        if let Some(m) = moved {
+            self.moved = m;
+        }
+        if let Some(h) = height {
+            self.height = h.clamp(HEIGHT_MIN, HEIGHT_MAX);
+        }
+    }
+
     /// What a player said. Their text is shown as it is: tags in it do nothing.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
@@ -530,6 +551,7 @@ pub fn update_chat_ui(
     audio: Res<Audio>,
     layout: Res<ChatLayout>,
     metrics: Res<UiLayoutMetrics>,
+    windows: Res<crate::window_drag::MovedWindows>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     remote: Res<crate::RemotePlayers>,
@@ -563,6 +585,9 @@ pub fn update_chat_ui(
 
     let pressed = mouse.just_pressed(MouseButton::Left);
     if !mouse.pressed(MouseButton::Left) {
+        if matches!(chat.drag, Some(Drag::Move(_) | Drag::Size(_))) {
+            windows.save_layout(chat.moved, chat.height);
+        }
         chat.drag = None;
     }
     if let Some(p) = cursor.filter(|_| pressed && ui_pointer.allows_left(UiSurfaceKind::Chat)) {
