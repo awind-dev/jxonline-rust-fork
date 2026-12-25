@@ -1,0 +1,11 @@
+target/
+data/
+.git
+re/
+logs/
+.run/
+.env
+.env.*
+**/__pycache__/
+**/*.pyc
+.DS_Store

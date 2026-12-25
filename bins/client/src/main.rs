@@ -902,6 +902,7 @@ fn spawn_net_reader(
                         || l.starts_with("itemdesc ")
                         || l == "datau_open"
                         || l.starts_with("datau ")
+                        || l.starts_with("prise_open ")
                         || l.starts_with("chat ")
                         || l.starts_with("player ")
                         || l == "players_end"
@@ -1063,6 +1064,10 @@ fn network(
             if msg == "box_open" {
                 ui_state.inventory_open = true;
                 ui_state.skills_open = false;
+            } else if msg.starts_with("prise_open ") {
+                dialog.open = false;
+                dialog.options.clear();
+                dialog.hovered = None;
             }
             continue;
         }
@@ -2841,6 +2846,8 @@ fn walk(
                 let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
                 if rem_cd > 0.05 {
                     nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                } else if p.attack_cd > 0.0 {
+                    // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
                 } else if let Some(Err(horse_msg)) = nav
                     .catalog
                     .0
@@ -2876,6 +2883,13 @@ fn walk(
                         p.skill_cds.insert(sid, cd_s);
                     }
                     if is_ring_attack {
+                        let is_phys = nav
+                            .catalog
+                            .0
+                            .get(&sid)
+                            .map(|m| m.is_physical)
+                            .unwrap_or(false);
+                        p.attack_cd = stats.attack_cycle_secs(is_phys);
                         p.sitting = false;
                         p.target = None;
                         p.path.clear();
@@ -2974,6 +2988,8 @@ fn walk(
                                     let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
                                     if rem_cd > 0.05 {
                                         nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                                    } else if p.attack_cd > 0.0 {
+                                        // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
                                     } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
                                         nav.chat.push_sys(horse_msg);
                                     } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
@@ -2995,6 +3011,7 @@ fn walk(
                                         if cd_s > 0.0 {
                                             p.skill_cds.insert(sid, cd_s);
                                         }
+                                        p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
                                         p.sitting = false;
                                         let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
                                     }

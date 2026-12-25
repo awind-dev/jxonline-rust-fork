@@ -769,6 +769,13 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
 
 /// General `KSkill::CastMissles` spawner supporting all `MisslesForm` layouts (`0..=7`),
 /// `WaitTime`, `MslsGenerate`, `Param1`/`Param2`, and child-skill event chains (`event_depth <= 2`).
+/// `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`):
+/// missiles are released when `nCurrentFrame == (60 * nTotalFrame) / 100`.
+pub(super) fn skill_release_delay_frames(interval_ms: u128) -> u32 {
+    let total_frames = ((interval_ms * 18) / 1000).max(1) as u32;
+    (60 * total_frames) / 100
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_skill_missiles(
     world: &World,
@@ -793,6 +800,61 @@ pub(super) fn spawn_skill_missiles(
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     prev_temps: [i32; 3],
     event_depth: u8,
+    now: u64,
+) {
+    spawn_skill_missiles_delayed(
+        world,
+        acct,
+        world_id,
+        skill_id,
+        launcher_x,
+        launcher_y,
+        origin_x,
+        origin_y,
+        aim_x,
+        aim_y,
+        target_npc_id,
+        skill_lv,
+        sdef,
+        player_ar,
+        seed,
+        uses_ar,
+        phys_base,
+        elem_base,
+        elem,
+        eval_dmg,
+        prev_temps,
+        event_depth,
+        0,
+        now,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_skill_missiles_delayed(
+    world: &World,
+    acct: &str,
+    world_id: i32,
+    skill_id: u16,
+    launcher_x: i32,
+    launcher_y: i32,
+    origin_x: i32,
+    origin_y: i32,
+    aim_x: i32,
+    aim_y: i32,
+    target_npc_id: Option<u32>,
+    skill_lv: i32,
+    sdef: &crate::player::SkillDef,
+    player_ar: i32,
+    seed: u64,
+    uses_ar: bool,
+    phys_base: i32,
+    elem_base: i32,
+    elem: Option<crate::player::SkillElement>,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    prev_temps: [i32; 3],
+    event_depth: u8,
+    cast_delay: u32,
     now: u64,
 ) {
     let exact = sdef.uses_server_missiles().then(|| std::sync::Arc::new(sdef.clone()));
@@ -821,10 +883,12 @@ pub(super) fn spawn_skill_missiles(
     let dmg_interval = sdef.missle_dmg_interval;
     let stationary_area_cells = sdef.is_stationary_area_missile().then_some(sdef.missle_dmg_range);
     // `KSkill::CastExtractiveLineMissle` (`0x08106c30`): the arc comes down at the aim point.
+    // For other move kinds, initialize from `Zspeed` (`KMissle::OnFly` `0x0808d8e0` integrates height
+    // whenever `m_nZAcceleration != 0`).
     let height_speed = if sdef.missle_move_kind == MOVE_PARABOLA && sdef.missle_speed > 0 {
         ((dx.hypot(dy).round() as i32) / sdef.missle_speed - 1) * sdef.missle_z_acc / 2
     } else {
-        0
+        sdef.missle_z_speed
     };
     let drawn = exact.is_some();
     let caster = crate::team::fnv1a(acct);
@@ -833,7 +897,7 @@ pub(super) fn spawn_skill_missiles(
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
         let mseed = seed ^ (i as u64).wrapping_mul(0x9E37_79B9);
-        let start_life_time = sdef.missle_generate_time(i, mseed);
+        let start_life_time = sdef.missle_generate_time(i, mseed).saturating_add(cast_delay);
         let total_life = base_life.saturating_add(start_life_time);
         let (sx, sy, angle, cx, cy, orbit_r) = match sdef.missles_form {
             form if is_grid => {
@@ -1023,6 +1087,76 @@ pub(super) fn spawn_skill_missiles(
     drop(missiles);
     for line in &announce {
         push_to_world_others(world, "", world_id, line);
+    }
+    // `KSkill::CastMissles` (`0x081039e0`) calls `KSkill::OnStartEvent` (`0x08107780`) right
+    // after spawning the parent missiles, passing the same launcher and target parameters.
+    if event_depth < 2 {
+        if let Some((esid, elv)) = sdef.start_event_skill_for(skill_lv) {
+            if let Some(esdef) = world.player_tables.skill_def(esid) {
+                let resolved = {
+                    let root = world.root.lock().expect("root");
+                    esdef.resolved_at_level(&root, elv)
+                };
+                let eseed = seed ^ ((esid as u64) << 16) ^ 0x51A7;
+                let child_eval = {
+                    let accounts = world.accounts.lock().expect("accounts");
+                    accounts.get(acct).and_then(|a| a.role.as_ref()).and_then(|role| {
+                        if role.world != world_id {
+                            return None;
+                        }
+                        let base_dmg = damage_roll(
+                            role.stats.damage_min(),
+                            role.stats.damage_max(),
+                            eseed ^ 0xA55A,
+                        );
+                        let root = world.root.lock().expect("root");
+                        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+                        let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                            &root,
+                            Some(&world.player_tables),
+                            &boosted,
+                            Some(&resolved),
+                            esid,
+                            base_dmg,
+                            elv,
+                            role.stats.energy,
+                            Some(role.stats.equipped_weapon_code()),
+                            eseed ^ 0x5A5A,
+                        );
+                        role.stats.snapshot_equip_elem_damage(&mut dmg);
+                        let ar = role.stats.attack_rating_with(dmg.ar_pct);
+                        Some((dmg, ar))
+                    })
+                };
+                if let Some((cdmg, car)) = child_eval {
+                    spawn_skill_missiles(
+                        world,
+                        acct,
+                        world_id,
+                        esid,
+                        launcher_x,
+                        launcher_y,
+                        origin_x,
+                        origin_y,
+                        aim_x,
+                        aim_y,
+                        target_npc_id,
+                        elv,
+                        &resolved,
+                        car,
+                        eseed,
+                        resolved.is_use_ar,
+                        cdmg.phys_dmg,
+                        cdmg.elem_dmg,
+                        cdmg.elem,
+                        &cdmg,
+                        prev_temps,
+                        event_depth + 1,
+                        now,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1402,6 +1536,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let prev_y = m.y;
 
             // `MoveKind` trajectory step (mirrors `KMissle::OnFly`).
+            // `KMissle::OnFly` (`0x0808d8e0`): integrate Z height for any move kind when `z_acc != 0`.
+            if m.z_acc != 0 {
+                m.height = (m.height + m.height_speed).max(0);
+                m.height_speed -= m.z_acc;
+            }
             match m.move_kind {
                 // 0: Stand (stationary zone/pillar/trap)
                 0 => {}
@@ -1465,10 +1604,8 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.x += m.vx;
                     m.y += m.vy;
                 }
-                // `KMissle::OnFly` (`0x0808d8e0`): straight on the map, an arc in height.
+                // `KMissle::OnFly` (`0x0808d8e0`): straight on the map (Z already updated above).
                 MOVE_PARABOLA => {
-                    m.height = (m.height + m.height_speed).max(0);
-                    m.height_speed -= m.z_acc;
                     m.x += m.vx;
                     m.y += m.vy;
                 }
@@ -1506,10 +1643,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             // `KMissle::CheckCollision` (`0x0808ca60`): no collision above `Z = 20`; below `Z = 1`
             // the missile is on the ground and ends, with an explosion only when `AutoExplode`.
+            // Applies to any missile whose Z height is simulated (`MOVE_PARABOLA` or `z_acc != 0`).
             let map_z = m.height >> 10;
-            let is_arc = m.move_kind == MOVE_PARABOLA;
-            let landed = is_arc && !vanished && map_z < 1;
-            let in_reach = !is_arc || (1..=20).contains(&map_z);
+            let has_z = m.move_kind == MOVE_PARABOLA || m.z_acc != 0;
+            let landed = has_z && !vanished && map_z < 1;
+            let in_reach = !has_z || (1..=20).contains(&map_z);
 
             // `KMissle::ProcessCollision` (`0x0808c950`): when `m_ulDamageInterval != 0`,
             // skip damage for the entire tick until `now >= m_ulNextCalDamageTime`.
