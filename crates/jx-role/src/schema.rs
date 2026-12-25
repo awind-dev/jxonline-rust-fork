@@ -211,7 +211,6 @@ pub struct RoleData {
     pub horse: bool,
     pub skills: Vec<SkillData>,
     pub tasks: BTreeMap<i32, i32>,
-    pub task_temps: BTreeMap<i32, i32>,
     pub event_items: BTreeMap<String, i32>,
     #[serde(default)]
     pub notes: Vec<String>,
@@ -388,7 +387,6 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
             SkillData { id: 2, level: 1, exp: 0 },
         ],
         tasks: BTreeMap::new(),
-        task_temps: BTreeMap::new(),
         event_items: BTreeMap::new(),
         notes: Vec::new(),
         equipped: [const { None }; EQUIP_SLOTS],

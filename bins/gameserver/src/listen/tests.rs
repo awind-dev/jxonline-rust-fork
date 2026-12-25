@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod six_sects;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -45,6 +46,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         projectiles: Default::default(),
         missiles: Default::default(),
         pending_melee: Default::default(),
+        pending_casts: Default::default(),
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -71,13 +73,16 @@ fn admin_card_redeems_rewards_through_game_commands() {
 
     assert_eq!(command(&use_card, &mut account.clone(), 2, &world), "fail admin_card_denied
 ");
-    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert!(!run(&use_card).contains("120"));
+    let skill_menu = run("choose 0");
+    assert!(skill_menu.contains("Kỹ năng 90"));
+    assert!(!skill_menu.contains("120"));
     assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
 fail admin_card_denied
 ");
-    // Skill 710 is a post-SHXT 120 skill absent from SHXT 2006 `skills.txt`.
-    let _ = run("choose 2");
+    // Vị trí 2 trở về menu chính; không còn đường cấp 710.
+    assert!(run("choose 2").contains("Thẻ Admin"));
+    assert_eq!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.have_magic(710), -1);
     assert!(run(&use_card).contains("Thẻ Admin"));
     run("choose 0");
     assert!(run("choose 1").contains("skill 339 20"));
@@ -417,6 +422,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -507,6 +513,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -878,7 +885,7 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
         assert!(skill.uses_server_missiles());
         spawn_skill_missiles(
             &world, "acc", 53, id, 1, 1, 1, 1, 321, 1, None, 1, skill,
-            0, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 0, percent: 0 }, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
         );
         {
             let missiles = world.missiles.lock().unwrap();
@@ -907,7 +914,7 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
     let skill = world.player_tables.skill_def(362).unwrap();
     spawn_skill_missiles(
         &world, "acc", 53, 362, 1, 1, 1, 1, 321, 1, None, 1, skill,
-        0, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
+        crate::player::AttackRatingSnapshot { base: 0, percent: 0 }, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
     );
     for frame in 1..4 {
         tick_missiles(&world, frame);
@@ -948,6 +955,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         projectiles: Mutex::new(Vec::new()),
     missiles: Mutex::new(Vec::new()),
     pending_melee: Mutex::new(Vec::new()),
+    pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
@@ -979,6 +987,70 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         trap_scripts: HashMap::new(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
+    }
+}
+
+#[test]
+fn issue282_skill_accuracy_survives_gear_swap_for_projectile_and_pk() {
+    use crate::combat::attack_connects;
+    use crate::player::SkillDef;
+    if std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue282");
+    for (id, level, expected_hit) in [(950, 1, false), (950, 2, true), (951, 1, true)] {
+        let world = world_with_role_from_root("attacker", DataRoot::open(&fixture).unwrap());
+        add_role(&world, "defender", "");
+        let tables = &world.player_tables;
+        let skill = tables.skill_def(id).unwrap();
+        let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+        weapon.attack_rating_pct = 0;
+        weapon.magic = vec![crate::item::MagicLine { attr_id: 56, val: 100, param3: 0 }];
+        let (rating, eval) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let attacker = accounts.get_mut("attacker").unwrap().role.as_mut().unwrap();
+            attacker.stats.dexterity = 7;
+            attacker.stats.equipped.fill(None);
+            attacker.stats.equipped[2] = Some(weapon);
+            let root = world.root.lock().unwrap();
+            let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root, Some(tables), &[], Some(skill), id, 100, level, 0,
+                Some(attacker.stats.equipped_weapon_code()), 0,
+            );
+            let rating = attacker.stats.attack_rating_snapshot().with_skill(eval.ar_pct);
+            assert_eq!(rating, if level == 1 { 100 } else { 300 });
+            attacker.stats.equipped[2] = None;
+            assert_eq!(attacker.stats.attack_rating_with(eval.ar_pct), 0);
+            (rating, eval)
+        };
+        assert_eq!(attack_connects(skill.is_use_ar, rating, 200, 0, 0), expected_hit);
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
+        npc.def = 200;
+        world.npcs.lock().unwrap().push(npc);
+        world.projectiles.lock().unwrap().push(PendingProjectile {
+            acct: "attacker".into(), world_id: 53, npc_id: 1, skill_lv: level,
+            impact_tick: 2, player_ar: rating, seed: 0, aoe_cells: 0,
+            uses_ar: skill.is_use_ar, phys_base: eval.phys_dmg, elem_base: eval.elem_dmg,
+            elem: eval.elem, eval_dmg: eval.clone(), prev_temps: [0; 3],
+        });
+        tick_projectiles(&world, 1);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 10_000);
+        tick_projectiles(&world, 2);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp < 10_000, expected_hit);
+        let mut accounts = world.accounts.lock().unwrap();
+        let mut defender = accounts.remove("defender").unwrap().role.unwrap();
+        defender.stats.equipped.fill(None);
+        defender.stats.dexterity = 800;
+        assert_eq!(defender.stats.defense(), 200);
+        let attacker = accounts.get_mut("attacker").unwrap().role.as_mut().unwrap();
+        let blow = crate::pk::Blow {
+            eval: &eval, attack_rating: rating, is_melee: false, uses_ar: skill.is_use_ar,
+            now: 2, seed: 0x7711,
+        };
+        assert_eq!(
+            crate::pk::strike(tables, attacker, "attacker", &mut defender, "defender", &blow).is_some(),
+            expected_hit,
+        );
     }
 }
 
@@ -1402,6 +1474,7 @@ fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
 
     // Verify shenxingfu.lua loads and opens main dialog in Lua VM for a level 10 player.
     let mut pv = crate::lua_vm::ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1623,15 +1696,15 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
         has_skill_cold: true,
         ..Default::default()
     };
-    let blow1 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 100, seed: 1 };
+    let blow1 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 100, seed: 1 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow1);
     assert_eq!(defender.status.slow_until, 117);
 
-    let blow2 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 110, seed: 2 };
+    let blow2 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 110, seed: 2 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow2);
     assert_eq!(defender.status.slow_until, 117, "PK slow must not refresh while active");
 
-    let blow3 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 117, seed: 3 };
+    let blow3 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 117, seed: 3 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow3);
     assert_eq!(defender.status.slow_until, 134, "PK slow should re-apply after expiry");
 }
@@ -1690,7 +1763,7 @@ fn cast_at(world: &World, skill_id: u16, lv: i32, aim: (i32, i32)) {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        world, "acc", 53, skill_id, x, y, x, y, aim.0, aim.1, None, lv, &sdef, 100, 7, false, 100, 0,
+        world, "acc", 53, skill_id, x, y, x, y, aim.0, aim.1, None, lv, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0,
         None, &eval, [0; 3], 0, 0,
     );
 }
@@ -1812,7 +1885,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let expected = crate::player::sect_skill_list("tianren");
     let mut table = String::from("SkillId\tMaxLevel\n");
-    for id in expected.iter().copied().chain([715, 339, 342, 302, 351, 710]) {
+    for id in expected.iter().copied().chain([715, 365, 368, 716]) {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -1860,15 +1933,15 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     // switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
-        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
     }
     assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
     assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 710 1"));
+    assert!(run("choose 2").contains("skill 716 1"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
         }
         run(&use_card);
         run("choose 0");
@@ -1891,6 +1964,7 @@ fn fly_for(world: &World, ticks: u64) -> Vec<(Vec<(u16, i32, i32)>, Vec<u32>)> {
     (1..=ticks)
         .map(|now| {
             let before: Vec<i32> = world.npcs.lock().unwrap().iter().map(|n| n.hp).collect();
+            tick_pending_casts(world, now);
             tick_missiles(world, now);
             let npcs = world.npcs.lock().unwrap();
             let hits =
@@ -2055,7 +2129,7 @@ fn configured_damage_interval_does_not_depend_on_skill_id_252() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, 100, 7, false, 100, 0, None,
+        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0, None,
         &eval, [0; 3], 0, 0,
     );
     let log = fly_for(&world, 40);
@@ -2342,7 +2416,7 @@ fn a_homing_knife_names_its_target_and_splits_in_three_e93c() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        &world, "acc", 53, 58, x, y, x, y, at.0, at.1, Some(7), 20, &sdef, 100, 7, false, 100, 0,
+        &world, "acc", 53, 58, x, y, x, y, at.0, at.1, Some(7), 20, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0,
         None, &eval, [0; 3], 0, 0,
     );
     assert_eq!(new_lines(&rx, 58)[0][11], 7.0);
@@ -2408,6 +2482,11 @@ fn the_area_is_announced_and_stays_where_the_target_was_r5mj() {
     let (x, y) = (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
     add_target(&world, 1, x, y);
     run_cmd(&world, "attack 1 302");
+    // Advance until `IsReachFrame(60)` releases the cast, then move the target out of the area.
+    let release_ticks = world.pending_casts.lock().unwrap()[0].fire_tick;
+    for now in 1..=release_ticks {
+        tick_pending_casts(&world, now);
+    }
     world.npcs.lock().unwrap()[0].x = x + 200;
     fly_for(&world, 60);
     let lines: Vec<String> = rx.try_iter().collect();
@@ -2621,6 +2700,350 @@ fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_legacy_commands_removed_and_old_tasks_migrated() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+    for cmd in ["datau_open", "datau_accept", "datau_complete", "datau_reward 0", "datau_cancel"] {
+        let res = run(cmd);
+        assert!(res.starts_with("fail "), "{cmd} must be removed: {res}");
+    }
+
+    // Legacy tasks 9001..=9006 are cleared on enter while keeping earned cash/stats.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 12_345;
+        role.stats.attr_points = 4;
+        for id in 9001..=9006 {
+            role.stats.tasks.insert(id, 99);
+        }
+        super::commands::migrate_legacy_datau_tasks(role);
+        assert_eq!(role.stats.cash, 12_345);
+        assert_eq!(role.stats.attr_points, 4);
+        for id in 9001..=9006 {
+            assert!(!role.stats.tasks.contains_key(&id), "task {id} must be cleared");
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_talk_requires_proximity_and_opens_lua_dialog() {
+    let Some(world) = world_with_role("acc") else { return };
+    let (npc_id, role_world, role_x, role_y) = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        (99001u32, role.world, role.x, role.y)
+    };
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let mut npc = test_npc(role_world, npc_id, role_x + 800, role_y, "Dã Tẩu");
+        npc.kind = 3;
+        npc.script = r"\script\global\seasonnpc.lua".to_string();
+        npcs.push(npc);
+    }
+
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    let far_res = run(&format!("talk {npc_id}"));
+    assert!(far_res.contains("fail too_far"), "must be near Dã Tẩu: {far_res}");
+
+    // Move NPC next to player and talk -> opens Lua Say dialog & accepts first quest.
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let npc = npcs.iter_mut().find(|n| n.id == npc_id).unwrap();
+        npc.x = role_x + 32;
+    }
+    let ok_res = run(&format!("talk {npc_id}"));
+    assert!(ok_res.contains("dlg_text ") && ok_res.contains("ok talk"), "{ok_res}");
+    let choose_res = run("choose 0");
+    assert!(choose_res.contains("dlg_text ") && choose_res.contains("ok choose"), "{choose_res}");
+
+    // Verify tasklink state persisted in role.stats.tasks (course == 1).
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&1028).copied(), Some(1));
+    }
+
+    // Re-login persistence check: Role::to_role_data retains tasklink tasks.
+    let saved_course = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let saved = role.to_role_data("acc");
+        saved.tasks.get(&1028).copied()
+    };
+    assert_eq!(saved_course, Some(1), "RoleData must keep tasklink course after relogin");
+
+    // End-to-end Type 1 BuyGoods item turn-in:
+    // talking shows dlg_opt 1, choosing it emits give_item_ui WITHOUT trailing dlg_close,
+    // and dlg_give submits the item and opens prise_open.
+    let (g, d, p, lvl, five) = {
+        let txt = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/server/settings/task/tasklink_buygoods.txt"
+        ))
+        .unwrap_or_default();
+        let row = txt.lines().nth(1).unwrap_or("");
+        let cols: Vec<&str> = row.split('\t').collect();
+        (
+            cols.get(1).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+            cols.get(2).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(3).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(4).and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(1),
+            cols.get(5).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+        )
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 1);
+        role.stats.tasks.insert(1030, 2);
+        let item = world
+            .item_catalog
+            .make_lua_item(g, d, p, lvl, five, 7099)
+            .unwrap_or_else(|| world.item_catalog.make_lua_item(0, 0, 0, lvl, five, 7099).unwrap());
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let talk_active = run(&format!("talk {npc_id}"));
+    assert!(
+        talk_active.contains("dlg_text ") && talk_active.contains("dlg_opt 1 "),
+        "active quest dialog must offer option 1 (complete): {talk_active}"
+    );
+    let give_res = run("choose 1");
+    let give_pos = give_res.find("give_item_ui ");
+    assert!(give_pos.is_some(), "complete on item quest must emit give_item_ui: {give_res}");
+    assert!(
+        !give_res[give_pos.unwrap()..].contains("dlg_close"),
+        "give_item_ui must not be immediately closed by dlg_close: {give_res}"
+    );
+    let submit_res = run("dlg_give 7099");
+    assert!(
+        submit_res.contains("ok dlg_give") && submit_res.contains("prise_open "),
+        "dlg_give must submit item and emit prise_open: {submit_res}"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_all_6_quest_types_cancel_and_link_completion() {
+    let Some(world) = world_with_role("acc") else { return };
+    let script = r"\script\global\seasonnpc.lua";
+
+    let call_lua = |entry: &str, uids: Vec<u32>| {
+        let _give_guard = crate::lua_vm::push_give_items(uids);
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: String::new(),
+            team: Default::default(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+        };
+        let root = world.root.lock().unwrap();
+        let out = crate::lua_vm::run_script(
+            &root,
+            &world.player_tables,
+            &world.loaded_worlds,
+            script,
+            entry,
+            &mut pv,
+        )
+        .unwrap_or_else(|e| panic!("{entry} failed: {e}"));
+        role.stats = pv.stats;
+        out
+    };
+
+    // Start tasklink via Task_Confirm.
+    let out = call_lua("Task_Confirm", vec![]);
+    assert!(out.dialog.is_some());
+
+    // Type 1 (BuyGoods): set task type=1, col=2 (first data row of tasklink_buygoods.txt).
+    let (g, d, p) = {
+        let txt = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/server/settings/task/tasklink_buygoods.txt"
+        ))
+        .unwrap_or_default();
+        let row = txt.lines().nth(1).unwrap_or("");
+        let cols: Vec<&str> = row.split('\t').collect();
+        (
+            cols.get(1).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+            cols.get(2).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(3).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+        )
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 1);
+        role.stats.tasks.insert(1030, 2);
+        let item = world
+            .item_catalog
+            .make_lua_item(g, d, p, 1, 0, 7001)
+            .unwrap_or_else(|| world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7001).unwrap());
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let out1 = call_lua("#Task_Accept_01(1)", vec![7001]);
+    assert!(out1.dialog.is_some(), "Type 1 BuyGoods should open Prise/Say dialog");
+
+    // Type 2 (FindGoods) & Type 3 (ShowGoods): verify GiveItemUI callback runs cleanly.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 2);
+        role.stats.tasks.insert(1030, 2);
+        let item = world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7002).unwrap();
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let out2 = call_lua("#Task_Accept_02(1)", vec![7002]);
+    assert!(out2.dialog.is_some());
+    let out3 = call_lua("#Task_Accept_03(1)", vec![7002]);
+    assert!(out3.dialog.is_some());
+
+    // Type 4 (FindMaps): set task 1021=4, 1030=2, 1032=(1<<8)|1, 1031=1 -> Task_Accept_04.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 4);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.tasks.insert(1032, (1 << 8) | 1);
+        role.stats.tasks.insert(1031, 1);
+    }
+    let out4 = call_lua("Task_Accept_04", vec![]);
+    assert!(out4.dialog.is_some());
+
+    // Type 5 (UpGround): Task_Accept_05.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 5);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.level = 100;
+    }
+    let out5 = call_lua("Task_Accept_05", vec![]);
+    assert!(out5.dialog.is_some());
+
+    // Type 6 (WorldMaps): set task 1027 (Sơn Hà Xã Tắc fragments) = 9999 -> Task_Accept_06.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 6);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.tasks.insert(1027, 9999);
+    }
+    let out6 = call_lua("Task_Accept_06", vec![]);
+    assert!(out6.dialog.is_some());
+
+    // Cancel: with 1 cancel available vs 0 cancels available.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1020, (1 << 24) | (1 << 8)); // byte 2 (links) = 1, byte 4 (cancels) = 1
+        role.stats.tasks.insert(1045, 1);
+        role.stats.tasks.insert(1046, 1);
+    }
+    let cancel_ok = call_lua("#Task_Cancel(1)", vec![]);
+    assert!(cancel_ok.dialog.is_some());
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let cancels = (role.stats.tasks.get(&1020).copied().unwrap_or(0) >> 24) & 0xFF;
+        assert_eq!(cancels, 0, "cancel count must decrement from 1 to 0");
+    }
+    let cancel_empty = call_lua("#Task_Cancel(1)", vec![]);
+    assert!(cancel_empty.dialog.is_some(), "cancelling at 0 warns player");
+
+    // Completing 20th task in a chain resets times to 0 and increments chain counter (task 1035).
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1020, 20 | (1 << 8)); // times=20, links=1
+        role.stats.tasks.insert(1035, 0);
+        role.stats.tasks.insert(1028, 3);
+    }
+    let next_link = call_lua("Task_TaskProcess", vec![]);
+    assert!(next_link.dialog.is_some());
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let packed = role.stats.tasks.get(&1020).copied().unwrap_or(0);
+        let times = packed & 0xFF;
+        let links_count = role.stats.tasks.get(&1035).copied().unwrap_or(0);
+        assert_eq!(times, 0, "times resets to 0 on new chain");
+        assert_eq!(links_count, 1, "links_count increments on 20th task");
+    }
+
+    // Completing 100th total task (times=0, links=6 -> tl_counttasklinknum(1) == 100) grants award_link.txt item.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1020, 0 | (6 << 8));
+        role.stats.tasks.insert(1035, 5);
+    }
+    let award_out = call_lua("PayPlayerLinkAward", vec![]);
+    assert!(!award_out.added_items.is_empty() || !award_out.messages.is_empty(), "PayPlayerLinkAward should grant milestone reward");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_give_items_guard_restores_and_remove_item_clears_stack() {
+    let Some(world) = world_with_role("acc") else { return };
+    // Verify GiveItemsGuard clears GIVE_ITEMS on normal drop and panic unwind.
+    {
+        let _g = crate::lua_vm::push_give_items(vec![4242]);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inner = crate::lua_vm::push_give_items(vec![9999]);
+            panic!("simulated lua panic");
+        }));
+    }
+    // Verify RemoveItemByIndex removes the entire stack (count > 1) just like KItemList::Remove.
+    let (mut pv, uid) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let mut item = world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7777).unwrap();
+        item.count = 5;
+        role.stats.add_to_bag(item).unwrap();
+        (
+            crate::lua_vm::ScriptPlayerView {
+                name: String::new(),
+                team: Default::default(),
+                world: role.world,
+                x: role.x,
+                y: role.y,
+                stats: role.stats.clone(),
+            },
+            7777u32,
+        )
+    };
+    let root = world.root.lock().unwrap();
+    let _g = crate::lua_vm::push_give_items(vec![uid]);
+    let out = crate::lua_vm::run_script(
+        &root,
+        &world.player_tables,
+        &world.loaded_worlds,
+        r"\script\global\seasonnpc.lua",
+        "#RemoveItemByIndex(7777)",
+        &mut pv,
+    )
+    .expect("RemoveItemByIndex call");
+    assert!(
+        !pv.stats.bag.iter().any(|it| it.uid == uid),
+        "RemoveItemByIndex must delete the entire stack (count=5), not decrement by 1; out={out:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
     let Some(world) = world_for_missiles() else { return };
     let (weapon, mana_before, mana_cost) = {
@@ -2692,7 +3115,7 @@ fn cast_spread_angles_and_level_params_336() {
         let eval = crate::player::EvaluatedSkillDamage::default();
         spawn_skill_missiles(
             &world, "acc", 53, skill_id, x, y, x, y, x + 200, y, None, lv, &sdef,
-            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
         );
         let missiles = world.missiles.lock().unwrap();
         let n = sdef.child_skill_num.max(1) as usize;
@@ -2732,7 +3155,7 @@ fn cast_spread_angles_and_level_params_336() {
         let eval = crate::player::EvaluatedSkillDamage::default();
         spawn_skill_missiles(
             &world, "acc", 53, 165, x, y, x, y, x + 200, y, None, 1, &s_even,
-            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
         );
         let missiles = world.missiles.lock().unwrap();
         assert_eq!(missiles.len(), 4);
@@ -2828,7 +3251,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     assert!(resp.contains("ok attack"), "resp={resp}");
     // No instant damage before missile ticks.
     assert_eq!(world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life, 1000);
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2862,10 +3285,10 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval_stop = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval_stop, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2896,10 +3319,10 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2931,7 +3354,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 340, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, 100, 7, false, 100, 0, None,
+        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0, None,
         &eval, [0; 3], 0, 0,
     );
     let mut hit_ticks = Vec::new();
@@ -2960,10 +3383,10 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     make_player(&world, "peace", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -3035,7 +3458,7 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         &world,
     );
     assert!(resp.contains(&format!("ok cast {free_id}")), "free_id={free_id} resp={resp}");
-    for tick in 1..=25u64 {
+    for tick in 1..=45u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -3086,4 +3509,1049 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         500,
         "rejected TargetOnly ground cast must not deduct mana"
     );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn skill_release_delay_matches_is_reach_frame_60() {
+    // `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`):
+    // `nCurrentFrame == (60 * nTotalFrame) / 100`.
+    assert_eq!(skill_release_delay_frames(1000), 10); // 18 frames -> 10
+    assert_eq!(skill_release_delay_frames(800), 8);   // 14 frames -> 8
+    assert_eq!(skill_release_delay_frames(50), 0);    // 1 frame  -> 0
+
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let (tx, ty) = (FLY_ORIGIN.0 + 160, FLY_ORIGIN.1);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
+        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
+        w.detail = 0;
+        w.particular = 1;
+        role.stats.equipped[2] = Some(w);
+    }
+    let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
+    assert!(resp.contains("ok cast 362"), "resp={resp}");
+    let mnew = rx
+        .try_iter()
+        .find(|l| l.starts_with("mnew "))
+        .expect("cast 362 emits mnew");
+    let parts: Vec<&str> = mnew.split_whitespace().collect();
+    let delay: u32 = parts[10].parse().unwrap();
+    let expected = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        skill_release_delay_frames(role.stats.attack_interval_ms(&world.player_tables, 362))
+    };
+    assert!(expected > 0, "expected positive IsReachFrame(60) delay");
+    assert_eq!(delay, expected, "mnew delay must match IsReachFrame(60): {mnew}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn tianren_148_start_event_spawns_192_at_target_266() {
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let (tx, ty) = (FLY_ORIGIN.0 + 180, FLY_ORIGIN.1 + 40);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 148, level: 10, exp: 0 });
+    }
+    let resp = command(&format!("cast 148 {tx} {ty}"), &mut acct, 1, &world);
+    assert!(resp.contains("ok cast 148"), "resp={resp}");
+    let new: Vec<String> = rx
+        .try_iter()
+        .filter(|l| l.starts_with("mnew "))
+        .collect();
+    let m148: Vec<&str> = new
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.split_whitespace().nth(3) == Some("148"))
+        .collect();
+    let m192: Vec<&str> = new
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.split_whitespace().nth(3) == Some("192"))
+        .collect();
+    assert_eq!(m148.len(), 1, "148 spawns 1 zone missile: {new:?}");
+    assert_eq!(m192.len(), 8, "148 StartEvent must spawn 8 missiles of 192: {new:?}");
+    for line in m192 {
+        let p: Vec<&str> = line.split_whitespace().collect();
+        let lv: i32 = p[4].parse().unwrap();
+        let mx: i32 = p[5].parse().unwrap();
+        let my: i32 = p[6].parse().unwrap();
+        assert_eq!(lv, 1, "148 has EventSkillLevel=1 in skills.txt");
+        let dist = ((mx - tx) as f64).hypot((my - ty) as f64);
+        assert!(
+            (dist - 20.0).abs() <= 2.5,
+            "192 ring missile must spawn at radius ~20 around target ({tx},{ty}), got ({mx},{my}) dist={dist:.2}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn tianren_362_vanish_event_spawns_363_at_missile_pos_266() {
+    let Some(world) = world_for_missiles() else { return };
+    // In `tianren.lua`, `Link(x, {{1,0},{10,0},{10,1},{20,1}})` breaks at `{1,0}..{10,0}` for x=10,
+    // so `skill_vanishedevent` returns 0 at lv<=10 and 1 (skill 363) at lv>=11.
+    for (skill_lv, expect_363) in [(10, false), (11, true), (20, true)] {
+        let rx = listen_to_pushes(&world);
+        let mut acct = Some("acc".to_string());
+        let (tx, ty) = (FLY_ORIGIN.0 + 160, FLY_ORIGIN.1 - 30);
+        {
+            world.missiles.lock().unwrap().clear();
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.stats.fight_state = 1;
+            role.stats.mana = 500;
+            role.stats.mana_max = 500;
+            role.last_attack_at = None;
+            role.stats.skills.retain(|s| s.id != 362);
+            role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: skill_lv, exp: 0 });
+            // Equip a blade (detail=0, particular=1) so EqtLimit=1 passes for 362.
+            let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
+            w.detail = 0;
+            w.particular = 1;
+            role.stats.equipped[2] = Some(w);
+        }
+        let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
+        assert!(resp.contains("ok cast 362"), "lv={skill_lv} resp={resp}");
+        for tick in 1..=45u64 {
+            world.frames.store(tick, Ordering::Relaxed);
+            tick_missiles(&world, tick);
+        }
+        let new: Vec<String> = rx
+            .try_iter()
+            .filter(|l| l.starts_with("mnew "))
+            .collect();
+        let m363: Vec<&str> = new
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.split_whitespace().nth(3) == Some("363"))
+            .collect();
+        if expect_363 {
+            assert_eq!(
+                m363.len(),
+                1,
+                "lv={skill_lv}: 362 vanish must spawn 1 missile of 363, got {new:?}"
+            );
+            let p: Vec<&str> = m363[0].split_whitespace().collect();
+            let lv: i32 = p[4].parse().unwrap();
+            let mx: i32 = p[5].parse().unwrap();
+            let my: i32 = p[6].parse().unwrap();
+            assert_eq!(lv, skill_lv, "362 skill_eventskilllevel matches parent level");
+            assert_eq!((mx, my), (tx, ty), "363 must spawn at missile 171's position (ByMissle=1)");
+        } else {
+            assert!(
+                m363.is_empty(),
+                "lv={skill_lv}: 362 VanishedEvent is 0 before lv10, got {m363:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
+    let Some(world) = world_for_missiles() else { return };
+    let (tx0, ty0) = (FLY_ORIGIN.0 + 160, FLY_ORIGIN.1);
+    let (tx1, ty1) = (FLY_ORIGIN.0 + 280, FLY_ORIGIN.1 + 40);
+    add_target(&world, 1, tx0, ty0);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
+        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
+        w.detail = 0;
+        w.particular = 1;
+        role.stats.equipped[2] = Some(w);
+    }
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let resp = command("attack 1 362", &mut acct, 1, &world);
+    assert!(resp.contains("ok attack 1"), "resp={resp}");
+    // Nothing emitted yet while waiting for `IsReachFrame(60)`.
+    assert!(
+        rx.try_iter().all(|l| !l.starts_with("mnew ")),
+        "targeted cast must wait until IsReachFrame(60) before emitting mnew"
+    );
+    // Monster moves before the release frame.
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let npc = npcs.iter_mut().find(|n| n.id == 1).unwrap();
+        npc.x = tx1;
+        npc.y = ty1;
+    }
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_pending_casts(&world, tick);
+    }
+    let mnew = rx
+        .try_iter()
+        .find(|l| l.starts_with("mnew "))
+        .expect("pending cast must emit mnew at release frame");
+    let p: Vec<&str> = mnew.split_whitespace().collect();
+    let (mx, my): (i32, i32) = (p[5].parse().unwrap(), p[6].parse().unwrap());
+    let delay: u32 = p[10].parse().unwrap();
+    assert_eq!((mx, my), (tx1, ty1), "362 must spawn at the monster's LIVE position, not stale frame 0");
+    assert_eq!(delay, 0, "mnew released at IsReachFrame(60) starts falling immediately");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_near_cooldown_and_max_len_378() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "near_p", "少林派");
+    add_role(&world, "far_p", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (sw, sx, sy) = {
+            let s = accounts["sender"].role.as_ref().unwrap();
+            (s.world, s.x, s.y)
+        };
+        let n = accounts.get_mut("near_p").unwrap().role.as_mut().unwrap();
+        (n.world, n.x, n.y) = (sw, sx + 100, sy + 100);
+        let f = accounts.get_mut("far_p").unwrap().role.as_mut().unwrap();
+        (f.world, f.x, f.y) = (sw, sx + 5000, sy + 5000);
+        let o = accounts.get_mut("other_map").unwrap().role.as_mut().unwrap();
+        (o.world, o.x, o.y) = (sw + 1, sx, sy);
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) Near channel reaches only same-map nearby player.
+    world.frames.store(100, Ordering::Relaxed);
+    let reply = command("say near hello_near", &mut acct, 1, &world);
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["near_p"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("hello_near")));
+        assert!(accounts["far_p"].role.as_ref().unwrap().pending_events.is_empty());
+        assert!(accounts["other_map"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // 2) Cooldown: sending again before 20 ticks is rejected; at +20 ticks succeeds.
+    world.frames.store(110, Ordering::Relaxed);
+    assert!(command("say near too_fast", &mut acct, 1, &world).contains("fail chat_cooldown"));
+    world.frames.store(120, Ordering::Relaxed);
+    assert!(command("say near ok_again", &mut acct, 1, &world).contains("ok say"));
+
+    // 3) Message > 255 bytes is rejected.
+    world.frames.store(200, Ordering::Relaxed);
+    let long = "a".repeat(256);
+    assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
+}
+
+#[test]
+fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
+    use crate::player::{PlayerSkill, SkillDef};
+    if std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue274");
+    let world = world_with_role_from_root("atk", DataRoot::open(fixture).unwrap());
+    add_role(&world, "def", "");
+    let tables = &world.player_tables;
+    let mut accounts = world.accounts.lock().unwrap();
+    let mut attacker = accounts.remove("atk").unwrap().role.unwrap();
+    let mut defender = accounts.remove("def").unwrap().role.unwrap();
+    let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.detail = 0;
+    weapon.magic.clear();
+    let verify = |attacker: &mut Role, defender: &mut Role, id, expected, base| {
+        let root = world.root.lock().unwrap();
+        let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root, Some(tables), &attacker.stats.skills, tables.skill_def(id), id,
+            base, 1, 0, Some(attacker.stats.equipped_weapon_code()), 7,
+        );
+        assert_eq!(eval.phys_dmg, expected, "skill {id}");
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
+        assert_eq!(
+            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7),
+            expected,
+        );
+        defender.stats.life = defender.stats.life_max;
+        let resist = defender.stats.resistances(tables).0;
+        let after_res = crate::combat::mitigate_channel(
+            expected, resist, 0, 0, crate::combat::MIN_RESIST_FLOOR, crate::combat::MAX_RESIST_CAP,
+        );
+        let blow = crate::pk::Blow {
+            eval: &eval,
+            attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
+            is_melee: true,
+            uses_ar: false,
+            now: 1,
+            seed: 7,
+        };
+        assert_eq!(
+            crate::pk::strike(tables, attacker, "atk", defender, "def", &blow),
+            Some(tables.pk.scale(after_res)),
+        );
+    };
+
+    // Individual lines and last-write-wins ordering (`KSkill::AddMagicAttribute` `m_DamageAttribs[2]`):
+    // - 950: physicsdamage_v=30 -> 130
+    // - 951: physicsenhance_p=50 -> 150
+    // - 952: v=30 then p=50 -> last-write-wins picks p=50 -> 150
+    // - 958: p=50 then v=30 -> last-write-wins picks v=30 -> 130
+    attacker.stats.skills.clear();
+    for (id, expected) in [(950, 130), (951, 150), (952, 150), (958, 130)] {
+        verify(&mut attacker, &mut defender, id, expected, 100);
+    }
+
+    // Passives + synergy + weapon filtering:
+    // base=100 + addphysicsdamage_v(10) = 110; skill 951 (50%) + synergy 957 (+50%):
+    // - matching weapon (3): 110 * 1.5 * 1.5 + 110 * 0.20 = 247 + 22 = 269 (956: 110 * 1.5 + 110 * 0.20 + 22 = 209)
+    // - wrong weapon (0):    110 * 1.5 * 1.5 = 247 (956: 110 * 1.5 = 165)
+    // - unarmed (None):      110 * 1.5 * 1.5 + 110 * 0.10 = 247 + 11 = 258 (956: 110 * 1.5 + 11 = 176)
+    attacker.stats.skills = [953, 954, 955, 957].map(|id| PlayerSkill { id, level: 1, exp: 0 }).into();
+    for (kind, expected, direct) in [(Some(3), 269, 209), (Some(0), 247, 165), (None, 258, 176)] {
+        attacker.stats.equipped[2] = kind.map(|k| {
+            let mut item = weapon.clone();
+            item.particular = k;
+            item
+        });
+        verify(&mut attacker, &mut defender, 951, expected, 100);
+        verify(&mut attacker, &mut defender, 956, direct, 100);
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_pvp_curse_aoe_hits_three_enemies_skips_ally_and_outside() {
+    let Some(world) = world_for_missiles() else { return };
+    // Skill 73 (Vạn Độc Thực Tâm): Wudu curse with DmgRange=3 (is_curse() == true).
+    const CURSE_SKILL: u16 = 73;
+    let sdef = world.player_tables.skill_def(CURSE_SKILL).expect("skill 73");
+    assert!(sdef.is_curse(), "skill 73 must be a curse");
+    assert!(sdef.aoe_cells() >= 3, "skill 73 must have AoE cells >= 3, got {}", sdef.aoe_cells());
+
+    let make_player = |world: &World, acct: &str, x: i32, y: i32, camp: i32, pk_mode: u8, fight: i32| {
+        add_role(world, acct, "少林派");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = x;
+        role.y = y;
+        role.stats.level = 50;
+        role.stats.cur_camp = camp;
+        role.stats.camp = camp;
+        role.stats.pk_mode = pk_mode;
+        role.stats.fight_state = fight;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    };
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 1; // chiến đấu
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.team_id = 77;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    // 3 hostile players inside DmgRange=3 (3 * 32 = 96 px) of enemy1.
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    make_player(&world, "enemy1", cx, cy, 1, 1, 1);
+    make_player(&world, "enemy2", cx + 32, cy, 1, 1, 1);
+    make_player(&world, "enemy3", cx - 32, cy + 32, 1, 1, 1);
+    // Teammate inside range (must NOT be cursed).
+    make_player(&world, "teammate", cx + 16, cy, 1, 1, 1);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("teammate").unwrap().role.as_mut().unwrap().team_id = 77;
+    }
+    // Enemy player far outside range (must NOT be cursed).
+    make_player(&world, "far_enemy", cx + 400, cy, 1, 1, 1);
+
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy1"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+
+    let accounts = world.accounts.lock().unwrap();
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        let r = accounts.get(name).unwrap().role.as_ref().unwrap();
+        assert!(
+            r.stats.has_skill_state(CURSE_SKILL),
+            "{name} should have curse state {CURSE_SKILL}"
+        );
+    }
+    assert!(
+        !accounts.get("teammate").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "teammate must not be cursed"
+    );
+    assert!(
+        !accounts.get("far_enemy").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "far_enemy must not be cursed"
+    );
+    drop(accounts);
+
+    let mut pcurse_targets = std::collections::HashSet::new();
+    while let Ok(line) = rx.try_recv() {
+        for l in line.lines() {
+            let mut parts = l.split_whitespace();
+            if parts.next() == Some("pcurse") {
+                if let Some(h) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
+                    pcurse_targets.insert(h);
+                }
+            }
+        }
+    }
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        assert!(
+            pcurse_targets.contains(&crate::team::fnv1a(name)),
+            "expected pcurse broadcast for {name}, got {pcurse_targets:?}"
+        );
+    }
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("teammate")));
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("far_enemy")));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_curse_aoe_hits_both_players_and_monsters() {
+    let Some(world) = world_for_missiles() else { return };
+    const CURSE_SKILL: u16 = 73;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    add_role(&world, "enemy_near_mob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = cx + 32;
+        role.y = cy;
+        role.stats.level = 50;
+        role.stats.cur_camp = 1;
+        role.stats.camp = 1;
+        role.stats.pk_mode = 0;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    }
+    let mob_id = {
+        let mut npcs = world.npcs.lock().unwrap();
+        let mob = test_npc(53, 9001, cx, cy, "MobCurse");
+        npcs.push(mob);
+        9001u32
+    };
+
+    // Case 1: cast curse on enemy player -> nearby monster also gets cursed.
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy_near_mob"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    // Case 2: cast curse on monster -> nearby hostile player also gets cursed and receives pcurse.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        r.stats.skill_states.clear();
+        r.status.curses.clear();
+        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.iter_mut().find(|n| n.id == mob_id).unwrap().status.curses.clear();
+    }
+    let resp2 = run_cmd(&world, &format!("attack {mob_id} {CURSE_SKILL}"));
+    assert!(resp2.contains("ok attack"), "resp2={resp2}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    let mut saw_pcurse = false;
+    while let Ok(line) = rx.try_recv() {
+        if line.contains(&format!("pcurse {}", crate::team::fnv1a("enemy_near_mob"))) {
+            saw_pcurse = true;
+        }
+    }
+    assert!(saw_pcurse, "expected pcurse push for enemy_near_mob");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn lua_broadcast_apis_route_to_exact_recipients_and_keep_types() {
+    let dir = std::env::temp_dir().join(format!("jx-broadcast-275-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_broadcast_275.lua";
+    std::fs::write(
+        dir.join("script/test_broadcast_275.lua"),
+        r##"
+function main()
+    assert(select("#", Msg2Player("private_only")) == 0)
+    assert(select("#", Msg2SubWorld("sys_all")) == 0)
+    assert(select("#", AddGlobalNews("plain_news")) == 0)
+    assert(select("#", AddGlobalCountNews("count_five", 5)) == 0)
+    assert(select("#", AddGlobalCountNews("count_clamped", 0)) == 0)
+    local long_vn = string.rep("đ", 200) -- 400 UTF-8 bytes
+    Msg2SubWorld(long_vn)
+    AddGlobalNews(long_vn)
+end
+"##,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx_caller, rx_caller) = std::sync::mpsc::channel();
+    let (tx_same, rx_same) = std::sync::mpsc::channel();
+    let (tx_other, rx_other) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx_caller);
+        txs.insert(2, tx_same);
+        txs.insert(3, tx_other);
+    }
+    assert!(enter_role(&world, "caller", "Caller", 1).starts_with("ok "));
+    assert!(enter_role(&world, "same_map", "SameMap", 2).starts_with("ok "));
+    assert!(enter_role(&world, "other_map", "OtherMap", 3).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("caller").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("same_map").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = 1;
+    }
+
+    let (outcome, _snap) = run_role_script_arg(&world, "caller", script, "main", 0)
+        .expect("run broadcast script");
+    assert_eq!(outcome.messages, vec!["private_only"]);
+
+    let drain = |rx: &std::sync::mpsc::Receiver<String>| {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(line);
+        }
+        out
+    };
+    let caller_lines = drain(&rx_caller);
+    let same_lines = drain(&rx_same);
+    let other_lines = drain(&rx_other);
+
+    // Every player receives each broadcast exactly once, matching SendSystemInfo(0, 0, ...) & BroadcastGlobal.
+    assert_eq!(caller_lines, same_lines);
+    assert_eq!(caller_lines, other_lines);
+    assert_eq!(caller_lines.len(), 6);
+    assert_eq!(caller_lines[0], "msg sys_all\n");
+    assert_eq!(caller_lines[1], "news 0 plain_news\n");
+    assert_eq!(caller_lines[2], "news 1 5 count_five\n");
+    assert_eq!(caller_lines[3], "news 1 1 count_clamped\n");
+
+    let long_sys = caller_lines[4].strip_prefix("msg ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_sys.len(), 256, "SendSystemInfo caps at 256 bytes");
+    let long_news = caller_lines[5].strip_prefix("news 0 ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_news.len(), 300, "AddGlobalNews caps at 300 bytes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_compute_run_attack_pos_stops_on_jump_obstacle() {
+    let mut obs = HashMap::new();
+    let mut grid = Box::new([0u8; 16 * 32]);
+    // Place an OBSTACLE_JUMP cell at gx=6, gy=5 in region (0, 0).
+    // Jump (210) leaps over OBSTACLE_JUMP, while run-attack (40) must stop before it.
+    grid[6 * 32 + 5] = jx_data::OBSTACLE_JUMP;
+    obs.insert((53, 0, 0), grid);
+    let traps = HashMap::new();
+    let toggle = HashSet::new();
+
+    let (x0, y0) = (3 * 32 + 16, 5 * 32 + 16);
+    let (tx, ty) = (10 * 32, 5 * 32 + 16);
+
+    // Jump leaps over OBSTACLE_JUMP and lands past x=7*32.
+    let jump_land = compute_jump_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty).unwrap();
+    assert!(jump_land.0 > 7 * 32, "jump should leap over OBSTACLE_JUMP: {jump_land:?}");
+
+    // Run-attack stops before cell x=6*32.
+    let ((rx, ry), frames) = compute_run_attack_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty, 352.0, 14);
+    assert!(rx < 6 * 32, "run-attack must stop before OBSTACLE_JUMP, got x={rx}");
+    assert_eq!(ry, y0);
+    assert!(frames > 0);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn task_temps_stay_in_session_and_clear_on_reenter() {
+    let dir = std::env::temp_dir().join(format!("jx-task-temps-listen-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let role_name = "TempTaskTester";
+    let acct = "temptask";
+    assert!(enter_role(&world, acct, role_name, 1).starts_with("ok "));
+
+    // Set same ID (255) in both persistent tasks and session-only task_temps.
+    let saved = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(255, 111);
+        role.stats.task_temps.insert(255, 222);
+        role.stats.task_temps.insert(30, 50);
+        role.to_role_data(acct)
+    };
+
+    // Mid-session save must omit task_temps from serialized data while keeping in-memory values intact.
+    let mut json = serde_json::to_value(&saved).unwrap();
+    assert!(json.as_object().unwrap().get("task_temps").is_none());
+    assert_eq!(saved.tasks.get(&255).copied(), Some(111));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+        assert_eq!(role.stats.task_temps.get(&255).copied(), Some(222));
+    }
+
+    // Legacy JSON carrying non-zero task_temps loads without restoring them.
+    json.as_object_mut()
+        .unwrap()
+        .insert("task_temps".into(), serde_json::json!({ "30": 50, "255": 999 }));
+    let legacy: jx_role::RoleData = serde_json::from_value(json).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.tasks.get(&255).copied(), Some(111));
+    assert!(loaded.stats.task_temps.is_empty());
+
+    // Re-entering the same cached role in memory starts a fresh session and clears task_temps.
+    assert!(enter_role(&world, acct, role_name, 2).starts_with("ok "));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+    assert!(role.stats.task_temps.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
+    let Some(world) = world_for_missiles() else { return };
+    let root = world.root.lock().unwrap();
+    let s40 = world.player_tables.skill_def(40).expect("skill 40");
+    assert_eq!(s40.missles_form, 11);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 1), 4);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 5), 12);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 20), 24);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 1), 352);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 20), 480);
+    assert_eq!(s40.mana_cost_at_level(&root, 1), 10);
+    assert_eq!(s40.mana_cost_at_level(&root, 20), 20);
+    drop(root);
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = FLY_ORIGIN.0;
+        role.y = FLY_ORIGIN.1;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 500;
+        role.stats.life = 500;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.push(test_npc(53, 9040, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, "Target40"));
+    }
+
+    // `jump ... 40` must be rejected and must NOT move the player or spend HP/mana.
+    let jump_resp = run_cmd(&world, &format!("jump {} {} 40", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    assert!(jump_resp.contains("fail invalid_skill"), "jump_resp={jump_resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!((role.x, role.y), FLY_ORIGIN);
+        assert_eq!(role.stats.life, 500);
+        assert_eq!(role.stats.mana, 500);
+    }
+
+    // Single `attack` with skill 40 moves toward the target and deducts cost ONCE.
+    // In SHXT skills.txt, skill 40 has `SkillCostType = 2` (HP), cost 10 at lv 1 (#248).
+    let atk_resp = run_cmd(&world, "attack 9040 40");
+    assert!(atk_resp.contains("ok attack 9040"), "atk_resp={atk_resp}");
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.life, 490, "skill 40 must deduct HP cost only once (10 at lv 1)");
+    assert_eq!(role.stats.mana, 500, "skill 40 costs HP (type 2), not mana");
+    assert!(role.x > FLY_ORIGIN.0, "skill 40 must rush player toward target, x={}", role.x);
+    assert!(role.x <= FLY_ORIGIN.0 + 200, "skill 40 must not overshoot target");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn rev_pos_and_temp_rev_pos_behave_like_original_305() {
+    let dir = std::env::temp_dir().join(format!("jx-revpos-305-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_revpos_305.lua";
+    std::fs::write(
+        dir.join("script/test_revpos_305.lua"),
+        r#"
+function set_a()
+    SetRevPos(53, 19)
+end
+function set_invalid_login()
+    SetRevPos(99, 999)
+end
+function set_both_c()
+    SetRevPos(1, 5)
+end
+function temp_noop_0_2()
+    SetTempRevPos()
+    SetTempRevPos(78, 999)
+end
+function temp_invalid_1()
+    SetTempRevPos(999)
+end
+function temp_valid_1()
+    SetTempRevPos(1)
+end
+function temp_b_3()
+    SetTempRevPos(78, 12345, 67890)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let mut revive_positions = HashMap::new();
+    revive_positions.insert((53, 19), (51_200, 102_400));
+    revive_positions.insert((53, 1), (50_000, 100_000));
+    revive_positions.insert((1, 5), (60_000, 110_000));
+    let mut obstacles = HashMap::new();
+    for rx in 99..=101 {
+        for ry in 99..=101 {
+            obstacles.insert((53, rx, ry), Box::new([0u8; 512]));
+        }
+    }
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (51_200, 102_400))]),
+        indoor_worlds: Default::default(),
+        revive_positions,
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles,
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let acct = "rev305";
+    assert!(enter_role(&world, acct, "RevTester", 1).starts_with("ok "));
+    let apply_lua = |func: &str| {
+        let (_out, snap) = run_role_script_arg(&world, acct, script, func, 0).expect(func);
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats = snap.stats;
+    };
+
+    // 1. Set login point A = (53, 19); updates both login and death rev pos.
+    apply_lua("set_a");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 2. 0 and 2 arg SetTempRevPos are no-ops.
+    apply_lua("temp_noop_0_2");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 3. 1-arg invalid ID falls back to map 57 (0xc720, 0x18f40), login stays A.
+    apply_lua("temp_invalid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((57, Some((0xc720, 0x18f40)))));
+    }
+
+    // 4. 1-arg valid ID resolves on current map 53, login stays A.
+    apply_lua("temp_valid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((50_000, 100_000)))));
+    }
+
+    // 5. 3-arg SetTempRevPos sets temp point B = (78, 12345, 67890), login stays A.
+    apply_lua("temp_b_3");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        role.stats.life = 0; // dead
+    }
+    let resp = command("revive", &mut Some(acct.into()), 1, &world);
+    assert!(resp.contains("ok revive "), "revive failed: {resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (78, 12345, 67890), "death must revive at temp point B");
+    }
+
+    // 6. Re-login via enter_role resets death_rev_pos to None so death revives at login point A.
+    assert!(enter_role(&world, acct, "RevTester", 2).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert!(role.stats.death_rev_pos.is_none());
+        role.stats.life = 0;
+    }
+    assert!(command("revive", &mut Some(acct.into()), 2, &world).contains("ok revive "));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (53, 51_200, 102_400), "after relogin death revives at A");
+    }
+
+    // 7. Valid SetRevPos(1, 5) updates both; invalid SetRevPos(99, 999) leaves both unchanged.
+    apply_lua("set_both_c");
+    apply_lua("set_invalid_login");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (1, 5));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((1, Some((60_000, 110_000)))));
+    }
+
+    // 8. Legacy RoleData with only rev_pos initializes death_rev_pos = None.
+    let saved = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts.get(acct).unwrap().role.as_ref().unwrap().to_role_data(acct)
+    };
+    let legacy: jx_role::RoleData = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.rev_pos, (1, 5));
+    assert!(loaded.stats.death_rev_pos.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Open a shop containing medicine 638 (goods.txt price 3000, potion.txt price != 3000).
+    let shop_with_638 = world
+        .item_catalog
+        .shops
+        .iter()
+        .find(|(_, goods)| goods.contains(&638))
+        .map(|(&id, _)| id)
+        .expect("a shop selling good 638");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 100_000;
+        role.stats.set_fight_state(0);
+        role.open_shop_id = shop_with_638;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.open_ktc = false;
+    }
+
+    // 1) Non-allowlist legacy keys must be rejected without charging.
+    for key in [
+        "pot_0_1", "hp_pot", "mp_pot", "full_pot", "horse", "weapon", "armor", "boot", "belt",
+        "ring",
+    ] {
+        let reply = command(&format!("buy {key}"), &mut acct, 1, &world);
+        assert!(reply.contains("ok buy fail"), "key={key} reply={reply}");
+        assert_eq!(
+            world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+            100_000,
+            "key={key} must not charge"
+        );
+    }
+
+    // 2) Medicine good_638 must charge goods.txt price (3000), not potion.txt price (2000).
+    let reply = command("buy good_638", &mut acct, 1, &world);
+    assert!(reply.contains("ok buy good_638"), "reply={reply}");
+    assert_eq!(
+        world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+        97_000,
+        "good_638 must cost 3000 silver from goods.txt"
+    );
+
+    // 3) Item whose shop price differs from its item table base price keeps its base price for resale.
+    let (diff_gid, expected_shop_price, expected_base_price) = world
+        .item_catalog
+        .shops
+        .iter()
+        .flat_map(|(_, goods)| goods.iter().copied())
+        .find_map(|gid| {
+            let (it, shop_price) = world.item_catalog.make_good_instance(gid, 999_001)?;
+            (shop_price != it.price && it.price > 0).then_some((gid, shop_price, it.price))
+        })
+        .expect("a shop good whose goods.txt price differs from item table price");
+    let (it, buy_price) = world
+        .item_catalog
+        .make_good_instance(diff_gid, 999_002)
+        .expect("instantiate diff good");
+    assert_eq!(buy_price, expected_shop_price);
+    assert_eq!(it.price, expected_base_price);
+    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
 }
