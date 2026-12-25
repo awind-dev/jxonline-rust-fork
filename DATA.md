@@ -2,6 +2,60 @@
 
 Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` và `gameserver`, nguồn gốc (`SHXT 2006` / `Server 6.0` / `Tự tạo`), và các nhóm dư thừa có thể dọn.
 
+## Hồi quy nhập môn Ngũ Độc và phòng môn phái (#394)
+
+Test `sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step` chạy
+NPC Ngũ Độc và Long Ngũ hiện tại qua Lua VM. Khi có data/server, thiếu script
+bắt buộc phải lỗi; chỉ bỏ qua bằng `no_server_data` khi không có cây dữ liệu.
+Bước người đã nhập phái chạy tiếp bằng callback do `main` trả về, kiểm tra
+task 1000 đi 240→250→260; không đổi luật nhập môn hoặc dựng helper thay Lua.
+
+`scripts/sect_room_manifest.json` ghi tám phòng 63/64/88/89/107/108/156/157.
+`scripts/sync_sect_rooms.py` dùng hạ tầng kiểm tra/rollback của `sync_quest_data.py`
+để bổ sung map, đăng ký WorldSet không trùng và sửa đúng hai ô tên trong cả
+`client/settings/item/questkey.txt` và `server/settings/item/questkey.txt`:
+loại 4, mã 429 là `"Vũ”`, mã 432 là `"Tư”`. Các cột khác, BOM và CRLF giữ nguyên;
+tên hiện tại khác cả bản lỗi đã đối chiếu lẫn bản đã sửa thì báo lỗi thay vì
+ghi đè tùy ý. Có thể chạy trên checkout đầy đủ của `jxonline-data` hoặc runtime.
+Bảng phải có header UTF-8 chín cột đã đối chiếu; hai dòng đích phải đủ số cột.
+Header sai hoặc dòng bị cắt cũng dừng trước khi ghi bất kỳ phòng/vật phẩm nào.
+
+```sh
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --check --report /tmp/sect-rooms.json
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --report /tmp/sect-rooms.json
+python3 -m unittest discover -s scripts -p test_sync_sect_rooms.py
+cargo test -p gameserver sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step
+cargo test -p gameserver sect_room_tests
+```
+
+Nguồn được tìm trong client SHXT trước. Đã có nguồn cho bốn phòng:
+`中原北区/少林派/弟子房1`, `弟子房2` và
+`西南南区/翠烟门/弟子房1`, `弟子房2` (đường dẫn dưới `maps/`).
+`.wor` và 25 Region_C lấy từ snapshot cây client đã giải nén; 23 Region_S lấy
+từ snapshot cây server 6.0 đã giải nén vì client không có vùng NPC/trap server.
+Đây là các file đã đối chiếu định dạng và chạy loader, không phải xác nhận lại
+archive gốc. Công cụ ghi nguồn được chọn và SHA-256 theo từng file trong report;
+các file đích đã có, gồm `.wor` client, được giữ nguyên. Không dùng sparse checkout
+che khuất file đã theo dõi ở đích khi chạy công cụ, vì file vắng trên đĩa sẽ
+được coi là thiếu nguồn/đích như đối với cây dữ liệu thường.
+
+**Còn thiếu nguồn 63/64/88/89:** `两湖区/天王帮/帮众家1`, `帮众家2`,
+`中原南区/武当派/雅室1`, `雅室2`. Mặc định công cụ yêu cầu đủ tám phòng và từ chối
+ghi nếu thiếu. Chỉ khi chủ động chọn tập đã có nguồn mới chạy từng phần:
+
+```sh
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --maps 107 108 156 157 --report /tmp/sect-rooms-known.json
+```
+
+Report luôn ghi cả `maps` đã chọn và `unselected_maps`; đồng bộ bốn phòng không
+có nghĩa đã hoàn tất cả tám. Hai lần áp dụng tập bốn phòng trên nhánh dữ liệu
+cho thấy lần hai không cần ghi thêm; WorldSet tăng 497→501, giữ các map cũ.
+Test dữ liệu thật nạp bốn phòng cùng map cha 103/154, kiểm tra hash trap được
+đặt thực và chạy Lua `main` vào/ra đúng map; ItemCatalog đọc đúng hai tên mới.
+Test đặt người chơi tại ô trap và kiểm tra tọa độ đích nằm trong vùng đã nạp.
+Chưa thử di chuyển qua trap trong client, chưa có nguồn bốn phòng còn lại và
+chưa coi issue #394 hoàn tất.
+
 ## Nền nhiệm vụ Cái Bang (#242)
 
 `scripts/gaibang_data_manifest.json` liệt kê **62 script bắt buộc**, gồm tiếp dẫn,
@@ -79,6 +133,27 @@ khi ghi. Hai lần chạy đồng bộ trên snapshot thực đều bị chặn 
 SHA-256 của 742 file trong phạm vi nguồn/đích cho thấy không đổi. Đây không phải
 bằng chứng đã đồng bộ thành công trên runtime thiếu nguồn.
 
+## Giới hạn kỹ năng sáu phái theo SHXT (#321)
+
+Sau khi đồng bộ dữ liệu, chạy trước khi khởi động GameServer:
+
+```bash
+python3 scripts/sync_six_sects_shxt.py data/server
+python3 scripts/sync_six_sects_shxt.py data/server --check
+```
+
+Công cụ chỉ sửa `script/global/skills_table.lua`: bỏ skill 120/150 trong
+`add_sl`, `add_tw`, `add_tm`, `add_wu`, `add_gb`, `add_kl` và hàng cấp 9x tương
+ứng trong `tbAllSkill` (bảng này được `HoTroSkill` dùng để cấp skill). Skill
+630 của Côn Lôn vẫn được giữ. Client SHXT gốc không có `tbAllSkill` và đã sạch,
+nên chạy trên bản đó không đổi file. Bản mở rộng server có bảng này nên cần vá
+riêng, không thay toàn bộ file bằng bản client.
+
+Công cụ kiểm tra đủ sáu phái trước khi ghi, từ chối dạng Lua hoặc danh sách
+skill chưa nhận diện; giữ BOM, xuống dòng và quyền file. Chạy lại không đổi
+thêm. Không sửa nhân vật đã lưu hay dữ liệu bốn phái ngoài phạm vi. Dữ liệu
+runtime không nằm trong PR code: mỗi máy cần chạy hai lệnh trên sau khi cập nhật.
+
 ## Quy ước chung
 
 - **Đường dẫn trên đĩa luôn viết chữ thường** (`spr/`, `sound/`, `music/`, `ui/`, `font/`, `settings/npcres/`, `script/global/`, `trap/`), dù file `.ini`/`.txt`/`.lua` gốc có thể ghi lẫn hoa/thường.
@@ -151,7 +226,7 @@ bằng chứng đã đồng bộ thành công trên runtime thiếu nguồn.
 | `maps/` (~309 MB) | `WorldSet.ini`, `*.wor`, `*_Region_S.dat` | `SHXT 2006` / `Server 6.0` | |
 | `script/npclevelscript/*.lua` (~696 KB) | Công thức chỉ số quái 4 tham số (49 file) | `SHXT 2006` | Đồng bộ với client |
 | `script/skill/*.lua` (~1.3 MB) | Công thức kỹ năng server (≤ 9x) | `SHXT 2006` | |
-| `script/global/` (~700 KB) | Script dùng chung (thợ rèn, tạp hóa, rương, tiếp dẫn 10 phái, `faction_entry.lua`, ...) | `Server 6.0` / `SHXT 2006` | Đã gộp `Global/` → `global/` |
+| `script/global/` (~700 KB) | Script dùng chung (thợ rèn, tạp hóa, rương, tiếp dẫn 10 phái, ...) | `Server 6.0` / `SHXT 2006` | Đã gộp `Global/` → `global/` |
 | `script/item/`, `script/lib/` | Vật phẩm dùng bằng Lua & thư viện helper | `Server 6.0` / `SHXT 2006` | |
 | `script/missions/` (~280 KB) | Mission cốt lõi (tẩy tủy, Tống Kim...) | `Server 6.0` | |
 | `script/task/newtask/` (~1.4 MB) | Chuỗi nhiệm vụ tân thủ / chính / phụ | `Server 6.0` | |
@@ -218,7 +293,7 @@ BOM/CRLF, bảng `settings/` và role đã lưu; từ chối dạng dữ liệu 
 - **8 khu vực bản đồ** (script NPC thoại, chiến đấu, `trap/`, `obj/` — tổng **1.654** file không có trong pak client):
   - `东北区` (1), `两湖区` (249), `中原北区` (255), `中原南区` (341), `江南区` (218), `西北北区` (54), `西北南区` (118), `西南北区` (288), `西南南区` (124).
 - `script/serverscript.lua` (1)
-- `script/global/` (15/60 thiếu): `equip_system.lua`, `faction_entry.lua`, `global_tiejiang.lua`, `global_zahuodian.lua`, `head_qianzhuang.lua`, `itemset.lua`, `judgeoffline_special.lua`, `recoin_goldenequip.lua`, `systemconfig.lua`, `各派接引弟子/sect_common.lua`, `特殊用地/宋金报名点/obj/jin_box.lua`, `song_box.lua`, `紫色及黄金装备铸造.lua`, `路人_易容术士.lua`, `路人_衙门卫兵.lua`
+- `script/global/` (các file còn thiếu theo kiểm kê cũ): `equip_system.lua`, `global_tiejiang.lua`, `global_zahuodian.lua`, `head_qianzhuang.lua`, `itemset.lua`, `judgeoffline_special.lua`, `recoin_goldenequip.lua`, `systemconfig.lua`, `各派接引弟子/sect_common.lua`, `特殊用地/宋金报名点/obj/jin_box.lua`, `song_box.lua`, `紫色及黄金装备铸造.lua`, `路人_易容术士.lua`, `路人_衙门卫兵.lua`
 - `script/item/` (2/11 thiếu): `battles/songjinskill.lua`, `class/virtualitem.lua`
 - `script/lib/` (16/24 thiếu): `awardtemplet.lua`, `baseclass.lua`, `composeclass.lua`, `composeex.lua`, `compose_jinnang.lua`, `composelistclass.lua`, `coordinate.lua`, `droptemplet.lua`, `file.lua`, `log.lua`, `objbuffer_head.lua`, `pay.lua`, `pfunction.lua`, `progressbar.lua`, `sharedata.lua`, `timerlist.lua`
 - `script/missions/` (13/29 thiếu): `basemission/lib.lua`, `boss/bigboss.lua`, `bw/{bwhead,bwmanager_chengdu,bwmanager}.lua`, `championship/obj/box.lua`, `citywar_global/{citywar_function,infocenter_head,ladder}.lua`, `freshman_match/{freshman_data,freshman_info,head,obj/box}.lua`

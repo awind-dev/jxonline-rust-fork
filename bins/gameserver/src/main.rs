@@ -26,6 +26,8 @@ mod replenish;
 mod team;
 mod trade;
 mod region;
+#[cfg(test)]
+mod sect_room_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
