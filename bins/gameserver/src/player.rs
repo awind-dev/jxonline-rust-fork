@@ -520,6 +520,16 @@ impl SkillDef {
         out
     }
 
+    /// Extra run speed (`skill_param1_v`) for `MisslesForm == 11` (`KNpc::DoRunAttack` `0x0809b9c0`).
+    /// For skill 40 (Đoạn Hồn Thích): 4 at lv 1, 12 at lv 5, 24 at lv 20.
+    pub fn run_attack_speed_bonus(&self, root: &DataRoot, skill_lv: i32) -> i32 {
+        let lv = skill_lv.max(1);
+        eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv)
+            .get("skill_param1_v")
+            .map(|(v1, _, _)| (*v1).max(0))
+            .unwrap_or(0)
+    }
+
     /// Area damage range in grid cells. Zero disables direct splash.
     pub fn aoe_cells(&self) -> i32 {
         if self.is_passive() || self.is_buff_or_heal() {

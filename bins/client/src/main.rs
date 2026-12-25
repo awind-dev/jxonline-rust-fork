@@ -3552,29 +3552,6 @@ fn walk(
                                 } else {
                                     cycle_secs
                                 };
-                                // Đoạn Hồn Thích (40, Melee_RunAndAttack): dash straight into melee range on strike!
-                                if use_skill == 40 && to.length() > 75.0 && p.jump_cd <= 0.0 {
-                                    let stop_at = goal - to.normalize() * 48.0;
-                                    if let Some(end) = nav.path_grid.map.compute_jump_landing(
-                                        p.pos,
-                                        stop_at,
-                                        Some(&view.obstacles),
-                                    ) {
-                                        let start = p.pos;
-                                        p.jump_cd = 0.5;
-                                        p.jump = Some(JumpMotion {
-                                            start,
-                                            end,
-                                            elapsed: 0.0,
-                                            duration: 0.16,
-                                            peak_height: 0.0,
-                                        });
-                                        let _ = net.tx.send(format!(
-                                            "jump {} {} 40",
-                                            stop_at.x as i32, stop_at.y as i32
-                                        ));
-                                    }
-                                }
                                 p.last_attack_skill = use_skill;
                                 if combo_hits > 1 {
                                     p.melee_combo_left = combo_hits - 1;
