@@ -1029,6 +1029,124 @@ pub(super) fn spawn_skill_missiles(
     }
 }
 
+/// Scheduled child-skill strike for `SkillStyle == 1` melee skills:
+/// - `MisslesForm == 8`: `DoBlurAttack` (`0x0809bed0`) / `OnSpecial1` (`0x0809cae0`)
+/// - `MisslesForm == 11`: `OnRunAttack` (`0x0809b880`)
+/// - `MisslesForm == 12`: `DoManyAttack` (`0x0809bb10`) / `OnManyAttack` (`0x0809c680`)
+#[derive(Clone, Debug)]
+pub(crate) struct PendingMeleeStrike {
+    pub acct: String,
+    pub world_id: i32,
+    pub child_skill_id: u16,
+    pub skill_lv: i32,
+    pub target_npc_id: u32,
+    pub aim_x: i32,
+    pub aim_y: i32,
+    pub fire_tick: u64,
+    pub seed: u64,
+}
+
+/// Fires any due `PendingMeleeStrike` using the **child skill's** own attributes,
+/// missile layout, `IsUseAR`, and damage roll at the **parent skill's** level.
+pub(super) fn tick_pending_melee(world: &World, now: u64) {
+    let due: Vec<PendingMeleeStrike> = {
+        let mut guard = world.pending_melee.lock().expect("pending_melee");
+        if guard.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut keep = Vec::new();
+        for s in guard.drain(..) {
+            if now >= s.fire_tick {
+                ready.push(s);
+            } else {
+                keep.push(s);
+            }
+        }
+        *guard = keep;
+        ready
+    };
+
+    for s in due {
+        let Some(child_def) = world.player_tables.skill_def(s.child_skill_id) else {
+            continue;
+        };
+        let resolved = {
+            let root = world.root.lock().expect("root");
+            child_def.resolved_at_level(&root, s.skill_lv)
+        };
+        let (lx, ly, player_ar, prev_temps, eval_dmg) = {
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&s.acct).and_then(|a| a.role.as_ref()) else {
+                continue;
+            };
+            if role.stats.is_dead() || role.world != s.world_id {
+                continue;
+            }
+            let prev_temps = [
+                role.stats.task_temps.get(&28).copied().unwrap_or(0),
+                role.stats.task_temps.get(&29).copied().unwrap_or(0),
+                role.stats.task_temps.get(&30).copied().unwrap_or(0),
+            ];
+            let base_dmg = damage_roll(
+                role.stats.damage_min(),
+                role.stats.damage_max(),
+                s.seed ^ 0xA55A,
+            );
+            let root = world.root.lock().expect("root");
+            let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root,
+                Some(&world.player_tables),
+                &boosted,
+                Some(&resolved),
+                s.child_skill_id,
+                base_dmg,
+                s.skill_lv,
+                role.stats.energy,
+                Some(role.stats.equipped_weapon_code()),
+                s.seed ^ 0x5A5A,
+            );
+            role.stats.snapshot_equip_elem_damage(&mut ev);
+            (role.x, role.y, role.stats.attack_rating(), prev_temps, ev)
+        };
+        let (tx, ty, target_opt) = {
+            let npcs = world.npcs.lock().expect("npcs");
+            match npcs.iter().find(|n| {
+                n.id == s.target_npc_id && n.world == s.world_id && !n.state.is_dead()
+            }) {
+                Some(npc) => (npc.x, npc.y, Some(npc.id)),
+                None => (s.aim_x, s.aim_y, None),
+            }
+        };
+        spawn_skill_missiles(
+            world,
+            &s.acct,
+            s.world_id,
+            s.child_skill_id,
+            lx,
+            ly,
+            lx,
+            ly,
+            tx,
+            ty,
+            target_opt,
+            s.skill_lv,
+            &resolved,
+            player_ar,
+            s.seed,
+            resolved.is_use_ar,
+            eval_dmg.phys_dmg,
+            eval_dmg.elem_dmg,
+            eval_dmg.elem,
+            &eval_dmg,
+            prev_temps,
+            0,
+            now,
+        );
+    }
+}
+
 /// Spawns radial ring (`MisslesForm == 3`, `KSkill::CastCircle`) active missiles
 /// simulated tick-by-tick at 18 FPS for any sect/skill.
 #[allow(clippy::too_many_arguments)]

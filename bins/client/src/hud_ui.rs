@@ -318,10 +318,17 @@ impl SkillMeta {
         self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1
     }
 
-    /// Time between rapid consecutive strikes during a `Melee_ManyAttack` combo.
+    /// Time between consecutive strikes during a `Melee_ManyAttack` combo, matching
+    /// `KNpc::DoManyAttack` (`0x0809bb10`) and `KSkill::GetMissleGenerateTime` (`0x08100bd0`).
     pub fn melee_combo_interval_secs(&self) -> f32 {
-        let ticks = if self.param1 > 0 { self.param1 } else { 9 }.clamp(5, 12);
-        (ticks as f32 / GAME_FPS) * 0.42
+        let wait = self.wait_time.max(0);
+        let gen = self.msls_generate_data.max(0);
+        let ticks = match self.msls_generate {
+            1 => wait + gen,
+            _ => wait,
+        }
+        .max(1);
+        ticks as f32 / GAME_FPS
     }
 
     /// VLOFFLINE Lua-exact `skill_misslenum_v` scaling by skill level.

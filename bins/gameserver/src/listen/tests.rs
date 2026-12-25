@@ -44,6 +44,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         missions: Default::default(),
         projectiles: Default::default(),
         missiles: Default::default(),
+        pending_melee: Default::default(),
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -946,6 +947,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         frames: AtomicU64::new(0),
         projectiles: Mutex::new(Vec::new()),
     missiles: Mutex::new(Vec::new()),
+    pending_melee: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
@@ -2615,4 +2617,62 @@ fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
         assert_eq!(n_337, 1, "337 Lv.{lv}");
         assert_eq!(has_338, want_338, "337 Lv.{lv} child 338");
     }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
+    let Some(world) = world_for_missiles() else { return };
+    let (weapon, mana_before, mana_cost) = {
+        let sdef = world.player_tables.skill_def(318).unwrap();
+        let root = world.root.lock().unwrap();
+        let attribs = crate::lua_vm::eval_skill_script_attribs(
+            &root,
+            &sdef.lvl_set_script,
+            &sdef.lvl_settings,
+            10,
+        );
+        let cost = attribs
+            .get("skill_cost_v")
+            .map(|&(v, _, _)| v.max(0))
+            .unwrap_or_else(|| sdef.mana_cost(10));
+        (sdef.eqt_limit, 500, cost)
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.skills.push(crate::player::PlayerSkill { id: 318, level: 10, exp: 0 });
+        role.stats.mana = mana_before;
+        role.stats.fight_state = 1;
+        role.last_attack_at = None;
+        if weapon >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 1).remove(0);
+            w.particular = weapon as u16;
+            role.stats.equipped[2] = Some(w);
+        } else {
+            role.stats.equipped[2] = None;
+        }
+    }
+    let rx = listen_to_pushes(&world);
+    add_target(&world, 1, FLY_ORIGIN.0 + 32, FLY_ORIGIN.1);
+    let mut acct = Some("acc".to_string());
+    let resp = command("attack 1 318", &mut acct, 1, &world);
+    assert!(resp.contains("ok attack 1"), "{resp}");
+
+    // Mana deducted ONCE for both strikes.
+    let mana_after = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.mana;
+    assert_eq!(mana_after, mana_before - mana_cost);
+
+    // `318` has `MisslesForm=12, ChildSkillNum=2, MslsGenerate=1, MslsGenerateData=5` -> ticks 5 and 10.
+    assert_eq!(world.pending_melee.lock().unwrap().len(), 2);
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_pending_melee(&world, tick);
+        tick_missiles(&world, tick);
+    }
+    let (new, end) = missile_lines(&rx);
+    let child_317: Vec<_> = new.iter().filter(|(_, s)| *s == 317).collect();
+    assert_eq!(child_317.len(), 2, "318 must spawn 2 independent child-317 strikes: {new:?}");
+    assert_eq!(new.len(), end.len(), "every announced missile gets one mend: new={new:?} end={end:?}");
+    assert!(world.pending_melee.lock().unwrap().is_empty());
 }

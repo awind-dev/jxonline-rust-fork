@@ -3528,6 +3528,100 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
                     || sdef.is_some_and(|d| d.is_use_ar);
 
+                // `SkillStyle == 1` melee skills (`KNpc::CastMeleeSkill` `0x0809bfa0`):
+                // `ChildSkillId` points to a child skill in `Skills.txt`. Deduct mana once and
+                // schedule independent child-skill strikes at the parent skill's level.
+                if let Some(d) = sdef.filter(|d| !CharacterStats::is_basic_attack(skill_id) && d.skill_style == 1) {
+                    if let Some(child) = d.melee_child_skill(&world.player_tables) {
+                        drop(npcs);
+                        let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
+                        let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                        if abraded {
+                            role.inv_dirty = true;
+                            role.pending_msgs.extend(notices);
+                        }
+                        let mut strikes = Vec::new();
+                        let base_seed = now ^ ((npc_id as u64) << 12) ^ ((skill_id as u64) << 4) ^ (ax as u64);
+                        match d.missles_form {
+                            // `DoManyAttack` (`0x0809bb10`) / `OnManyAttack` (`0x0809c680`).
+                            12 => {
+                                let count = d.child_skill_num.max(1) as usize;
+                                let mut fire_tick = now;
+                                for step in 0..count {
+                                    let wait = d.melee_step_frames(step, base_seed ^ step as u64) as u64;
+                                    fire_tick += wait;
+                                    strikes.push(PendingMeleeStrike {
+                                        acct: name.clone(),
+                                        world_id: tworld,
+                                        child_skill_id: child.id,
+                                        skill_lv,
+                                        target_npc_id: npc_id,
+                                        aim_x: tx,
+                                        aim_y: ty,
+                                        fire_tick,
+                                        seed: base_seed ^ ((step as u64).wrapping_mul(0x9E37_79B9)),
+                                    });
+                                }
+                            }
+                            // `DoBlurAttack` (`0x0809bed0`) / `OnSpecial1` (`0x0809cae0`): fires at 60% frame.
+                            8 => {
+                                let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
+                                let total = ((interval_ms * 18) / 1000).max(1);
+                                let delay = ((total * 60 + 99) / 100).max(1) as u64;
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + delay,
+                                    seed: base_seed,
+                                });
+                            }
+                            // `OnRunAttack` (`0x0809b880`): waits `GetMissleGenerateTime(0) + 2` frames.
+                            11 => {
+                                let delay = d.missle_generate_time(0, base_seed) as u64 + 2;
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + delay,
+                                    seed: base_seed,
+                                });
+                            }
+                            _ => {
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + 1,
+                                    seed: base_seed,
+                                });
+                            }
+                        }
+                        role.stat_dirty = true;
+                        let mut out = String::new();
+                        flush_pending(role, &world.player_tables, &mut out);
+                        out.push_str(&format!("ok attack {npc_id}\n"));
+                        drop(accounts);
+                        if let Some((pw, pline)) = pending_cast_push {
+                            push_to_world_others(world, "", pw, &pline);
+                        }
+                        world.pending_melee.lock().expect("pending_melee").extend(strikes);
+                        return out;
+                    }
+                }
+
                 // Persistent areas and moving missiles share the server tick path.
                 if let Some(resolved) = missile {
                     drop(npcs);

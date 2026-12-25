@@ -364,6 +364,22 @@ impl SkillDef {
             && (self.missle_is_range_dmg || self.missle_auto_explode)
     }
 
+    /// Total waiting ticks between consecutive steps of `DoManyAttack` (`0x0809bb10`):
+    /// `GetMissleGenerateTime(step).max(1)`.
+    pub fn melee_step_frames(&self, step: usize, seed: u64) -> u32 {
+        self.missle_generate_time(step, seed).max(1)
+    }
+
+    /// For `SkillStyle == 1` melee skills (`KNpc::CastMeleeSkill` `0x0809bfa0`),
+    /// `ChildSkillId` is a child skill in `Skills.txt`, never a row in `Missles.txt`.
+    pub fn melee_child_skill<'a>(&self, tables: &'a PlayerTables) -> Option<&'a SkillDef> {
+        if self.skill_style != 1 || self.child_skill_id <= 0 {
+            return None;
+        }
+        let child = tables.skill_def(self.child_skill_id as u16)?;
+        (child.skill_style == 0).then_some(child)
+    }
+
     /// Returns `true` when this skill spawns authoritative server missiles:
     /// `KSkill::Cast` (`0x08105b70`) requires `m_eSkillStyle == SKILL_SS_Missles` (`0`),
     /// `KSkill::CastZone` (`0x08107340`) requires `m_bBaseSkill != 0` and a valid missile row.
@@ -1287,10 +1303,16 @@ impl PlayerTables {
                     missle_height,
                     missle_z_speed,
                     missle_z_acc,
-                ) = missle_meta
-                    .get(&child_skill_id)
-                    .copied()
-                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0));
+                ) = if skill_style == 1 {
+                    // `KNpc::CastMeleeSkill` (`0x0809bfa0`): for `SkillStyle == 1`, `ChildSkillId`
+                    // references a child skill in `Skills.txt`; missile data is resolved in pass 2.
+                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0)
+                } else {
+                    missle_meta
+                        .get(&child_skill_id)
+                        .copied()
+                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0))
+                };
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -1330,7 +1352,8 @@ impl PlayerTables {
                         skill_style,
                         missles_form,
                         child_skill_id,
-                        has_missile: tab.get_int(row, "BaseSkill", 1) != 0
+                        has_missile: skill_style == 0
+                            && tab.get_int(row, "BaseSkill", 1) != 0
                             && missle_meta.contains_key(&child_skill_id),
                         child_skill_level,
                         child_skill_num,
@@ -1382,6 +1405,40 @@ impl PlayerTables {
                         lvl_settings,
                     },
                 );
+            }
+        }
+
+        // Pass 2: for `SkillStyle == 1` melee skills, populate missile preview metadata from
+        // the referenced child skill in `Skills.txt` while keeping `child_skill_id` as the child
+        // skill ID (`has_missile` remains `false` so melee skills use `CastMeleeSkill` dispatch).
+        let melee_updates: Vec<(u16, SkillDef)> = skills
+            .iter()
+            .filter_map(|(&sid, s)| {
+                if s.skill_style != 1 || s.child_skill_id <= 0 {
+                    return None;
+                }
+                let child = skills.get(&(s.child_skill_id as u16))?;
+                if child.skill_style != 0 {
+                    return None;
+                }
+                Some((sid, child.clone()))
+            })
+            .collect();
+        for (sid, child) in melee_updates {
+            if let Some(parent) = skills.get_mut(&sid) {
+                parent.missle_dmg_range = child.missle_dmg_range;
+                parent.missle_collid_range = child.missle_collid_range;
+                parent.missle_dmg_interval = child.missle_dmg_interval;
+                parent.missle_is_range_dmg = child.missle_is_range_dmg;
+                parent.missle_col_vanish = child.missle_col_vanish;
+                parent.missle_col_follow_target = child.missle_col_follow_target;
+                parent.missle_auto_explode = child.missle_auto_explode;
+                parent.missle_move_kind = child.missle_move_kind;
+                parent.missle_speed = child.missle_speed;
+                parent.missle_life_time = child.missle_life_time;
+                parent.missle_height = child.missle_height;
+                parent.missle_z_speed = child.missle_z_speed;
+                parent.missle_z_acc = child.missle_z_acc;
             }
         }
 
@@ -6432,5 +6489,72 @@ mod tests {
         // Curse/debuff keeps its dedicated curse dispatch path.
         let curse = tables.skill_def(67).unwrap();
         assert!(curse.is_curse() && !curse.uses_server_missiles());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn melee_skills_resolve_child_skills_and_missiles_318() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let txt = root.read_text(r"\settings\missles.txt").expect("missles.txt");
+        let tab = TabFile::parse(&txt);
+        let mut by_id: HashMap<i32, (i32, i32, i32)> = HashMap::new();
+        for row in 2..=tab.height() {
+            let mid = tab.get_int(row, "MissleId", -1);
+            if mid >= 0 {
+                by_id.insert(
+                    mid,
+                    (
+                        tab.get_int(row, "MoveKind", 0),
+                        tab.get_int(row, "Speed", 0),
+                        tab.get_int(row, "LifeTime", 0),
+                    ),
+                );
+            }
+        }
+        // (parent_id, strikes, child_skill_id, expected_missle_id, child_num, child_form)
+        let cases: &[(u16, i32, u16, i32, i32, i32)] = &[
+            (10, 1, 216, 63, 1, 1),
+            (29, 1, 405, 63, 1, 1),
+            (30, 2, 219, 63, 1, 1),
+            (31, 1, 406, 63, 1, 1),
+            (32, 1, 220, 63, 1, 1),
+            (34, 1, 404, 63, 1, 1),
+            (35, 3, 221, 63, 1, 1),
+            (37, 1, 222, 63, 1, 1),
+            (40, 1, 224, 63, 1, 1),
+            (41, 4, 225, 63, 1, 1),
+            (271, 2, 272, 113, 1, 1),
+            (318, 2, 317, 134, 1, 1),
+            (322, 1, 326, 138, 3, 0),
+            (323, 5, 327, 139, 1, 1),
+            (324, 1, 407, 140, 1, 1),
+            (325, 1, 408, 141, 3, 2),
+        ];
+        for &(pid, strikes, cid, mid, cnum, cform) in cases {
+            let parent = tables.skill_def(pid).unwrap_or_else(|| panic!("missing parent {pid}"));
+            assert_eq!(parent.skill_style, 1, "skill {pid} must be SkillStyle=1");
+            assert_eq!(parent.child_skill_num, strikes, "skill {pid} strike count");
+            let child = parent
+                .melee_child_skill(&tables)
+                .unwrap_or_else(|| panic!("skill {pid} missing child {cid}"));
+            assert_eq!(child.id, cid, "skill {pid} child id");
+            assert_eq!(child.child_skill_num, cnum, "child {cid} missile count");
+            assert_eq!(child.missles_form, cform, "child {cid} form");
+            assert_eq!(child.child_skill_id, mid, "child {cid} missile id");
+            let expected = by_id[&mid];
+            assert_eq!(
+                (parent.missle_move_kind, parent.missle_speed, parent.missle_life_time),
+                expected,
+                "parent {pid} preview missile must come from child {cid} (M{mid})"
+            );
+            assert!(!parent.uses_server_missiles(), "SkillStyle=1 {pid} must use melee dispatch");
+        }
+        // Child 326 must NOT inherit parent 322's `attackrating_p`.
+        let s322 = tables.skill_def(322).unwrap();
+        let s326 = tables.skill_def(326).unwrap();
+        assert!(s322.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
+        assert!(!s326.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
     }
 }
