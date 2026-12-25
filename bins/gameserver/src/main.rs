@@ -31,6 +31,8 @@ mod sect_room_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
+#[cfg(test)]
+mod tangmen_data_tests;
 
 use std::env;
 use std::io::Write;
