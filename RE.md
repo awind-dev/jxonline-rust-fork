@@ -1191,3 +1191,13 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 | `LuaSetPlayerRevivalPos` (`SetRevPos`) | `0x0812b660` | `0` đối số: không đổi; `1` đối số: gọi `SetRevivalPos(-1, rev_id)` (bản đồ hiện tại); `>= 2` đối số: gọi `SetRevivalPos(world_id, rev_id)`. | `lua_vm/api/world.rs` (`cb_set_rev_pos`) |
 | `KPlayer::SetRevivalPos(int, int)` | `0x080c48c0` | Tra `GetRevivalPosFromId(world_id, rev_id, &pt)`. Thành công: cập nhật **cả** `m_sLoginRevivalPos` (`+0x10..0x1f`) và `m_sDeathRevivalPos` (`+0x20..0x2f`). Thất bại: khôi phục `m_sLoginRevivalPos.m_nSubWorldID` cũ, giữ nguyên cả hai điểm. | `lua_vm/api/world.rs` (`cb_set_rev_pos`), `player.rs` (`DeathRevPos`) |
 | `LuaSetDeathRevivalPos` (`SetTempRevPos`) | `0x08123ce0` | Chỉ sửa `m_sDeathRevivalPos` (`+0x20..0x2f`). `0` hoặc `2` đối số: không đổi. `1` đối số: tra `rev_id` trên bản đồ hiện tại; nếu lỗi fallback sang map `57`, tọa độ `(0xc720, 0x18f40)` = `(50976, 102208)`. `>= 3` đối số: ghi trực tiếp `(world, mps_x, mps_y)`. | `lua_vm/api/world.rs` (`cb_set_temp_rev_pos`), `listen/commands.rs` (hồi sinh khi chết dùng `death_rev_pos`, đăng nhập lại reset về `None` để dùng `rev_pos`) |
+
+---
+
+## Tách thuộc tính tăng sát thương sét (`#289`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::CalcLightAttribDamage(const KMagicAttrib*, KMagicAttrib*, int, int)` | `0x08092960` | Chỉ áp `m_CurrentLightEnhance` (`+0x1388`) để kéo `min` tiến về `max` trên `lightingdamage_v` của kỹ năng (`min += (max - min) * enh / 100`, `0x080929b8..0x080929fb`). Không áp cho `addlightingdamage_v` (`+0x1218/+0x1220`), `addlightingmagic_v` (`+0x11d8/+0x11e0`) hay sát thương sét từ trang bị. | `player.rs` (`weapon_light` -> `eval.eq_light`, `snapshot_equip_elem_damage`), `listen/combat_tick.rs`, `pk.rs` |
