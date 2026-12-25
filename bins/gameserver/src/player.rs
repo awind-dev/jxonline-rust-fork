@@ -3348,6 +3348,47 @@ impl CharacterStats {
         Ok(new_uid)
     }
 
+    /// `KItemList::EnoughAttrib` (`0x080775d0`) + `KItemList::CanEquip` (`0x080777d0`).
+    /// Checks all 8 SHXT requirement types (`32..=39`): current `str/dex/vit/eng >= req`,
+    /// `level >= req_level`, `series == req_series`, `sex == req_sex`, `faction == req_faction`.
+    /// Enum value `0` is valid for series (Kim), sex (Male), and faction (Thiếu Lâm).
+    pub fn check_equip_requirements(&self, item: &ItemInstance) -> Result<(), &'static str> {
+        if self.level < item.req_level {
+            return Err("req_level");
+        }
+        if let Some(req_series) = item.req_series {
+            if self.series != req_series {
+                return Err("req_series");
+            }
+        }
+        if let Some(req_sex) = item.req_sex {
+            if self.sex != req_sex as i32 {
+                return Err("req_sex");
+            }
+        }
+        if let Some(req_fac) = item.req_faction {
+            if faction_id_from_str(&self.faction) != Some(req_fac) {
+                return Err("req_faction");
+            }
+        }
+        if item.req_str > 0 || item.req_dex > 0 || item.req_vit > 0 || item.req_eng > 0 {
+            let eb = self.compute_equip_bonuses();
+            if item.req_str > 0 && self.strength + eb.str_b < item.req_str {
+                return Err("req_str");
+            }
+            if item.req_dex > 0 && self.dexterity + eb.dex_b < item.req_dex {
+                return Err("req_dex");
+            }
+            if item.req_vit > 0 && self.vitality + eb.vit_b < item.req_vit {
+                return Err("req_vit");
+            }
+            if item.req_eng > 0 && self.energy + eb.eng_b < item.req_eng {
+                return Err("req_eng");
+            }
+        }
+        Ok(())
+    }
+
     pub fn equip_from_bag(&mut self, uid: u32, tables: &PlayerTables) -> Result<String, &'static str> {
         self.equip_from_bag_slot(uid, None, tables)
     }
@@ -3371,28 +3412,7 @@ impl CharacterStats {
         if item.genre != ITEM_GENRE_EQUIP {
             return Err("not_equip");
         }
-        if self.level < item.req_level {
-            return Err("req_level");
-        }
-        if let Some(req_sex) = item.req_sex {
-            if self.sex != req_sex as i32 {
-                return Err("req_sex");
-            }
-        }
-        if let Some(req_fac) = item.req_faction {
-            if faction_id_from_str(&self.faction) != Some(req_fac) {
-                return Err("req_faction");
-            }
-        }
-        if item.req_str > 0 || item.req_dex > 0 {
-            let eb = self.compute_equip_bonuses();
-            if item.req_str > 0 && self.strength + eb.str_b < item.req_str {
-                return Err("req_str");
-            }
-            if item.req_dex > 0 && self.dexterity + eb.dex_b < item.req_dex {
-                return Err("req_dex");
-            }
-        }
+        self.check_equip_requirements(item)?;
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -3480,28 +3500,7 @@ impl CharacterStats {
         if item.genre != ITEM_GENRE_EQUIP {
             return Err("not_equip");
         }
-        if self.level < item.req_level {
-            return Err("req_level");
-        }
-        if let Some(req_sex) = item.req_sex {
-            if self.sex != req_sex as i32 {
-                return Err("req_sex");
-            }
-        }
-        if let Some(req_fac) = item.req_faction {
-            if faction_id_from_str(&self.faction) != Some(req_fac) {
-                return Err("req_faction");
-            }
-        }
-        if item.req_str > 0 || item.req_dex > 0 {
-            let eb = self.compute_equip_bonuses();
-            if item.req_str > 0 && self.strength + eb.str_b < item.req_str {
-                return Err("req_str");
-            }
-            if item.req_dex > 0 && self.dexterity + eb.dex_b < item.req_dex {
-                return Err("req_dex");
-            }
-        }
+        self.check_equip_requirements(item)?;
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -4584,6 +4583,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -4622,6 +4624,9 @@ mod tests {
             req_sex: Some(0),
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 200,
@@ -4695,6 +4700,9 @@ mod tests {
             req_sex: Some(0),
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -4739,6 +4747,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 50,
@@ -4778,6 +4789,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 50,
@@ -4816,6 +4830,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 50,
@@ -4886,6 +4903,9 @@ mod tests {
             req_sex: Some(1), // Female only
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 50,
@@ -4924,6 +4944,9 @@ mod tests {
             req_sex: Some(0), // Male only
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 50,
@@ -4981,6 +5004,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5148,6 +5174,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5411,6 +5440,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             min_dmg: 0,
@@ -5499,6 +5531,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5629,6 +5664,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5684,6 +5722,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5751,6 +5792,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5822,6 +5866,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5875,6 +5922,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -5941,6 +5991,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 100,
@@ -6220,6 +6273,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 2,
             price: 100,
@@ -6341,6 +6397,9 @@ mod tests {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 min_dmg: 10,
                 max_dmg: 20,
@@ -6849,6 +6908,9 @@ mod tests {
                 req_level: 1,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_sex: None,
                 req_faction: None,
                 quality: 1,
@@ -6949,6 +7011,9 @@ mod tests {
             req_level: 1,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_sex: None,
             req_faction: None,
             quality: 1,
@@ -6979,5 +7044,101 @@ mod tests {
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
         assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn equip_requirements_all_eight_types_and_bag_store_287() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+        let catalog = crate::item::ItemCatalog::load(&root);
+
+        // Client templates load req_str, req_series (type 37 = 4 Thổ in armor.txt), req_faction (type 39 = 6 in armor.txt) and req_sex (0 = Male)
+        assert!(catalog.templates.iter().any(|t| t.req_str > 0), "expected req_str > 0");
+        assert!(catalog.templates.iter().any(|t| t.req_series == Some(4)), "expected req_series = Some(4) Tho");
+        assert!(catalog.templates.iter().any(|t| t.req_faction == Some(6)), "expected req_faction = Some(6)");
+        assert!(catalog.templates.iter().any(|t| t.req_sex == Some(0)), "expected req_sex = Some(0) Male");
+
+        let mut st = CharacterStats::new_wood(&tables);
+        st.level = 50;
+        st.series = 0; // Kim
+        st.sex = 0; // Male
+        st.faction = "shaolin".to_string(); // 0
+        st.strength = 40;
+        st.dexterity = 30;
+        st.vitality = 25;
+        st.energy = 20;
+
+        let mut item = crate::item::ItemInstance {
+            uid: 9001,
+            name: "test".to_string(),
+            genre: 0,
+            count: 1,
+            detail: 2,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 50,
+            req_sex: Some(0),
+            req_str: 40,
+            req_dex: 30,
+            req_vit: 25,
+            req_eng: 20,
+            req_series: Some(0),
+            req_faction: Some(0),
+            quality: 0,
+            price: 100,
+            icon: String::new(),
+            obj_idx: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 10,
+            attack_rating_pct: 0,
+            durability: 10,
+            max_durability: 10,
+            width: 2,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        };
+        assert_eq!(st.check_equip_requirements(&item), Ok(()));
+
+        // Vitality below threshold
+        item.req_vit = 26;
+        assert_eq!(st.check_equip_requirements(&item), Err("req_vit"));
+        item.req_vit = 25;
+
+        // Energy below threshold
+        item.req_eng = 21;
+        assert_eq!(st.check_equip_requirements(&item), Err("req_eng"));
+        item.req_eng = 20;
+
+        // Series mismatch (0 is Kim; 1 is Mộc)
+        item.req_series = Some(1);
+        assert_eq!(st.check_equip_requirements(&item), Err("req_series"));
+        item.req_series = Some(0);
+
+        // Failed equip from bag leaves bag & equipped unchanged
+        item.req_vit = 99;
+        st.bag.push(item.clone());
+        assert_eq!(st.equip_from_bag(9001, &tables), Err("req_vit"));
+        assert_eq!(st.bag.len(), 1);
+        assert!(st.equipped[2].is_none());
+
+        // Failed equip from store_box leaves store_box & equipped unchanged
+        st.bag.clear();
+        st.store_box.push(item);
+        assert_eq!(st.equip_from_store_box(9001, None, &tables), Err("req_vit"));
+        assert_eq!(st.store_box.len(), 1);
+        assert!(st.equipped[2].is_none());
     }
 }

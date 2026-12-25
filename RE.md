@@ -1021,3 +1021,23 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `GetAccount` | `0x08122b20` | `LuaGetAccountName` | Trả tên tài khoản hiện tại của nhân vật (`lua_vm/api/player.rs`). |
 | `WriteLog` | `0x08130200` | `LuaWriteLog` | Ghi log script qua `tracing` (`lua_vm/api/misc.rs`). |
 | `GetTiredDegree` | `0x081243d0` | `LuaGetTiredDegree` | Trả `0` (trạng thái sung sức, không áp dụng hệ thống giới hạn giờ chơi đời sau) (`lua_vm/api/player.rs`). |
+
+---
+
+## Phần 20 - Điều kiện mặc trang bị (`#287`)
+
+Đối chiếu `re/dump/src/KItemList.c` (`re/dump/jx_linux_y`):
+
+- **`KItemList::EnoughAttrib` (`0x080775d0`)**:
+  - `0x20` (32): `m_nCurStrength >= nValue[0]` (chỉ số **hiện tại**, gồm bonus trang bị).
+  - `0x21` (33): `m_nCurDexterity >= nValue[0]`.
+  - `0x22` (34): `m_nCurVitality >= nValue[0]`.
+  - `0x23` (35): `m_nCurEngergy >= nValue[0]`.
+  - `0x24` (36): `Npc.m_Level >= nValue[0]`.
+  - `0x25` (37): `Npc.m_Series == nValue[0]` (giá trị `0` = Kim hợp lệ).
+  - `0x26` (38): `Npc.m_nSex == nValue[0]` (giá trị `0` = Nam hợp lệ).
+  - `0x27` (39): `m_nCurFaction == nValue[0] || m_nLastAddFaction == nValue[0]` (giá trị `0` = Thiếu Lâm hợp lệ). Nhánh `last_faction` hiện nằm ở PR #427 chưa merge; nhánh `main` kiểm tra `faction`.
+  - Các case hậu SHXT `0x2d` (45), `0x2e` (46), `0x2f` (47) (chuyển sinh / giá trị trang bị) không được triển khai.
+- **`KItemList::CanEquip` (`0x080777d0`)**: kiểm tra `nItemGenre == 0`, slot `Fit`, rồi duyệt toàn bộ requirement qua `EnoughAttrib`.
+- Dùng chung `CharacterStats::check_equip_requirements` cho cả `equip_from_bag_slot` và `equip_from_store_box`. Lưu trữ `ItemData` bổ sung `#[serde(default)] req_vit, req_eng, req_series` tương thích role cũ.
+
