@@ -3830,3 +3830,121 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
         verify(&mut attacker, &mut defender, 956, direct, 100);
     }
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn lua_broadcast_apis_route_to_exact_recipients_and_keep_types() {
+    let dir = std::env::temp_dir().join(format!("jx-broadcast-275-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_broadcast_275.lua";
+    std::fs::write(
+        dir.join("script/test_broadcast_275.lua"),
+        r##"
+function main()
+    assert(select("#", Msg2Player("private_only")) == 0)
+    assert(select("#", Msg2SubWorld("sys_all")) == 0)
+    assert(select("#", AddGlobalNews("plain_news")) == 0)
+    assert(select("#", AddGlobalCountNews("count_five", 5)) == 0)
+    assert(select("#", AddGlobalCountNews("count_clamped", 0)) == 0)
+    local long_vn = string.rep("đ", 200) -- 400 UTF-8 bytes
+    Msg2SubWorld(long_vn)
+    AddGlobalNews(long_vn)
+end
+"##,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx_caller, rx_caller) = std::sync::mpsc::channel();
+    let (tx_same, rx_same) = std::sync::mpsc::channel();
+    let (tx_other, rx_other) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx_caller);
+        txs.insert(2, tx_same);
+        txs.insert(3, tx_other);
+    }
+    assert!(enter_role(&world, "caller", "Caller", 1).starts_with("ok "));
+    assert!(enter_role(&world, "same_map", "SameMap", 2).starts_with("ok "));
+    assert!(enter_role(&world, "other_map", "OtherMap", 3).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("caller").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("same_map").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = 1;
+    }
+
+    let (outcome, _snap) = run_role_script_arg(&world, "caller", script, "main", 0)
+        .expect("run broadcast script");
+    assert_eq!(outcome.messages, vec!["private_only"]);
+
+    let drain = |rx: &std::sync::mpsc::Receiver<String>| {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(line);
+        }
+        out
+    };
+    let caller_lines = drain(&rx_caller);
+    let same_lines = drain(&rx_same);
+    let other_lines = drain(&rx_other);
+
+    // Every player receives each broadcast exactly once, matching SendSystemInfo(0, 0, ...) & BroadcastGlobal.
+    assert_eq!(caller_lines, same_lines);
+    assert_eq!(caller_lines, other_lines);
+    assert_eq!(caller_lines.len(), 6);
+    assert_eq!(caller_lines[0], "msg sys_all\n");
+    assert_eq!(caller_lines[1], "news 0 plain_news\n");
+    assert_eq!(caller_lines[2], "news 1 5 count_five\n");
+    assert_eq!(caller_lines[3], "news 1 1 count_clamped\n");
+
+    let long_sys = caller_lines[4].strip_prefix("msg ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_sys.len(), 256, "SendSystemInfo caps at 256 bytes");
+    let long_news = caller_lines[5].strip_prefix("news 0 ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_news.len(), 300, "AddGlobalNews caps at 300 bytes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

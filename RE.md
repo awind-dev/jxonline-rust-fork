@@ -1131,3 +1131,16 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 | Kỹ năng & từng bị động | `physicsdamage_v` (ô `m_DamageAttribs[2]`), `addphysicsdamage_v` (cộng vào nền ngoại công). | `physicsenhance_p` (ô `m_DamageAttribs[2]`), `addphysicsdamage_p` (lọc theo mã vũ khí thật, cộng sau cộng hưởng). |
 | Trang bị | Mã `121` cộng vào sát thương trang bị. | Mã `126` lọc bằng `weapon_matches_add_physics_damage_p` và nhân sát thương trang bị trước khi tính kỹ năng. |
 
+
+---
+
+## Phát thông báo Lua (`Msg2SubWorld`, `AddGlobalNews`, `AddGlobalCountNews`, `#275`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaMsgToSubWorld(lua_State*)` | `0x0811bd10` | Đọc chuỗi arg 1, gọi `KPlayerChat::SendSystemInfo(0, 0, g_szSystemName, msg, strlen(msg))`, trả `0`. | `lua_vm/api/dialog.rs` (`cb_msg2subworld`) -> `BroadcastOp::SystemInfo` |
+| `KPlayerChat::SendSystemInfo(...)` | `0x081df070` | Cắt tối đa `256` byte (`0x100`). Khi arg 1 (`nType`) bằng `0`, duyệt `GetFirstPlayer()`/`GetNextPlayer()` gửi **tất cả người chơi online** trên gameserver (không lọc theo bản đồ). Khi `nType == 1`, chỉ gửi 1 người (`arg 2`). | `listen/mod.rs` (`broadcast_all_online`), `listen/commands.rs` (`apply_mission_and_npc_ops_depth`) |
+| `LuaAddGlobalNews(lua_State*)` | `0x081325c0` | Gói tin `0x63`/`0x05`, byte loại tin `0x00` (tin thường), cắt chuỗi tối đa `300` byte (`0x12c`) bằng `g_StrCpyLen`, gọi `KNewProtocolProcess::BroadcastGlobal` (`0x0808e9d0`), trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_news`) -> `BroadcastOp::GlobalNews` (`news 0 <msg>`) |
+| `LuaAddGlobalCountNews(lua_State*)` | `0x081323e0` | Gói tin `0x63`/`0x05`, byte loại tin `0x01` (tin đếm), tham số `count` (arg 2; thiếu hoặc `<= 0` đặt thành `1`), cắt chuỗi tối đa `300` byte (`0x12c`), gọi `BroadcastGlobal`, trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_count_news`) -> `BroadcastOp::GlobalCountNews` (`news 1 <count> <msg>`) |
