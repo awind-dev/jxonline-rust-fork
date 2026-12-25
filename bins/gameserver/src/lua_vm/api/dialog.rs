@@ -205,6 +205,17 @@ lua_cb!(cb_show_ladder, |ctx, lib, l| {
     0
 });
 
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 lua_cb!(cb_msg2player, |ctx, lib, l| {
     if let Some(msg) = read_str(lib, l, 1) {
         if !msg.trim().is_empty() {
@@ -240,6 +251,51 @@ lua_cb!(cb_prise, |ctx, lib, l| {
         }
     }
     ctx.outcome.dialog = Some(LuaDialog::Prise { text, options });
+    0
+});
+
+lua_cb!(cb_msg2subworld, |ctx, lib, l| {
+    if let Some(msg) = read_str(lib, l, 1) {
+        if !msg.trim().is_empty() {
+            ctx.outcome.broadcasts.push(BroadcastOp::SystemInfo {
+                msg: truncate_utf8_bytes(&msg, 256),
+            });
+        }
+    }
+    0
+});
+
+lua_cb!(cb_add_global_news, |ctx, lib, l| {
+    if (lib.gettop)(l) >= 1 {
+        if let Some(msg) = read_str(lib, l, 1) {
+            if !msg.trim().is_empty() {
+                ctx.outcome.broadcasts.push(BroadcastOp::GlobalNews {
+                    msg: truncate_utf8_bytes(&msg, 300),
+                });
+            }
+        }
+    }
+    0
+});
+
+lua_cb!(cb_add_global_count_news, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    if top >= 1 {
+        let count = if top >= 2 {
+            let v = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+            if v <= 0 { 1 } else { v }
+        } else {
+            1
+        };
+        if let Some(msg) = read_str(lib, l, 1) {
+            if !msg.trim().is_empty() {
+                ctx.outcome.broadcasts.push(BroadcastOp::GlobalCountNews {
+                    msg: truncate_utf8_bytes(&msg, 300),
+                    count,
+                });
+            }
+        }
+    }
     0
 });
 

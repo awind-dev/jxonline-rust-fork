@@ -467,6 +467,7 @@ pub(super) fn run_role_script_arg(
             })
             .unwrap_or_default();
         ScriptPlayerView {
+            name: role.name.clone(),
             team,
             world: role.world,
             x: role.x,
@@ -556,6 +557,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         missions,
         world_mission_values,
         world_mission_strings,
+        revive_positions: world.revive_positions.clone(),
     }
 }
 
@@ -580,6 +582,7 @@ pub(super) fn run_mission_script_hook(
         return;
     }
     let mut pv = ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: world_id,
         x: 0,
@@ -612,6 +615,23 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     now: u64,
     depth: u8,
 ) {
+    if !outcome.broadcasts.is_empty() {
+        for op in &outcome.broadcasts {
+            let line = match op {
+                crate::lua_vm::BroadcastOp::SystemInfo { msg } => {
+                    format!("msg {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalNews { msg } => {
+                    format!("news 0 {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalCountNews { msg, count } => {
+                    format!("news 1 {count} {}\n", msg.replace(['\r', '\n'], " "))
+                }
+            };
+            broadcast_all_online(world, &line);
+        }
+    }
+
     if !outcome.mission_ops.is_empty() {
         let mut msgs: Vec<(String, String)> = Vec::new();
         let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
@@ -950,6 +970,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                     acct.clone(),
                     role.stats.timer_task_id,
                     ScriptPlayerView {
+                        name: role.name.clone(),
                         team: Default::default(),
                         world: role.world,
                         x: role.x,
@@ -1019,6 +1040,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
             continue;
         };
         let mut pv = ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: fire.world_id,
             x: 0,
@@ -1100,6 +1122,62 @@ pub(super) fn compute_jump_pos(
     }
 
     last_valid.filter(|&(lx, ly)| scene_dist(x0, y0, lx, ly) >= 16.0)
+}
+
+/// Computes landing position and travel frames for `DoRunAttack` (`0x0809b9c0`) / `OnRun` (`0x0809b4d0`).
+/// Unlike `compute_jump_pos`, run-attack obeys ground collision: any non-null obstacle (including
+/// `OBSTACLE_JUMP` and `OBSTACLE_JUMP_FLY`) and closed traps stop the character.
+pub(super) fn compute_run_attack_pos(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    traps: &HashMap<(i32, i32, i32), u32>,
+    toggle_gate_tids: &HashSet<u32>,
+    world_id: i32,
+    x0: i32,
+    y0: i32,
+    tx: i32,
+    ty: i32,
+    max_dist: f64,
+    speed_per_frame: i32,
+) -> ((i32, i32), u64) {
+    const STOP_SHORT: f64 = 48.0;
+    let dx = (tx - x0) as f64;
+    let dy = (ty - y0) as f64;
+    let raw_dist = (dx * dx + dy * dy).sqrt();
+    if raw_dist <= STOP_SHORT || max_dist <= 0.0 {
+        return ((x0, y0), 0);
+    }
+    let target_dist = (raw_dist - STOP_SHORT).min(max_dist);
+    let speed = speed_per_frame.max(1) as f64;
+    let step_len = speed.min(12.0);
+    let steps = (target_dist / step_len).floor() as i32;
+    let ux = dx / raw_dist;
+    let uy = dy / raw_dist;
+    let mut last_valid = (x0, y0);
+    for i in 1..=steps {
+        let sx = x0 + (ux * step_len * i as f64).round() as i32;
+        let sy = y0 + (uy * step_len * i as f64).round() as i32;
+        let ((rx, ry), cell, ox, oy) = jx_data::locate_with_offset(sx, sy);
+        let Some(grid) = obstacles.get(&(world_id, rx, ry)) else {
+            break;
+        };
+        if traps
+            .get(&(world_id, sx.div_euclid(32), sy.div_euclid(32)))
+            .is_some_and(|tid| !toggle_gate_tids.contains(tid))
+        {
+            break;
+        }
+        if jx_data::obstacle_kind_at(grid, cell, ox, oy) != jx_data::OBSTACLE_NULL {
+            break;
+        }
+        last_valid = (sx, sy);
+    }
+    let traveled = scene_dist(x0, y0, last_valid.0, last_valid.1);
+    let frames = if traveled > 0.0 {
+        (traveled / speed).ceil() as u64
+    } else {
+        0
+    };
+    (last_valid, frames)
 }
 
 pub(super) fn is_walkable_pos(
@@ -1275,6 +1353,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         if let Some(existing) = record.role.as_mut() {
             if existing.name == role_name {
                 record.active_session = Some(session_id);
+                // Match `KPlayerTask::ClearTempVar`: a new login session starts with clean temp vars.
+                existing.stats.task_temps.clear();
+                // New login session resets death revival point back to login `rev_pos`.
+                existing.stats.death_rev_pos = None;
                 let min_cells = if world.indoor_worlds.contains(&existing.world) {
                     1
                 } else {
@@ -1685,6 +1767,88 @@ pub(super) fn format_potion_use_msg(tpl: &PotionTemplate) -> String {
     }
 }
 
+/// Applies a curse to every valid monster and hostile player within `curse_cells` around `(tx, ty)`.
+/// Returns `(world, "pcurse ...")` lines to broadcast after releasing locks.
+#[allow(clippy::too_many_arguments)]
+fn apply_curse_aoe(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    npcs: &mut [crate::combat::NpcInstance],
+    attacker_name: &str,
+    target_world: i32,
+    tx: i32,
+    ty: i32,
+    skill_id: u16,
+    skill_lv: i32,
+    curse: &crate::player::EvaluatedCurse,
+    curse_cells: i32,
+    primary_npc_idx: Option<usize>,
+    skip_player_key: Option<&str>,
+    now: u64,
+) -> Vec<(i32, String)> {
+    if let Some(pidx) = primary_npc_idx {
+        let primary = &mut npcs[pidx];
+        primary.apply_curse(now, curse);
+        if primary.aggro.is_none() {
+            primary.next_attack_tick = now + 8;
+            primary.aggro = Some(attacker_name.to_string());
+        }
+    }
+    if curse_cells > 0 {
+        for (idx, other) in npcs.iter_mut().enumerate() {
+            if Some(idx) == primary_npc_idx
+                || other.world != target_world
+                || other.kind != 0
+                || other.state.is_dead()
+            {
+                continue;
+            }
+            if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
+                continue;
+            }
+            other.apply_curse(now, curse);
+            if other.aggro.is_none() {
+                other.next_attack_tick = now + 10;
+                other.aggro = Some(attacker_name.to_string());
+            }
+        }
+    }
+
+    let mut pushes = Vec::new();
+    if curse_cells > 0 {
+        let hit_players: Vec<String> = if let Some(attacker) = accounts.get(attacker_name).and_then(|a| a.role.as_ref()) {
+            accounts
+                .iter()
+                .filter_map(|(k, a)| Some((k, a.role.as_ref()?)))
+                .filter(|(k, other)| {
+                    k.as_str() != attacker_name
+                        && Some(k.as_str()) != skip_player_key
+                        && other.world == target_world
+                        && !other.stats.is_dead()
+                        && other.stats.fight_state != 0
+                        && crate::pk::relation(attacker, other, k) == crate::pk::Relation::Enemy
+                        && crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let state_frames = curse.duration_frames.max(18) as i32;
+        for pkey in hit_players {
+            if let Some(target) = accounts.get_mut(&pkey).and_then(|a| a.role.as_mut()) {
+                target.status.apply_curse(now, curse);
+                target.stats.apply_skill_state(skill_id, skill_lv, state_frames);
+                target.stat_dirty = true;
+                let ids = active_visual_state_ids(target, &world.player_tables, now);
+                let phash = crate::team::fnv1a(&pkey);
+                pushes.push((target_world, format!("pcurse {phash} {}\n", format_curses_field(&ids))));
+            }
+        }
+    }
+    pushes
+}
+
 pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, skill_id: u16, now: u64) -> String {
     let mut accounts = world.accounts.lock().expect("accounts");
     let Some(target_key) = accounts
@@ -1776,14 +1940,17 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             }
         }
     }
-    let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
-        0
+    let (cost_type, skill_cost) = if CharacterStats::is_basic_attack(skill_id) {
+        (0u8, 0i32)
     } else {
+        let Some(d) = sdef else {
+            return "fail unknown_skill\n".to_string();
+        };
         let root = world.root.lock().expect("root");
-        sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
+        d.skill_cost_at_level(&root, skill_lv)
     };
-    if attacker.stats.mana < mana_cost {
-        return "fail no_mana\n".to_string();
+    if !attacker.stats.can_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
     }
     let max_range = {
         let root = world.root.lock().expect("root");
@@ -1792,8 +1959,10 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     if scene_dist(target.x, target.y, attacker.x, attacker.y) > max_range {
         return "fail too_far\n".to_string();
     }
+    if !attacker.stats.try_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+    }
     attacker.last_attack_at = Some(now_instant);
-    attacker.stats.mana -= mana_cost;
     if attacker.stats.move_state == MoveState::Sit {
         attacker.stats.move_state = MoveState::Stand;
     }
@@ -1826,10 +1995,13 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     // Apply curse/debuff BEFORE the damage so res-reduction curses take effect immediately.
     let is_curse_skill = sdef.is_some_and(|d| d.is_curse());
-    if let Some(d) = sdef.filter(|d| d.is_curse()) {
+    let curse_eval = sdef.filter(|d| d.is_curse()).map(|d| {
         let root = world.root.lock().expect("root");
         let curse = d.evaluate_curse(&root, skill_id, skill_lv);
-        target.status.apply_curse(now, &curse);
+        (curse, d.aoe_cells())
+    });
+    if let Some((ref curse, _)) = curse_eval {
+        target.status.apply_curse(now, curse);
         target
             .stats
             .apply_skill_state(skill_id, skill_lv, curse.duration_frames.max(18) as i32);
@@ -1977,6 +2149,27 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     } else {
         None
     };
+    let curse_pushes = if let Some((ref curse, curse_cells)) = curse_eval {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        apply_curse_aoe(
+            world,
+            &mut accounts,
+            &mut npcs,
+            attacker_name,
+            t_world,
+            t_x,
+            t_y,
+            skill_id,
+            skill_lv,
+            curse,
+            curse_cells,
+            None,
+            Some(target_key.as_str()),
+            now,
+        )
+    } else {
+        Vec::new()
+    };
     let splashed = if is_curse_skill || is_basic {
         Vec::new()
     } else {
@@ -2023,6 +2216,9 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     }
     if let Some(line) = t_curses_push {
         push_to_world_others(world, "", t_world, &line);
+    }
+    for (cw, cline) in curse_pushes {
+        push_to_world_others(world, "", cw, &cline);
     }
     if a_dead {
         push_to_world_others(world, "", a_world, &format!("pleave {attacker_hash}\n"));
@@ -2098,11 +2294,11 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         .unwrap_or((x, y));
     let seed = now ^ ((skill_id as u64) << 12) ^ (x as u64);
     let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
-    let (mana_cost, resolved, eval_dmg) = {
+    let (cost_type, skill_cost, resolved, eval_dmg) = {
         let root = world.root.lock().expect("root");
-        let mana_cost = sdef.mana_cost_at_level(&root, lv);
-        if role.stats.mana < mana_cost {
-            return "fail no_mana\n".to_string();
+        let (cost_type, skill_cost) = sdef.skill_cost_at_level(&root, lv);
+        if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
         }
         let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
         let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
@@ -2118,10 +2314,12 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
             seed ^ 0x5A5A,
         );
         role.stats.snapshot_equip_elem_damage(&mut ev);
-        (mana_cost, sdef.resolved_at_level(&root, lv), ev)
+        (cost_type, skill_cost, sdef.resolved_at_level(&root, lv), ev)
     };
+    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+    }
     role.last_attack_at = Some(now_instant);
-    role.stats.mana -= mana_cost;
     if role.stats.move_state == MoveState::Sit {
         role.stats.move_state = MoveState::Stand;
     }
@@ -2731,7 +2929,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             reply
         }
-        // jump <tx> <ty> [skill_id]  (210 Khinh Công, 710 Mê Ảnh Tung, 40 Đoạn Hồn Thích)
+        // jump <tx> <ty> [skill_id]  (210 Khinh Công, 710 Mê Ảnh Tung)
+        // Skill 40 (Đoạn Hồn Thích) is handled as a single `attack` command (`DoRunAttack`).
         "jump" => {
             let (Some(name), Some(tx), Some(ty)) = (
                 account.clone(),
@@ -2740,10 +2939,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             ) else {
                 return "fail jump <tx> <ty>\n".to_string();
             };
-            let skill_id = parts
-                .next()
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&id| matches!(id, 210 | 710 | 40))
+            let raw_skill_id = parts.next().and_then(|v| v.parse::<u16>().ok());
+            if raw_skill_id == Some(40) {
+                return "fail invalid_skill\n".to_string();
+            }
+            let skill_id = raw_skill_id
+                .filter(|&id| matches!(id, 210 | 710))
                 .unwrap_or(210);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -2758,18 +2959,19 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if role.stats.have_magic(skill_id) < 1 {
                 return "fail skill_not_learned\n".to_string();
             }
-            if let Some(d) = world.player_tables.skill_def(skill_id) {
-                if let Err(err_msg) = d.check_horse(role.stats.horse) {
-                    return format!("msg {err_msg}\nfail horse_limit\n");
-                }
-            }
-            let mana_cost = match skill_id {
-                710 => 18,
-                40 => 12,
-                _ => 1,
+            let Some(d) = world.player_tables.skill_def(skill_id) else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.mana < mana_cost {
-                return "fail no_mana\n".to_string();
+            if let Err(err_msg) = d.check_horse(role.stats.horse) {
+                return format!("msg {err_msg}\nfail horse_limit\n");
+            }
+            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
+            let (cost_type, skill_cost) = {
+                let root = world.root.lock().expect("root");
+                d.skill_cost_at_level(&root, lv)
+            };
+            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
             }
             let Some((lx, ly)) = compute_jump_pos(
                 &world.obstacles,
@@ -2786,7 +2988,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let sx = role.x;
             let sy = role.y;
             let fworld = role.world;
-            role.stats.mana -= mana_cost;
+            if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+            }
             if role.stats.move_state == MoveState::Sit {
                 role.stats.move_state = MoveState::Stand;
             }
@@ -3109,14 +3313,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
             }
-            let attribs = sdef.map(|d| skill_attribs(world, d, lv)).unwrap_or_default();
-            // `skill_cost_v` in the skill's Lua is the mana cost of the original.
-            let mana_cost = match attribs.get("skill_cost_v") {
-                Some(&(cost, _, _)) => cost.max(0),
-                None => sdef.map(|d| d.mana_cost(lv)).unwrap_or(6),
+            let Some(sdef_ref) = sdef else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.mana < mana_cost {
-                return "fail no_mana\n".to_string();
+            let attribs = skill_attribs(world, sdef_ref, lv);
+            let (cost_type, skill_cost) = {
+                let root = world.root.lock().expect("root");
+                sdef_ref.skill_cost_at_level(&root, lv)
+            };
+            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
                 if role.stats.fight_state == 0 {
@@ -3182,6 +3388,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 let attack_rating = role.stats.attack_rating_snapshot();
                 let (worn, notices) =
                     role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
@@ -3189,7 +3398,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.inv_dirty = true;
                     role.pending_msgs.extend(notices);
                 }
-                role.stats.mana -= mana_cost;
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -3300,7 +3508,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let elem = eval_dmg.elem;
                 let uses_ar = d.is_use_ar;
 
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -3348,7 +3558,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.active_aura = Some((skill_id, lv));
                     "Vòng sáng hỗ trợ đang bật!".to_string()
                 } else {
-                    role.stats.mana -= mana_cost;
+                    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                    }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
                         .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
@@ -3358,7 +3570,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     "Đã bật vòng sáng hỗ trợ!".to_string()
                 }
             } else {
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
                         .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
@@ -3454,6 +3668,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                // Aura stance selection/toggle only (not `KNpc::DoSkill`), so it does not call `KNpc::Cost`.
                 if skill_id == 0 {
                     role.active_aura = None;
                     let ids = active_visual_state_ids(role, &world.player_tables, now);
@@ -3548,7 +3763,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
 
             let mut splash_deaths: Vec<NpcDeathEvent> = Vec::new();
-            let pending_cast_push: Option<(i32, String)>;
+            let mut pending_cast_push: Option<(i32, String)>;
             let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -3617,14 +3832,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         }
                     }
                 }
-                let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
-                    0
+                let (cost_type, skill_cost) = if CharacterStats::is_basic_attack(skill_id) {
+                    (0u8, 0i32)
                 } else {
+                    let Some(d) = sdef else {
+                        return "fail unknown_skill\n".to_string();
+                    };
                     let root = world.root.lock().expect("root");
-                    sdef.map(|d| d.mana_cost_at_level(&root, skill_lv)).unwrap_or(4)
+                    d.skill_cost_at_level(&root, skill_lv)
                 };
-                if role.stats.mana < mana_cost {
-                    return "fail no_mana\n".to_string();
+                if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                 }
                 let max_range = {
         let root = world.root.lock().expect("root");
@@ -3707,54 +3925,51 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
                 ));
 
-                role.stats.mana -= mana_cost;
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
                 role.last_combat_tick = now;
 
                 // Target curse/debuff skills (bùa chú Ngũ Độc / Thiên Nhẫn / Côn Lôn):
-                // Apply persistent timed debuffs in AOE around the target without direct damage or AR miss.
+                // Apply persistent timed debuffs in AOE around the target (both monsters and hostile players)
+                // without direct damage or AR miss.
                 if let Some(d) = sdef.filter(|d| d.is_curse()) {
                     let curse = {
                         let root = world.root.lock().expect("root");
                         d.evaluate_curse(&root, skill_id, skill_lv)
                     };
-                    let curse_cells = aoe_cells;
-                    {
-                        let primary = &mut npcs[primary_idx];
-                        primary.apply_curse(now, &curse);
-                        if primary.aggro.is_none() {
-                            primary.next_attack_tick = now + 8;
-                            primary.aggro = Some(name.clone());
-                        }
-                    }
-                    for (idx, other) in npcs.iter_mut().enumerate() {
-                        if curse_cells == 0
-                            || idx == primary_idx
-                            || other.world != tworld
-                            || other.kind != 0
-                            || other.state.is_dead()
-                        {
-                            continue;
-                        }
-                        if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
-                            continue;
-                        }
-                        other.apply_curse(now, &curse);
-                        if other.aggro.is_none() {
-                            other.next_attack_tick = now + 10;
-                            other.aggro = Some(name.clone());
-                        }
-                    }
+                    let curse_pushes = apply_curse_aoe(
+                        world,
+                        &mut accounts,
+                        &mut npcs,
+                        &name,
+                        tworld,
+                        tx,
+                        ty,
+                        skill_id,
+                        skill_lv,
+                        &curse,
+                        aoe_cells,
+                        Some(primary_idx),
+                        None,
+                        now,
+                    );
                     drop(npcs);
-                    role.stat_dirty = true;
                     let mut out = String::new();
-                    flush_pending(role, &world.player_tables, &mut out);
+                    if let Some(r) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                        r.stat_dirty = true;
+                        flush_pending(r, &world.player_tables, &mut out);
+                    }
                     out.push_str(&format!("ok attack {npc_id}\n"));
                     drop(accounts);
                     if let Some((pw, pline)) = pending_cast_push {
                         push_to_world_others(world, "", pw, &pline);
+                    }
+                    for (cw, cline) in curse_pushes {
+                        push_to_world_others(world, "", cw, &cline);
                     }
                     return out;
                 }
@@ -3815,9 +4030,41 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     seed: base_seed,
                                 });
                             }
-                            // `OnRunAttack` (`0x0809b880`): waits `GetMissleGenerateTime(0) + 2` frames.
+                            // `DoRunAttack` (`0x0809b9c0`) / `OnRunAttack` (`0x0809b880`) / `OnRun` (`0x0809b4d0`):
+                            // Run toward the target obeying ground collision at `run_speed + skill_param1_v`,
+                            // then wait `GetMissleGenerateTime(0) + 2` frames before firing the child skill.
                             11 => {
-                                let delay = d.missle_generate_time(0, base_seed) as u64 + 2;
+                                let (speed_bonus, run_range) = {
+                                    let root = world.root.lock().expect("root");
+                                    (
+                                        d.run_attack_speed_bonus(&root, skill_lv),
+                                        world.player_tables.skill_range_at_level(&root, skill_id, skill_lv) as f64,
+                                    )
+                                };
+                                let run_speed = (world.player_tables.run_speed + speed_bonus).max(1);
+                                let ((lx, ly), dash_frames) = compute_run_attack_pos(
+                                    &world.obstacles,
+                                    &world.traps,
+                                    &world.toggle_gate_tids,
+                                    tworld,
+                                    ax,
+                                    ay,
+                                    tx,
+                                    ty,
+                                    run_range,
+                                    run_speed,
+                                );
+                                if lx != ax || ly != ay {
+                                    role.x = lx;
+                                    role.y = ly;
+                                    let dash_ms = ((dash_frames * 1000) / 18).clamp(80, 1200) as u32;
+                                    pending_cast_push = Some((
+                                        tworld,
+                                        format!("pcast {caster_hash} {aact} {adir} {skill_id} {dash_ms} {ax} {ay} {lx} {ly}\n"),
+                                    ));
+                                    role.pending_events.push(format!("ok move {lx} {ly}"));
+                                }
+                                let delay = dash_frames + d.missle_generate_time(0, base_seed) as u64 + 2;
                                 strikes.push(PendingMeleeStrike {
                                     acct: name.clone(),
                                     world_id: tworld,
@@ -4782,7 +5029,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.is_dead() {
                     return "fail not_dead\n".to_string();
                 }
-                let (rw, rx, ry) = world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world);
+                let (rw, rx, ry) = match role.stats.death_rev_pos {
+                    Some(d) => match d.mps {
+                        Some((x, y)) => (d.world, x, y),
+                        None => world.resolve_revive_pos(d.world, d.rev_id, role.world),
+                    },
+                    None => world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world),
+                };
                 role.world = rw;
                 role.x = rx;
                 role.y = ry;
