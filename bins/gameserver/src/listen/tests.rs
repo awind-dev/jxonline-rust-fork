@@ -842,6 +842,7 @@ fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
         cold_res_max: 0,
         light_res_max: 0,
         poison_res_max: 0,
+        fatally_strike_res: 0,
         life_replenish: 0,
         hit_recover: 0,
         hurt_frame: 10,

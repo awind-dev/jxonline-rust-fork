@@ -238,6 +238,8 @@ pub(crate) fn extract_timed_bonus_from_attrs(
         mana_max_pct: get("manamax_p", &mut max_f),
         // An aura gives mana on its own beat (`heal_mana`).
         mana_regen: 0,
+        return_res_p: get("returnres_p", &mut max_f),
+        fatally_strike_res: get("fatallystrikeres_p", &mut max_f),
     };
     (bonus, max_f)
 }
@@ -719,6 +721,7 @@ pub(crate) mod tests {
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,
