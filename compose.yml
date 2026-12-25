@@ -1,0 +1,32 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Containerfile
+    environment:
+      JX_GODDESS_DIR: ${JX_GODDESS_DIR:-/app/data/roledb}
+      JX_SERVER_DATA: /app/data/server
+      JX_GODDESS_PORT: ${JX_GODDESS_PORT:-5001}
+      JX_BISHOP_CLIENT_PORT: ${JX_BISHOP_CLIENT_PORT:-5622}
+      JX_BISHOP_GS_PORT: ${JX_BISHOP_GS_PORT:-5632}
+      JX_GS_PORT: ${JX_GS_PORT:-6666}
+      JX_GS_TIMEOUT: ${JX_GS_TIMEOUT:-180}
+      JX_PUBLIC_HOST: ${JX_PUBLIC_HOST:-127.0.0.1}
+      JX_INTERNAL_TOKEN: ${JX_INTERNAL_TOKEN:-}
+      JX_ADMIN_CARD_ACCOUNTS: ${JX_ADMIN_CARD_ACCOUNTS:-}
+      JX_BIND_HOST: ${JX_BIND_HOST:-0.0.0.0}
+      JX_GS_LISTEN_HOST: ${JX_GS_LISTEN_HOST:-0.0.0.0}
+      JX_GS_LINK_HOST: ${JX_GS_LINK_HOST:-127.0.0.1}
+    ports:
+      - "${JX_PUBLISH_HOST:-127.0.0.1}:${JX_BISHOP_CLIENT_PORT:-5622}:${JX_BISHOP_CLIENT_PORT:-5622}"
+      - "${JX_PUBLISH_HOST:-127.0.0.1}:${JX_GS_PORT:-6666}:${JX_GS_PORT:-6666}"
+    volumes:
+      - "${JX_SERVER_DATA_PATH:-./data/server}:/app/data/server:ro,z"
+      - "${JX_ROLEDB_PATH:-./data/roledb}:${JX_GODDESS_DIR:-/app/data/roledb}:Z"
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/container-healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      start_period: ${JX_GS_TIMEOUT:-180}s
+      retries: 3

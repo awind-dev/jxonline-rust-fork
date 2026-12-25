@@ -1001,7 +1001,153 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 ---
 
-## Phần 20 - `LuaGetPlayerName` / `GetName` (`#293`)
+## Phần 20 - Kinh nghiệm dư và luồng lên cấp gốc (`#292`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::LevelUp(int bAdd)` | `0x080c8f30` | Đặt `m_nExp = 0` (64-bit tại `+0x25c70/+0x25c74`) ngay đầu hàm (`0x080c8f41..0x080c8f4b`), không giữ EXP dư. Tăng cấp, cộng `+5` tiềm năng, `+1` kỹ năng, hồi đầy sinh/nội/thể lực tối đa. Giới hạn `200` (`0xc7`) là của 6.0; SHXT giữ nguyên `MAX_LEVEL` hiện có. | `player.rs` (`add_exp`, `shift_level`) |
+| `KPlayer::DirectAddExp(int64 nExp)` | `0x080c95e0` | Dùng số nguyên 64-bit (`i64`). Khi `nExp > 0`: kẹp `m_nExp <= m_nNextLevelExp` (ở cấp tối đa kẹp `<= 0` nếu đang âm); nếu `m_nExp >= m_nNextLevelExp` thì gọi `LevelUp(1)` đúng **1 lần** (`0x080c9736`). Khi `nExp < 0`: kẹp đáy tại `-m_nNextLevelExp`. | `player.rs` (`add_exp`) |
+| `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | Bỏ qua `nExp < 0`, chia tổ đội cùng bản đồ rồi gọi `DirectAddExp` cho từng người. | `player.rs` (`add_exp`), `lua_vm/api/player.rs` (`AddOwnExp`), `listen/commands.rs` |
+- **Mốc thả đạn `60%` hoạt ảnh:**
+  - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
+
+---
+
+## Kênh chat gần, thời gian chờ và giới hạn độ dài (`#378`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayerChat::ServerSendChat(int, unsigned char*)` | `0x081df800` | Tin > `255` byte bị từ chối (`0x081df83a`); kênh `near`/`team`/`faction` dùng chung bộ đếm chờ `>= 20` tick (`0x081df888`). | `listen/commands.rs` (`say`), `listen/mod.rs` (`Role::last_chat_tick`) |
+| `KNpc::SendDataToNearRegion` | `0x08091490` | Kênh gần chỉ gửi tới người chơi cùng bản đồ trong lưới 3x3 region (`in_sync_region`). | `listen/commands.rs` (`say` nhánh `"near"`) |
+
+---
+
+## Phần 20 - Chuỗi nhiệm vụ Dã Tẩu & Lua API bổ sung (`#369`)
+
+Đối chiếu trực tiếp từ `re/dump/lua_functions.txt`, `re/dump/core_functions.txt` và mã máy `re/dump/jx_linux_y`:
+
+| Lua API | Địa chỉ (`jx_linux_y`) | Hàm C++ gốc | Hành vi & ghi chú cài đặt Rust |
+|---|---|---|---|
+| `Prise` | `0x08130740` | `LuaPriseUI` | Hộp thoại chọn 3 phần thưởng (`"<label>/<icon>/<args>/<callback>"`), phát `prise_open` với `LuaDialog::Prise` (`lua_vm/api/dialog.rs`). |
+| `GetByte` | `0x081172a0` | `LuaGetByte` | Đọc byte 1-based (`1..=4`) từ số nguyên 32-bit (`lua_vm/api/misc.rs`). |
+| `SetByte` | `0x081171e0` | `LuaSetByte` | Ghi byte 1-based (`1..=4`) vào số nguyên 32-bit (`lua_vm/api/misc.rs`). |
+| `SetRandSeed` | `0x0812d140` | `LuaRandSeed` | Đặt seed RNG cho `C_Random` (`lua_vm/api/misc.rs`). |
+| `C_Random` | `0x0811c6a0` | `LuaC_Random` | Sinh số ngẫu nhiên theo seed (`lua_vm/api/misc.rs`). |
+| `GetGiveItemUnit` | `0x08126fd0` | `Lua_GetGiveItemUnit` | Lấy UID vật phẩm nộp ở chỉ số 1-based từ `GIVE_ITEMS` (dọn an toàn bằng RAII `GiveItemsGuard` / `push_give_items`, `lua_vm/mod.rs`, `lua_vm/api/item.rs`). |
+| `GetItemProp` | `0x081399a0` | `LuaGetItemProp` | Trả `(genre, detail, particular, level, series, nLuck)`. `ItemInstance` hiện chưa lưu `m_GeneratorParam.nLuck` (`+0x200`) và `seasonnpc.lua`/`tasklink_head.lua` không đọc `nLuck`, nên giá trị thứ 6 trả `0`. |
+| `GetItemMagicAttrib` | `0x08138770` | `LuaGetItemMagicAttrib` | Chỉ trang bị (`genre == 0`) và chỉ số `1..=6` mới trả `(nAttribType, nValue[0], nValue[1], nValue[2])`; ngược lại trả `0, 0, 0, 0`. `MagicLine` hiện chỉ lưu `(attr_id, val, param3)` và `tasklink_head.lua` chỉ so sánh `magictype` và `p1`, nên `nValue[1]` (`p2` tại `+0x08`) trả `0`. |
+| `RemoveItemByIndex` | `0x081270e0` | `LuaRemoveItemByIndex` | Gọi `KItemList::Remove(int)` (`0x0807af60`) rồi `KItemSet::Remove(idx, player, 0x0d, 1)` (`0x080825b0`). Xóa toàn bộ slot/stack `KItem` khỏi hành trang người chơi (không trừ `count` đi 1 và không giới hạn chỉ trong `GIVE_ITEMS`). |
+| `GetAccount` | `0x08122b20` | `LuaGetAccountName` | Trả tên tài khoản hiện tại của nhân vật (`lua_vm/api/player.rs`). |
+| `WriteLog` | `0x08130200` | `LuaWriteLog` | Ghi log script qua `tracing` (`lua_vm/api/misc.rs`). |
+| `GetTiredDegree` | `0x081243d0` | `LuaGetTiredDegree` | Trả `0` (trạng thái sung sức, không áp dụng hệ thống giới hạn giờ chơi đời sau) (`lua_vm/api/player.rs`). |
+
+---
+
+## Phần 20 - `KMissle::GetRelativePos` và vùng độc Ngũ Độc (`#331`)
+
+- **`KMissle::GetRelativePos` (`0x0808c030`)** (từ `re/dump/src/KMissle.c`):
+  - `m_eRelativePosType == 1`: trả `(m_nRefPX, m_nRefPY)` cố định.
+  - `m_eRelativePosType == 2`: trả vị trí hiện tại của người bắn (`m_nLauncher`, dùng cho đạn xoay `384`).
+  - `m_eRelativePosType == 3`: trả vị trí hiện tại của `m_nFollowNpcIdx` (nếu cùng map và khớp `m_dwFollowNpcID`).
+  - `m_eRelativePosType == 4`: trả vị trí của đạn cha `m_nParentMissleIndex`.
+
+
+---
+
+## Phần 20 - Bùa chú Côn Lôn và kỹ năng 181 (`#339`)
+
+- `175` (`castspeed_v`), `392` (`rangedamagereturn_p`), `393` (`lifereplenish_v`, `manareplenish_v`), `394` (`freezetimereduce_p`, `stuntimereduce_p`, `lifereplenish_v`, `manareplenish_v`, `rangedamagereturn_p`): đã bổ sung vào `EvaluatedCurse`, `NpcCurseState` và `CombatStatus`.
+- `KNpc::CalcLightAttribDamage` (`0x08092960`): `addlightingmagic_v` chỉ cộng khi kỹ năng gốc có `lightingdamage_v` (`v1 > 0`).
+- Kỹ năng thuần choáng (`181` Khí Tâm Phù, chỉ có `stun_p`): không còn bị rơi vào nhánh dự phòng `elem_dmg = lv * 10` và không nhận sát thương từ bị động `168`/`275`.
+
+
+---
+
+## Phần 20 - Sát thương vùng PK và kỹ năng Nga My (`#106`)
+
+- `KMissle::ProcessDamage` (`0x0808c720`) / `KMissle::ProcessCollision` (`0x0808c950`): mọi mục tiêu trong vùng ảnh hưởng đều nhận **100%** sát thương và **không** giới hạn số mục tiêu.
+- Đã bỏ hằng số `SPLASH_MAX = 6` và `SPLASH_PCT = 75` khỏi `pk::splash` (`bins/gameserver/src/pk.rs`), giữ nguyên hệ số PK 20%.
+
+
+---
+
+## Phần 20 - Ghi đè trạng thái kỹ năng (`#285`)
+
+Đối chiếu `re/dump/src/KNpc_combat.c` (`KNpc::SetStateSkillEffect` `0x080a11b0`):
+
+| Trường hợp | Điều kiện | Hành vi |
+|---|---|---|
+| Chưa có `skill_id` | `nTime == 0` | Trả `0`, không thêm node. |
+| Chưa có `skill_id` | `nTime > 0` | Thêm node mới với `(skill_id, level, remaining_frames = nTime)`. |
+| Đã có `skill_id` | `nTime == 0` | Xóa state (đặt thời gian còn lại = 0). |
+| Đã có `skill_id` | `nStateType != 0` | Thay thuộc tính, cấp và **cập nhật** `remaining_frames = nTime`. |
+| Đã có `skill_id` | `bForce != 0 && nStateType == 0` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+| Đã có `skill_id` | `level == existing.level` | Làm mới `remaining_frames = nTime`. |
+| Đã có `skill_id` | `level < existing.level` | Từ chối (không đổi cấp, bonus hay thời gian). |
+| Đã có `skill_id` | `level > existing.level` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+
+Đã cập nhật `apply_skill_state` / `apply_skill_state_ex` trong `bins/gameserver/src/player.rs` và kiểm tra kết quả trả về trước khi gọi `set_aura_bonus` trong `bins/gameserver/src/listen/commands.rs`.
+
+
+---
+
+## Phần 20 - Nhịp phát vòng sáng (`#301`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này) và `re/dump/src/KNpc_combat.c`:
+
+- **`KNpc::ProcessState` (`0x0809f6f0`)**:
+  - Tại `0x0809f711..0x0809f731`, kiểm tra chu kỳ `m_LoopFrames % 10 == 0` (nhân với `0x66666667`, chia 10 rồi so sánh lại với `m_LoopFrames`).
+  - Gọi `KNpc::CastAura(this, m_ActiveAuraID, level)` tại `0x0809f885` (NPC) và `0x0809fd1f` (người chơi).
+- **`KNpc::CastAura` (`0x0809f4a0`)**:
+  - Kiểm tra `level > 0`, cờ trạng thái `+0x1878 <= 0` và `m_FightMode == 1` (`0x20388(%edx, %eax) == 1`) trước khi phát gói đồng bộ và gọi `KSkill::Cast`.
+  - Không có logic phát thêm ngoài lịch khi mục tiêu mới vào vùng (`npc_missing_poison`).
+- Đã bỏ `npc_missing_poison` trong `bins/gameserver/src/aura.rs`, chỉ phát vòng sáng đúng nhịp `now % AURA_PULSE_INTERVAL_TICKS == 0` (10 frame).
+
+---
+
+## Độ chính xác theo kỹ năng (`#282`)
+
+Server giữ công thức tính tỉ lệ trúng hiện có. Mỗi lần tung chiêu lưu độ chính xác nền và tổng phần trăm từ trang bị hoặc trạng thái (`AttackRatingSnapshot`). Khi ghép thêm `attackrating_p` của kỹ năng, cộng phần trăm trước khi nhân, chia nguyên theo hướng làm tròn xuống và giới hạn độ chính xác trong `0..=i32::MAX`.
+
+Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chiêu. Sự kiện sinh đạn con dùng cùng chỉ số nền của lần tung chiêu đó, sau đó cộng phần trăm của kỹ năng con. Đích vẫn dùng phòng thủ và trạng thái tại thời điểm trúng. Khi `IsUseAR` tắt, đòn bỏ qua phép kiểm tra độ chính xác.
+
+---
+
+## Tách nguồn sát thương vật lý (`#274`)
+
+Đối chiếu `re/dump/src/KSkill.c:776-783` (`KSkill::AddMagicAttribute`), `KSkill::LoadSkillLevelData` (`0x08102b70`) và `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`):
+
+- Trong cùng một nguồn kỹ năng hoặc bị động, cả `physicsdamage_v` (`0x3b`) và `physicsenhance_p` (`0x41`) đều ghi vào **cùng ô `m_DamageAttribs[2]`** → **ghi sau thắng (last-write-wins theo thứ tự cột `LvlSetting1..N`)**.
+- Hai nguồn riêng biệt (kỹ năng chủ động và từng bị động) vẫn cộng đóng góp riêng vào `PhysicalSkillDamage`.
+- Dùng chung `weapon_matches_add_physics_damage_p` cho cả `addphysicsdamage_p` (kỹ năng/bị động) lẫn thuộc tính trang bị mã `126`.
+- `addphysicsdamage_p` cộng sau `synergy_pct` từ nền `phys_base_in`, không nhân chồng `synergy_pct`.
+
+| Nguồn | Cộng thẳng | Phần trăm |
+|---|---|---|
+| Kỹ năng & từng bị động | `physicsdamage_v` (ô `m_DamageAttribs[2]`), `addphysicsdamage_v` (cộng vào nền ngoại công). | `physicsenhance_p` (ô `m_DamageAttribs[2]`), `addphysicsdamage_p` (lọc theo mã vũ khí thật, cộng sau cộng hưởng). |
+| Trang bị | Mã `121` cộng vào sát thương trang bị. | Mã `126` lọc bằng `weapon_matches_add_physics_damage_p` và nhân sát thương trang bị trước khi tính kỹ năng. |
+
+
+---
+
+## Phát thông báo Lua (`Msg2SubWorld`, `AddGlobalNews`, `AddGlobalCountNews`, `#275`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaMsgToSubWorld(lua_State*)` | `0x0811bd10` | Đọc chuỗi arg 1, gọi `KPlayerChat::SendSystemInfo(0, 0, g_szSystemName, msg, strlen(msg))`, trả `0`. | `lua_vm/api/dialog.rs` (`cb_msg2subworld`) -> `BroadcastOp::SystemInfo` |
+| `KPlayerChat::SendSystemInfo(...)` | `0x081df070` | Cắt tối đa `256` byte (`0x100`). Khi arg 1 (`nType`) bằng `0`, duyệt `GetFirstPlayer()`/`GetNextPlayer()` gửi **tất cả người chơi online** trên gameserver (không lọc theo bản đồ). Khi `nType == 1`, chỉ gửi 1 người (`arg 2`). | `listen/mod.rs` (`broadcast_all_online`), `listen/commands.rs` (`apply_mission_and_npc_ops_depth`) |
+| `LuaAddGlobalNews(lua_State*)` | `0x081325c0` | Gói tin `0x63`/`0x05`, byte loại tin `0x00` (tin thường), cắt chuỗi tối đa `300` byte (`0x12c`) bằng `g_StrCpyLen`, gọi `KNewProtocolProcess::BroadcastGlobal` (`0x0808e9d0`), trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_news`) -> `BroadcastOp::GlobalNews` (`news 0 <msg>`) |
+| `LuaAddGlobalCountNews(lua_State*)` | `0x081323e0` | Gói tin `0x63`/`0x05`, byte loại tin `0x01` (tin đếm), tham số `count` (arg 2; thiếu hoặc `<= 0` đặt thành `1`), cắt chuỗi tối đa `300` byte (`0x12c`), gọi `BroadcastGlobal`, trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_count_news`) -> `BroadcastOp::GlobalCountNews` (`news 1 <count> <msg>`) |
+
+---
+
+## `LuaGetPlayerName` / `GetName` (`#293`)
 
 Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
 

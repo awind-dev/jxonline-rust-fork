@@ -13,13 +13,14 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use jx_spr::Spr;
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{Align, BitmapText};
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::store_box_layout::{BoxBtn, MoneyPrompt};
+use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
 const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
@@ -114,37 +115,27 @@ pub struct DaTauState {
     pub need: i32,
     pub done: i32,
     pub reward_ready: bool,
+    pub prise_title: String,
+    pub prise_options: Vec<(String, u8)>,
 }
 
 impl DaTauState {
     pub fn quest_desc(&self) -> String {
-        match self.kind {
-            0 => "Chưa nhận nhiệm vụ. Bấm [Nhận Nhiệm Vụ] để bắt đầu chuỗi Dã Tẩu!".to_string(),
-            1 => format!(
-                "Luyện công diệt quái: Tiêu diệt {} quái vật bất kỳ (Tiến độ: {}/{})",
-                self.need, self.done, self.need
-            ),
-            2 => format!(
-                "Đóng góp ngân lượng: Nộp {} lượng bạc cho Dã Tẩu",
-                self.need
-            ),
-            3 => format!(
-                "Thăm dò giang hồ: Đi Xa Phu tới bản đồ số {} ({})",
-                self.target,
-                if self.done >= 1 { "Đã đến!" } else { "Chưa đến" }
-            ),
-            _ => "Nhiệm vụ Dã Tẩu".to_string(),
-        }
+        let status = match self.kind {
+            0 => "Chưa bắt đầu chuỗi nhiệm vụ Dã Tẩu. Hãy đối thoại với Dã Tẩu để nhận.",
+            1 => "Đang thực hiện nhiệm vụ Dã Tẩu hiện tại. Gặp Dã Tẩu để kiểm tra và trả nhiệm vụ.",
+            2 => "Đã hoàn thành nhiệm vụ! Hãy chọn phần thưởng tại Dã Tẩu.",
+            3 => "Đã nhận thưởng nhiệm vụ gần nhất. Gặp Dã Tẩu để nhận nhiệm vụ tiếp theo.",
+            _ => "Nhiệm vụ Dã Tẩu",
+        };
+        format!(
+            "{status}\nTổng hoàn thành: {} · Chuỗi: {} · Vòng: {} · Lượt hủy còn: {}",
+            self.streak, self.target, self.need, self.done
+        )
     }
 
-    pub fn is_completable(&self, cash: i32) -> bool {
-        if self.reward_ready || self.kind == 0 {
-            return false;
-        }
-        match self.kind {
-            2 => cash >= self.need,
-            _ => self.done >= self.need && self.need > 0,
-        }
+    pub fn is_completable(&self, _cash: i32) -> bool {
+        false
     }
 }
 
@@ -165,9 +156,28 @@ impl SplitPrompt {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoPlayTab {
+    Recovery,
+    Pick,
+    #[default]
+    Fight,
+    Other,
+}
+
+impl AutoPlayTab {
+    const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::Recovery, "RecoveryBtn", "Phục hồi"),
+        (Self::Pick, "PickBtn", "Nhặt đồ"),
+        (Self::Fight, "FightBtn", "Chiến đấu"),
+        (Self::Other, "OtherBtn", "Hậu cần"),
+    ];
+}
+
 #[derive(Resource, Default)]
 pub struct P0State {
     pub auto: AutoPlayConfig,
+    pub auto_tab: AutoPlayTab,
     pub box_open: bool,
     pub box_active_tab: u8,
     pub store_cash: i32,
@@ -245,6 +255,20 @@ impl P0State {
         }
         if msg == "box_end" {
             self.box_items = std::mem::take(&mut self.incoming_box);
+            self.ui_dirty = true;
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("prise_open ") {
+            let mut parts = rest.split('|');
+            self.datau.prise_title = parts.next().unwrap_or("Ngươi hãy chọn phần thưởng!").trim().to_string();
+            self.datau.prise_options = parts
+                .filter_map(|p| {
+                    let (lbl, ic) = p.rsplit_once('~')?;
+                    Some((lbl.trim().to_string(), ic.trim().parse::<u8>().unwrap_or(0)))
+                })
+                .collect();
+            self.datau.reward_ready = true;
+            self.datau.open = true;
             self.ui_dirty = true;
             return true;
         }
@@ -409,6 +433,7 @@ pub struct DaTauPanelRoot;
 pub enum P0Btn {
     ToggleAuto,
     OpenAutoSettings,
+    AutoTab(AutoPlayTab),
     CloseModals,
     // Auto settings
     AutoCycleRadius,
@@ -514,12 +539,156 @@ pub fn rebuild_p0_bar(
         });
 }
 
+#[derive(Clone, Debug)]
+struct DaTauLayout {
+    main: Rect4,
+    main_img: String,
+    notice: Rect4,
+    notice_color: Color,
+    reward_imgs: [String; 6],
+    slot_rects: [Rect4; 3],
+}
+
+impl DaTauLayout {
+    fn load(files: &Files) -> Self {
+        let ini = Ini::load(files, "UiDaTau");
+        let rect_or = |sec: &str, def: Rect4| {
+            ini.find(sec)
+                .map(|s| s.rect())
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .unwrap_or(def)
+        };
+        let main = rect_or("Main", Rect4 { x: 200.0, y: 150.0, w: 400.0, h: 400.0 });
+        let main_img = ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui\Custom\DaTau\Main.spr")
+            .to_string();
+        let notice = rect_or("Notice", Rect4 { x: 30.0, y: 40.0, w: 373.0, h: 140.0 });
+        let notice_color = ini
+            .find("Notice")
+            .and_then(|s| s.color("Color"))
+            .unwrap_or(Color::srgb_u8(255, 250, 196));
+        let img = |sec: &str, def: &str| {
+            ini.find(sec)
+                .and_then(|s| s.str("Image"))
+                .unwrap_or(def)
+                .to_string()
+        };
+        Self {
+            main,
+            main_img,
+            notice,
+            notice_color,
+            reward_imgs: [
+                img("ExpBtn", r"\Spr\Ui\Custom\DaTau\ExpBtn.spr"),
+                img("MoneyBtn", r"\Spr\Ui\Custom\DaTau\Money.spr"),
+                img("ItemBtn", r"\Spr\Ui\Custom\DaTau\Item.spr"),
+                img("PointBtn", r"\Spr\Ui\Custom\DaTau\PointBtn.spr"),
+                img("LuckyBtn", r"\Spr\Ui\Custom\DaTau\Lucky.spr"),
+                img("RandomBtn", r"\Spr\Ui\Custom\DaTau\Random.spr"),
+            ],
+            slot_rects: [
+                rect_or("ExpBtn", Rect4 { x: 68.0, y: 192.0, w: 50.0, h: 50.0 }),
+                rect_or("PointBtn", Rect4 { x: 188.0, y: 192.0, w: 50.0, h: 50.0 }),
+                rect_or("LuckyBtn", Rect4 { x: 316.0, y: 192.0, w: 50.0, h: 50.0 }),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AutoPlayLayout {
+    main: Rect4,
+    main_img: String,
+    tab_img: String,
+    tabs: [Rect4; 4],
+    page: Rect4,
+    start_rect: Rect4,
+    start_img: String,
+    stop_img: String,
+    hide_rect: Rect4,
+    hide_img: String,
+}
+
+impl AutoPlayLayout {
+    fn load(files: &Files) -> Self {
+        let ini = Ini::load(files, "UiAutoPlay");
+        let rect_or = |sec: &str, def: Rect4| {
+            ini.find(sec)
+                .map(|s| s.rect())
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .unwrap_or(def)
+        };
+        let str_or = |sec: &str, def: &str| {
+            ini.find(sec)
+                .and_then(|s| s.str("Image"))
+                .unwrap_or(def)
+                .to_string()
+        };
+        let main = rect_or("Main", Rect4 { x: 244.0, y: 64.0, w: 320.0, h: 444.0 });
+        let main_img = str_or("Main", r"\Spr\Ui\UiAutoPlay\bg.spr");
+        let tab_img = str_or("RecoveryBtn", r"\Spr\Ui\UiAutoPlay\tab.spr");
+        let tabs = [
+            rect_or("RecoveryBtn", Rect4 { x: 9.0, y: 39.0, w: 72.0, h: 24.0 }),
+            rect_or("PickBtn", Rect4 { x: 83.0, y: 39.0, w: 72.0, h: 24.0 }),
+            rect_or("FightBtn", Rect4 { x: 157.0, y: 39.0, w: 72.0, h: 24.0 }),
+            rect_or("OtherBtn", Rect4 { x: 231.0, y: 39.0, w: 72.0, h: 24.0 }),
+        ];
+        let page = rect_or("Page", Rect4 { x: 8.0, y: 68.0, w: 296.0, h: 358.0 });
+        let start_rect = rect_or("UnActiveText", Rect4 { x: 12.0, y: 432.0, w: 130.0, h: 26.0 });
+        let start_img = str_or("UnActiveText", r"\Spr\Ui\UiAutoPlay\btn_start.spr");
+        let stop_img = str_or("ActiveText", r"\Spr\Ui\UiAutoPlay\btn_stop.spr");
+        let hide_rect = rect_or("CloseText", Rect4 { x: 170.0, y: 432.0, w: 130.0, h: 26.0 });
+        let hide_img = str_or("CloseText", r"\Spr\Ui\UiAutoPlay\btn_hide.spr");
+        Self { main, main_img, tab_img, tabs, page, start_rect, start_img, stop_img, hide_rect, hide_img }
+    }
+}
+
+#[derive(Default)]
+pub struct P0UiArt {
+    datau_layout: Option<DaTauLayout>,
+    datau_bg: Option<Handle<Image>>,
+    datau_reward_icons: [Option<Handle<Image>>; 6],
+    auto_layout: Option<AutoPlayLayout>,
+    auto_bg: Option<Handle<Image>>,
+    auto_tab_frames: Vec<Handle<Image>>,
+    auto_start: Option<Handle<Image>>,
+    auto_stop: Option<Handle<Image>>,
+    auto_hide: Option<Handle<Image>>,
+}
+
+impl P0UiArt {
+    fn ensure_loaded(&mut self, files: &Files, images: &mut Assets<Image>) {
+        if self.datau_layout.is_none() {
+            let dt = DaTauLayout::load(files);
+            self.datau_bg = load_spr_frame(files, images, &dt.main_img, 0);
+            for (i, p) in dt.reward_imgs.iter().enumerate() {
+                self.datau_reward_icons[i] = load_spr_frame(files, images, p, 0);
+            }
+            self.datau_layout = Some(dt);
+        }
+        if self.auto_layout.is_none() {
+            let al = AutoPlayLayout::load(files);
+            self.auto_bg = load_spr_frame(files, images, &al.main_img, 0);
+            self.auto_tab_frames = load_spr_frames(files, images, &al.tab_img);
+            self.auto_start = load_spr_frame(files, images, &al.start_img, 0);
+            self.auto_stop = load_spr_frame(files, images, &al.stop_img, 0);
+            self.auto_hide = load_spr_frame(files, images, &al.hide_img, 0);
+            self.auto_layout = Some(al);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut art: Local<P0UiArt>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
 ) {
@@ -540,143 +709,427 @@ pub fn rebuild_p0_panels(
     if !p0.any_modal_open() {
         return;
     }
+    art.ensure_loaded(&files, &mut images);
 
-    // 1. Auto-Play Settings Panel (Left Dock)
+    // 1. Auto-Play Settings Panel (UiAutoPlay.ini, fallback gọn nếu thiếu sprite)
     if p0.auto.settings_open {
         let a = p0.auto.clone();
-        commands
-            .spawn((
-                P0PanelRoot,
-                AutoSettingsPanelRoot,
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(layout.left_dock_top),
-                    left: Val::Px(layout.left_dock_left),
-                    width: Val::Px(370.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(7.0),
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(UiLayer::DOCK_LEFT),
-                UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
-            ))
-            .with_children(|col| {
-                col.spawn((
+        let active_tab = p0.auto_tab;
+        let al = art.auto_layout.as_ref().expect("auto_layout loaded");
+        let has_bg = art.auto_bg.is_some();
+        let mut root = commands.spawn((
+            P0PanelRoot,
+            AutoSettingsPanelRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(layout.left_dock_top),
+                left: Val::Px(layout.left_dock_left),
+                width: Val::Px(al.main.w),
+                height: Val::Px(al.main.h),
+                border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
+                border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
+                ..default()
+            },
+            GlobalZIndex(UiLayer::DOCK_LEFT),
+            UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
+        ));
+        if let Some(bg) = art.auto_bg.clone() {
+            root.insert(ImageNode::new(bg));
+        } else {
+            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+        }
+        root.with_children(|col| {
+            // Title centered in top bar
+            col.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(10.0),
+                width: Val::Px(al.main.w),
+                height: Val::Px(18.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|h| {
+                h.spawn(BitmapText {
+                    align: Align::Center,
+                    ..BitmapText::label("Tự Động Luyện Công [Z]", 13.0, TEXT_GOLD)
+                });
+            });
+
+            // 4 tabs at exact UiAutoPlay.ini coordinates
+            for ((tab, _, label), rect) in AutoPlayTab::ALL.into_iter().zip(al.tabs) {
+                let is_active = active_tab == tab;
+                let frame = if is_active { 1 } else { 0 };
+                let tab_img = art.auto_tab_frames.get(frame).or_else(|| art.auto_tab_frames.first()).cloned();
+                let fg = if is_active { Color::srgb_u8(255, 248, 178) } else { Color::srgb_u8(218, 224, 186) };
+                let mut b = col.spawn((
                     Node {
-                        justify_content: JustifyContent::SpaceBetween,
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(rect.x),
+                        top: Val::Px(rect.y),
+                        width: Val::Px(rect.w),
+                        height: Val::Px(rect.h),
+                        justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
                         ..default()
                     },
-                    BackgroundColor(HEADER_BG),
-                ))
-                .with_children(|h| {
-                    h.spawn((
-                        BitmapText::label("Cấu Hình Auto Luyện Công [Z]", 14.0, TEXT_GOLD),
-                    ));
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                    P0Btn::AutoTab(tab),
+                ));
+                if let Some(img) = tab_img {
+                    b.insert(ImageNode::new(img));
+                } else {
+                    b.insert(BackgroundColor(if is_active { BTN_GOLD } else { BTN_BG }));
+                }
+                b.with_children(|c| {
+                    c.spawn(BitmapText {
+                        align: Align::Center,
+                        ..BitmapText::label(label, 12.0, fg)
+                    });
                 });
+            }
 
+            // Page container at exact [Page] rect
+            col.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(al.page.x),
+                top: Val::Px(al.page.y),
+                width: Val::Px(al.page.w),
+                height: Val::Px(al.page.h),
+                padding: UiRect::all(Val::Px(12.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|page| {
                 let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
                     parent
                         .spawn(Node {
+                            width: Val::Percent(100.0),
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             ..default()
                         })
                         .with_children(|r| {
-                            r.spawn((
-                                BitmapText::label(label, 12.5, TEXT_MAIN),
-                            ));
-                            spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 12.0);
+                            r.spawn(BitmapText::label(label, 12.0, Color::srgb_u8(232, 230, 214)));
+                            spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 11.5);
                         });
                 };
 
-                row_item(col, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
-                row_item(col, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
-                row_item(col, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
-                row_item(col, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
-                row_item(col, "Tự Buff phụ trợ (mỗi 24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
-                row_item(col, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
-                row_item(col, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
-                row_item(col, "Tự Thổ Địa Phù khi HP<18%:", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+                match active_tab {
+                    AutoPlayTab::Recovery => {
+                        page.spawn(BitmapText::label("Tự dùng dược phẩm & thoát hiểm", 12.0, Color::srgb_u8(245, 232, 164)));
+                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
+                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
+                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+                    }
+                    AutoPlayTab::Pick => {
+                        page.spawn(BitmapText::label("Thiết lập nhặt vật phẩm", 12.0, Color::srgb_u8(245, 232, 164)));
+                        row_item(page, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
+                    }
+                    AutoPlayTab::Fight => {
+                        page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
+                        row_item(page, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
+                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
+                        row_item(page, "Tự Buff phụ trợ (24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
+                    }
+                    AutoPlayTab::Other => {
+                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
+                        row_item(page, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
+                    }
+                }
 
-                col.spawn((
-                    BitmapText::label("Mẹo: Gán chiêu đánh vào ô Phải (chuột phải) hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc & bỏ qua quái kẹt.", 11.0, TEXT_MUTED).wrapped(340.0),
+                page.spawn((
+                    BitmapText::label(
+                        "Mẹo: Gán chiêu đánh vào ô Phải hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc.",
+                        11.0,
+                        TEXT_MUTED,
+                    )
+                    .wrapped(al.page.w - 24.0),
                 ));
             });
+
+            // Bottom Start/Stop button at exact [ActiveText]/[UnActiveText] rect
+            let toggle_img = if a.enabled { art.auto_stop.clone() } else { art.auto_start.clone() };
+            let mut start_btn = col.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.start_rect.x),
+                    top: Val::Px(al.start_rect.y),
+                    width: Val::Px(al.start_rect.w),
+                    height: Val::Px(al.start_rect.h),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                P0Btn::ToggleAuto,
+            ));
+            if let Some(img) = toggle_img {
+                start_btn.insert(ImageNode::new(img));
+            } else {
+                start_btn.insert(BackgroundColor(if a.enabled { BTN_DANGER } else { BTN_ACTIVE }));
+                start_btn.with_children(|c| {
+                    c.spawn(BitmapText::label(if a.enabled { "Dừng Auto" } else { "Bắt đầu" }, 12.0, TEXT_MAIN));
+                });
+            }
+
+            // Bottom Hide button at exact [CloseText] rect
+            let mut hide_btn = col.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.hide_rect.x),
+                    top: Val::Px(al.hide_rect.y),
+                    width: Val::Px(al.hide_rect.w),
+                    height: Val::Px(al.hide_rect.h),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                P0Btn::CloseModals,
+            ));
+            if let Some(img) = art.auto_hide.clone() {
+                hide_btn.insert(ImageNode::new(img));
+            } else {
+                hide_btn.insert(BackgroundColor(BTN_BG));
+                hide_btn.with_children(|c| {
+                    c.spawn(BitmapText::label("Ẩn", 12.0, TEXT_MAIN));
+                });
+            }
+        });
     }
 
-    // 2. Dã Tẩu Panel (UiDaTau + 5 Reward Buttons)
+    // 2. Dã Tẩu Panel (UiDaTau.ini + Prise 3-choice reward sprites, fallback 5 nút legacy khi chưa có prise_open)
     if p0.datau.open {
         let dt = p0.datau.clone();
         let can_complete = dt.is_completable(stats.cash);
-        commands
-            .spawn((
-                P0PanelRoot,
-                DaTauPanelRoot,
-                Node {
+        let dt_layout = art.datau_layout.as_ref().expect("datau_layout loaded");
+        let has_bg = art.datau_bg.is_some();
+        let spare_x = ((layout.win_w - crate::ui::W) * 0.5).max(0.0);
+        let spare_y = ((layout.win_h - crate::ui::H) * 0.5).max(0.0);
+        let left_px = (dt_layout.main.x + spare_x).floor();
+        let top_px = (dt_layout.main.y + spare_y).floor();
+        let mut root = commands.spawn((
+            P0PanelRoot,
+            DaTauPanelRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(top_px),
+                left: Val::Px(left_px),
+                width: Val::Px(dt_layout.main.w),
+                height: Val::Px(dt_layout.main.h),
+                border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
+                border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
+                ..default()
+            },
+            GlobalZIndex(UiLayer::DOCK_LEFT),
+            UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
+        ));
+        if let Some(bg) = art.datau_bg.clone() {
+            root.insert(ImageNode::new(bg));
+        } else {
+            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+        }
+        root.with_children(|col| {
+            if !dt.prise_options.is_empty() {
+                // [Notice] area (30, 40, 373×140, HAlign=1)
+                col.spawn(Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(layout.left_dock_top),
-                    left: Val::Px(layout.left_dock_left),
-                    width: Val::Px(430.0),
+                    left: Val::Px(dt_layout.notice.x),
+                    top: Val::Px(dt_layout.notice.y),
+                    width: Val::Px(dt_layout.notice.w),
+                    height: Val::Px(dt_layout.notice.h),
                     flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     row_gap: Val::Px(8.0),
-                    padding: UiRect::all(Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
                     ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
-                GlobalZIndex(UiLayer::DOCK_LEFT),
-                UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
-            ))
-            .with_children(|col| {
-                col.spawn((
-                    Node {
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(HEADER_BG),
-                ))
-                .with_children(|h| {
-                    h.spawn((
-                        BitmapText::label(format!("Nhiệm Vụ Dã Tẩu — Chuỗi liên hoàn: {}", dt.streak), 14.0, TEXT_GOLD),
-                    ));
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 12.0);
+                })
+                .with_children(|notice| {
+                    let heading = if !dt.prise_title.is_empty() {
+                        dt.prise_title.clone()
+                    } else {
+                        dt.quest_desc()
+                    };
+                    notice.spawn(
+                        BitmapText {
+                            align: Align::Center,
+                            ..BitmapText::label(heading, 13.5, dt_layout.notice_color)
+                        }
+                        .wrapped(dt_layout.notice.w),
+                    );
+                    for (idx, (lbl, _)) in dt.prise_options.iter().take(3).enumerate() {
+                        notice.spawn(
+                            BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(format!("{}. {lbl}", idx + 1), 12.0, TEXT_GOLD)
+                            }
+                            .wrapped(dt_layout.notice.w),
+                        );
+                    }
                 });
 
-                col.spawn((
-                    BitmapText::label(dt.quest_desc(), 12.5, TEXT_MAIN).wrapped(400.0),
-                ));
-
-                if dt.reward_ready {
-                    col.spawn((
-                        BitmapText::label("Chúc mừng hoàn thành! Chọn 1 trong 5 phần thưởng Dã Tẩu:", 12.5, TEXT_GOLD),
-                    ));
-                    let next_streak = dt.streak + 1;
-                    let equip_lbl = if next_streak % 5 == 0 {
-                        "3. Trang Bị HOÀNG KIM (Mốc chuỗi 5!)"
-                    } else {
-                        "3. Trang Bị Xanh / Hoàng Kim"
+                // 3 Prise reward buttons at exact UiDaTau.ini coordinates (68, 192), (188, 192), (316, 192)
+                for (idx, (lbl, icon_id)) in dt.prise_options.iter().take(3).enumerate() {
+                    let r = dt_layout.slot_rects[idx];
+                    let (spr_idx, short_lbl) = match icon_id {
+                        3 => (1, "Ngân lượng"),
+                        4 => (0, "Kinh nghiệm"),
+                        5 => (2, "Vật phẩm"),
+                        6 => (5, "Ngẫu nhiên"),
+                        7 => (3, "Danh vọng"),
+                        _ => (4, "May mắn"),
                     };
-                    spawn_btn(col, "1. Kinh Nghiệm Lớn (Exp)", P0Btn::DaTauReward(0), BTN_ACTIVE, TEXT_MAIN, 12.0);
-                    spawn_btn(col, "2. Ngân Lượng Dồi Dào (Money)", P0Btn::DaTauReward(1), BTN_GOLD, TEXT_MAIN, 12.0);
-                    spawn_btn(col, equip_lbl, P0Btn::DaTauReward(2), BTN_BG, Color::srgb(0.45, 0.85, 1.0), 12.0);
-                    spawn_btn(col, "4. +2 Tiềm Năng & +3 Thổ Địa Phù", P0Btn::DaTauReward(3), BTN_BG, Color::srgb(0.86, 0.62, 1.0), 12.0);
-                    spawn_btn(col, "5. Ngẫu Nhiên May Mắn (Lucky)", P0Btn::DaTauReward(4), BTN_DANGER, TEXT_GOLD, 12.0);
+                    let mut btn = col.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(r.x),
+                            top: Val::Px(r.y),
+                            width: Val::Px(r.w),
+                            height: Val::Px(r.h),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        P0Btn::DaTauReward(idx as u8),
+                    ));
+                    if let Some(icon) = art.datau_reward_icons[spr_idx].clone() {
+                        btn.insert(ImageNode::new(icon));
+                    } else {
+                        btn.insert(BackgroundColor(BTN_GOLD));
+                        btn.with_children(|c| {
+                            c.spawn(BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(lbl.as_str(), 11.0, TEXT_MAIN)
+                            });
+                        });
+                    }
+                    col.spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(r.x + r.w * 0.5 - 58.0),
+                        top: Val::Px(r.y + r.h + 4.0),
+                        width: Val::Px(116.0),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|c| {
+                        c.spawn(BitmapText {
+                            align: Align::Center,
+                            ..BitmapText::label(short_lbl, 11.0, TEXT_MAIN)
+                        });
+                    });
+                }
+            } else {
+                // Title centered at top + close button at top-right (legacy flow before #407)
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(28.0),
+                    top: Val::Px(8.0),
+                    width: Val::Px(dt_layout.main.w - 56.0),
+                    height: Val::Px(20.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|h| {
+                    h.spawn(BitmapText {
+                        align: Align::Center,
+                        ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), 13.0, TEXT_GOLD)
+                    });
+                });
+
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(8.0),
+                    top: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|h| {
+                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.5);
+                });
+
+                // [Notice] area: quest description + streak note
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(dt_layout.notice.x),
+                    top: Val::Px(dt_layout.notice.y),
+                    width: Val::Px(dt_layout.notice.w),
+                    height: Val::Px(dt_layout.notice.h),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|notice| {
+                    notice.spawn(
+                        BitmapText::label(dt.quest_desc(), 13.0, dt_layout.notice_color)
+                            .wrapped(dt_layout.notice.w),
+                    );
+                    if dt.reward_ready {
+                        notice.spawn(
+                            BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", 12.5, TEXT_GOLD)
+                                .wrapped(dt_layout.notice.w),
+                        );
+                    } else {
+                        notice.spawn(
+                            BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", 11.5, TEXT_MUTED)
+                                .wrapped(dt_layout.notice.w),
+                        );
+                    }
+                });
+
+                // Bottom action/reward area (y=192)
+                if dt.reward_ready {
+                    let labels = ["Kinh nghiệm", "Ngân lượng", "Trang bị", "Tiềm năng", "May mắn"];
+                    let xs = [34.0, 112.0, 190.0, 268.0, 346.0];
+                    for idx in 0..5 {
+                        let x = xs[idx];
+                        let mut btn = col.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(x),
+                                top: Val::Px(192.0),
+                                width: Val::Px(50.0),
+                                height: Val::Px(50.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            P0Btn::DaTauReward(idx as u8),
+                        ));
+                        if let Some(icon) = art.datau_reward_icons[idx].clone() {
+                            btn.insert(ImageNode::new(icon));
+                        } else {
+                            btn.insert(BackgroundColor(BTN_GOLD));
+                            btn.with_children(|c| {
+                                c.spawn(BitmapText {
+                                    align: Align::Center,
+                                    ..BitmapText::label(format!("{}", idx + 1), 13.0, TEXT_MAIN)
+                                });
+                            });
+                        }
+                        col.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(x - 10.0),
+                            top: Val::Px(246.0),
+                            width: Val::Px(70.0),
+                            height: Val::Px(16.0),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        })
+                        .with_children(|l| {
+                            l.spawn(BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(labels[idx], 10.5, TEXT_MAIN)
+                            });
+                        });
+                    }
                 } else {
                     col.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(8.0),
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(dt_layout.notice.x),
+                        top: Val::Px(204.0),
+                        width: Val::Px(dt_layout.notice.w),
+                        justify_content: JustifyContent::Center,
+                        column_gap: Val::Px(12.0),
                         ..default()
                     })
                     .with_children(|r| {
@@ -684,17 +1137,14 @@ pub fn rebuild_p0_panels(
                             spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
                         } else {
                             if can_complete {
-                                spawn_btn(r, "Hoàn Thành & Nhận Thưởng!", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
+                                spawn_btn(r, "Hoàn Thành & Nhận Thưởng", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
                             }
                             spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
                         }
                     });
                 }
-
-                col.spawn((
-                    BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim khi chọn mục 3!", 11.0, TEXT_MUTED).wrapped(400.0),
-                ));
-            });
+            }
+        });
     }
     // 3. Tách Vật Phẩm Popup (Shift + Click chuột trái lên vật phẩm xếp chồng)
     if let Some(sp) = p0.split.clone() {
@@ -817,7 +1267,8 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
             | Some(UiSurfaceKind::DaTauPanel) => top,
             _ => None,
         },
-        P0Btn::AutoCycleRadius
+        P0Btn::AutoTab(_)
+        | P0Btn::AutoCycleRadius
         | P0Btn::AutoCycleHpPct
         | P0Btn::AutoCycleMpPct
         | P0Btn::AutoToggleBuff
@@ -959,7 +1410,12 @@ pub fn handle_p0_buttons_and_keys(
                     p0.auto.settings_open = false;
                 } else if surf == UiSurfaceKind::DaTauPanel {
                     p0.datau.open = false;
+                    let _ = net.tx.send("dialog_close".into());
                 }
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTab(tab) => {
+                p0.auto_tab = tab;
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleRadius => {
@@ -1012,7 +1468,14 @@ pub fn handle_p0_buttons_and_keys(
                 let _ = net.tx.send("datau_cancel".into());
             }
             P0Btn::DaTauReward(choice) => {
-                let _ = net.tx.send(format!("datau_reward {choice}"));
+                if !p0.datau.prise_options.is_empty() {
+                    p0.datau.open = false;
+                    p0.datau.prise_options.clear();
+                    p0.ui_dirty = true;
+                    let _ = net.tx.send(format!("choose {choice}"));
+                } else {
+                    let _ = net.tx.send(format!("datau_reward {choice}"));
+                }
             }
             P0Btn::SplitStep(delta) => {
                 if let Some(sp) = p0.split.as_mut() {
@@ -1276,6 +1739,56 @@ pub fn tick_auto_play(
         } else if p0.auto.return_to_anchor && p.pos.distance(anchor) > 180.0 && p.target.is_none() {
             p.sitting = false;
             p.target = Some(anchor);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn datau_layout_falls_back_when_missing_ini() {
+        let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
+        let dt = DaTauLayout::load(&empty);
+        assert_eq!((dt.main.w, dt.main.h), (400.0, 400.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn datau_layout_reads_ui_datau_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let has_ini = Ini::load(&files, "UiDaTau").find("Main").is_some();
+        let dt = DaTauLayout::load(&files);
+        if has_ini {
+            assert_eq!((dt.main.w, dt.main.h), (433.0, 286.0));
+            assert!(dt.main_img.ends_with("Main.spr"));
+        } else {
+            assert_eq!((dt.main.w, dt.main.h), (400.0, 400.0));
+        }
+    }
+
+    #[test]
+    fn autoplay_layout_falls_back_when_missing_ini() {
+        let empty = Files::scan(PathBuf::from("__nonexistent_data_dir__").as_path());
+        let al = AutoPlayLayout::load(&empty);
+        assert_eq!((al.main.w, al.main.h), (320.0, 444.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn autoplay_layout_reads_ui_autoplay_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let has_ini = Ini::load(&files, "UiAutoPlay").find("Main").is_some();
+        let al = AutoPlayLayout::load(&files);
+        if has_ini {
+            assert_eq!((al.main.w, al.main.h), (312.0, 464.0));
+            assert!(al.main_img.ends_with("bg.spr"));
+        } else {
+            assert_eq!((al.main.w, al.main.h), (320.0, 444.0));
         }
     }
 }

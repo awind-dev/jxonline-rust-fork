@@ -146,12 +146,12 @@ pub(super) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut St
     }
 }
 
-pub(super) const DATAU_TASK_STREAK: i32 = 9001;
-pub(super) const DATAU_TASK_KIND: i32 = 9002;
-pub(super) const DATAU_TASK_TARGET: i32 = 9003;
-pub(super) const DATAU_TASK_NEED: i32 = 9004;
-pub(super) const DATAU_TASK_DONE: i32 = 9005;
-pub(super) const DATAU_TASK_REWARD_READY: i32 = 9006;
+/// Clears legacy hardcoded Dã Tẩu task keys (9001..=9006) while preserving earned items/stats.
+pub(super) fn migrate_legacy_datau_tasks(role: &mut Role) {
+    for id in 9001..=9006 {
+        role.stats.tasks.remove(&id);
+    }
+}
 
 /// Tail of the reply to a move: the item that made room. The client puts it on the mouse.
 pub(super) fn exchanged(other: Option<u32>) -> String {
@@ -168,52 +168,18 @@ pub(super) fn emit_store_box_lines(role: &Role, out: &mut String) {
 }
 
 pub(super) fn emit_datau_lines(role: &Role, open_ui: bool, out: &mut String) {
-    let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0);
-    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
-    let target = role.stats.tasks.get(&DATAU_TASK_TARGET).copied().unwrap_or(0);
-    let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(0);
-    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
-    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
+    let packed = role.stats.tasks.get(&1020).copied().unwrap_or(0) as u32;
+    let times = (packed & 0xFF) as i32;
+    let links = ((packed >> 8) & 0xFF) as i32;
+    let loops = ((packed >> 16) & 0xFF) as i32;
+    let cancels = ((packed >> 24) & 0xFF) as i32;
+    let course = role.stats.tasks.get(&1028).copied().unwrap_or(0);
+    let streak = loops * 400 + links * 20 + times;
+    let ready = i32::from(course == 2);
     if open_ui {
         out.push_str("datau_open\n");
     }
-    out.push_str(&format!("datau {streak} {kind} {target} {need} {done} {ready}\n"));
-}
-
-pub(super) fn datau_on_kill(role: &mut Role, out: &mut String) {
-    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
-    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
-    if kind != 1 || ready != 0 {
-        return;
-    }
-    let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(10).max(1);
-    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
-    if done >= need {
-        return;
-    }
-    let new_done = (done + 1).min(need);
-    role.stats.tasks.insert(DATAU_TASK_DONE, new_done);
-    if new_done >= need {
-        out.push_str("msg Dã Tẩu: Đã hoàn thành nhiệm vụ diệt quái! Bấm [U] hoặc gặp Dã Tẩu để chọn thưởng.\n");
-    } else if new_done == need / 2 || new_done % 5 == 0 || new_done == 1 {
-        out.push_str(&format!("msg Dã Tẩu: Tiến độ diệt quái ({new_done}/{need}).\n"));
-    }
-    emit_datau_lines(role, false, out);
-}
-
-pub(super) fn datau_on_enter_world(role: &mut Role, out: &mut String) {
-    let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
-    let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
-    if kind != 3 || ready != 0 {
-        return;
-    }
-    let target_w = role.stats.tasks.get(&DATAU_TASK_TARGET).copied().unwrap_or(0);
-    let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
-    if target_w > 0 && role.world == target_w && done == 0 {
-        role.stats.tasks.insert(DATAU_TASK_DONE, 1);
-        out.push_str("msg Dã Tẩu: Đã thăm dò thành công bản đồ chỉ định! Bấm [U] hoặc gặp Dã Tẩu để chọn thưởng.\n");
-        emit_datau_lines(role, false, out);
-    }
+    out.push_str(&format!("datau {streak} {course} {links} {loops} {cancels} {ready}\n"));
 }
 
 pub(super) fn emit_script_outcome(
@@ -366,7 +332,8 @@ pub(super) fn emit_script_outcome(
         role.open_shop_id = 0;
         role.open_ktc = false;
         out.push_str(&format!("warp {w} {x} {y}\n"));
-        datau_on_enter_world(role, out);
+        migrate_legacy_datau_tasks(role);
+        emit_datau_lines(role, false, out);
     }
     if let Some(shop_id) = outcome.open_shop {
         role.open_shop_at = Some((role.world, role.x, role.y));
@@ -388,56 +355,79 @@ pub(super) fn emit_script_outcome(
     for (obj_id, w, x, y, label) in &outcome.minimap_objs {
         out.push_str(&format!("minimap_obj {obj_id} {w} {x} {y} {}\n", clean_line(label)));
     }
+    if script.to_ascii_lowercase().contains("seasonnpc") {
+        emit_datau_lines(role, false, out);
+    }
+    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
     if let Some((title, prompt, cb)) = &outcome.give_item_ui {
+        role.dialog = Some(ActiveDialog::GiveItem {
+            script: script.clone(),
+            ok_cb: cb.clone(),
+        });
         out.push_str(&format!(
             "give_item_ui {}|{}|{}\n",
             clean_line(title),
             clean_line(prompt),
             clean_line(cb)
         ));
-    }
-    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
-    match outcome.dialog {
-        Some(LuaDialog::Talk { pages, callback }) => {
-            if let Some(first) = pages.first().cloned() {
-                let opt_label = if pages.len() == 1 && callback.is_empty() {
-                    "Xác nhận"
+    } else {
+        match outcome.dialog {
+            Some(LuaDialog::Talk { pages, callback }) => {
+                if let Some(first) = pages.first().cloned() {
+                    let opt_label = if pages.len() == 1 && callback.is_empty() {
+                        "Xác nhận"
+                    } else {
+                        "Tiếp tục đối thoại"
+                    };
+                    role.dialog = Some(ActiveDialog::Talk {
+                        script,
+                        pages,
+                        cursor: 0,
+                        callback,
+                    });
+                    out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&first)));
+                    out.push_str(&format!("dlg_opt 0 {opt_label}\n"));
+                    out.push_str("dlg_end\n");
                 } else {
-                    "Tiếp tục đối thoại"
+                    role.dialog = None;
+                    out.push_str("dlg_close\n");
+                }
+            }
+            Some(LuaDialog::Select { text, options }) => {
+                let opts = if options.is_empty() {
+                    vec![("Xác nhận".to_string(), String::new())]
+                } else {
+                    options
                 };
-                role.dialog = Some(ActiveDialog::Talk {
+                role.dialog = Some(ActiveDialog::Select {
                     script,
-                    pages,
-                    cursor: 0,
-                    callback,
+                    options: opts.clone(),
                 });
-                out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&first)));
-                out.push_str(&format!("dlg_opt 0 {opt_label}\n"));
+                out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&text)));
+                for (i, (label, _)) in opts.iter().enumerate() {
+                    out.push_str(&format!("dlg_opt {i} {}\n", clean_line(label)));
+                }
                 out.push_str("dlg_end\n");
-            } else {
+            }
+            Some(LuaDialog::Prise { text, options }) => {
+                out.push_str("dlg_close\n");
+                let mut line = format!("prise_open {}", clean_line(&text).replace('|', " "));
+                for (label, _, icon) in &options {
+                    let clean_lbl = clean_line(label).replace(['|', '~'], " ");
+                    line.push_str(&format!("|{clean_lbl}~{icon}"));
+                }
+                line.push('\n');
+                out.push_str(&line);
+                let sel_opts = options.into_iter().map(|(l, cb, _)| (l, cb)).collect();
+                role.dialog = Some(ActiveDialog::Select {
+                    script,
+                    options: sel_opts,
+                });
+            }
+            None => {
                 role.dialog = None;
                 out.push_str("dlg_close\n");
             }
-        }
-        Some(LuaDialog::Select { text, options }) => {
-            let opts = if options.is_empty() {
-                vec![("Xác nhận".to_string(), String::new())]
-            } else {
-                options
-            };
-            role.dialog = Some(ActiveDialog::Select {
-                script,
-                options: opts.clone(),
-            });
-            out.push_str(&format!("dlg_text {}\n", escape_dlg_text(&text)));
-            for (i, (label, _)) in opts.iter().enumerate() {
-                out.push_str(&format!("dlg_opt {i} {}\n", clean_line(label)));
-            }
-            out.push_str("dlg_end\n");
-        }
-        None => {
-            role.dialog = None;
-            out.push_str("dlg_close\n");
         }
     }
 }
@@ -624,6 +614,23 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     now: u64,
     depth: u8,
 ) {
+    if !outcome.broadcasts.is_empty() {
+        for op in &outcome.broadcasts {
+            let line = match op {
+                crate::lua_vm::BroadcastOp::SystemInfo { msg } => {
+                    format!("msg {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalNews { msg } => {
+                    format!("news 0 {}\n", msg.replace(['\r', '\n'], " "))
+                }
+                crate::lua_vm::BroadcastOp::GlobalCountNews { msg, count } => {
+                    format!("news 1 {count} {}\n", msg.replace(['\r', '\n'], " "))
+                }
+            };
+            broadcast_all_online(world, &line);
+        }
+    }
+
     if !outcome.mission_ops.is_empty() {
         let mut msgs: Vec<(String, String)> = Vec::new();
         let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
@@ -1537,6 +1544,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -1883,7 +1891,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 .clamp(180, 1200) as u32;
             let a_act = action_kind_for_skill(&world.player_tables, skill_id);
             let attacker_hash = crate::team::fnv1a(attacker_name);
-            let player_ar = attacker.stats.attack_rating();
+            let attack_rating = attacker.stats.attack_rating_snapshot();
             let prev_temps =
                 [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
             let uses_ar = resolved.is_use_ar;
@@ -1894,9 +1902,12 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             let cast_line = format!(
                 "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y} srv\n"
             );
+            let cast_delay = skill_release_delay_frames(
+                attacker.stats.attack_interval_ms(&world.player_tables, skill_id),
+            );
             push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
             drop(accounts);
-            spawn_skill_missiles(
+            spawn_skill_missiles_delayed(
                 world,
                 attacker_name,
                 a_world,
@@ -1910,7 +1921,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 None,
                 skill_lv,
                 &resolved,
-                player_ar,
+                attack_rating,
                 seed,
                 uses_ar,
                 eval.phys_dmg,
@@ -1919,6 +1930,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 &eval,
                 prev_temps,
                 0,
+                cast_delay,
                 now,
             );
             return out;
@@ -1927,6 +1939,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
 
     let blow = crate::pk::Blow {
         eval: &eval,
+        attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },
         // `KNpc::ReceiveDamage`: only `IsUseAR` of the skill decides if the hit is rolled.
         uses_ar: is_basic || sdef.is_some_and(|d| d.is_use_ar),
@@ -2136,7 +2149,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     role.last_combat_tick = now;
     role.stat_dirty = true;
     let prev_temps = [28, 29, 30].map(|k| role.stats.task_temps.get(&k).copied().unwrap_or(0));
-    let player_ar = role.stats.attack_rating();
+    let attack_rating = role.stats.attack_rating_snapshot();
     let mut out = String::new();
     flush_pending(role, &world.player_tables, &mut out);
     out.push_str(&format!("ok cast {skill_id}\n"));
@@ -2162,7 +2175,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         None,
         lv,
         &resolved,
-        player_ar,
+        attack_rating,
         seed,
         sdef.is_use_ar,
         eval_dmg.phys_dmg,
@@ -2852,14 +2865,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if scene_dist(npc.x, npc.y, role.x, role.y) > 400.0 {
                     return "fail too_far\n".to_string();
                 }
-                if npc.script.is_empty() {
+                if npc.script.is_empty() && npc.name.trim() == "Dã Tẩu" {
+                    r"\script\global\seasonnpc.lua".to_string()
+                } else if npc.script.is_empty() {
                     let greeting = format!("{} : Xin chào thiếu hiệp! Chúc hành tẩu giang hồ bình an.", npc.name);
                     return format!(
                         "dlg_text {}\ndlg_opt 0 Xác nhận\ndlg_end\nok talk\n",
                         escape_dlg_text(&greeting)
                     );
+                } else {
+                    npc.script.clone()
                 }
-                npc.script.clone()
             };
             let (outcome, snap) = match run_role_script(world, &name, &script, "main") {
                 Ok(r) => r,
@@ -2972,7 +2988,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None | Some(ActiveDialog::AdminCardNumber(_)) => return "dlg_close\nok choose\n".to_string(),
+                    None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
+                        return "dlg_close\nok choose\n".to_string()
+                    }
                     Some(ActiveDialog::AdminCard(dialog)) => {
                         if !active {
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
@@ -3165,7 +3183,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .stats
                     .attack_interval_ms(&world.player_tables, skill_id)
                     .clamp(180, 1200) as u32;
-                let player_ar = role.stats.attack_rating();
                 let seed = now ^ ((skill_id as u64) << 12) ^ (tx as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
@@ -3186,6 +3203,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
+                let attack_rating = role.stats.attack_rating_snapshot();
                 let (worn, notices) =
                     role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
                 if worn {
@@ -3209,10 +3227,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let cast_line = format!(
                     "pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {tx} {ty} srv\n"
                 );
+                let cast_delay = skill_release_delay_frames(
+                    role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                );
                 push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
                 drop(accounts);
                 // No `add_skill_exp_with_root` on ground cast: EXP is only awarded on actual hit (60% roll).
-                spawn_skill_missiles(
+                spawn_skill_missiles_delayed(
                     world,
                     &name,
                     cworld,
@@ -3226,7 +3247,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     None,
                     lv,
                     &resolved,
-                    player_ar,
+                    attack_rating,
                     seed,
                     resolved.is_use_ar,
                     eval_dmg.phys_dmg,
@@ -3235,6 +3256,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &eval_dmg,
                     prev_temps,
                     0,
+                    cast_delay,
                     now,
                 );
                 return out;
@@ -3273,7 +3295,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .stats
                     .attack_interval_ms(&world.player_tables, skill_id)
                     .clamp(180, 1200) as u32;
-                let player_ar = role.stats.attack_rating();
+                let attack_rating = role.stats.attack_rating_snapshot();
                 let seed = now ^ ((skill_id as u64) << 12) ^ (cx as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
@@ -3330,7 +3352,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     cy,
                     lv,
                     &resolved,
-                    player_ar,
+                    attack_rating,
                     seed,
                     uses_ar,
                     phys_base,
@@ -3390,13 +3412,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
-                                    role.stats.apply_skill_state(skill_id, lv, frames);
-                                    if bonus != crate::player::AuraStateBonus::default() {
-                                        role.stats.set_aura_bonus(skill_id, bonus);
-                                        role.stats.recalc_equip_bonuses(&world.player_tables);
+                                    if role.stats.apply_skill_state(skill_id, lv, frames) {
+                                        if bonus != crate::player::AuraStateBonus::default() {
+                                            role.stats.set_aura_bonus(skill_id, bonus);
+                                            role.stats.recalc_equip_bonuses(&world.player_tables);
+                                        }
+                                        role.stat_dirty = true;
+                                        true
+                                    } else {
+                                        false
                                     }
-                                    role.stat_dirty = true;
-                                    true
                                 } else {
                                     false
                                 }
@@ -3651,7 +3676,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
-                let player_ar = role.stats.attack_rating_with(eval_dmg.ar_pct);
+                let attack_rating = role.stats.attack_rating_snapshot();
+                let player_ar = attack_rating.with_skill(eval_dmg.ar_pct);
                 let phys_base = eval_dmg.phys_dmg;
                 let elem_base = eval_dmg.elem_dmg;
                 let elem = eval_dmg.elem;
@@ -3865,35 +3891,62 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     let mut out = String::new();
                     flush_pending(role, &world.player_tables, &mut out);
                     out.push_str(&format!("ok attack {npc_id}\n"));
+                    let cast_delay = skill_release_delay_frames(
+                        role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                    );
                     drop(accounts);
                     if let Some((pw, pline)) = pending_cast_push {
                         push_to_world_others(world, "", pw, &pline);
                     }
-                    spawn_skill_missiles(
-                        world,
-                        &name,
-                        tworld,
-                        skill_id,
-                        ax,
-                        ay,
-                        ax,
-                        ay,
-                        tx,
-                        ty,
-                        Some(npc_id),
-                        skill_lv,
-                        &resolved,
-                        player_ar,
-                        seed,
-                        uses_ar,
-                        phys_base,
-                        elem_base,
-                        elem,
-                        &eval_dmg,
-                        prev_temps,
-                        0,
-                        now,
-                    );
+                    if cast_delay > 0 {
+                        world.pending_casts.lock().expect("pending_casts").push(
+                            PendingSkillCast {
+                                acct: name.clone(),
+                                world_id: tworld,
+                                skill_id,
+                                skill_lv,
+                                resolved,
+                                target_npc_id: npc_id,
+                                aim_x: tx,
+                                aim_y: ty,
+                                attack_rating,
+                                seed,
+                                uses_ar,
+                                phys_base,
+                                elem_base,
+                                elem,
+                                eval_dmg,
+                                prev_temps,
+                                fire_tick: now + cast_delay as u64,
+                            },
+                        );
+                    } else {
+                        spawn_skill_missiles(
+                            world,
+                            &name,
+                            tworld,
+                            skill_id,
+                            ax,
+                            ay,
+                            ax,
+                            ay,
+                            tx,
+                            ty,
+                            Some(npc_id),
+                            skill_lv,
+                            &resolved,
+                            attack_rating,
+                            seed,
+                            uses_ar,
+                            phys_base,
+                            elem_base,
+                            elem,
+                            &eval_dmg,
+                            prev_temps,
+                            0,
+                            now,
+                        );
+                    }
                     return out;
                 }
 
@@ -3922,7 +3975,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         npc_id,
                         skill_lv,
                         impact_tick: now + flight_frames,
-                        player_ar,
+                        player_ar: attack_rating.with_skill(eval_dmg.ar_pct),
                         seed,
                         aoe_cells,
                         uses_ar,
@@ -3947,14 +4000,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
-                    if !uses_ar
-                        || check_hit_target(
-                            player_ar,
-                            (npc.def + npc.status.curse_def_add(now)).max(0),
-                            eval_dmg.ignore_def,
-                            seed,
-                        )
-                    {
+                    if crate::combat::attack_connects(
+                        uses_ar,
+                        player_ar,
+                        (npc.def + npc.status.curse_def_add(now)).max(0),
+                        eval_dmg.ignore_def,
+                        seed,
+                    ) {
                         let dmg = compute_npc_hit_damage(
                             npc,
                             now,
@@ -5240,228 +5292,86 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             out
         }
-        // Hệ thống Dã Tẩu (Nhiệm vụ chuỗi + 5 phần thưởng chuẩn VLTK 1)
-        "datau_open" => {
+        // Submit items to an active `GiveItemUI` dialog: `dlg_give [<uid1> <uid2> ...]`
+        "dlg_give" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+            let uids: Vec<u32> = parts.filter_map(|p| p.parse::<u32>().ok()).collect();
+            let (script, ok_cb, valid_uids) = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let Some(ActiveDialog::GiveItem { script, ok_cb }) = role.dialog.take() else {
+                    return "fail no_give_ui\n".to_string();
+                };
+                let valid: Vec<u32> = uids
+                    .into_iter()
+                    .filter(|uid| role.stats.bag.iter().any(|it| it.uid == *uid))
+                    .collect();
+                (script, ok_cb, valid)
+            };
+            let count = valid_uids.len();
+            let call_entry = if ok_cb.is_empty() {
+                "Task_Wait".to_string()
+            } else {
+                format!("#{ok_cb}({count})")
+            };
+            let res = {
+                let _give_guard = crate::lua_vm::push_give_items(valid_uids);
+                run_role_script(world, &name, &script, &call_entry)
+            };
+            let (outcome, snap) = match res {
+                Ok(r) => r,
+                Err(e) => return format!("fail lua {}\n", clean_line(&e)),
+            };
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                role.stats = snap.stats;
+                let mut out = String::new();
+                out.push_str(&role.stats.inv_lines());
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                emit_script_outcome(
+                    script,
+                    outcome,
+                    role,
+                    &world.player_tables,
+                    &world.quest_guide,
+                    &world.item_catalog,
+                    &world.next_uid,
+                    &mut out,
+                );
+                out.push_str("ok dlg_give\n");
+                out
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        "dlg_give_cancel" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                 return "fail enter first\n".to_string();
             };
-            let mut out = String::new();
-            emit_datau_lines(role, true, &mut out);
-            out.push_str("ok datau_open\n");
-            out
-        }
-        "datau_accept" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let now = world.frames.load(Ordering::Relaxed);
-            let out = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
-                };
-                let cur_kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
-                let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
-                if cur_kind != 0 || ready != 0 {
-                    let mut out = "msg Bạn đang có nhiệm vụ Dã Tẩu chưa hoàn tất hoặc chưa nhận thưởng!\n".to_string();
-                    emit_datau_lines(role, false, &mut out);
-                    out.push_str("ok datau_accept\n");
-                    return out;
-                }
-                let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0);
-                let roll = (streak as u64 + now) % 3;
-                let (kind, target, need, desc) = match roll {
-                    0 => {
-                        let count = (8 + (streak % 5) * 3).min(25);
-                        (1, role.stats.level.max(1), count, format!("Tiêu diệt {count} quái vật luyện công bất kỳ"))
-                    }
-                    1 => {
-                        let explore_candidates = [2, 7, 70, 74, 90, 92, 131, 176];
-                        let pick = explore_candidates
-                            .iter()
-                            .copied()
-                            .filter(|&w| w != role.world && world.loaded_worlds.contains_key(&w))
-                            .nth((streak as usize) % explore_candidates.len().max(1))
-                            .unwrap_or(2);
-                        (3, pick, 1, format!("Đi Xa Phu thăm dò bản đồ số {pick}"))
-                    }
-                    _ => {
-                        let silver = 3000 + (streak.min(20)) * 500;
-                        (2, silver, silver, format!("Đóng góp {silver} lượng ngân lượng cho Dã Tẩu"))
-                    }
-                };
-                role.stats.tasks.insert(DATAU_TASK_KIND, kind);
-                role.stats.tasks.insert(DATAU_TASK_TARGET, target);
-                role.stats.tasks.insert(DATAU_TASK_NEED, need);
-                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
-                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
-                let mut out = format!("msg Dã Tẩu giao nhiệm vụ #{}: {desc}!\n", streak + 1);
-                emit_datau_lines(role, false, &mut out);
-                out.push_str("ok datau_accept\n");
-                out
-            };
-            save_account_snapshot(world, &name);
-            out
-        }
-        "datau_complete" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let out = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
-                };
-                let kind = role.stats.tasks.get(&DATAU_TASK_KIND).copied().unwrap_or(0);
-                let need = role.stats.tasks.get(&DATAU_TASK_NEED).copied().unwrap_or(0);
-                let done = role.stats.tasks.get(&DATAU_TASK_DONE).copied().unwrap_or(0);
-                if kind == 0 {
-                    return "msg Bạn chưa nhận nhiệm vụ Dã Tẩu nào.\nfail no_quest\n".to_string();
-                }
-                if kind == 2 {
-                    if role.stats.cash < need {
-                        return format!("msg Không đủ {need} lượng để hoàn thành nhiệm vụ Dã Tẩu!\nfail no_cash\n");
-                    }
-                    role.stats.cash -= need;
-                    role.stats.tasks.insert(DATAU_TASK_DONE, need);
-                } else if done < need {
-                    return format!("msg Nhiệm vụ Dã Tẩu chưa xong ({done}/{need})!\nfail incomplete\n");
-                }
-                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 1);
-                let mut out = "msg Tuyệt vời! Hãy chọn 1 trong 5 phần thưởng Dã Tẩu bên dưới!\n".to_string();
-                out.push_str(&role.stats.stat_line(&world.player_tables));
-                emit_datau_lines(role, false, &mut out);
-                out.push_str("ok datau_complete\n");
-                out
-            };
-            save_account_snapshot(world, &name);
-            out
-        }
-        "datau_reward" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let Some(choice) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
-                return "fail datau_reward <0..4>\n".to_string();
-            };
-            let now = world.frames.load(Ordering::Relaxed);
-            let out = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
-                };
-                let ready = role.stats.tasks.get(&DATAU_TASK_REWARD_READY).copied().unwrap_or(0);
-                if ready == 0 {
-                    return "msg Chưa hoàn thành nhiệm vụ Dã Tẩu để nhận thưởng!\nfail not_ready\n".to_string();
-                }
-                let streak = role.stats.tasks.get(&DATAU_TASK_STREAK).copied().unwrap_or(0) + 1;
-                role.stats.tasks.insert(DATAU_TASK_STREAK, streak);
-                role.stats.tasks.insert(DATAU_TASK_KIND, 0);
-                role.stats.tasks.insert(DATAU_TASK_TARGET, 0);
-                role.stats.tasks.insert(DATAU_TASK_NEED, 0);
-                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
-                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
-
-                let effective = if choice >= 4 { ((now + streak as u64) % 4) as u8 } else { choice };
-                let mut out = String::new();
-                match effective {
-                    0 => {
-                        let exp = (role.stats.level * 4000 + streak * 2500).max(5000);
-                        let lv_up = role.stats.add_exp(exp, &world.player_tables);
-                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +{exp} điểm Kinh nghiệm!\n"));
-                        if lv_up > 0 {
-                            out.push_str(&format!("msg Chúc mừng bạn đã lên cấp {}!\n", role.stats.level));
-                        }
-                    }
-                    1 => {
-                        let silver = 15_000 + streak * 5_000;
-                        role.stats.cash = role.stats.cash.saturating_add(silver);
-                        out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +{silver} lượng bạc!\n"));
-                    }
-                    2 => {
-                        let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                        let seed = now ^ (streak as u64 * 0x9E37);
-                        let item = world
-                            .item_catalog
-                            .roll_equip_drop(role.stats.level as i16, uid, seed)
-                            .unwrap_or_else(|| {
-                                world
-                                    .item_catalog
-                                    .make_lua_item(
-                                        0,
-                                        0,
-                                        0,
-                                        (role.stats.level as i32).clamp(1, 10),
-                                        (uid % 5) as u8,
-                                        uid,
-                                    )
-                                    .or_else(|| world.item_catalog.make_potion(uid, 0, 1, 1))
-                                    .unwrap_or_else(|| {
-                                        world.item_catalog.make_lua_item(0, 0, 0, 1, 0, uid).expect("fallback item")
-                                    })
-                            });
-                        let iname = item.name.clone();
-                        if role.stats.add_to_bag(item).is_ok() {
-                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được trang bị [{iname}]!\n"));
-                            out.push_str(&role.stats.inv_lines());
-                        } else {
-                            role.stats.cash = role.stats.cash.saturating_add(25_000);
-                            out.push_str("msg Hành trang đầy — Dã Tẩu đổi thưởng thành +25.000 lượng!\n");
-                        }
-                    }
-                    _ => {
-                        role.stats.attr_points = role.stats.attr_points.saturating_add(2);
-                        let granted = grant_town_portals(&world.item_catalog, &mut role.stats, 3, || {
-                            world.next_uid.fetch_add(1, Ordering::Relaxed)
-                        });
-                        if granted > 0 {
-                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng và +{granted} lá Thổ Địa Phù!\n"));
-                            out.push_str(&role.stats.inv_lines());
-                        } else {
-                            out.push_str(&format!("msg [Dã Tẩu #{streak}] Nhận được +2 điểm Tiềm năng!\n"));
-                        }
-                    }
-                }
-                out.push_str(&role.stats.stat_line(&world.player_tables));
-                emit_datau_lines(role, false, &mut out);
-                out.push_str(&format!("ok datau_reward {choice}\n"));
-                out
-            };
-            save_account_snapshot(world, &name);
-            out
-        }
-        "datau_cancel" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let out = {
-                let mut accounts = world.accounts.lock().expect("accounts");
-                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                    return "fail enter first\n".to_string();
-                };
-                role.stats.tasks.insert(DATAU_TASK_KIND, 0);
-                role.stats.tasks.insert(DATAU_TASK_TARGET, 0);
-                role.stats.tasks.insert(DATAU_TASK_NEED, 0);
-                role.stats.tasks.insert(DATAU_TASK_DONE, 0);
-                role.stats.tasks.insert(DATAU_TASK_REWARD_READY, 0);
-                let mut out = "msg Đã hủy nhiệm vụ Dã Tẩu hiện tại.\n".to_string();
-                emit_datau_lines(role, false, &mut out);
-                out.push_str("ok datau_cancel\n");
-                out
-            };
-            save_account_snapshot(world, &name);
-            out
+            if matches!(role.dialog, Some(ActiveDialog::GiveItem { .. })) {
+                role.dialog = None;
+            }
+            "dlg_close\nok dlg_give_cancel\n".to_string()
         }
         "say" => {
+            const MAX_CHAT_LEN_BYTES: usize = 255;
+            const CHAT_COOLDOWN_TICKS: u64 = 20;
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
             let channel = match parts.next().unwrap_or("all") {
-                c @ ("whisper" | "team" | "tong" | "faction") => c,
+                c @ ("near" | "whisper" | "team" | "tong" | "faction") => c,
                 _ => "all",
             };
             let text: String = parts.collect::<Vec<_>>().join(" ");
@@ -5469,12 +5379,18 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "ok say\n".to_string();
             }
             let clean = clean_line(&text);
+            if clean.len() > MAX_CHAT_LEN_BYTES {
+                return "msg Tin nhắn quá dài (tối đa 255 byte).\nfail msg_too_long\n".to_string();
+            }
+            let now = world.frames.load(Ordering::Relaxed);
             let mut accounts = world.accounts.lock().expect("accounts");
-            let (role_name, faction) = accounts
+            let Some((role_name, faction, my_world, my_x, my_y, last_chat_tick)) = accounts
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.name.clone(), r.stats.faction.clone()))
-                .unwrap_or_else(|| (name.clone(), String::new()));
+                .map(|r| (r.name.clone(), r.stats.faction.clone(), r.world, r.x, r.y, r.last_chat_tick))
+            else {
+                return "fail enter first\n".to_string();
+            };
             // Only the people of a channel may read it.
             let team = match channel {
                 "team" => {
@@ -5492,10 +5408,22 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 _ => Vec::new(),
             };
+            // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
+            if matches!(channel, "near" | "team" | "faction")
+                && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
+            {
+                return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
+            }
+            if matches!(channel, "near" | "team" | "faction") {
+                if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                    me.last_chat_tick = Some(now);
+                }
+            }
             let line = format!("chat {channel} {role_name} {clean}");
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
                 let reads = match channel {
+                    "near" => other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y),
                     "team" => team.contains(acct_name),
                     "faction" => other.stats.faction == faction,
                     _ => true,
