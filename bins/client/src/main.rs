@@ -4846,6 +4846,22 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
     }
 }
 
+/// Base heights above feet (`KNpc::PaintLife`) and head-top lift measured from SHXT 2006
+/// sprites (`MA_HD_*_ST01`/`FM_HD_*_ST01` vs `MA_HD_*_RD01`/`FM_HD_*_RD01`: +20..22 px).
+const PLAYER_HP_BASE_Y: f32 = 71.0;
+const PLAYER_NAME_BASE_Y: f32 = 82.0;
+const PLAYER_HORSE_LIFT: f32 = 22.0;
+const PLAYER_SIT_DROP: f32 = 26.0;
+
+/// Computes local `(hp_y, name_y)` above a player's feet for `(horse, sit_drop, jump_h)`.
+/// Sitting cannot apply while mounted, so `sit_drop` is ignored when `horse == true`.
+fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
+    let lift = if horse { PLAYER_HORSE_LIFT } else { 0.0 };
+    let drop = if horse { 0.0 } else { sit_drop.max(0.0) };
+    let delta = lift - drop + jump_h;
+    (PLAYER_HP_BASE_Y + delta, PLAYER_NAME_BASE_Y + delta)
+}
+
 fn sync_player_hp_bar(
     f: Res<Form>,
     stats: Res<hud_ui::PlayerStats>,
@@ -4864,7 +4880,7 @@ fn sync_player_hp_bar(
         .map(|p| {
             let sit = if p.sitting && !p.moving && p.attack_anim_t <= 0.0 && p.jump.is_none() {
                 let frac = (p.anim_t / player_res.cycle_secs(PlayerAction::Sit).max(0.1)).clamp(0.0, 1.0);
-                if frac >= 0.8 { 26.0 } else { 0.0 }
+                if frac >= 0.8 { PLAYER_SIT_DROP } else { 0.0 }
             } else {
                 0.0
             };
@@ -4872,8 +4888,7 @@ fn sync_player_hp_bar(
             (sit, jh)
         })
         .unwrap_or((0.0, 0.0));
-    let hp_y = 71.0 - sit_drop + jump_h;
-    let name_y = 82.0 - sit_drop + jump_h;
+    let (hp_y, name_y) = player_overhead_y(stats.horse, sit_drop, jump_h);
     for (mut tf, mut vis) in &mut bg_q {
         tf.translation.y = hp_y;
         *vis = if options.show_player_life {
@@ -5308,6 +5323,8 @@ fn sync_remote_players(
             continue;
         }
         remote.render_positions.insert(rp.id, pos);
+        let init_sit = if rp.mstate == "sit" { PLAYER_SIT_DROP } else { 0.0 };
+        let (hp_y, name_y) = player_overhead_y(rp.horse, init_sit, 0.0);
         let ent = commands
             .spawn((
                 Transform::from_xyz(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001),
@@ -5357,7 +5374,7 @@ fn sync_remote_players(
                         custom_size: Some(Vec2::new(SHOW_LIFE_WIDTH, SHOW_LIFE_HEIGHT)),
                         ..default()
                     },
-                    Transform::from_xyz(0.0, 71.0, 149.0),
+                    Transform::from_xyz(0.0, hp_y, 149.0),
                     Visibility::Hidden,
                     RemotePlayerHpBg(rp.id),
                 ));
@@ -5368,14 +5385,14 @@ fn sync_remote_players(
                         ..default()
                     },
                     bevy::sprite::Anchor::CENTER_LEFT,
-                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, 71.0, 150.0),
+                    Transform::from_xyz(-SHOW_LIFE_WIDTH * 0.5, hp_y, 150.0),
                     Visibility::Hidden,
                     RemotePlayerHpFill(rp.id),
                 ));
                 parent.spawn((
                     WorldText::new(rp.name.clone(), 12, hud_ui::camp_name_color(rp.camp)),
                     bevy::sprite::Anchor::BOTTOM_CENTER,
-                    Transform::from_xyz(0.0, 82.0, 150.0),
+                    Transform::from_xyz(0.0, name_y, 150.0),
                     RemotePlayerName(rp.id),
                 ));
             })
@@ -5442,37 +5459,53 @@ fn sync_remote_player_name_colors(
     options: Res<options::Options>,
     remote: Res<RemotePlayers>,
     team: Res<team_ui::TeamState>,
-    mut labels: Query<(&RemotePlayerName, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
-    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
-    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
+    marks: Query<&RemotePlayerMark, (Without<RemotePlayerName>, Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut labels: Query<(&RemotePlayerName, &mut Transform, &mut WorldText, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerHpFill>)>,
+    mut hp_bgs: Query<(&RemotePlayerHpBg, &mut Transform, &mut Visibility), (Without<RemotePlayerHpFill>, Without<RemotePlayerName>)>,
+    mut hp_fills: Query<(&RemotePlayerHpFill, &mut Transform, &mut Sprite, &mut Visibility), (Without<RemotePlayerHpBg>, Without<RemotePlayerName>)>,
 ) {
     let can_fight = |id: u32, camp: i32, other_pk: u8| -> bool {
         stats.fight_state != 0
             && pvp_block(&stats, camp, other_pk, remote.revenge == Some(id), team.has_member(id)).is_none()
     };
-    for (name, mut label, mut vis) in &mut labels {
+    let mut overhead: HashMap<u32, (f32, f32)> = HashMap::new();
+    for m in &marks {
+        let sit_drop = if m.mstate == "sit" { PLAYER_SIT_DROP } else { 0.0 };
+        // Remote jump height is already applied to the parent `RemotePlayerMark` transform.
+        overhead.insert(m.id, player_overhead_y(m.horse, sit_drop, 0.0));
+    }
+    for (name, mut tf, mut label, mut vis) in &mut labels {
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
         recolor(&mut label, hud_ui::camp_name_color(camp));
+        if let Some(&(_, name_y)) = overhead.get(&name.0) {
+            tf.translation.y = name_y;
+        }
         *vis = if options.show_player_name {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
     }
-    for (bg, mut vis) in &mut hp_bgs {
+    for (bg, mut tf, mut vis) in &mut hp_bgs {
         let camp = remote.camps.get(&bg.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
+        if let Some(&(hp_y, _)) = overhead.get(&bg.0) {
+            tf.translation.y = hp_y;
+        }
         *vis = if options.show_player_life && !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
     }
-    for (fill, mut sp, mut vis) in &mut hp_fills {
+    for (fill, mut tf, mut sp, mut vis) in &mut hp_fills {
         let camp = remote.camps.get(&fill.0).copied().unwrap_or(0);
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
+        if let Some(&(hp_y, _)) = overhead.get(&fill.0) {
+            tf.translation.y = hp_y;
+        }
         if options.show_player_life && !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
             let ratio = (hp.max(0) as f32 / hp_max.max(1) as f32).clamp(0.0, 1.0);
@@ -5793,5 +5826,38 @@ mod tests {
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
         assert_eq!(px_fatal, 17);
+    }
+
+    #[test]
+    fn player_overhead_y_handles_walk_horse_sit_and_jump() {
+        assert_eq!(player_overhead_y(false, 0.0, 0.0), (71.0, 82.0));
+        assert_eq!(player_overhead_y(true, 0.0, 0.0), (93.0, 104.0));
+        assert_eq!(player_overhead_y(false, PLAYER_SIT_DROP, 0.0), (45.0, 56.0));
+        assert_eq!(player_overhead_y(false, 0.0, 40.0), (111.0, 122.0));
+        // Sitting does not apply while mounted.
+        assert_eq!(player_overhead_y(true, PLAYER_SIT_DROP, 0.0), (93.0, 104.0));
+        // Jump height still adds when mounted.
+        assert_eq!(player_overhead_y(true, 0.0, 40.0), (133.0, 144.0));
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn player_horse_lift_matches_shxt_head_sprites_for_both_sexes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.is_dir() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let head_lift = |stand: &str, ride: &str| -> i32 {
+            let s = files.spr(stand).unwrap_or_else(|| panic!("missing {stand}"));
+            let r = files.spr(ride).unwrap_or_else(|| panic!("missing {ride}"));
+            let min_y = |spr: &jx_spr::Spr| spr.frames.iter().map(|fr| fr.offset_y as i32).min().unwrap();
+            min_y(&s) - min_y(&r)
+        };
+        let male = head_lift("spr/npcres/man/MA_HD_001_ST01.spr", "spr/npcres/man/MA_HD_001_RD01.spr");
+        let female = head_lift("spr/npcres/woman/FM_HD_001_ST01.spr", "spr/npcres/woman/FM_HD_001_RD01.spr");
+        assert!((20..=22).contains(&male), "unexpected male head lift: {male}");
+        assert!((20..=22).contains(&female), "unexpected female head lift: {female}");
+        assert!(PLAYER_HORSE_LIFT >= male as f32 && PLAYER_HORSE_LIFT >= female as f32);
     }
 }
