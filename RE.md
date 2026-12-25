@@ -637,6 +637,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KProtocolProcess::StoreMoneyCommand` | `0x080f1ee0` | Gọi `KPlayer::CheckTrading` (`0x080bf4b0`) trước khi gọi `KItemList::ExchangeMoney` (`0x08076f50`) |
+| `KItemList::ExchangeMoney` | `0x08076f50` | Từ chối chuyển tiền giữa hành trang và rương khi `m_FightMode != 0` |
+| `LuaOpenBox` | `0x0813ee70` | Chỉ mở rương khi `m_FightMode == 0` (offset `0x15a0`) |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
