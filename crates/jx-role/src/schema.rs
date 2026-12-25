@@ -83,6 +83,12 @@ pub struct ItemData {
     #[serde(default)]
     pub req_dex: i32,
     #[serde(default)]
+    pub req_vit: i32,
+    #[serde(default)]
+    pub req_eng: i32,
+    #[serde(default)]
+    pub req_series: Option<u8>,
+    #[serde(default)]
     pub req_faction: Option<u8>,
     pub quality: u8,
     pub price: i32,
