@@ -512,7 +512,7 @@ pub(super) fn compute_npc_hit_damage(
     elem_base: i32,
     elem: Option<crate::player::SkillElement>,
     seed: u64,
-) -> i32 {
+) -> crate::combat::HitResult {
     let channels = if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
         eval_dmg
             .elem_channels
@@ -529,14 +529,26 @@ pub(super) fn compute_npc_hit_damage(
         eval_dmg.series_damage_p,
     );
     let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
+    let crit = crit_phys > m_phys;
     let fatal_extra = crate::combat::apply_fatally_strike(
         npc.hp,
         eval_dmg.fatally_strike_pct,
         npc.phys_res,
         seed ^ 0xFA7A,
     );
+    let fatal = fatal_extra > 0;
     let total = (crit_phys + m_elem + fatal_extra).max(1);
-    apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1)
+    let dmg = apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
+    crate::combat::HitResult {
+        dmg,
+        elem: if m_elem > 0 {
+            crate::combat::HitResult::elem_token(elem)
+        } else {
+            "phys"
+        },
+        crit,
+        fatal,
+    }
 }
 
 pub(super) fn apply_skill_element_effect_inner(
@@ -621,7 +633,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     proj.eval_dmg.ignore_def,
                     proj.seed,
                 ) {
-                    let dmg = compute_npc_hit_damage(
+                    let hit_res = compute_npc_hit_damage(
                         npc,
                         now,
                         &proj.acct,
@@ -633,6 +645,8 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.elem,
                         proj.seed ^ 0xC817,
                     );
+                    let dmg = hit_res.dmg;
+                    let tokens = hit_res.tokens();
                     primary_dmg = Some(dmg);
                     npc.record_damage(&proj_key, dmg);
                     npc.hp = (npc.hp - dmg).max(0);
@@ -665,7 +679,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         });
                         npc.recover_gold_data();
                         role.pending_events
-                            .push(format!("hit {} {} 0 {}", proj.npc_id, dmg, hp_max));
+                            .push(format!("hit {} {} 0 {} {tokens}", proj.npc_id, dmg, hp_max));
                     } else {
                         if !matches!(npc.state, NpcState::Attack { .. }) {
                             npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
@@ -675,7 +689,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         }
                         npc.aggro = Some(proj.acct.clone());
                         role.pending_events.push(format!(
-                            "hit {} {} {} {}",
+                            "hit {} {} {} {} {tokens}",
                             proj.npc_id, dmg, npc.hp, npc.hp_max
                         ));
                     }
@@ -709,7 +723,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), proj.aoe_cells) {
                         continue;
                     }
-                    let sdmg = compute_npc_hit_damage(
+                    let hit_res = compute_npc_hit_damage(
                         other,
                         now,
                         &proj.acct,
@@ -721,6 +735,8 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.elem,
                         proj.seed ^ 0xC817 ^ (other.id as u64),
                     );
+                    let sdmg = hit_res.dmg;
+                    let tokens = hit_res.tokens();
                     other.record_damage(&proj_key, sdmg);
                     other.hp = (other.hp - sdmg).max(0);
                     role.stats
@@ -754,7 +770,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         });
                         other.recover_gold_data();
                         role.pending_events
-                            .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
+                            .push(format!("hit {} {} 0 {} {tokens}", other.id, sdmg, hp_max));
                     } else {
                         if !matches!(other.state, NpcState::Attack { .. }) {
                             other.try_do_hurt(now, now ^ ((other.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
@@ -764,7 +780,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         }
                         other.aggro = Some(proj.acct.clone());
                         role.pending_events.push(format!(
-                            "hit {} {} {} {}",
+                            "hit {} {} {} {} {tokens}",
                             other.id, sdmg, other.hp, other.hp_max
                         ));
                     }
@@ -1837,7 +1853,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.eval_dmg.ignore_def,
                         tseed,
                     ) {
-                        let dmg = compute_npc_hit_damage(
+                        let hit_res = compute_npc_hit_damage(
                             npc,
                             now,
                             &m.acct,
@@ -1849,6 +1865,8 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             m.elem,
                             tseed,
                         );
+                        let dmg = hit_res.dmg;
+                        let tokens = hit_res.tokens();
                         if crate::player::roll_skill_exp_gain(tseed) {
                             if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
                                 let leveled = {
@@ -1909,7 +1927,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             npc.recover_gold_data();
                             caster_pushes.push((
                                 m.acct.clone(),
-                                format!("hit {} {} 0 {}{srv}\n", npc.id, dmg, hp_max),
+                                format!("hit {} {} 0 {} {tokens}{srv}\n", npc.id, dmg, hp_max),
                             ));
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
@@ -1921,7 +1939,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             npc.aggro = Some(m.acct.clone());
                             caster_pushes.push((
                                 m.acct.clone(),
-                                format!("hit {} {} {} {}{srv}\n", npc.id, dmg, npc.hp, npc.hp_max),
+                                format!("hit {} {} {} {} {tokens}{srv}\n", npc.id, dmg, npc.hp, npc.hp_max),
                             ));
                         }
                         role.stat_dirty = true;
@@ -2074,7 +2092,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.eval_dmg.ignore_def,
                         tseed,
                     ) {
-                        let dmg = compute_npc_hit_damage(
+                        let hit_res = compute_npc_hit_damage(
                             npc,
                             now,
                             &m.acct,
@@ -2086,6 +2104,8 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             m.elem,
                             tseed,
                         );
+                        let dmg = hit_res.dmg;
+                        let tokens = hit_res.tokens();
                         if crate::player::roll_skill_exp_gain(tseed) {
                             if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
                                 let leveled = {
@@ -2145,7 +2165,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             });
                             npc.recover_gold_data();
                             role.pending_events
-                                .push(format!("hit {} {} 0 {}{srv}", npc.id, dmg, hp_max));
+                                .push(format!("hit {} {} 0 {} {tokens}{srv}", npc.id, dmg, hp_max));
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.try_do_hurt(now, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
@@ -2155,7 +2175,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             }
                             npc.aggro = Some(m.acct.clone());
                             role.pending_events.push(format!(
-                                "hit {} {} {} {}{srv}",
+                                "hit {} {} {} {} {tokens}{srv}",
                                 npc.id, dmg, npc.hp, npc.hp_max
                             ));
                         }

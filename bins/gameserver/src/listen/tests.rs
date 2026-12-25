@@ -3785,7 +3785,7 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
         assert_eq!(eval.phys_dmg, expected, "skill {id}");
         let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
         assert_eq!(
-            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7),
+            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7).dmg,
             expected,
         );
         defender.stats.life = defender.stats.life_max;

@@ -2104,11 +2104,16 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     let struck = if is_pure_curse {
         target.last_combat_tick = now;
-        Some(0)
+        Some(crate::combat::HitResult {
+            dmg: 0,
+            elem: "phys",
+            crit: false,
+            fatal: false,
+        })
     } else {
-        crate::pk::strike(&world.player_tables, attacker, attacker_name, target, &target_key, &blow)
+        crate::pk::strike_detailed(&world.player_tables, attacker, attacker_name, target, &target_key, &blow)
     };
-    let dmg = struck.unwrap_or(0);
+    let dmg = struck.map(|r| r.dmg).unwrap_or(0);
     if struck.is_some() && !is_pure_curse && crate::player::roll_skill_exp_gain(seed) {
         let leveled = sdef.and_then(|d| {
             let root = world.root.lock().expect("root");
@@ -2232,12 +2237,13 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
         format!(
             "msg Bạn đã thi triển bùa chú lên [{tname}]!\nok attack {target_hash}\n"
         )
-    } else if struck.is_none() {
-        format!("miss {target_hash}\nok attack {target_hash}\n")
-    } else {
+    } else if let Some(hit_res) = struck {
+        let tokens = hit_res.tokens();
         format!(
-            "hit {target_hash} {dmg} {thp} {thp_max}\nmsg Bạn đã tấn công [{tname}] gây {dmg} sát thương!\nok attack {target_hash}\n"
+            "hit {target_hash} {dmg} {thp} {thp_max} {tokens}\nmsg Bạn đã tấn công [{tname}] gây {dmg} sát thương!\nok attack {target_hash}\n"
         )
+    } else {
+        format!("miss {target_hash}\nok attack {target_hash}\n")
     }
 }
 
@@ -3787,10 +3793,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
 
             enum CombatStep {
-                Hit { dmg: i32, hp: i32, hp_max: i32 },
+                Hit {
+                    dmg: i32,
+                    hp: i32,
+                    hp_max: i32,
+                    tokens: String,
+                },
                 Kill {
                     dmg: i32,
                     hp_max: i32,
+                    tokens: String,
                     ev: NpcDeathEvent,
                 },
                 Miss,
@@ -4267,7 +4279,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         eval_dmg.ignore_def,
                         seed,
                     ) {
-                        let dmg = compute_npc_hit_damage(
+                        let hit_res = compute_npc_hit_damage(
                             npc,
                             now,
                             &name,
@@ -4279,6 +4291,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             elem,
                             seed ^ 0xC817,
                         );
+                        let dmg = hit_res.dmg;
+                        let tokens = hit_res.tokens();
                         if crate::player::roll_skill_exp_gain(seed ^ 0xC817) {
                             if let Some(dsdef) = sdef {
                                 let leveled = {
@@ -4310,6 +4324,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             let kill_step = CombatStep::Kill {
                                 dmg,
                                 hp_max: npc.hp_max,
+                                tokens,
                                 ev: NpcDeathEvent {
                                     acct: name.clone(),
                                     npc_id: npc.id,
@@ -4352,6 +4367,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 dmg,
                                 hp: npc.hp,
                                 hp_max: npc.hp_max,
+                                tokens,
                             }
                         }
                     } else {
@@ -4384,7 +4400,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
                             continue;
                         }
-                        let sdmg = compute_npc_hit_damage(
+                        let hit_res = compute_npc_hit_damage(
                             other,
                             now,
                             &name,
@@ -4396,6 +4412,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             elem,
                             seed ^ 0xC817 ^ (other.id as u64),
                         );
+                        let sdmg = hit_res.dmg;
+                        let tokens = hit_res.tokens();
                         other.record_damage(&atk_key, sdmg);
                         other.hp = (other.hp - sdmg).max(0);
                         role.stats
@@ -4429,7 +4447,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             });
                             other.recover_gold_data();
                             role.pending_events
-                                .push(format!("hit {} {} 0 {}", other.id, sdmg, hp_max));
+                                .push(format!("hit {} {} 0 {} {tokens}", other.id, sdmg, hp_max));
                         } else {
                             if !matches!(other.state, NpcState::Attack { .. }) {
                                 other.try_do_hurt(now, now ^ ((other.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
@@ -4439,7 +4457,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             }
                             other.aggro = Some(name.clone());
                             role.pending_events.push(format!(
-                                "hit {} {} {} {}",
+                                "hit {} {} {} {} {tokens}",
                                 other.id, sdmg, other.hp, other.hp_max
                             ));
                         }
@@ -4488,11 +4506,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     CombatStep::Miss => {
                         out.push_str(&format!("miss {npc_id}\n"));
                     }
-                    CombatStep::Hit { dmg, hp, hp_max } => {
-                        out.push_str(&format!("hit {npc_id} {dmg} {hp} {hp_max}\n"));
+                    CombatStep::Hit { dmg, hp, hp_max, tokens } => {
+                        out.push_str(&format!("hit {npc_id} {dmg} {hp} {hp_max} {tokens}\n"));
                     }
-                    CombatStep::Kill { dmg, hp_max, ev } => {
-                        out.push_str(&format!("hit {npc_id} {dmg} 0 {hp_max}\n"));
+                    CombatStep::Kill { dmg, hp_max, tokens, ev } => {
+                        out.push_str(&format!("hit {npc_id} {dmg} 0 {hp_max} {tokens}\n"));
                         apply_npc_death_rewards(
                             world,
                             now,

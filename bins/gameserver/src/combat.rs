@@ -1833,6 +1833,38 @@ pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
     }
 }
 
+/// Element & crit/fatal metadata emitted alongside `hit` packets for floating damage styling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HitResult {
+    pub dmg: i32,
+    pub elem: &'static str,
+    pub crit: bool,
+    pub fatal: bool,
+}
+
+impl HitResult {
+    pub fn elem_token(elem: Option<crate::player::SkillElement>) -> &'static str {
+        match elem {
+            Some(crate::player::SkillElement::Fire) => "fire",
+            Some(crate::player::SkillElement::Cold) => "cold",
+            Some(crate::player::SkillElement::Light) => "light",
+            Some(crate::player::SkillElement::Poison) => "poison",
+            None => "phys",
+        }
+    }
+
+    pub fn tokens(&self) -> String {
+        let mut out = format!("elem={}", self.elem);
+        if self.crit {
+            out.push_str(" crit");
+        }
+        if self.fatal {
+            out.push_str(" fatal");
+        }
+        out
+    }
+}
+
 /// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `FatallyStrike` at `0xe4`):
 /// returns extra HP damage equal to `(max(0, 100 - res_pct) * (target_life / 4)) / 100` on hit.
 pub fn apply_fatally_strike(target_life: i32, pct: i32, res_pct: i32, seed: u64) -> i32 {
@@ -4853,5 +4885,32 @@ pc\战斗_wul20_罗宵七鬼.lua"
         // Over max after counter (140 > 75, counter -60 -> res = 80 > eff_max 67):
         // ((80 - 67) * (95 - 67)) / 400 + 67 = (13 * 28) / 400 + 67 = 67 -> 330 dmg.
         assert_eq!(mitigate_channel(1000, 140, 0, -60, MIN_RESIST_FLOOR, 75), 330);
+    }
+
+    #[test]
+    fn hit_result_tokens_include_elem_crit_and_fatal() {
+        let normal = HitResult {
+            dmg: 120,
+            elem: HitResult::elem_token(Some(crate::player::SkillElement::Fire)),
+            crit: false,
+            fatal: false,
+        };
+        assert_eq!(normal.tokens(), "elem=fire");
+
+        let crit_only = HitResult {
+            dmg: 240,
+            elem: HitResult::elem_token(None),
+            crit: true,
+            fatal: false,
+        };
+        assert_eq!(crit_only.tokens(), "elem=phys crit");
+
+        let both = HitResult {
+            dmg: 480,
+            elem: HitResult::elem_token(Some(crate::player::SkillElement::Cold)),
+            crit: true,
+            fatal: true,
+        };
+        assert_eq!(both.tokens(), "elem=cold crit fatal");
     }
 }
