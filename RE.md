@@ -980,3 +980,18 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KNpc::OnSpecial1()` | `0x0809cae0` | Tại mốc `IsReachFrame(this, 60)` (`0x3c`), cast skill con ở cấp của skill cha. | `listen/commands.rs` (`missles_form == 8`), `listen/combat_tick.rs` (`tick_pending_melee`) |
 | `KNpc::OnRunAttack()` | `0x0809b880` | Chờ `uVar1 <= GetMissleGenerateTime(0)` rồi mới cast skill con ở cấp của skill cha (`GetMissleGenerateTime(0) + 2` khung). | `listen/commands.rs` (`missles_form == 11`), `listen/combat_tick.rs` (`tick_pending_melee`) |
 | `KSkill::GetMissleGenerateTime(nNo)` | `0x08100bd0` | `SAMETIME` (`1`) = `WaitTime + MslsGenerateData`; `ORDER` (`2`) = `WaitTime + nNo * MslsGenerateData`; hỗ trợ `RANDONORDER` (`3`), `RANDONSAME` (`4`), `CENTEREXTENDLINE` (`5`). | `player.rs` (`missle_generate_time`), `client/src/hud_ui.rs` (`melee_combo_interval_secs`) |
+
+---
+
+## Phần 19 - Điều kiện mục tiêu, vũ khí, ngựa và kiểu thi triển (`#249`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KSkill::CanCastSkill(nLauncher, &nParam1, &nParam2)` | `0x08101010` | **Tọa độ (`nParam1 != -1`):** `TargetSelf` ghi đè mục tiêu về chính mình; ngược lại `TargetOnly` từ chối (`0`). **Thực thể (`nParam1 == -1`):** `TargetSelf` + `relation_self` cho qua; ngược lại `TargetNoNpc` chặn `m_Kind != 1`; `TargetEnemy` + `relation_enemy` cho qua; `TargetAlly` chặn dialoger (`m_Kind == 2`), nhận `relation_ally` / `relation_self` (khi có `TargetSelf`) / `relation_none` (khi có `TargetOther`). **Vũ khí (`m_nEquiptLimited`):** `-2` bất kỳ; `detail == 0 && particular == 6` hoặc `detail == -1` → `-1` (tay không); `detail == 1` → `particular + 100`. **Ngựa (`m_nHorseLimited`):** `0` bất kỳ, `1` cấm cưỡi ngựa, `2` bắt buộc cưỡi ngựa, giá trị khác từ chối. **Tầm đánh:** `SkillStyle == 0` với `MisslesForm` trong `{0, 5, 6}` (bitmask `0x61`), hoặc `{1, 2}` (`0x06`) khi `TargetOnly && target_is_entity`, hoặc `{3}` (`0x08`) khi `Param1 == 1`; `SkillStyle` `2`/`4` luôn kiểm tra tầm. | `player.rs` (`check_target`, `check_weapon`, `check_horse`, `checks_cast_range`), `listen/commands.rs` (`attack`, `attack_player_target`, `aura`) |
+| `KNpc::DoSkill(nX, nY)` | `0x0809c320` | Chặn `m_FightMode == 0` nếu skill không cho dùng trong vùng an toàn; gọi `CanCastSkill` trước khi trừ chi phí (`Cost`); chỉ dispatch `SkillStyle < 5` hoặc `0x0e` qua `DoOrdinSkill` (và `0x0d` qua vtable riêng). | `listen/commands.rs` |
+| `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | `SkillStyle == 1` gọi `CastMeleeSkill`; ngược lại chọn `do_attack` (`IsPhysical != 0`) hoặc `do_magic` (`IsPhysical == 0`). | `listen/commands.rs` |
+
+- **`TargetObj`:** Không được kiểm tra trong `CanCastSkill` (`0x08101010`), `DoSkill` (`0x0809c320`) hay `DoOrdinSkill` (`0x0809c160`), và `data/client/settings/skills.txt` có **0** dòng `TargetObj=1` → không thêm chốt giả cho đồ vật.
+- **Lệnh `aura`:** Tắt (`aura 0`) luôn được phép dù sai vũ khí/ngựa; bật phải qua `check_horse` và `check_weapon`.

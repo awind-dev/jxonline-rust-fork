@@ -1775,6 +1775,14 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                     "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                 );
             }
+            let tgt = crate::player::SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: crate::player::SkillRelation::Enemy,
+            };
+            if let Err(code) = d.check_target(tgt) {
+                return format!("fail {code}\n");
+            }
         }
     }
     let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
@@ -3322,6 +3330,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         role.active_aura = None;
                         let ids = active_visual_state_ids(role, &world.player_tables, now);
                         ("ok aura 0\n".to_string(), role.world, format!("pcurse {self_hash} {}\n", format_curses_field(&ids)))
+                    } else if let Some(err_msg) = sdef.and_then(|d| d.check_horse(role.stats.horse).err()) {
+                        return format!("msg {err_msg}\nfail horse_limit\n");
+                    } else if let Some(req_wp) = sdef.and_then(|d| d.check_weapon(role.stats.equipped_weapon_code()).err()) {
+                        return format!(
+                            "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                        );
                     } else {
                         let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
                         role.active_aura = Some((skill_id, lv));
@@ -3454,6 +3468,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             return format!(
                                 "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                             );
+                        }
+                        let tgt = crate::player::SkillTarget::Entity {
+                            is_player: false,
+                            is_dialoger: false,
+                            relation: crate::player::SkillRelation::Enemy,
+                        };
+                        if let Err(code) = d.check_target(tgt) {
+                            return format!("fail {code}\n");
                         }
                     }
                 }

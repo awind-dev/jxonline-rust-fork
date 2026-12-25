@@ -123,10 +123,34 @@ pub struct SkillDef {
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
+    /// `Skills.txt` `TargetOther`: allows neutral (`relation_none`) targets when `TargetAlly` is set.
+    pub target_other: bool,
+    /// `Skills.txt` `TargetOnly`: forbids coordinate casts unless `TargetSelf` rewrites target to self.
+    pub target_only: bool,
+    /// `Skills.txt` `TargetNoNpc`: forbids targeting non-player NPCs (`m_Kind != 1`).
+    pub target_no_npc: bool,
     /// `Skills.txt` `Series`: `-1` = no element, `0..=4` = Kim/Mộc/Thủy/Hỏa/Thổ.
     pub series: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillRelation {
+    Self_,
+    Ally,
+    Enemy,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillTarget {
+    Coord,
+    Entity {
+        is_player: bool,
+        is_dialoger: bool,
+        relation: SkillRelation,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,9 +313,66 @@ impl SkillDef {
 
     pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
         match self.horse_limit {
-            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
-            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
-            _ => Ok(()),
+            0 => Ok(()),
+            1 if !on_horse => Ok(()),
+            1 => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if on_horse => Ok(()),
+            2 => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Err("Trạng thái cưỡi ngựa không hợp lệ cho kỹ năng này."),
+        }
+    }
+
+    /// Mirrors `KSkill::CanCastSkill` (`0x08101010`) target/coordinate/relation matrix.
+    /// Returns the effective target (rewriting `Coord` to `Self_` when `target_self` is set).
+    pub fn check_target(&self, target: SkillTarget) -> Result<SkillTarget, &'static str> {
+        match target {
+            SkillTarget::Coord => {
+                if self.target_self {
+                    Ok(SkillTarget::Entity {
+                        is_player: true,
+                        is_dialoger: false,
+                        relation: SkillRelation::Self_,
+                    })
+                } else if self.target_only {
+                    Err("target_only")
+                } else {
+                    Ok(SkillTarget::Coord)
+                }
+            }
+            SkillTarget::Entity { is_player, is_dialoger, relation } => {
+                if self.target_self && relation == SkillRelation::Self_ {
+                    return Ok(target);
+                }
+                if self.target_no_npc && !is_player {
+                    return Err("target_no_npc");
+                }
+                if self.target_enemy && relation == SkillRelation::Enemy {
+                    return Ok(target);
+                }
+                if self.target_ally && !is_dialoger {
+                    if relation == SkillRelation::Ally
+                        || (self.target_self && relation == SkillRelation::Self_)
+                        || (self.target_other && relation == SkillRelation::None)
+                    {
+                        return Ok(target);
+                    }
+                }
+                Err("invalid_target")
+            }
+        }
+    }
+
+    /// Mirrors `KSkill::CanCastSkill` (`0x08101010`) range-check bitmask.
+    pub fn checks_cast_range(&self, target_is_entity: bool) -> bool {
+        match self.skill_style {
+            0 => match self.missles_form {
+                0 | 5 | 6 => true,
+                1 | 2 => self.target_only && target_is_entity,
+                3 => self.param1 == 1,
+                _ => false,
+            },
+            2 | 4 => true,
+            _ => false,
         }
     }
 
@@ -1331,6 +1412,9 @@ impl PlayerTables {
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
+                let target_other = tab.get_int(row, "TargetOther", 0) != 0;
+                let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
+                let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
                 for idx in 1..=20 {
@@ -1406,6 +1490,9 @@ impl PlayerTables {
                         target_self,
                         target_ally,
                         target_enemy,
+                        target_other,
+                        target_only,
+                        target_no_npc,
                         series,
                         lvl_set_script,
                         lvl_settings,
@@ -6562,5 +6649,127 @@ mod tests {
         let s326 = tables.skill_def(326).unwrap();
         assert!(s322.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
         assert!(!s326.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn can_cast_target_matrix_and_weapon_horse_gates_249() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let base = tables.skill_def(339).expect("skill 339").clone();
+
+        // 1. TargetOnly + !TargetSelf rejects coordinate casts; TargetSelf rewrites Coord -> Self_.
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_only = true;
+        assert_eq!(s.check_target(SkillTarget::Coord), Err("target_only"));
+        s.target_only = false;
+        assert_eq!(s.check_target(SkillTarget::Coord), Ok(SkillTarget::Coord));
+        s.target_self = true;
+        assert_eq!(
+            s.check_target(SkillTarget::Coord),
+            Ok(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Self_,
+            })
+        );
+
+        // 2. TargetNoNpc blocks non-player NPCs but allows players.
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_enemy = true;
+        s.target_no_npc = true;
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: false,
+                is_dialoger: false,
+                relation: SkillRelation::Enemy,
+            }),
+            Err("target_no_npc")
+        );
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Enemy,
+            })
+            .is_ok());
+
+        // 3. Ally / Dialoger / Neutral (`TargetOther`).
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_enemy = false;
+        s.target_ally = true;
+        s.target_other = false;
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Ally,
+            })
+            .is_ok());
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: false,
+                is_dialoger: true,
+                relation: SkillRelation::Ally,
+            }),
+            Err("invalid_target")
+        );
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::None,
+            }),
+            Err("invalid_target")
+        );
+        s.target_other = true;
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::None,
+            })
+            .is_ok());
+
+        // 4. HorseLimit (0 any, 1 forbid mounted, 2 require mounted, other rejected).
+        let mut s = base.clone();
+        s.horse_limit = 0;
+        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_ok());
+        s.horse_limit = 1;
+        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_err());
+        s.horse_limit = 2;
+        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_ok());
+        s.horse_limit = 9;
+        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_err());
+
+        // 5. Range check bitmask (`KSkill::CanCastSkill` `0x08101010`).
+        let mut s = base.clone();
+        s.skill_style = 0;
+        s.missles_form = 0;
+        assert!(s.checks_cast_range(false));
+        s.missles_form = 1;
+        s.target_only = false;
+        assert!(!s.checks_cast_range(true));
+        s.target_only = true;
+        assert!(s.checks_cast_range(true) && !s.checks_cast_range(false));
+        s.missles_form = 3;
+        s.param1 = 0;
+        assert!(!s.checks_cast_range(false));
+        s.param1 = 1;
+        assert!(s.checks_cast_range(false));
+        s.skill_style = 2;
+        assert!(s.checks_cast_range(false));
+        s.skill_style = 3;
+        assert!(!s.checks_cast_range(true));
+
+        // 6. Real Skills.txt loads `TargetOnly` / `TargetNoNpc` flags.
+        let target_only_count = tables.skills.values().filter(|sk| sk.target_only).count();
+        let target_no_npc_count = tables.skills.values().filter(|sk| sk.target_no_npc).count();
+        assert!(target_only_count > 100, "expected >100 TargetOnly rows, got {target_only_count}");
+        assert!(target_no_npc_count >= 1, "expected >=1 TargetNoNpc row, got {target_no_npc_count}");
     }
 }
