@@ -91,6 +91,13 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
 
 **Abandoned work.** If a claimed issue has no PR and no comment for 14 days, tell the user. Do not take it over yourself.
 
+**PR review flow.** Use GitHub's native signals so reviewers and AI agents can immediately pick the right PRs without scanning every thread:
+
+- **Skip** draft PRs and your own PRs unless explicitly asked.
+- **First review:** pick open, non-draft PRs with no review yet and green CI (`test`).
+- **After `CHANGES_REQUESTED`:** when the author pushes fixes, re-request review on GitHub (if possible) and post a short comment mentioning `@<reviewer>`.
+- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
+
 ## Runtime data
 
 - Do not commit runtime data such as `data/client/skill_binds/` (already in `.gitignore`).
