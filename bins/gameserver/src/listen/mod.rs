@@ -493,12 +493,6 @@ impl Role {
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect::<BTreeMap<_, _>>(),
-            task_temps: self
-                .stats
-                .task_temps
-                .iter()
-                .map(|(&k, &v)| (k, v))
-                .collect::<BTreeMap<_, _>>(),
             event_items: self
                 .stats
                 .event_items
@@ -595,7 +589,7 @@ impl Role {
             }
         }
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
-        stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
+        stats.task_temps.clear();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
