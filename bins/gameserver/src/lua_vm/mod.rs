@@ -1034,8 +1034,19 @@ thread_local! {
     static GIVE_ITEMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn set_give_items(uids: Vec<u32>) {
-    GIVE_ITEMS.with(|g| *g.borrow_mut() = uids);
+pub struct GiveItemsGuard(Vec<u32>);
+
+impl Drop for GiveItemsGuard {
+    fn drop(&mut self) {
+        GIVE_ITEMS.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_give_items(uids: Vec<u32>) -> GiveItemsGuard {
+    let prev = GIVE_ITEMS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), uids));
+    GiveItemsGuard(prev)
 }
 
 pub struct LuaWorldSnapshotGuard(LuaWorldSnapshot);

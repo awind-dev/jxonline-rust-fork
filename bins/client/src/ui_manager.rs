@@ -781,16 +781,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<DaTauPanelRoot>,
         ),
     >,
-    datau_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<DaTauPanelRoot>,
-            Without<QuestPanel>,
-            Without<AutoSettingsPanelRoot>,
-        ),
-    >,
 }
 
 /// Applies [`UiLayoutMetrics`] to the docked panels on every frame. The bag, the chest, the
@@ -806,10 +796,6 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
         n.top = Val::Px(m.left_dock_top);
     }
     for mut n in &mut p.auto_q {
-        n.left = Val::Px(m.left_dock_left);
-        n.top = Val::Px(m.left_dock_top);
-    }
-    for mut n in &mut p.datau_q {
         n.left = Val::Px(m.left_dock_left);
         n.top = Val::Px(m.left_dock_top);
     }

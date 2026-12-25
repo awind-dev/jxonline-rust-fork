@@ -421,8 +421,39 @@ impl BgmStream {
     }
 }
 
+/// Extracts the raw MP3 payload from a RIFF/WAVE file encoded with format tag `0x0055`
+/// (MPEG Layer 3 inside `.wav`, e.g. `\sound\skill\推山填海.wav`).
+fn extract_riff_mp3_payload(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut is_mp3 = false;
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && data_end - data_start >= 2 {
+            let tag = u16::from_le_bytes(bytes[data_start..data_start + 2].try_into().ok()?);
+            is_mp3 = tag == 0x0055;
+        } else if id == b"data" && is_mp3 && data_end > data_start {
+            return Some(bytes[data_start..data_end].to_vec());
+        }
+        pos = data_start.saturating_add(size + (size & 1));
+    }
+    None
+}
+
 pub(crate) fn decode_sfx_44100(bytes: Vec<u8>, hint_ext: Option<&str>) -> Result<Vec<f32>, String> {
-    let (mut format, mut decoder, track_id, mut src_rate) = open_format(Arc::from(bytes), hint_ext)?;
+    let mp3_fallback = extract_riff_mp3_payload(&bytes);
+    let (mut format, mut decoder, track_id, mut src_rate) = match open_format(Arc::from(bytes), hint_ext) {
+        Ok(ok) => ok,
+        Err(err) => match mp3_fallback {
+            Some(mp3) => open_format(Arc::from(mp3), Some("mp3"))?,
+            None => return Err(err),
+        },
+    };
     let mut raw: Vec<f32> = Vec::new();
     loop {
         match format.next_packet() {
@@ -1662,5 +1693,23 @@ mod tests {
             }
             assert!(peak > 0.001, "{mp3} decoded silent (peak={peak})");
         }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn decodes_mp3_in_wav_sfx() {
+        let Some(files) = client_files() else { return };
+        let wav = r"\sound\skill\推山填海.wav";
+        let bytes = files.read(wav).expect("mp3-in-wav file present");
+        assert!(
+            extract_riff_mp3_payload(&bytes).is_some(),
+            "expected RIFF format tag 0x0055"
+        );
+        let samples = decode_sfx_44100(bytes, Some("wav")).expect("mp3-in-wav decode");
+        assert!(samples.len() > 1000, "{wav} decoded too short");
+        assert!(
+            samples.iter().any(|&s| s.abs() > 0.001),
+            "{wav} decoded silent"
+        );
     }
 }

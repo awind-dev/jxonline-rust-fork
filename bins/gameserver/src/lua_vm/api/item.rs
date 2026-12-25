@@ -296,6 +296,10 @@ lua_cb!(cb_get_give_item_unit, |_ctx, lib, l| {
 });
 
 lua_cb!(cb_get_item_prop, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemProp` (`0x081399a0`): returns
+    // (genre, detail, particular, level, series, nLuck).
+    // Note: `ItemInstance` does not currently store `m_GeneratorParam.nLuck` (+0x200);
+    // `seasonnpc.lua` / `tasklink_head.lua` ignore `nLuck`, so the 6th return value is 0.
     let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
     if let Some(it) = ctx.player.stats.bag.iter().find(|it| it.uid == uid) {
         (lib.pushinteger)(l, it.genre as i64);
@@ -314,10 +318,21 @@ lua_cb!(cb_get_item_prop, |ctx, lib, l| {
 });
 
 lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemMagicAttrib` (`0x08138770`): only equipment (`genre == 0`)
+    // and 1-based slot index `1..=6` return (nAttribType, nValue[0], nValue[1], nValue[2]).
+    // Note: `MagicLine` stores `(attr_id, val, param3)` without `nValue[1]` (`p2` at +0x08),
+    // and `tasklink_head.lua` only compares `magictype` and `p1`, so `p2` returns 0.
     let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
     let idx = (lib.tointegerx)(l, 2, ptr::null_mut());
-    if let Some(m) = (idx >= 1)
-        .then(|| ctx.player.stats.bag.iter().find(|it| it.uid == uid))
+    if let Some(m) = (1..=6)
+        .contains(&idx)
+        .then(|| {
+            ctx.player
+                .stats
+                .bag
+                .iter()
+                .find(|it| it.uid == uid && it.genre == crate::item::ITEM_GENRE_EQUIP)
+        })
         .flatten()
         .and_then(|it| it.magic.get(idx as usize - 1))
     {
@@ -334,14 +349,14 @@ lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
 });
 
 lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaRemoveItemByIndex` (`0x081270e0`): calls
+    // `KItemList::Remove(int)` (`0x0807af60`) and `KItemSet::Remove(idx, player, 0x0d, 1)`
+    // (`0x080825b0`). Removes the entire `KItem` slot/stack from the player's inventory
+    // (does not decrement count by 1, and is not restricted to `GIVE_ITEMS`).
     let uid = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
     let mut removed = false;
     if let Some(pos) = ctx.player.stats.bag.iter().position(|it| it.uid == uid) {
-        if ctx.player.stats.bag[pos].count > 1 {
-            ctx.player.stats.bag[pos].count -= 1;
-        } else {
-            ctx.player.stats.bag.remove(pos);
-        }
+        ctx.player.stats.bag.remove(pos);
         removed = true;
     }
     (lib.pushinteger)(l, i64::from(removed));

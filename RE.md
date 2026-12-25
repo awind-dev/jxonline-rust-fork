@@ -998,3 +998,26 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+- **Mốc thả đạn `60%` hoạt ảnh:**
+  - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
+
+---
+
+## Phần 20 - Chuỗi nhiệm vụ Dã Tẩu & Lua API bổ sung (`#369`)
+
+Đối chiếu trực tiếp từ `re/dump/lua_functions.txt`, `re/dump/core_functions.txt` và mã máy `re/dump/jx_linux_y`:
+
+| Lua API | Địa chỉ (`jx_linux_y`) | Hàm C++ gốc | Hành vi & ghi chú cài đặt Rust |
+|---|---|---|---|
+| `Prise` | `0x08130740` | `LuaPriseUI` | Hộp thoại chọn 3 phần thưởng (`"<label>/<icon>/<args>/<callback>"`), phát `prise_open` với `LuaDialog::Prise` (`lua_vm/api/dialog.rs`). |
+| `GetByte` | `0x081172a0` | `LuaGetByte` | Đọc byte 1-based (`1..=4`) từ số nguyên 32-bit (`lua_vm/api/misc.rs`). |
+| `SetByte` | `0x081171e0` | `LuaSetByte` | Ghi byte 1-based (`1..=4`) vào số nguyên 32-bit (`lua_vm/api/misc.rs`). |
+| `SetRandSeed` | `0x0812d140` | `LuaRandSeed` | Đặt seed RNG cho `C_Random` (`lua_vm/api/misc.rs`). |
+| `C_Random` | `0x0811c6a0` | `LuaC_Random` | Sinh số ngẫu nhiên theo seed (`lua_vm/api/misc.rs`). |
+| `GetGiveItemUnit` | `0x08126fd0` | `Lua_GetGiveItemUnit` | Lấy UID vật phẩm nộp ở chỉ số 1-based từ `GIVE_ITEMS` (dọn an toàn bằng RAII `GiveItemsGuard` / `push_give_items`, `lua_vm/mod.rs`, `lua_vm/api/item.rs`). |
+| `GetItemProp` | `0x081399a0` | `LuaGetItemProp` | Trả `(genre, detail, particular, level, series, nLuck)`. `ItemInstance` hiện chưa lưu `m_GeneratorParam.nLuck` (`+0x200`) và `seasonnpc.lua`/`tasklink_head.lua` không đọc `nLuck`, nên giá trị thứ 6 trả `0`. |
+| `GetItemMagicAttrib` | `0x08138770` | `LuaGetItemMagicAttrib` | Chỉ trang bị (`genre == 0`) và chỉ số `1..=6` mới trả `(nAttribType, nValue[0], nValue[1], nValue[2])`; ngược lại trả `0, 0, 0, 0`. `MagicLine` hiện chỉ lưu `(attr_id, val, param3)` và `tasklink_head.lua` chỉ so sánh `magictype` và `p1`, nên `nValue[1]` (`p2` tại `+0x08`) trả `0`. |
+| `RemoveItemByIndex` | `0x081270e0` | `LuaRemoveItemByIndex` | Gọi `KItemList::Remove(int)` (`0x0807af60`) rồi `KItemSet::Remove(idx, player, 0x0d, 1)` (`0x080825b0`). Xóa toàn bộ slot/stack `KItem` khỏi hành trang người chơi (không trừ `count` đi 1 và không giới hạn chỉ trong `GIVE_ITEMS`). |
+| `GetAccount` | `0x08122b20` | `LuaGetAccountName` | Trả tên tài khoản hiện tại của nhân vật (`lua_vm/api/player.rs`). |
+| `WriteLog` | `0x08130200` | `LuaWriteLog` | Ghi log script qua `tracing` (`lua_vm/api/misc.rs`). |
+| `GetTiredDegree` | `0x081243d0` | `LuaGetTiredDegree` | Trả `0` (trạng thái sung sức, không áp dụng hệ thống giới hạn giờ chơi đời sau) (`lua_vm/api/player.rs`). |
