@@ -1431,3 +1431,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KNpcAttribModify::DynamicMagicShieldV` | `0x080acb80` | Slot `0xb5` (`181`): cộng `pMagic->nValue[0]` vào `m_CurrentDynamicMagicShield`. Trong dữ liệu SHXT 2006 (`kunlun.lua`, `Skills.txt`), skill `630` ghi tên `magicshield` (giá trị `50` / `230` / `370` / `550` ở cấp `1` / `10` / `15` / `20`, `v2 = -1`). | `aura.rs` (`extract_timed_bonus_from_attrs` đọc `dynamicmagicshield_v` và `magicshield`), `player.rs` (`dynamic_magic_shield`, attr `181`) |
 | `KNpc::ReceiveDamage` | `0x080a1dd0` | Tính `nTotalDamage` là tổng trung bình `(min + max) / 2` dương của 4 kênh không phải độc (`damage_physics`, `damage_cold`, `damage_fire`, `damage_light`; bỏ qua `7 = damage_poison`). Truyền `&local_1c` cho các kênh này và `NULL` cho độc sát và phản đòn. | `combat.rs` (`damage_channels`, `apply_npc_skill_hit_to_player_with_team`), `pk.rs` (`strike_detailed`) |
 | `KNpc::CalcDamage` | `0x0809e790` | Khi `m_CurrentDynamicMagicShield > 0` và `nTotalDamage > 0`, giảm từng phần **trước khi tính kháng**: `dmg = dmg - (shield * avg) / nTotalDamage`, nếu `<= 0` thì giữ `1` cho phần đó. Khiên **không** bị tiêu hao. Không áp `returnres_p` (ngoài phạm vi SHXT). | `combat.rs` (`apply_dynamic_magic_shield`), `client/src/skill_tooltip.rs` (fallback `dynamicmagicshield_v` ↔ `magicshield`) |
+
+---
+
+## Điều kiện nâng cấp skill theo `LevelUpScript` (`#329`)
+
+Đối chiếu `KPlayer::AddSkillPoint` (`0x080ca3e0`) trong `re/dump/jx_linux_y`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::AddSkillPoint` | `0x080ca3e0` | Tìm skill trong `KSkillList` (`FindSame`), kiểm tra cờ không nâng cấp được và `IsExpSkill` (nếu `0` thì kiểm tra đủ điểm `m_nSkillPoint >= nAddPoint`). Lấy `ISkill::GetSkillLevelUpScriptId()` (vtable `+0x54`): nếu `!= 0`, gọi `KPlayer::ExecuteScript(scriptId, "main", nAddPoint, 0)`, đọc lại cấp từ `KSkillList`, gửi gói đồng bộ `0x5e` và **thoát ngay** (không chạy kiểm tra `max_level`, `req_level` hay `IncreaseLevel` / trừ điểm trong C++). Script tự gọi `AddMagic`, `AddMagicPoint(-1)` và `Msg2Player`. | `player.rs` (`SkillDef::level_up_script`), `listen/commands.rs` (`add_skill_with_script`) |
+| `KSkill::GetSkillLevelUpScriptId` | `0x08107e30` | Trả `m_dwSkillLevelUpScriptID` đọc từ cột `LevelUpScript` trong `Skills.txt` (5 skill SHXT: `332`, `351`, `390`, `391`, `394`). | `player.rs` (`PlayerTables::load`) |

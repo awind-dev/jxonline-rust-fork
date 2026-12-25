@@ -499,6 +499,72 @@ pub(super) fn run_role_script_arg(
     Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
 }
 
+/// Matches `KPlayer::AddSkillPoint` (`0x080ca3e0`): when a skill defines `LevelUpScript`,
+/// check basic/learned/exp/point preconditions, then run `main(1)` on the script.
+/// The script itself enforces `mlvl > 19` and prerequisite skills, calls `AddMagic` and
+/// `AddMagicPoint(-1)`, and sends `Msg2Player` on failure. Do not deduct a point twice
+/// or run the Rust `max_level`/`req_level` checks.
+fn add_skill_with_script(
+    world: &World,
+    acct_name: &str,
+    skill_id: u16,
+    level_up_script: &str,
+) -> (String, bool) {
+    let old_lv = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) else {
+            return ("fail enter first\n".to_string(), false);
+        };
+        if CharacterStats::is_basic_attack(skill_id) {
+            return ("fail cannot_upgrade_basic\n".to_string(), false);
+        }
+        if world.player_tables.skill_def(skill_id).is_some_and(|d| d.is_exp_skill) {
+            return ("fail is_exp_skill\n".to_string(), false);
+        }
+        let lv = role.stats.have_magic(skill_id);
+        if lv < 0 {
+            return ("fail not_learned\n".to_string(), false);
+        }
+        if role.stats.skill_points < 1 {
+            return ("fail no_skill_point\n".to_string(), false);
+        }
+        lv
+    };
+    let (outcome, snap) = match run_role_script_arg(world, acct_name, level_up_script, "main", 1) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("[gameserver] addskill script {level_up_script} failed: {err}");
+            return ("fail level_up_script\n".to_string(), false);
+        }
+    };
+    let new_lv = snap.stats.have_magic(skill_id);
+    let points_changed = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) else {
+            return ("fail enter first\n".to_string(), false);
+        };
+        let pts_changed = role.stats.skill_points != snap.stats.skill_points;
+        role.stats = snap.stats;
+        pts_changed
+    };
+    let mut out = String::new();
+    for m in &outcome.messages {
+        out.push_str(&format!("msg {}\n", clean_line(m)));
+    }
+    if new_lv > old_lv || points_changed {
+        let accounts = world.accounts.lock().expect("accounts");
+        if let Some(role) = accounts.get(acct_name).and_then(|a| a.role.as_ref()) {
+            out.push_str(&role.stats.stat_line(&world.player_tables));
+            out.push_str(&role.stats.skill_lines(&world.player_tables));
+        }
+        out.push_str(&format!("ok addskill {skill_id}\n"));
+        (out, true)
+    } else {
+        out.push_str("fail level_up_script\n");
+        (out, false)
+    }
+}
+
 pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate::lua_vm::LuaWorldSnapshot {
     let player_count = world.online_count.load(Ordering::Relaxed) as usize;
     let server_name = std::env::var("JX_SERVER_NAME").unwrap_or_else(|_| "JXOnline".to_string());
@@ -2838,21 +2904,33 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail addskill <id>\n".to_string();
             };
-            let reply = {
+            let level_up_script = world
+                .player_tables
+                .skill_def(skill_id)
+                .map(|d| d.level_up_script.clone())
+                .unwrap_or_default();
+            let (reply, should_save) = if !level_up_script.is_empty() {
+                add_skill_with_script(world, &name, skill_id, &level_up_script)
+            } else {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
                 match role.stats.add_skill(skill_id, &world.player_tables) {
-                    Ok(_) => format!(
-                        "{}{}ok addskill {skill_id}\n",
-                        role.stats.stat_line(&world.player_tables),
-                        role.stats.skill_lines(&world.player_tables)
+                    Ok(_) => (
+                        format!(
+                            "{}{}ok addskill {skill_id}\n",
+                            role.stats.stat_line(&world.player_tables),
+                            role.stats.skill_lines(&world.player_tables)
+                        ),
+                        true,
                     ),
                     Err(reason) => return format!("fail {reason}\n"),
                 }
             };
-            save_account_snapshot(world, &name);
+            if should_save {
+                save_account_snapshot(world, &name);
+            }
             reply
         }
         "pk" => {
