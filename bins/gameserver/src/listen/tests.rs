@@ -3756,3 +3756,77 @@ fn chat_near_cooldown_and_max_len_378() {
     let long = "a".repeat(256);
     assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
 }
+
+#[test]
+fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
+    use crate::player::{PlayerSkill, SkillDef};
+    if std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue274");
+    let world = world_with_role_from_root("atk", DataRoot::open(fixture).unwrap());
+    add_role(&world, "def", "");
+    let tables = &world.player_tables;
+    let mut accounts = world.accounts.lock().unwrap();
+    let mut attacker = accounts.remove("atk").unwrap().role.unwrap();
+    let mut defender = accounts.remove("def").unwrap().role.unwrap();
+    let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.detail = 0;
+    weapon.magic.clear();
+    let verify = |attacker: &mut Role, defender: &mut Role, id, expected, base| {
+        let root = world.root.lock().unwrap();
+        let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root, Some(tables), &attacker.stats.skills, tables.skill_def(id), id,
+            base, 1, 0, Some(attacker.stats.equipped_weapon_code()), 7,
+        );
+        assert_eq!(eval.phys_dmg, expected, "skill {id}");
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
+        assert_eq!(
+            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7),
+            expected,
+        );
+        defender.stats.life = defender.stats.life_max;
+        let resist = defender.stats.resistances(tables).0;
+        let after_res = crate::combat::mitigate_channel(
+            expected, resist, 0, 0, crate::combat::MIN_RESIST_FLOOR, crate::combat::MAX_RESIST_CAP,
+        );
+        let blow = crate::pk::Blow {
+            eval: &eval,
+            attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
+            is_melee: true,
+            uses_ar: false,
+            now: 1,
+            seed: 7,
+        };
+        assert_eq!(
+            crate::pk::strike(tables, attacker, "atk", defender, "def", &blow),
+            Some(tables.pk.scale(after_res)),
+        );
+    };
+
+    // Individual lines and last-write-wins ordering (`KSkill::AddMagicAttribute` `m_DamageAttribs[2]`):
+    // - 950: physicsdamage_v=30 -> 130
+    // - 951: physicsenhance_p=50 -> 150
+    // - 952: v=30 then p=50 -> last-write-wins picks p=50 -> 150
+    // - 958: p=50 then v=30 -> last-write-wins picks v=30 -> 130
+    attacker.stats.skills.clear();
+    for (id, expected) in [(950, 130), (951, 150), (952, 150), (958, 130)] {
+        verify(&mut attacker, &mut defender, id, expected, 100);
+    }
+
+    // Passives + synergy + weapon filtering:
+    // base=100 + addphysicsdamage_v(10) = 110; skill 951 (50%) + synergy 957 (+50%):
+    // - matching weapon (3): 110 * 1.5 * 1.5 + 110 * 0.20 = 247 + 22 = 269 (956: 110 * 1.5 + 110 * 0.20 + 22 = 209)
+    // - wrong weapon (0):    110 * 1.5 * 1.5 = 247 (956: 110 * 1.5 = 165)
+    // - unarmed (None):      110 * 1.5 * 1.5 + 110 * 0.10 = 247 + 11 = 258 (956: 110 * 1.5 + 11 = 176)
+    attacker.stats.skills = [953, 954, 955, 957].map(|id| PlayerSkill { id, level: 1, exp: 0 }).into();
+    for (kind, expected, direct) in [(Some(3), 269, 209), (Some(0), 247, 165), (None, 258, 176)] {
+        attacker.stats.equipped[2] = kind.map(|k| {
+            let mut item = weapon.clone();
+            item.particular = k;
+            item
+        });
+        verify(&mut attacker, &mut defender, 951, expected, 100);
+        verify(&mut attacker, &mut defender, 956, direct, 100);
+    }
+}
