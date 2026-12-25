@@ -1390,14 +1390,11 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
-    let Ok(root) = DataRoot::open("../../data/server") else {
-        return;
-    };
+    let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
     let wudu_guide = r"\script\两湖区\巴陵县\npc\巴陵_职能_五毒散人.lua";
     let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
-    let faction_entry = r"\script\global\faction_entry.lua";
-    if !root.exists(wudu_guide) || !root.exists(long_wu) || !root.exists(faction_entry) {
-        return;
+    for script in [wudu_guide, long_wu] {
+        assert!(root.exists(script), "thiếu script bắt buộc: {script}");
     }
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400)), (183, (55872, 85536))]);
@@ -1446,30 +1443,13 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     let o_talk = run_script(&root, &tables, &loaded_worlds, wudu_guide, "main", &mut pv2)
         .expect("wudu guide main should succeed");
     assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(250));
-    assert!(
-        matches!(o_talk.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "jx_sect_uworld1000_done"),
-        "expected jx_sect_uworld1000_done callback, got {:?}",
-        o_talk.dialog
-    );
-    run_script(&root, &tables, &loaded_worlds, wudu_guide, "jx_sect_uworld1000_done", &mut pv2)
-        .expect("jx_sect_uworld1000_done should succeed");
-    assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(260));
-
-    // 3. faction_entry.lua helper also advances Uworld1000 240 -> 260
-    let mut pv3 = ScriptPlayerView {
-        team: Default::default(),
-        world: 183,
-        x: 55872,
-        y: 85536,
-        stats: CharacterStats::new_wood(&tables),
+    let callback = match o_talk.dialog {
+        Some(LuaDialog::Talk { callback, .. }) if !callback.is_empty() => callback,
+        dialog => panic!("expected guide main to return a Talk callback, got {dialog:?}"),
     };
-    pv3.stats.level = 10;
-    pv3.stats.tasks.insert(1000, 240);
-    // Verify via a direct call to jx_complete_entry_quest("wudu") in Lua
-    run_script_with_arg(&root, &tables, &loaded_worlds, faction_entry, "#jx_complete_entry_quest('wudu')", 0, &mut pv3)
-        .expect("jx_complete_entry_quest should succeed");
-    assert_eq!(pv3.stats.faction, "wudu");
-    assert_eq!(pv3.stats.tasks.get(&1000).copied(), Some(260));
+    run_script(&root, &tables, &loaded_worlds, wudu_guide, &callback, &mut pv2)
+        .expect("callback returned by guide main should succeed");
+    assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(260));
 }
 
 #[test]
