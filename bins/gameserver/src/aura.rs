@@ -255,31 +255,11 @@ fn apply_aura_poison(
 }
 
 /// Advances active auras for all online roles each tick:
-/// - Deactivates auras when dead or inside a safe zone (matching `KNpc::SetAuraSkill` lifecycle).
-/// - Applies enemy aura effects (e.g. poison DoT via `wuxing-gu.lua`) within `AttackRadius`.
-/// - Applies self/ally support aura effects (e.g. life/mana recovery) within `AttackRadius`.
-fn npc_missing_poison(
-    npcs: &[NpcInstance],
-    world: i32,
-    x: i32,
-    y: i32,
-    tables: &PlayerTables,
-    root: &jx_data::DataRoot,
-    stats: &crate::player::CharacterStats,
-    aura_id: u16,
-    level: i32,
-) -> bool {
-    let Some(spec) = resolve_aura_spec(tables, root, stats, aura_id, level) else {
-        return false;
-    };
-    if !spec.target_enemy || spec.poison_dmg <= 0 {
-        return false;
-    }
-    npcs.iter().any(|n| {
-        n.world == world && n.kind == 0 && !n.state.is_dead() && n.status.poison_ticks == 0 && in_skill_cells((x, y), (n.x, n.y), spec.cells)
-    })
-}
-
+/// - Deactivates auras when dead or pauses offensive auras inside a safe zone (`KNpc::CastAura` `0x0809f4a0`).
+/// - Pulses strictly on `now % AURA_PULSE_INTERVAL_TICKS == 0` (`KNpc::ProcessState` `0x0809f6f0`
+///   checks `m_LoopFrames % 10 == 0`), with no extra out-of-schedule pulse for newly entered NPCs.
+/// - Applies enemy aura effects within `AttackRadius`.
+/// - Applies self/ally support aura effects within `AttackRadius`.
 /// `pk_kills` gets `(victim, caster)` for each player that an aura kills.
 pub fn tick_auras(
     now: u64,
@@ -327,10 +307,8 @@ pub fn tick_auras(
         if spec.target_enemy && (role.stats.fight_state == 0 || in_safe) {
             continue;
         }
-        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0
-            || (spec.target_enemy
-                && npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, &role.stats, aura_sid, aura_lv));
-        if !pulse_due {
+        // Strict 10-frame cadence matching `KNpc::ProcessState` (`0x0809f6f0`: `m_LoopFrames % 10 == 0`).
+        if now % AURA_PULSE_INTERVAL_TICKS != 0 {
             continue;
         }
 
@@ -838,6 +816,20 @@ pub(crate) mod tests {
         let far_npc = make_test_npc(11, 193, 39000, 93758, 500);
         let mut npcs = vec![near_npc.clone(), far_npc.clone()];
         let safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+
+        // Off-schedule frame (`now % 10 != 0`) must NOT pulse even when near NPC has no poison yet (`#301`).
+        tick_auras(
+            AURA_PULSE_INTERVAL_TICKS - 1,
+            &root,
+            &tables,
+            &safe_zones,
+            &mut accounts,
+            &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(npcs[0].hp, 500, "off-schedule frame must not hit NPC");
+        assert_eq!(npcs[0].status.poison_ticks, 0, "off-schedule frame must not poison newly entered NPC");
 
         tick_auras(
             AURA_PULSE_INTERVAL_TICKS,
