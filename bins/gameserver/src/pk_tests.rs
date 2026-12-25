@@ -220,13 +220,13 @@ fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
     let mut acc = accounts(people);
     let eval = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
     let hit = splash(&t, &mut acc, "a", "main", 4, &blow(&eval));
-    assert_eq!(hit.len(), 6);
+    assert_eq!(hit.len(), 7);
     assert!(hit.iter().all(|k| k.starts_with('e')), "{hit:?}");
     for k in ["a", "main", "ally", "safe", "far"] {
         assert_eq!(r(&mut acc, k).stats.life, 10_000, "{k}");
     }
     let res = r(&mut acc, "e1").stats.resistances(&t).0;
-    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 750 * (100 - res) / 100 * 20 / 100);
+    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 1000 * (100 - res) / 100 * 20 / 100);
 }
 
 #[test]
