@@ -2665,23 +2665,19 @@ impl CharacterStats {
         }
     }
 
-    /// `KNpc::SetImmediatelySkillEffect`: freeze time is `time * (100 - m_CurrentFreezeTimeReducePercent) / 100`.
+    /// `KNpc::SetImmediatelySkillEffect` / `ReceiveDamage`: capped by `FreezeTimeReduceMax = 77`.
     pub fn freeze_frames_after_reduce(&self, frames: u64) -> u64 {
-        Self::reduce_frames(frames, self.compute_equip_bonuses().freeze_reduce)
+        crate::combat::apply_freeze_time_reduce(frames, self.compute_equip_bonuses().freeze_reduce)
     }
 
-    /// Poison time is `time * (100 - m_CurrentPoisonTimeReducePercent) / 100`.
+    /// `KNpc::ReceiveDamage` (`0x080a1dd0`): capped at 75% (`frames / 4` at `>= 75%`).
     pub fn poison_frames_after_reduce(&self, frames: u64) -> u64 {
-        Self::reduce_frames(frames, self.compute_equip_bonuses().poison_reduce)
+        crate::combat::apply_poison_or_stun_time_reduce(frames, self.compute_equip_bonuses().poison_reduce)
     }
 
-    /// Stun time is `time * (100 - m_CurrentStunTimeReducePercent) / 100`.
+    /// `KNpc::ReceiveDamage` (`0x080a1dd0`): capped at 75% (`frames / 4` at `>= 75%`).
     pub fn stun_frames_after_reduce(&self, frames: u64) -> u64 {
-        Self::reduce_frames(frames, self.compute_equip_bonuses().stun_reduce)
-    }
-
-    fn reduce_frames(frames: u64, pct: i32) -> u64 {
-        frames * (100 - pct.clamp(0, 100)) as u64 / 100
+        crate::combat::apply_poison_or_stun_time_reduce(frames, self.compute_equip_bonuses().stun_reduce)
     }
 
     /// `KNpc::DoHurt`: at `m_CurrentHitRecover >= 100` the hit never staggers; otherwise
