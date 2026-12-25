@@ -28,9 +28,32 @@ lua_cb!(cb_get_account, |_ctx, lib, l| {
 });
 
 lua_cb!(cb_set_faction, |ctx, lib, l| {
+    // Mirrors `LuaChangePlayerFaction` (`0x0812a860`):
+    // 1. Always calls `LeaveCurFaction` (`0x080c3050`): clears current faction, sets camp = 4.
+    // 2. Empty name returns 1.
+    // 3. Otherwise calls `AddFaction(series, name)` (`0x080c3130` / `0x080d9b40` / `0x080d9a10`):
+    //    on success sets faction, last_faction, camp (and cur_camp), returns 1;
+    //    on failure returns 0 (leaving current faction cleared and camp = 4).
     let name = read_str(lib, l, 1).unwrap_or_default();
-    ctx.player.stats.faction = normalize_faction_id(&name).to_string();
-    (lib.pushinteger)(l, 1);
+    ctx.player.stats.faction.clear();
+    ctx.player.stats.camp = 4;
+    ctx.player.stats.cur_camp = 4;
+    if name.is_empty() {
+        (lib.pushinteger)(l, 1);
+        return 1;
+    }
+    let fid = crate::player::faction_id(&name);
+    if fid >= 0 && crate::player::faction_matches_series(ctx.player.stats.series, fid) {
+        let norm = normalize_faction_id(&name).to_string();
+        let camp = crate::player::faction_camp(&norm);
+        ctx.player.stats.faction = norm;
+        ctx.player.stats.last_faction = fid;
+        ctx.player.stats.camp = camp;
+        ctx.player.stats.cur_camp = camp;
+        (lib.pushinteger)(l, 1);
+    } else {
+        (lib.pushinteger)(l, 0);
+    }
     1
 });
 

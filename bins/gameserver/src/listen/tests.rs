@@ -4555,3 +4555,132 @@ fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
     assert_eq!(it.price, expected_base_price);
     assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn set_faction_updates_camp_and_persists_last_faction_277() {
+    let dir = std::env::temp_dir().join(format!("jx-faction-277-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_faction_277.lua";
+    std::fs::write(
+        dir.join("script/test_faction_277.lua"),
+        r#"
+function step_join_tangmen()
+    assert(GetLastFactionNumber() == -1)
+    assert(SetFaction("tangmen") == 1)
+    assert(GetFaction() == "tangmen")
+    assert(GetLastFactionNumber() == 2)
+    assert(GetCamp() == 3)
+end
+function step_leave()
+    assert(SetFaction("") == 1)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 2)
+    assert(GetCamp() == 4)
+end
+function step_rejoin_wudu()
+    assert(SetFaction("wudu") == 1)
+    assert(GetFaction() == "wudu")
+    assert(GetLastFactionNumber() == 3)
+    assert(GetCamp() == 2)
+end
+function step_fail_mismatch()
+    assert(SetFaction("shaolin") == 0)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 3)
+    assert(GetCamp() == 4)
+end
+function step_set_last_only()
+    SetLastFactionNumber(9)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 9)
+    assert(GetCamp() == 4)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let acct = "fac277";
+    assert!(enter_role(&world, acct, "FacTester", 1).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.series = 1; // wood: allowed tangmen (2) and wudu (3)
+    }
+    let apply_lua = |func: &str| {
+        let (_out, snap) = run_role_script_arg(&world, acct, script, func, 0).expect(func);
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut(acct).unwrap().role.as_mut().unwrap().stats = snap.stats;
+    };
+
+    apply_lua("step_join_tangmen");
+    apply_lua("step_leave");
+    apply_lua("step_rejoin_wudu");
+    apply_lua("step_fail_mismatch");
+    apply_lua("step_set_last_only");
+
+    // Save and reload preserves last_faction after leaving faction.
+    let saved = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts.get(acct).unwrap().role.as_ref().unwrap().to_role_data(acct)
+    };
+    let json = serde_json::to_value(&saved).unwrap();
+    let reloaded_data: jx_role::RoleData = serde_json::from_value(json.clone()).unwrap();
+    let reloaded = Role::from_role_data(&reloaded_data, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(reloaded.stats.faction, "");
+    assert_eq!(reloaded.stats.last_faction, 9);
+    assert_eq!(reloaded.stats.camp, 4);
+
+    // Legacy JSON without last_faction defaults to -1.
+    let mut legacy_json = json;
+    legacy_json.as_object_mut().unwrap().remove("last_faction");
+    let legacy_data: jx_role::RoleData = serde_json::from_value(legacy_json).unwrap();
+    let legacy = Role::from_role_data(&legacy_data, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(legacy.stats.last_faction, -1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

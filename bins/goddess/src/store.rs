@@ -601,6 +601,7 @@ mod tests {
             attr_points: 0,
             skill_points: 0,
             faction: String::new(),
+            last_faction: -1,
             camp: 0,
             cur_camp: 0,
             rank: 0,

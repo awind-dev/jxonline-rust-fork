@@ -1374,3 +1374,16 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayer::TradeDecision(unsigned char*)` | `0x080cdcc0` | Kiểm tra `SubWorld[other].m_SubWorldID == SubWorld[self].m_SubWorldID` (`0x080cdd55..0x080cdd89`); khác bản đồ thì return ngay không đổi trạng thái khóa/xác nhận. Không có thời hạn cho giao dịch đã mở. | `trade.rs` (`trade_lock`, `trade_confirm`, `expire_sessions`) |
 | `KNpc::ChangeWorld(unsigned long, int, int)` | `0x0809a510` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809abb9` và `0x0809aef0`. | `trade.rs` (`close_for_player_locked`), `listen/commands.rs` |
 | `KNpc::DoDeath(int, int)` | `0x0809def0` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809e30d`. | `pk.rs` (`settle_death`), `listen/mod.rs` (`close_for_dead_players_locked`) |
+
+---
+
+## Đổi phe môn phái và lưu `nLastSect` (`#277`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaChangePlayerFaction` (`SetFaction`) | `0x0812a860` | Luôn gọi `LeaveCurFaction` trước. Chuỗi rỗng trả `1`. Chuỗi khác rỗng gọi `AddFaction(char*)` và trả `0`/`1`. | `lua_vm/api/player.rs` (`cb_set_faction`) |
+| `KPlayer::LeaveCurFaction` | `0x080c3050` | Đặt `m_nCurFaction = -1` (giữ `m_nLastAddFaction`), gọi `KNpc::SetCamp(4)` (`camp_free`) và đồng bộ client. | `cb_set_faction` (`faction.clear()`, `camp = 4`, `cur_camp = 4`) |
+| `KPlayer::AddFaction` (chuỗi / số) | `0x080c3130` / `0x080c30b0` | Gọi `KPlayerFaction::AddFaction(series, fid)` (`0x080d9b40` / `0x080d9a10`): kiểm tra `0 <= series <= 4` và `series * 2 <= fid < series * 2 + 2`. Thành công: cập nhật `m_nCurFaction`, `m_nLastAddFaction` (`+0x25ce8`), `SetCamp(GetGurFactionCamp())`, đồng bộ client, trả `1`. | `player.rs` (`faction_id`, `faction_matches_series`, `faction_camp`) |
+| `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
+| `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
+| `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |
