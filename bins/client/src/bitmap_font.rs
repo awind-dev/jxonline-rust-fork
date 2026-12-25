@@ -514,19 +514,52 @@ impl Default for BitmapText {
 #[derive(Component, Default)]
 pub struct BitmapTextChild(Option<(Entity, Option<Handle<Image>>)>, Option<BitmapText>);
 
+fn bitmap_sampler(ui_scale: f32) -> ImageSampler {
+    if ui_scale < 0.999 {
+        ImageSampler::linear()
+    } else {
+        ImageSampler::nearest()
+    }
+}
+
 pub fn sync_bitmap_texts(
     mut commands: Commands,
     fonts: Res<FontSet>,
     noto: Res<CjkFont>,
+    ui_scale: Option<Res<bevy::ui::UiScale>>,
+    mut last_linear: Local<bool>,
     mut images: ResMut<Assets<Image>>,
-    mut q: Query<(Entity, &BitmapText, &mut BitmapTextChild, &mut Node), Changed<BitmapText>>,
+    mut q: Query<(Entity, Ref<BitmapText>, &mut BitmapTextChild, &mut Node)>,
 ) {
+    let scale = ui_scale.map_or(1.0, |s| s.0);
+    let want_linear = scale < 0.999;
+    let sampler_changed = *last_linear != want_linear;
+    *last_linear = want_linear;
+    let sampler = bitmap_sampler(scale);
+
     for (entity, t, mut child, mut node) in &mut q {
-        // Many panels write their labels every frame.
-        if child.1.as_ref() == Some(t) {
+        if !t.is_changed() {
+            if sampler_changed {
+                if let Some((_, Some(handle))) = &child.0 {
+                    if let Some(mut img) = images.get_mut(handle) {
+                        img.sampler = sampler.clone();
+                    }
+                }
+            }
             continue;
         }
-        child.1 = Some(t.clone());
+        // Many panels write their labels every frame.
+        if child.1.as_ref() == Some(&*t) {
+            if sampler_changed {
+                if let Some((_, Some(handle))) = &child.0 {
+                    if let Some(mut img) = images.get_mut(handle) {
+                        img.sampler = sampler.clone();
+                    }
+                }
+            }
+            continue;
+        }
+        child.1 = Some((*t).clone());
         let justify = match t.align {
             Align::Left => JustifyContent::FlexStart,
             Align::Center => JustifyContent::Center,
@@ -568,7 +601,8 @@ pub fn sync_bitmap_texts(
             child.0 = Some((label, None));
             continue;
         };
-        let image = font.render(&lines, t.align);
+        let mut image = font.render(&lines, t.align);
+        image.sampler = sampler.clone();
         let line = Node {
             width: Val::Px(image.width() as f32),
             height: Val::Px(image.height() as f32),
@@ -896,5 +930,17 @@ mod tests {
         let child = app.world().get::<Children>(label).unwrap()[0];
         assert!(app.world().get::<Text>(child).is_some());
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
+    fn bitmap_sampler_uses_linear_only_when_downscaled() {
+        assert!(matches!(bitmap_sampler(5.0 / 6.0), ImageSampler::Descriptor(_)));
+        assert!(matches!(bitmap_sampler(0.9), ImageSampler::Descriptor(_)));
+        assert!(matches!(bitmap_sampler(1.0), ImageSampler::Descriptor(_)));
+        assert_eq!(bitmap_sampler(0.8333), ImageSampler::linear());
+        assert_eq!(bitmap_sampler(1.0), ImageSampler::nearest());
+        assert_eq!(bitmap_sampler(1.25), ImageSampler::nearest());
+        assert_eq!(bitmap_sampler(1.5), ImageSampler::nearest());
+        assert_eq!(bitmap_sampler(2.0), ImageSampler::nearest());
     }
 }

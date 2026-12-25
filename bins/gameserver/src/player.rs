@@ -2181,6 +2181,8 @@ pub struct CharacterStats {
     pub(crate) life_replenish: crate::replenish::LifeReplenish,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
     pub disabled_use_town_p: bool,
+    /// `KPlayer::GetDisabledFuncFlag` bit `0x0400`: blocks `CreateTeam` / `InviteAdd`.
+    pub disabled_team: bool,
     /// Active player `KTimerTaskFun` id (0 = none).
     pub timer_task_id: u32,
     /// Remaining frames (18 FPS) for the active player timer task.
@@ -2397,6 +2399,7 @@ impl CharacterStats {
             passive_bonuses: Vec::new(),
             life_replenish: Default::default(),
             disabled_use_town_p: false,
+            disabled_team: false,
             timer_task_id: 0,
             timer_rest_frames: 0,
             logout_rv: false,
@@ -5845,6 +5848,7 @@ mod tests {
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
             phys_res: 80,
             fire_res: 0,
             cold_res: 0,

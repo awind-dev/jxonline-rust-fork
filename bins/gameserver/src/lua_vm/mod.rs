@@ -154,11 +154,6 @@ GetAccount = function() return "" end
 GetTongName = function() return "", 0 end
 WriteLog = function() end
 ITEM_GetLatestItemVersion = function() return 0 end
-GetExpPercent = function()
-    local exp = GetExp() or 0
-    local nxt = 1
-    return math.floor(exp * 100 / nxt)
-end
 LV120_SKILL_STATE = 2450
 lvl120skill_learn = function()
     Say("Nhiệm vụ kỹ năng cấp 120 sẽ sớm được mở.", 0)
@@ -177,7 +172,6 @@ liqiushui = function()
     Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
 end
 PlayMusic = function() end
-KillPlayer = function() end
 wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
 OnCancel = function() end
 PrePay = function(n)
@@ -930,6 +924,8 @@ pub struct ScriptOutcome {
     /// `FoundryItem()`: the client opens the khảm nạm window.
     pub open_enchase: bool,
     pub open_datau: bool,
+    /// `KillPlayer()` killed the player while in fight mode.
+    pub killed_player: bool,
     /// 1-based `goldequip.txt` IDs granted via `AddGoldItem(0, gold_id)`.
     pub gold_items: Vec<i32>,
     /// Items granted via `AddItem(genre, detail, particular, level, series, luck)`.
@@ -1218,6 +1214,8 @@ fn register_jx_api(st: &LuaState) {
         ("AddEng", cb_add_eng),
         ("DisabledUseTownP", cb_disabled_use_town_p),
         ("IsDisabledUseTownP", cb_is_disabled_use_town_p),
+        ("DisabledTeam", cb_disabled_team),
+        ("IsDisabledTeam", cb_is_disabled_team),
         ("DisabledUseHeart", cb_noop_zero),
         ("DisabledStall", cb_noop_zero),
         ("SetPunish", cb_noop_zero),
@@ -1278,6 +1276,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetRestTime", cb_get_rest_time),
         ("GetTimerId", cb_get_timer_id),
         ("RestoreLife", cb_restore_life),
+        ("KillPlayer", cb_kill_player),
         ("RestoreMana", cb_restore_mana),
         ("RestoreStamina", cb_restore_stamina),
         ("AddProp", cb_add_prop),
@@ -1345,6 +1344,7 @@ fn register_jx_api(st: &LuaState) {
         ("TabFile_Search", cb_tabfile_search),
         ("TabFile_GetRowCount", cb_tabfile_get_row_count),
         ("GetExp", cb_get_exp),
+        ("GetExpPercent", cb_get_exp_percent),
         ("GetPK", cb_get_pk),
         ("SetPK", cb_set_pk),
         ("GetLucky", cb_get_lucky),

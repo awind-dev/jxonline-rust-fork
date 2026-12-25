@@ -11,6 +11,8 @@ mod cuiyan_quest_tests;
 mod enchase;
 #[cfg(test)]
 mod gaibang_data_tests;
+#[cfg(test)]
+mod jail_tests;
 mod item;
 mod listen;
 mod lua_vm;

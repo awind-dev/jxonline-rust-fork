@@ -627,6 +627,7 @@ impl Role {
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
         stats.disabled_use_town_p = (242..=248).contains(&data.world);
+        stats.disabled_team = data.world == 208;
         stats.skills = data
             .skills
             .iter()
@@ -782,6 +783,7 @@ struct SaveJob {
 
 
 mod combat_tick;
+pub(crate) use combat_tick::{apply_curse_ar_snapshot, apply_curse_phys_dmg};
 mod commands;
 mod world_data;
 use combat_tick::*;
@@ -866,7 +868,10 @@ pub fn serve(
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
-    let npc_instances = build_npcs(&root, maps, &templates);
+    let mut npc_instances = build_npcs(&root, maps, &templates);
+    for npc in &mut npc_instances {
+        crate::combat::apply_npc_passive_skill(npc, &root, &player_tables);
+    }
     let map_objs = build_map_objs(&root, maps);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);
@@ -1116,6 +1121,14 @@ pub fn serve(
                         let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
                         role.stats.tick_update();
                         let changed = role.stats.tick_regen(false);
+                        let curse_hp = role.status.curse_life_replenish_v(now);
+                        if curse_hp != 0 && !role.stats.is_dead() {
+                            let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
+                            if next != role.stats.life {
+                                role.stats.life = next;
+                                role.stat_dirty = true;
+                            }
+                        }
                         if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
                             role.stat_dirty = true;
                         }

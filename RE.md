@@ -637,6 +637,8 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::LoadDataFromTemplate` | `0x0809ffe0` | Sao chép 10 cột sát thương cơ bản từ `NpcS.txt` (`PhysicalDamageBase`, `PhysicalMagicBase`, `PoisonDamageBase`, `PoisonMagicBase`, `ColdDamageBase`, `ColdMagicBase`, `FireDamageBase`, `FireMagicBase`, `LightingDamageBase`, `LightingMagicBase`, định dạng `min|max`) vào `KNpc` (+`0x156c..+0x1590`); 5 cột `*DamageBase` cộng vào đòn ngoại công (`is_outer`), 5 cột `*MagicBase` cộng vào đòn nội công (`!is_outer`). `AuraSkillId`/`AuraSkillLevel` và `PasstSkillId`/`PasstSkillLevel` được áp theo phe / chỉ số quái |
+| `LuaKillPlayer` | `0x08135e30` | Gây `200_000_000` sát thương vật lý lên chính người chơi qua `ReceiveDamage` (`ignore_defense = 1`, `ar = 50000`); nếu `m_FightMode == 0` thì `KNpc::DoDeath` (`0x0809def0`) giữ lại `1` sinh lực |
 | `KNpc::DoKnockBack` | `0x08099b80` | Đẩy lùi theo hướng ngược từ kẻ đánh, dùng `TestMovePos` (`0x08099900`) để dừng ở vật cản, đặt trạng thái `do_knockback` (`0x18`) và thời lượng `nTime` (tối thiểu 1 frame), broadcast lệnh `0x18` |
 | `KNpcAttribModify::ReturnresP` | `0x080acfc0` | `0xcd` (205): cộng vào `m_CurrentReturnResist`; trong `KNpc::CalcDamage` (`0x0809e790`), `damage_return` bị chặn kháng tối đa `0x5f` (95%) rồi áp tỷ lệ PK và `m_CurrentManaShield` |
 | `KNpcAttribModify::FatallyStrikeResP` | `0x080ad840` | `0xad` (173): cộng vào `m_CurrentFatallyStrikeRes`, dùng ở `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`) cho cả quái và người chơi |
@@ -1086,6 +1088,11 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayer::PkPunish` | `0x080cd340` | Đọc trần `死亡掉落经验上限` (`PKPunish.txt`: PK 0 = `500000`, khác để trống = không trần). Khi `pct <= NotSubPKExpPercent` (`-50`), không giảm điểm PK. | `pk.rs` (`punish`, `settle`) |
 | `c2sPKApplyEnmity` | `0x080f36c0` | Từ chối cừu sát khi `pct <= NotEnmityExpPercent` (`-50`). | `listen/commands.rs` |
 | `c2sPKApplyChangeNormalFlag` | `0x080f1d20` | Từ chối bật Chiến đấu/Đồ sát và đưa về Luyện công khi `pct <= NotFightExpPercent` (`-80`). | `listen/commands.rs`, `pk.rs` (`settle`) |
+| `LuaGetExpPercent` | `0x0812e810` | Gọi `KPlayer::GetExpPercent(&out)` (`0x080bf7f0`), trả `out` (hoặc `0` khi lỗi). | `lua_vm/api/player.rs` (`cb_get_exp_percent`) |
+| `LuaDisabledTeam` | `0x08132aa0` | Bật/tắt bit `0x0400` qua `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) / `SetDisabledFuncFlag` (`0x080c0720`); trả `1` khi hợp lệ, `0` khi thiếu đối số hoặc `PlayerIndex` sai. | `lua_vm/api/player.rs` (`cb_disabled_team`) |
+| `LuaIsDisabledTeam` | `0x08145740` | Kiểm tra bit `0x0400` trong `GetDisabledFuncFlag`; trả `1` nếu đang tắt, ngược lại `0`. | `lua_vm/api/player.rs` (`cb_is_disabled_team`) |
+| `KPlayerTeam::CreateTeam` | `0x080e53a0` | Từ chối tạo đội nếu người gọi có bit `0x0400` (`GetDisabledFuncFlag`). | `team/glue.rs` (`team_invite`) |
+| `KPlayerTeam::InviteAdd` | `0x080e62a0` | Từ chối mời vào đội nếu người mời có bit `0x0400` (`GetDisabledFuncFlag`). | `team/glue.rs` (`team_invite`) |
 
 ---
 

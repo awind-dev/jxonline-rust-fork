@@ -832,6 +832,7 @@ fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
         skills: [(0, 0); 4],
         aura_skill: (0, 0),
         passive_skill: (0, 0),
+        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
         phys_res: 0,
         fire_res: 0,
         cold_res: 0,

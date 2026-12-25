@@ -512,6 +512,26 @@ pub(super) fn apply_equip_elem_effect(
     extra
 }
 
+#[inline]
+pub(crate) fn apply_curse_phys_dmg(phys: i32, status: &crate::combat::CombatStatus, now: u64) -> i32 {
+    let p = status.curse_phys_dmg_p(now);
+    if p != 0 && phys > 0 {
+        (phys as i64 * (100 + p as i64).max(0) / 100) as i32
+    } else {
+        phys
+    }
+}
+
+#[inline]
+pub(crate) fn apply_curse_ar_snapshot(
+    mut ar: AttackRatingSnapshot,
+    status: &crate::combat::CombatStatus,
+    now: u64,
+) -> AttackRatingSnapshot {
+    ar.percent += i64::from(status.curse_ar_pct(now));
+    ar
+}
+
 pub(crate) fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::EvaluatedSkillDamage) -> i32 {
     if !eval.is_outer {
         return 0;
@@ -675,14 +695,17 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     proj.eval_dmg.ignore_def,
                     proj.seed,
                 ) {
+                    let eff_phys = apply_curse_phys_dmg(proj.phys_base, &role.status, now);
+                    let mut eff_eval = proj.eval_dmg.clone();
+                    eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                     let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                         npc,
                         now,
                         &proj.acct,
                         proj.skill_lv,
                         &role.stats,
-                        &proj.eval_dmg,
-                        proj.phys_base,
+                        &eff_eval,
+                        eff_phys,
                         proj.elem_base,
                         proj.elem,
                         proj.seed ^ 0xC817,
@@ -765,14 +788,17 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), proj.aoe_cells) {
                         continue;
                     }
+                    let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
+                    let mut eff_s_eval = proj.eval_dmg.clone();
+                    eff_s_eval.deadly_pct = (eff_s_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                     let (hit_res, s_phys_lost) = compute_npc_hit_damage_split(
                         other,
                         now,
                         &proj.acct,
                         proj.skill_lv,
                         &role.stats,
-                        &proj.eval_dmg,
-                        splash_phys,
+                        &eff_s_eval,
+                        eff_s_phys,
                         splash_elem,
                         proj.elem,
                         proj.seed ^ 0xC817 ^ (other.id as u64),
@@ -1197,7 +1223,7 @@ pub(super) fn spawn_skill_missiles_delayed(
                             eseed ^ 0x5A5A,
                         );
                         role.stats.snapshot_equip_elem_damage(&mut dmg);
-                        let ar = role.stats.attack_rating_snapshot();
+                        let ar = apply_curse_ar_snapshot(role.stats.attack_rating_snapshot(), &role.status, now);
                         Some((dmg, ar))
                     })
                 };
@@ -1402,7 +1428,7 @@ pub(super) fn tick_pending_melee(world: &World, now: u64) {
                 s.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut ev);
-            (role.x, role.y, role.stats.attack_rating_snapshot(), prev_temps, ev)
+            (role.x, role.y, apply_curse_ar_snapshot(role.stats.attack_rating_snapshot(), &role.status, now), prev_temps, ev)
         };
         let (tx, ty, target_opt) = {
             let npcs = world.npcs.lock().expect("npcs");
@@ -1895,14 +1921,17 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.eval_dmg.ignore_def,
                         tseed,
                     ) {
+                        let eff_phys = apply_curse_phys_dmg(m.phys_base, &role.status, now);
+                        let mut eff_eval = m.eval_dmg.clone();
+                        eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &m.acct,
                             m.skill_lv,
                             &role.stats,
-                            &m.eval_dmg,
-                            m.phys_base,
+                            &eff_eval,
+                            eff_phys,
                             m.elem_base,
                             m.elem,
                             tseed,
@@ -2147,14 +2176,17 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.eval_dmg.ignore_def,
                         tseed,
                     ) {
+                        let eff_phys = apply_curse_phys_dmg(m.phys_base, &role.status, now);
+                        let mut eff_eval = m.eval_dmg.clone();
+                        eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &m.acct,
                             m.skill_lv,
                             &role.stats,
-                            &m.eval_dmg,
-                            m.phys_base,
+                            &eff_eval,
+                            eff_phys,
                             m.elem_base,
                             m.elem,
                             tseed,

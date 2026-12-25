@@ -489,6 +489,31 @@ lua_cb!(cb_is_disabled_use_town_p, |ctx, lib, l| {
     1
 });
 
+// `DisabledTeam(flag)` (`0x08132aa0`): bit `0x0400` in `KPlayer::m_dwDisabledFuncFlag`.
+lua_cb!(cb_disabled_team, |ctx, lib, l| {
+    if (lib.gettop)(l) <= 0 {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.disabled_team = flag != 0;
+    (lib.pushinteger)(l, 1);
+    1
+});
+
+// `IsDisabledTeam()` (`0x08145740`): returns 1 if bit `0x0400` is set, else 0.
+lua_cb!(cb_is_disabled_team, |ctx, lib, l| {
+    (lib.pushinteger)(l, if ctx.player.stats.disabled_team { 1 } else { 0 });
+    1
+});
+
+// `GetExpPercent()` (`0x0812e810` -> `KPlayer::GetExpPercent` `0x080bf7f0`): `-100..=100`.
+lua_cb!(cb_get_exp_percent, |ctx, lib, l| {
+    let pct = crate::pk::exp_percent(ctx.player.stats.exp, ctx.player.stats.next_exp);
+    (lib.pushinteger)(l, pct as i64);
+    1
+});
+
 lua_cb!(cb_get_player_rev, |ctx, lib, l| {
     let (wid, rev_id) = ctx.player.stats.rev_pos;
     (lib.pushinteger)(l, wid as i64);
