@@ -17,6 +17,7 @@ fn assert_grants(root: &DataRoot, tables: &PlayerTables, script: &str, index: us
         if function == "HoTroSkill" && !support { continue; }
         for previously_learned in [false, true] {
             let mut player = ScriptPlayerView {
+                name: String::new(),
                 team: Default::default(), world: 53, x: 0, y: 0,
                 stats: CharacterStats::new_wood(tables),
             };

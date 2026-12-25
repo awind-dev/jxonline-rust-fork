@@ -37,7 +37,7 @@ impl Walk {
         stats.series = series as _;
         stats.sex = sex as _;
         stats.level = level;
-        let pv = ScriptPlayerView { team: Default::default(), world, x: 51_200, y: 102_400, stats };
+        let pv = ScriptPlayerView { name: "Thiếu hiệp".into(), team: Default::default(), world, x: 51_200, y: 102_400, stats };
         Self { root, tables, worlds, pv }
     }
 

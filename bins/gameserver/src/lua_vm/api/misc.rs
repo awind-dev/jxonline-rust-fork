@@ -16,8 +16,12 @@ lua_cb!(cb_set_last_faction_number, |ctx, lib, l| {
     0
 });
 
-lua_cb!(cb_get_name, |_ctx, lib, l| {
-    push_str(lib, l, "Thiếu hiệp");
+lua_cb!(cb_get_name, |ctx, lib, l| {
+    if ctx.player.name.is_empty() {
+        (lib.pushnil)(l);
+    } else {
+        push_str(lib, l, &ctx.player.name);
+    }
     1
 });
 

@@ -612,7 +612,6 @@ mod tests {
             horse: false,
             skills: vec![SkillData { id: 53, level: 1, exp: 0 }],
             tasks: BTreeMap::new(),
-            task_temps: BTreeMap::new(),
             event_items: BTreeMap::new(),
             notes: vec![],
             equipped: [const { None }; EQUIP_SLOTS],

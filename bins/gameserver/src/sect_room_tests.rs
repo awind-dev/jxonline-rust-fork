@@ -46,6 +46,7 @@ fn restored_active_sect_rooms_load_and_connect_both_ways() {
     let loaded_worlds = maps.iter().map(|(&id, map)| (id, (map.spawn_x, map.spawn_y))).collect();
     let tables = PlayerTables::load(&root);
     let mut player = ScriptPlayerView {
+        name: String::new(),
         team: Default::default(), world: 103, x: maps[&103].spawn_x, y: maps[&103].spawn_y,
         stats: CharacterStats::new_wood(&tables),
     };

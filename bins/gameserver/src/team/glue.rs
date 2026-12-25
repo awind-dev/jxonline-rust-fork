@@ -423,8 +423,13 @@ pub fn share_team_exp(
         };
         let exp_mult = r.stats.exp_multiplier();
         let exp_pct = r.stats.exp_bonus_pct();
-        let boosted = (raw.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32;
-        let (gained, levels) = r.stats.add_combat_exp(boosted, npc_level, tables);
+        let (gained, levels) = r.stats.add_combat_exp_boosted(
+            raw,
+            npc_level,
+            exp_mult,
+            exp_pct,
+            tables,
+        );
         r.stat_dirty = true;
         let level = r.stats.level;
         if acct == msg_skip {
@@ -785,6 +790,7 @@ mod glue_tests {
             let st = &mut acc.get_mut(who).unwrap().role.as_mut().unwrap().stats;
             st.level = 50;
             st.next_exp = t.next_exp(50);
+            st.fight_state = 1;
         }
         let mut teams = TeamManager::default();
         run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
