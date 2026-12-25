@@ -1047,6 +1047,17 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Phần 20 - `KMissle::GetRelativePos` và vùng độc Ngũ Độc (`#331`)
+
+- **`KMissle::GetRelativePos` (`0x0808c030`)** (từ `re/dump/src/KMissle.c`):
+  - `m_eRelativePosType == 1`: trả `(m_nRefPX, m_nRefPY)` cố định.
+  - `m_eRelativePosType == 2`: trả vị trí hiện tại của người bắn (`m_nLauncher`, dùng cho đạn xoay `384`).
+  - `m_eRelativePosType == 3`: trả vị trí hiện tại của `m_nFollowNpcIdx` (nếu cùng map và khớp `m_dwFollowNpcID`).
+  - `m_eRelativePosType == 4`: trả vị trí của đạn cha `m_nParentMissleIndex`.
+
+
+---
+
 ## Phần 20 - Bùa chú Côn Lôn và kỹ năng 181 (`#339`)
 
 - `175` (`castspeed_v`), `392` (`rangedamagereturn_p`), `393` (`lifereplenish_v`, `manareplenish_v`), `394` (`freezetimereduce_p`, `stuntimereduce_p`, `lifereplenish_v`, `manareplenish_v`, `rangedamagereturn_p`): đã bổ sung vào `EvaluatedCurse`, `NpcCurseState` và `CombatStatus`.
