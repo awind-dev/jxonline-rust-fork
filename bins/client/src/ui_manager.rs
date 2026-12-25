@@ -487,20 +487,29 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
     } else if auto_opened {
         p.ui_state.status_open = false;
         p.quest.open = false;
-        p.p0.datau.open = false;
+        if p.p0.datau.open {
+            p.p0.datau.open = false;
+            let _ = p.net.tx.send("dialog_close".into());
+        }
         p.p0.ui_dirty = true;
     } else if quest_opened {
         p.ui_state.status_open = false;
         if p.p0.auto.settings_open || p.p0.datau.open {
             p.p0.auto.settings_open = false;
-            p.p0.datau.open = false;
+            if p.p0.datau.open {
+                p.p0.datau.open = false;
+                let _ = p.net.tx.send("dialog_close".into());
+            }
             p.p0.ui_dirty = true;
         }
     } else if status_opened {
         p.quest.open = false;
         if p.p0.auto.settings_open || p.p0.datau.open {
             p.p0.auto.settings_open = false;
-            p.p0.datau.open = false;
+            if p.p0.datau.open {
+                p.p0.datau.open = false;
+                let _ = p.net.tx.send("dialog_close".into());
+            }
             p.p0.ui_dirty = true;
         }
     }
@@ -543,7 +552,10 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
         p.ui_state.status_open = false;
         p.quest.open = false;
         p.p0.auto.settings_open = false;
-        p.p0.datau.open = false;
+        if p.p0.datau.open {
+            p.p0.datau.open = false;
+            let _ = p.net.tx.send("dialog_close".into());
+        }
         if p.p0.box_open {
             let _ = p.net.tx.send("box_close".into());
             p.p0.close_box();
@@ -576,7 +588,10 @@ pub fn enforce_window_exclusivity(mut p: ExclusivityParams, mut prev: Local<Excl
             p.ui_state.skill_picker = None;
             p.quest.open = false;
             p.p0.auto.settings_open = false;
-            p.p0.datau.open = false;
+            if p.p0.datau.open {
+                p.p0.datau.open = false;
+                let _ = p.net.tx.send("dialog_close".into());
+            }
             p.p0.ui_dirty = true;
             p.wm.open = false;
             p.minimap.expanded = false;
@@ -669,6 +684,9 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.ui_state.inventory_open = false;
     p.ui_state.skills_open = false;
     p.ui_state.skill_picker = None;
+    if p.p0.datau.open {
+        let _ = p.net.tx.send("dialog_close".into());
+    }
     p.p0.auto.settings_open = false;
     p.p0.datau.open = false;
     p.p0.ui_dirty = true;
@@ -763,16 +781,6 @@ pub struct DockLayoutParams<'w, 's> {
             Without<DaTauPanelRoot>,
         ),
     >,
-    datau_q: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<DaTauPanelRoot>,
-            Without<QuestPanel>,
-            Without<AutoSettingsPanelRoot>,
-        ),
-    >,
 }
 
 /// Applies [`UiLayoutMetrics`] to the docked panels on every frame. The bag, the chest, the
@@ -788,10 +796,6 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
         n.top = Val::Px(m.left_dock_top);
     }
     for mut n in &mut p.auto_q {
-        n.left = Val::Px(m.left_dock_left);
-        n.top = Val::Px(m.left_dock_top);
-    }
-    for mut n in &mut p.datau_q {
         n.left = Val::Px(m.left_dock_left);
         n.top = Val::Px(m.left_dock_top);
     }
@@ -1029,7 +1033,7 @@ mod tests {
         assert!(!world.resource::<crate::rank_ui::RankState>().open);
         let mut cmds: Vec<String> = sent.try_iter().collect();
         cmds.sort();
-        assert_eq!(cmds, ["box_close", "shop_close"], "the server knows that both are closed");
+        assert_eq!(cmds, ["box_close", "dialog_close", "shop_close"], "the server knows that all are closed");
         assert!(!menu_open(&world), "the Esc that closes the windows does not open the menu");
 
         press_esc(&mut world, &mut schedule);

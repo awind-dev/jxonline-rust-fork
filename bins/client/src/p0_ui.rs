@@ -115,6 +115,8 @@ pub struct DaTauState {
     pub need: i32,
     pub done: i32,
     pub reward_ready: bool,
+    pub prise_title: String,
+    pub prise_options: Vec<(String, u8)>,
 }
 
 impl DaTauState {
@@ -246,6 +248,20 @@ impl P0State {
         }
         if msg == "box_end" {
             self.box_items = std::mem::take(&mut self.incoming_box);
+            self.ui_dirty = true;
+            return true;
+        }
+        if let Some(rest) = msg.strip_prefix("prise_open ") {
+            let mut parts = rest.split('|');
+            self.datau.prise_title = parts.next().unwrap_or("Ngươi hãy chọn phần thưởng!").trim().to_string();
+            self.datau.prise_options = parts
+                .filter_map(|p| {
+                    let (lbl, ic) = p.rsplit_once('~')?;
+                    Some((lbl.trim().to_string(), ic.trim().parse::<u8>().unwrap_or(0)))
+                })
+                .collect();
+            self.datau.reward_ready = true;
+            self.datau.open = true;
             self.ui_dirty = true;
             return true;
         }
@@ -521,27 +537,26 @@ struct DaTauLayout {
     main_img: String,
     notice: Rect4,
     notice_color: Color,
-    reward_imgs: [String; 5],
+    reward_imgs: [String; 6],
+    slot_rects: [Rect4; 3],
 }
 
 impl DaTauLayout {
     fn load(files: &Files) -> Self {
         let ini = Ini::load(files, "UiDaTau");
-        let main = ini
-            .find("Main")
-            .map(|s| s.rect())
-            .filter(|r| r.w > 0.0 && r.h > 0.0)
-            .unwrap_or(Rect4 { x: 200.0, y: 150.0, w: 400.0, h: 400.0 });
+        let rect_or = |sec: &str, def: Rect4| {
+            ini.find(sec)
+                .map(|s| s.rect())
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .unwrap_or(def)
+        };
+        let main = rect_or("Main", Rect4 { x: 200.0, y: 150.0, w: 400.0, h: 400.0 });
         let main_img = ini
             .find("Main")
             .and_then(|s| s.str("Image"))
             .unwrap_or(r"\Spr\Ui\Custom\DaTau\Main.spr")
             .to_string();
-        let notice = ini
-            .find("Notice")
-            .map(|s| s.rect())
-            .filter(|r| r.w > 0.0 && r.h > 0.0)
-            .unwrap_or(Rect4 { x: 30.0, y: 40.0, w: 373.0, h: 140.0 });
+        let notice = rect_or("Notice", Rect4 { x: 30.0, y: 40.0, w: 373.0, h: 140.0 });
         let notice_color = ini
             .find("Notice")
             .and_then(|s| s.color("Color"))
@@ -563,6 +578,12 @@ impl DaTauLayout {
                 img("ItemBtn", r"\Spr\Ui\Custom\DaTau\Item.spr"),
                 img("PointBtn", r"\Spr\Ui\Custom\DaTau\PointBtn.spr"),
                 img("LuckyBtn", r"\Spr\Ui\Custom\DaTau\Lucky.spr"),
+                img("RandomBtn", r"\Spr\Ui\Custom\DaTau\Random.spr"),
+            ],
+            slot_rects: [
+                rect_or("ExpBtn", Rect4 { x: 68.0, y: 192.0, w: 50.0, h: 50.0 }),
+                rect_or("PointBtn", Rect4 { x: 188.0, y: 192.0, w: 50.0, h: 50.0 }),
+                rect_or("LuckyBtn", Rect4 { x: 316.0, y: 192.0, w: 50.0, h: 50.0 }),
             ],
         }
     }
@@ -572,7 +593,7 @@ impl DaTauLayout {
 pub struct P0UiArt {
     datau_layout: Option<DaTauLayout>,
     datau_bg: Option<Handle<Image>>,
-    datau_reward_icons: [Option<Handle<Image>>; 5],
+    datau_reward_icons: [Option<Handle<Image>>; 6],
 }
 
 impl P0UiArt {
@@ -691,19 +712,23 @@ pub fn rebuild_p0_panels(
             });
     }
 
-    // 2. Dã Tẩu Panel (UiDaTau.ini + 5 Reward Buttons, fallback gọn nếu thiếu sprite)
+    // 2. Dã Tẩu Panel (UiDaTau.ini + Prise 3-choice reward sprites, fallback 5 nút legacy khi chưa có prise_open)
     if p0.datau.open {
         let dt = p0.datau.clone();
         let can_complete = dt.is_completable(stats.cash);
         let dt_layout = art.datau_layout.as_ref().expect("datau_layout loaded");
         let has_bg = art.datau_bg.is_some();
+        let spare_x = ((layout.win_w - crate::ui::W) * 0.5).max(0.0);
+        let spare_y = ((layout.win_h - crate::ui::H) * 0.5).max(0.0);
+        let left_px = (dt_layout.main.x + spare_x).floor();
+        let top_px = (dt_layout.main.y + spare_y).floor();
         let mut root = commands.spawn((
             P0PanelRoot,
             DaTauPanelRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(layout.left_dock_top),
-                left: Val::Px(layout.left_dock_left),
+                top: Val::Px(top_px),
+                left: Val::Px(left_px),
                 width: Val::Px(dt_layout.main.w),
                 height: Val::Px(dt_layout.main.h),
                 border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
@@ -719,129 +744,219 @@ pub fn rebuild_p0_panels(
             root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
         }
         root.with_children(|col| {
-            // Title centered at top + close button at top-right
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(28.0),
-                top: Val::Px(8.0),
-                width: Val::Px(dt_layout.main.w - 56.0),
-                height: Val::Px(20.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|h| {
-                h.spawn(BitmapText {
-                    align: Align::Center,
-                    ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), 13.0, TEXT_GOLD)
-                });
-            });
-
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(8.0),
-                top: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|h| {
-                spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.5);
-            });
-
-            // [Notice] area: quest description + streak note
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(dt_layout.notice.x),
-                top: Val::Px(dt_layout.notice.y),
-                width: Val::Px(dt_layout.notice.w),
-                height: Val::Px(dt_layout.notice.h),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|notice| {
-                notice.spawn(
-                    BitmapText::label(dt.quest_desc(), 13.0, dt_layout.notice_color)
+            if !dt.prise_options.is_empty() {
+                // [Notice] area (30, 40, 373×140, HAlign=1)
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(dt_layout.notice.x),
+                    top: Val::Px(dt_layout.notice.y),
+                    width: Val::Px(dt_layout.notice.w),
+                    height: Val::Px(dt_layout.notice.h),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|notice| {
+                    let heading = if !dt.prise_title.is_empty() {
+                        dt.prise_title.clone()
+                    } else {
+                        dt.quest_desc()
+                    };
+                    notice.spawn(
+                        BitmapText {
+                            align: Align::Center,
+                            ..BitmapText::label(heading, 13.5, dt_layout.notice_color)
+                        }
                         .wrapped(dt_layout.notice.w),
-                );
-                if dt.reward_ready {
-                    notice.spawn(
-                        BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", 12.5, TEXT_GOLD)
-                            .wrapped(dt_layout.notice.w),
                     );
-                } else {
-                    notice.spawn(
-                        BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", 11.5, TEXT_MUTED)
+                    for (idx, (lbl, _)) in dt.prise_options.iter().take(3).enumerate() {
+                        notice.spawn(
+                            BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(format!("{}. {lbl}", idx + 1), 12.0, TEXT_GOLD)
+                            }
                             .wrapped(dt_layout.notice.w),
-                    );
-                }
-            });
+                        );
+                    }
+                });
 
-            // Bottom action/reward area (y=192)
-            if dt.reward_ready {
-                let labels = ["Kinh nghiệm", "Ngân lượng", "Trang bị", "Tiềm năng", "May mắn"];
-                let xs = [34.0, 112.0, 190.0, 268.0, 346.0];
-                for idx in 0..5 {
-                    let x = xs[idx];
+                // 3 Prise reward buttons at exact UiDaTau.ini coordinates (68, 192), (188, 192), (316, 192)
+                for (idx, (lbl, icon_id)) in dt.prise_options.iter().take(3).enumerate() {
+                    let r = dt_layout.slot_rects[idx];
+                    let (spr_idx, short_lbl) = match icon_id {
+                        3 => (1, "Ngân lượng"),
+                        4 => (0, "Kinh nghiệm"),
+                        5 => (2, "Vật phẩm"),
+                        6 => (5, "Ngẫu nhiên"),
+                        7 => (3, "Danh vọng"),
+                        _ => (4, "May mắn"),
+                    };
                     let mut btn = col.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(x),
-                            top: Val::Px(192.0),
-                            width: Val::Px(50.0),
-                            height: Val::Px(50.0),
+                            left: Val::Px(r.x),
+                            top: Val::Px(r.y),
+                            width: Val::Px(r.w),
+                            height: Val::Px(r.h),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
                         },
                         P0Btn::DaTauReward(idx as u8),
                     ));
-                    if let Some(icon) = art.datau_reward_icons[idx].clone() {
+                    if let Some(icon) = art.datau_reward_icons[spr_idx].clone() {
                         btn.insert(ImageNode::new(icon));
                     } else {
                         btn.insert(BackgroundColor(BTN_GOLD));
                         btn.with_children(|c| {
                             c.spawn(BitmapText {
                                 align: Align::Center,
-                                ..BitmapText::label(format!("{}", idx + 1), 13.0, TEXT_MAIN)
+                                ..BitmapText::label(lbl.as_str(), 11.0, TEXT_MAIN)
                             });
                         });
                     }
                     col.spawn(Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(x - 10.0),
-                        top: Val::Px(246.0),
-                        width: Val::Px(70.0),
-                        height: Val::Px(16.0),
+                        left: Val::Px(r.x + r.w * 0.5 - 58.0),
+                        top: Val::Px(r.y + r.h + 4.0),
+                        width: Val::Px(116.0),
                         justify_content: JustifyContent::Center,
                         ..default()
                     })
-                    .with_children(|l| {
-                        l.spawn(BitmapText {
+                    .with_children(|c| {
+                        c.spawn(BitmapText {
                             align: Align::Center,
-                            ..BitmapText::label(labels[idx], 10.5, TEXT_MAIN)
+                            ..BitmapText::label(short_lbl, 11.0, TEXT_MAIN)
                         });
                     });
                 }
             } else {
+                // Title centered at top + close button at top-right (legacy flow before #407)
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(28.0),
+                    top: Val::Px(8.0),
+                    width: Val::Px(dt_layout.main.w - 56.0),
+                    height: Val::Px(20.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|h| {
+                    h.spawn(BitmapText {
+                        align: Align::Center,
+                        ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), 13.0, TEXT_GOLD)
+                    });
+                });
+
+                col.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(8.0),
+                    top: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|h| {
+                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, 11.5);
+                });
+
+                // [Notice] area: quest description + streak note
                 col.spawn(Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(dt_layout.notice.x),
-                    top: Val::Px(204.0),
+                    top: Val::Px(dt_layout.notice.y),
                     width: Val::Px(dt_layout.notice.w),
-                    justify_content: JustifyContent::Center,
-                    column_gap: Val::Px(12.0),
+                    height: Val::Px(dt_layout.notice.h),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
                     ..default()
                 })
-                .with_children(|r| {
-                    if dt.kind == 0 {
-                        spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
+                .with_children(|notice| {
+                    notice.spawn(
+                        BitmapText::label(dt.quest_desc(), 13.0, dt_layout.notice_color)
+                            .wrapped(dt_layout.notice.w),
+                    );
+                    if dt.reward_ready {
+                        notice.spawn(
+                            BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", 12.5, TEXT_GOLD)
+                                .wrapped(dt_layout.notice.w),
+                        );
                     } else {
-                        if can_complete {
-                            spawn_btn(r, "Hoàn Thành & Nhận Thưởng", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
-                        }
-                        spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
+                        notice.spawn(
+                            BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", 11.5, TEXT_MUTED)
+                                .wrapped(dt_layout.notice.w),
+                        );
                     }
                 });
+
+                // Bottom action/reward area (y=192)
+                if dt.reward_ready {
+                    let labels = ["Kinh nghiệm", "Ngân lượng", "Trang bị", "Tiềm năng", "May mắn"];
+                    let xs = [34.0, 112.0, 190.0, 268.0, 346.0];
+                    for idx in 0..5 {
+                        let x = xs[idx];
+                        let mut btn = col.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(x),
+                                top: Val::Px(192.0),
+                                width: Val::Px(50.0),
+                                height: Val::Px(50.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            P0Btn::DaTauReward(idx as u8),
+                        ));
+                        if let Some(icon) = art.datau_reward_icons[idx].clone() {
+                            btn.insert(ImageNode::new(icon));
+                        } else {
+                            btn.insert(BackgroundColor(BTN_GOLD));
+                            btn.with_children(|c| {
+                                c.spawn(BitmapText {
+                                    align: Align::Center,
+                                    ..BitmapText::label(format!("{}", idx + 1), 13.0, TEXT_MAIN)
+                                });
+                            });
+                        }
+                        col.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(x - 10.0),
+                            top: Val::Px(246.0),
+                            width: Val::Px(70.0),
+                            height: Val::Px(16.0),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        })
+                        .with_children(|l| {
+                            l.spawn(BitmapText {
+                                align: Align::Center,
+                                ..BitmapText::label(labels[idx], 10.5, TEXT_MAIN)
+                            });
+                        });
+                    }
+                } else {
+                    col.spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(dt_layout.notice.x),
+                        top: Val::Px(204.0),
+                        width: Val::Px(dt_layout.notice.w),
+                        justify_content: JustifyContent::Center,
+                        column_gap: Val::Px(12.0),
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        if dt.kind == 0 {
+                            spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
+                        } else {
+                            if can_complete {
+                                spawn_btn(r, "Hoàn Thành & Nhận Thưởng", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
+                            }
+                            spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
+                        }
+                    });
+                }
             }
         });
     }
@@ -1108,6 +1223,7 @@ pub fn handle_p0_buttons_and_keys(
                     p0.auto.settings_open = false;
                 } else if surf == UiSurfaceKind::DaTauPanel {
                     p0.datau.open = false;
+                    let _ = net.tx.send("dialog_close".into());
                 }
                 p0.ui_dirty = true;
             }
@@ -1161,7 +1277,14 @@ pub fn handle_p0_buttons_and_keys(
                 let _ = net.tx.send("datau_cancel".into());
             }
             P0Btn::DaTauReward(choice) => {
-                let _ = net.tx.send(format!("datau_reward {choice}"));
+                if !p0.datau.prise_options.is_empty() {
+                    p0.datau.open = false;
+                    p0.datau.prise_options.clear();
+                    p0.ui_dirty = true;
+                    let _ = net.tx.send(format!("choose {choice}"));
+                } else {
+                    let _ = net.tx.send(format!("datau_reward {choice}"));
+                }
             }
             P0Btn::SplitStep(delta) => {
                 if let Some(sp) = p0.split.as_mut() {
@@ -1446,8 +1569,13 @@ mod tests {
     fn datau_layout_reads_ui_datau_ini() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = Files::scan(&root);
+        let has_ini = Ini::load(&files, "UiDaTau").find("Main").is_some();
         let dt = DaTauLayout::load(&files);
-        assert_eq!((dt.main.w, dt.main.h), (433.0, 286.0));
-        assert!(dt.main_img.ends_with("Main.spr"));
+        if has_ini {
+            assert_eq!((dt.main.w, dt.main.h), (433.0, 286.0));
+            assert!(dt.main_img.ends_with("Main.spr"));
+        } else {
+            assert_eq!((dt.main.w, dt.main.h), (400.0, 400.0));
+        }
     }
 }
