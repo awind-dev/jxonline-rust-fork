@@ -213,6 +213,10 @@ pub struct EvaluatedCurse {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub cast_speed_v: i32,
+    pub range_return_p: i32,
+    pub life_replenish_v: i32,
+    pub mana_replenish_v: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -503,6 +507,10 @@ impl SkillDef {
                 "allres_p" => out.all_res_p += *v1,
                 "adddefense_v" => out.def_add += *v1,
                 "fastwalkrun_p" => out.walk_speed_p += *v1,
+                "castspeed_v" => out.cast_speed_v += *v1,
+                "rangedamagereturn_p" => out.range_return_p += *v1,
+                "lifereplenish_v" => out.life_replenish_v += *v1,
+                "manareplenish_v" => out.mana_replenish_v += *v1,
                 _ => {}
             }
         }
@@ -1099,12 +1107,14 @@ impl SkillDef {
             }
             weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
         } else {
-            for (key, salt) in [
-                ("addcoldmagic_v", 0x3303u64),
-                ("addlightingmagic_v", 0x3309),
-            ] {
-                if let Some(&t) = attrs.get(key) {
-                    passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
+            if let Some(&t) = attrs.get("addcoldmagic_v") {
+                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3303u64);
+            }
+            // `KNpc::CalcLightAttribDamage` (`0x08092960`): `addlightingmagic_v` only applies when
+            // the skill itself has `lightingdamage_v` with `nValue[0] > 0`.
+            if attrs.get("lightingdamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
+                if let Some(&t) = attrs.get("addlightingmagic_v") {
+                    passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3309);
                 }
             }
             // `CalcColdAttribDamage` (`0x08092810`), `CalcFireAttribDamage` (`0x08092c10`),
@@ -1196,7 +1206,10 @@ impl SkillDef {
             .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
             .unwrap_or(0);
 
-        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 {
+        let has_stun_only = stun_frames > 0
+            || attrs.get("stun_p").is_some_and(|(v1, _, _)| *v1 > 0)
+            || attrs.get("stun_v").is_some_and(|(v1, _, _)| *v1 > 0);
+        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
             } else {
@@ -7146,6 +7159,56 @@ mod tests {
         assert_eq!(s331.resolved_at_level(&root, 11).child_skill_num, 1);
         assert_eq!(s331.resolved_at_level(&root, 15).child_skill_num, 2);
         assert_eq!(s331.resolved_at_level(&root, 20).child_skill_num, 3);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn kunlun_curses_175_392_393_394_and_stun_181_match_spec_339() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        let mut status = crate::combat::CombatStatus::default();
+        for sid in [175u16, 392, 393, 394] {
+            let def = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(def.is_curse(), "skill {sid} must be is_curse()");
+            for lv in [1, 20] {
+                let c = def.evaluate_curse(&root, sid, lv);
+                assert!(c.duration_frames > 0);
+                status.apply_curse(100, &c);
+            }
+        }
+        assert!(status.curse_cast_speed_v(101) < 0, "175 must reduce cast speed");
+        assert!(status.curse_range_return_p(101) < 0, "392/394 must reduce ranged damage return");
+        assert!(status.curse_life_replenish_v(101) < 0, "393/394 must reduce life replenish");
+        assert!(status.curse_mana_replenish_v(101) < 0, "393/394 must reduce mana replenish");
+        // Expired curses return 0
+        assert_eq!(status.curse_cast_speed_v(u64::MAX / 2), 0);
+        assert_eq!(status.curse_range_return_p(u64::MAX / 2), 0);
+        assert_eq!(status.curse_life_replenish_v(u64::MAX / 2), 0);
+        assert_eq!(status.curse_mana_replenish_v(u64::MAX / 2), 0);
+
+        // Skill 181 (Khí Tâm Phù): stun only, ZERO damage even with passives 168 and 275 learned
+        let s181 = tables.skill_def(181).expect("skill 181");
+        let skills = vec![
+            PlayerSkill { id: 168, level: 20, exp: 0 },
+            PlayerSkill { id: 275, level: 20, exp: 0 },
+            PlayerSkill { id: 181, level: 20, exp: 0 },
+        ];
+        let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root,
+            Some(&tables),
+            &skills,
+            Some(s181),
+            181,
+            100,
+            20,
+            500,
+            None,
+            0x181,
+        );
+        assert_eq!(eval.phys_dmg, 0, "181 must deal 0 phys damage");
+        assert_eq!(eval.elem_dmg, 0, "181 must deal 0 lightning damage even with 168/275");
+        assert!(eval.stun_pct > 0 && eval.stun_frames > 0, "181 must still apply stun");
     }
 
     #[test]

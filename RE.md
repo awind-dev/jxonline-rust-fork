@@ -1035,6 +1035,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Phần 20 - Bùa chú Côn Lôn và kỹ năng 181 (`#339`)
+
+- `175` (`castspeed_v`), `392` (`rangedamagereturn_p`), `393` (`lifereplenish_v`, `manareplenish_v`), `394` (`freezetimereduce_p`, `stuntimereduce_p`, `lifereplenish_v`, `manareplenish_v`, `rangedamagereturn_p`): đã bổ sung vào `EvaluatedCurse`, `NpcCurseState` và `CombatStatus`.
+- `KNpc::CalcLightAttribDamage` (`0x08092960`): `addlightingmagic_v` chỉ cộng khi kỹ năng gốc có `lightingdamage_v` (`v1 > 0`).
+- Kỹ năng thuần choáng (`181` Khí Tâm Phù, chỉ có `stun_p`): không còn bị rơi vào nhánh dự phòng `elem_dmg = lv * 10` và không nhận sát thương từ bị động `168`/`275`.
+
+
+---
+
 ## Phần 20 - Sát thương vùng PK và kỹ năng Nga My (`#106`)
 
 - `KMissle::ProcessDamage` (`0x0808c720`) / `KMissle::ProcessCollision` (`0x0808c950`): mọi mục tiêu trong vùng ảnh hưởng đều nhận **100%** sát thương và **không** giới hạn số mục tiêu.
