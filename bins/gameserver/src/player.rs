@@ -5601,7 +5601,14 @@ mod tests {
         assert_eq!((eb.in_phys_dmg, eb.in_cold_dmg, eb.in_fire_dmg, eb.in_light_dmg, eb.in_poison_dmg), (1, 2, 3, 4, 5));
 
         let run = |elem, outer| {
-            let mut e = EvaluatedSkillDamage { elem_dmg: 100, elem, is_outer: outer, ..Default::default() };
+            let fire_max = if elem == Some(SkillElement::Fire) { 100 } else { 0 };
+            let mut e = EvaluatedSkillDamage {
+                elem_dmg: 100,
+                fire_max,
+                elem,
+                is_outer: outer,
+                ..Default::default()
+            };
             stats.snapshot_equip_elem_damage(&mut e);
             e.elem_dmg
         };
