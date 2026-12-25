@@ -135,6 +135,47 @@ impl Points {
 }
 
 #[derive(Clone, Copy)]
+enum BossTier {
+    /// Boss Tiểu Hoàng Kim (`562..=568, 582, 583` from `data/server/script/missions/boss/make*.lua`;
+    /// templates exist in `data/client/settings/npcs.txt`).
+    Small,
+    /// Boss Đại Hoàng Kim (`739..=748` from `data/client/script/missions/boss/callboss_incity.lua`).
+    Big,
+}
+
+struct GoldBossSpec {
+    template_id: i32,
+    name: &'static str,
+    level: i16,
+    series_label: &'static str,
+}
+
+const SMALL_GOLD_BOSSES: &[GoldBossSpec] = &[
+    GoldBossSpec { template_id: 562, name: "Đạo Thanh Chân Nhân", level: 95, series_label: "Thổ" },
+    GoldBossSpec { template_id: 563, name: "Gia Luật Tị Ly", level: 95, series_label: "Hỏa" },
+    GoldBossSpec { template_id: 564, name: "Hoàn Nhan Tuyết Y", level: 95, series_label: "Hỏa" },
+    GoldBossSpec { template_id: 565, name: "Đoan Mộc Duệ", level: 95, series_label: "Hỏa" },
+    GoldBossSpec { template_id: 566, name: "Cổ Bách", level: 95, series_label: "Kim" },
+    GoldBossSpec { template_id: 567, name: "Chung Linh Tú", level: 95, series_label: "Thủy" },
+    GoldBossSpec { template_id: 568, name: "Hà Linh Phiêu", level: 95, series_label: "Thủy" },
+    GoldBossSpec { template_id: 582, name: "Lam Y Y", level: 95, series_label: "Mộc" },
+    GoldBossSpec { template_id: 583, name: "Mạnh Thương Lương", level: 95, series_label: "Hỏa" },
+];
+
+const BIG_GOLD_BOSSES: &[GoldBossSpec] = &[
+    GoldBossSpec { template_id: 739, name: "Vương Tá", level: 95, series_label: "Kim" },
+    GoldBossSpec { template_id: 740, name: "Huyền Giác Đại Sư", level: 95, series_label: "Kim" },
+    GoldBossSpec { template_id: 741, name: "Đường Bất Nhiễm", level: 95, series_label: "Mộc" },
+    GoldBossSpec { template_id: 742, name: "Bạch Doanh Doanh", level: 95, series_label: "Mộc" },
+    GoldBossSpec { template_id: 743, name: "Thanh Tuyệt Sư Thái", level: 95, series_label: "Thủy" },
+    GoldBossSpec { template_id: 744, name: "Yên Hiểu Trái", level: 95, series_label: "Thủy" },
+    GoldBossSpec { template_id: 745, name: "Hà Nhân Ngã", level: 95, series_label: "Hỏa" },
+    GoldBossSpec { template_id: 746, name: "Đơn Tư Nam", level: 95, series_label: "Thổ" },
+    GoldBossSpec { template_id: 747, name: "Tuyền Cơ Tử", level: 95, series_label: "Thổ" },
+    GoldBossSpec { template_id: 748, name: "Hàn Mông", level: 95, series_label: "Kim" },
+];
+
+#[derive(Clone, Copy)]
 enum Page {
     Main,
     Series,
@@ -151,6 +192,8 @@ enum Page {
     Points,
     Repute,
     Lead,
+    SmallGoldBoss,
+    BigGoldBoss,
 }
 
 #[derive(Clone, Copy)]
@@ -163,7 +206,7 @@ enum Action {
     ResetSkills,
     AddCash(i32),
     GiveShenXingFu,
-    SpawnGoldBoss,
+    SpawnGoldBoss { tier: BossTier, template_id: Option<i32> },
     Gold(u16),
     SectGold(u16),
     Horse { particular: u16, level: i32 },
@@ -366,9 +409,42 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
                 ("Reset kỹ năng".into(), Action::ResetSkills),
                 ("Tặng 10 vạn lượng".into(), Action::AddCash(100_000)),
                 ("Nhận Thần Hành Phù".into(), Action::GiveShenXingFu),
-                ("Triệu hồi Boss Hoàng Kim".into(), Action::SpawnGoldBoss),
+                ("Triệu hồi Boss Tiểu Hoàng Kim".into(), Action::Open(Page::SmallGoldBoss)),
+                ("Triệu hồi Boss Đại Hoàng Kim".into(), Action::Open(Page::BigGoldBoss)),
             ],
         ),
+        Page::SmallGoldBoss => {
+            let mut opts = vec![(
+                "Ngẫu nhiên (Tiểu Hoàng Kim)".into(),
+                Action::SpawnGoldBoss { tier: BossTier::Small, template_id: None },
+            )];
+            for b in SMALL_GOLD_BOSSES {
+                opts.push((
+                    format!("{} ({}, cấp {})", b.name, b.series_label, b.level),
+                    Action::SpawnGoldBoss {
+                        tier: BossTier::Small,
+                        template_id: Some(b.template_id),
+                    },
+                ));
+            }
+            ("Chọn Boss Tiểu Hoàng Kim để triệu hồi", opts)
+        }
+        Page::BigGoldBoss => {
+            let mut opts = vec![(
+                "Ngẫu nhiên (Đại Hoàng Kim)".into(),
+                Action::SpawnGoldBoss { tier: BossTier::Big, template_id: None },
+            )];
+            for b in BIG_GOLD_BOSSES {
+                opts.push((
+                    format!("{} ({}, cấp {})", b.name, b.series_label, b.level),
+                    Action::SpawnGoldBoss {
+                        tier: BossTier::Big,
+                        template_id: Some(b.template_id),
+                    },
+                ));
+            }
+            ("Chọn Boss Đại Hoàng Kim để triệu hồi", opts)
+        }
         Page::Series => (
             "Chọn ngũ hành muốn chuyển sang (sẽ tẩy điểm kỹ năng)",
             SERIES_NAMES
@@ -539,14 +615,15 @@ pub(crate) fn choose(
     account: &str,
     dialog: Dialog,
     index: usize,
-) -> (String, bool) {
+) -> (String, bool, Option<String>) {
     let uid = dialog.card_uid;
     if !can_use(role, world, account, uid) {
-        return ("dlg_close\nfail admin_card_denied\n".into(), false);
+        return ("dlg_close\nfail admin_card_denied\n".into(), false, None);
     }
     let Some((_, action)) = dialog.options.get(index) else {
-        return ("dlg_close\nok choose\n".into(), false);
+        return ("dlg_close\nok choose\n".into(), false, None);
     };
+    let mut global_news = None;
     let (mut out, changed) = match *action {
         Action::Open(page) => (render(role, world, uid, page), false),
         Action::Close => ("dlg_close\n".into(), false),
@@ -568,7 +645,7 @@ pub(crate) fn choose(
         Action::GiveShenXingFu => {
             let item_uid = next_uid(world);
             let Some(item) = world.item_catalog.make_lua_item(ITEM_GENRE_MAGIC, 1, 1266, 1, 0, item_uid) else {
-                return ("dlg_close\nmsg Không tìm thấy Thần Hành Phù (6, 1, 1266) trong 004/magicscript.txt.\n".into(), false);
+                return ("dlg_close\nmsg Không tìm thấy Thần Hành Phù (6, 1, 1266) trong 004/magicscript.txt.\n".into(), false, None);
             };
             match role.stats.add_to_bag(item) {
                 Ok((tab, _, _)) => (
@@ -582,7 +659,11 @@ pub(crate) fn choose(
                 Err(_) => ("dlg_close\nmsg Hành trang không đủ chỗ trống!\n".into(), false),
             }
         }
-        Action::SpawnGoldBoss => spawn_gold_boss(role, world),
+        Action::SpawnGoldBoss { tier, template_id } => {
+            let (msg, changed, news) = spawn_gold_boss(role, world, tier, template_id);
+            global_news = news;
+            (msg, changed)
+        }
         Action::SetLevel(level) => set_level(role, world, level),
         Action::AddLevels(n) => set_level(role, world, role.stats.level + n),
         Action::Repute(n) => {
@@ -598,7 +679,7 @@ pub(crate) fn choose(
         action => grant(role, world, action),
     };
     out.push_str("ok choose\n");
-    (out, changed)
+    (out, changed, global_news)
 }
 
 /// The typed number for `prompt`. The caller has taken the prompt, so an answer sent twice
@@ -699,56 +780,67 @@ fn switch_faction(role: &mut Role, world: &World, faction_idx: usize) -> (String
     (out, true)
 }
 
-fn spawn_gold_boss(role: &Role, world: &World) -> (String, bool) {
-    if world.gold_templates.rows.is_empty() {
-        return (
-            "dlg_close\nmsg Thiếu dữ liệu NpcGoldTemplate.txt.\n".into(),
-            false,
-        );
-    }
+fn spawn_gold_boss(
+    role: &Role,
+    world: &World,
+    tier: BossTier,
+    template_id: Option<i32>,
+) -> (String, bool, Option<String>) {
+    let (list, elite, tier_label) = match tier {
+        BossTier::Small => (SMALL_GOLD_BOSSES, 1u8, "Tiểu Hoàng Kim"),
+        BossTier::Big => (BIG_GOLD_BOSSES, 2u8, "Đại Hoàng Kim"),
+    };
     let now = world.frames.load(Ordering::Relaxed);
-    let mut npcs = world.npcs.lock().expect("npcs");
-    let template_opt = npcs
-        .iter()
-        .find(|n| n.world == role.world && n.kind == 0 && n.base_walk_speed > 0)
-        .or_else(|| npcs.iter().find(|n| n.kind == 0 && n.base_walk_speed > 0))
-        .cloned();
-    let Some(mut boss) = template_opt else {
+    let new_id = {
+        let npcs = world.npcs.lock().expect("npcs");
+        npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1)
+    };
+    let spec = match template_id {
+        Some(tid) => list.iter().find(|b| b.template_id == tid),
+        None => list.get((now as usize + new_id as usize) % list.len()),
+    };
+    let Some(spec) = spec else {
         return (
-            "dlg_close\nmsg Không tìm thấy mẫu quái để triệu hồi Boss Hoàng Kim.\n".into(),
+            "dlg_close\nmsg Không tìm thấy cấu hình Boss Hoàng Kim.\n".into(),
             false,
+            None,
         );
     };
-    let new_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
-    boss.id = new_id;
-    boss.world = role.world;
-    boss.spawn_x = role.x + 96;
-    boss.spawn_y = role.y;
-    boss.x = role.x + 96;
-    boss.y = role.y;
-    boss.can_be_gold = true;
-    boss.gold_type = None;
-    boss.state = crate::combat::NpcState::Stand;
-    boss.aggro = None;
-    boss.patrol_target = None;
-    boss.status.clear();
-    let tpl_idx = (now as usize + new_id as usize) % world.gold_templates.rows.len();
-    boss.apply_gold_template(tpl_idx, &world.gold_templates.rows[tpl_idx]);
-    boss.elite = 2;
-    boss.name = format!("[Hoàng Kim] {}", boss.base_name);
+    let boss_opt = {
+        let root = world.root.lock().expect("root");
+        crate::combat::build_npc_from_template(
+            &root,
+            &world.npc_templates,
+            new_id,
+            role.world,
+            spec.template_id,
+            spec.level,
+            role.x + 96,
+            role.y,
+            spec.name.to_string(),
+            elite,
+        )
+    };
+    let Some(boss) = boss_opt else {
+        return (
+            format!(
+                "dlg_close\nmsg Thiếu mẫu NPC {} ({}) trong settings/NpcS.txt.\n",
+                spec.name, spec.template_id
+            ),
+            false,
+            None,
+        );
+    };
     let boss_world = boss.world;
     let boss_name = boss.name.clone();
     let msg = format!(
-        "dlg_close\nmsg Đã triệu hồi {} (cấp {}, HP {}).\n",
-        boss.name, boss.level, boss.hp_max
+        "dlg_close\nmsg Đã triệu hồi {} {} (ID {}, cấp {}, HP {}).\n",
+        tier_label, boss.name, boss.template, boss.level, boss.hp_max
     );
-    npcs.push(boss);
-    drop(npcs);
-    crate::listen::broadcast_global_news(
-        world,
-        &crate::listen::boss_spawn_news_msg(world, boss_world, &boss_name),
-    );
-    (msg, false)
+    world.npcs.lock().expect("npcs").push(boss);
+    // Return global news to broadcast after caller drops `world.accounts`.
+    let news = crate::listen::boss_spawn_news_msg(world, boss_world, &boss_name);
+    (msg, false, Some(news))
 }
 
 fn unlock_all_skills(role: &mut Role, world: &World) -> (String, bool) {

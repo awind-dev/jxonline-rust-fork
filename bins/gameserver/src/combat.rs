@@ -1231,10 +1231,14 @@ impl NpcInstance {
 
     /// Mirrors `KNpcAI::ProcessAIType01..03` (`AIMode 1..=3` actively scan for enemies within `VisionRadius`).
     #[inline]
+    pub fn can_attack(&self) -> bool {
+        self.max_dmg > 0 || self.skills.iter().any(|(id, _)| *id > 0)
+    }
+
     pub fn is_aggressive(&self) -> bool {
         matches!(self.ai_mode, 1..=3)
             && self.kind == 0
-            && self.max_dmg > 0
+            && self.can_attack()
             && self.walk_speed > 0
             && self.vision_radius > 0
             && self.active_radius > 0
@@ -1806,6 +1810,147 @@ fn load_npc_names_vi(root: &DataRoot) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Evaluates `makeboss.lua`'s `Linear(level, param1, param2) = floor(param1 * level + param2)`
+/// for `Level1..4` expressions (`"slope|base"`, e.g. `"0|20"` -> `20`, `"0|35"` -> `35`).
+pub fn eval_linear_skill_level(raw: &str, npc_level: i32, default: i32) -> i32 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return default;
+    }
+    let mut parts = s.split('|');
+    let slope = parts
+        .next()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let base = parts
+        .next()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(default as f64);
+    (slope * npc_level.max(0) as f64 + base).floor() as i32
+}
+
+pub fn build_npc_from_template(
+    root: &DataRoot,
+    templates: &NpcTemplateTable,
+    id: u32,
+    world: i32,
+    template_id: i32,
+    level: i16,
+    x: i32,
+    y: i32,
+    name: String,
+    elite: u8,
+) -> Option<NpcInstance> {
+    let t = templates.get(template_id)?;
+    let lv = level.max(1);
+    let mut eval = NpcLevelScriptEvaluator::new(root);
+    let stats = eval.eval_with_series_and_level_data(
+        &t.level_script,
+        t.series,
+        lv as i32,
+        &t.params,
+        &t.level_data,
+    );
+    let is_boss_script = t.level_script.to_ascii_lowercase().contains("makeboss.lua");
+    let mut skills = t.skills;
+    for (idx, (sid, base_lv)) in skills.iter_mut().enumerate() {
+        if *sid > 0 {
+            *base_lv = if is_boss_script {
+                eval_linear_skill_level(&t.skill_level_exprs[idx], lv as i32, *base_lv).max(1)
+            } else {
+                eval_pipe_level_expr(&t.skill_level_exprs[idx], lv as i32, *base_lv).max(1)
+            };
+        }
+    }
+    let series = t.series.clamp(0, 4) as u8;
+    Some(NpcInstance {
+        id,
+        world,
+        template: template_id,
+        name: name.clone(),
+        base_name: name,
+        script: String::new(),
+        kind: t.kind,
+        level: lv,
+        elite,
+        can_be_gold: false,
+        gold_type: None,
+        cur_frame: 0,
+        spawn_x: x,
+        spawn_y: y,
+        x,
+        y,
+        hp: stats.hp_max,
+        hp_max: stats.hp_max,
+        exp: stats.exp,
+        ar: stats.ar,
+        def: stats.def,
+        min_dmg: stats.min_dmg,
+        max_dmg: stats.max_dmg,
+        walk_speed: t.walk_speed,
+        run_speed: t.run_speed,
+        attack_frame: t.attack_frame,
+        cast_frame: t.cast_frame,
+        ai_mode: t.ai_mode,
+        ai_params: t.ai_params,
+        ai_max_time: t.ai_max_time,
+        vision_radius: t.vision_radius,
+        active_radius: t.active_radius,
+        current_active_radius: t.active_radius,
+        skills,
+        aura_skill: t.aura_skill,
+        passive_skill: t.passive_skill,
+        base_elem_damage: t.base_elem_damage,
+        phys_res: stats.phys_res,
+        fire_res: stats.fire_res,
+        cold_res: stats.cold_res,
+        light_res: stats.light_res,
+        poison_res: stats.poison_res,
+        phys_res_max: t.phys_res_max,
+        fire_res_max: t.fire_res_max,
+        cold_res_max: t.cold_res_max,
+        light_res_max: t.light_res_max,
+        poison_res_max: t.poison_res_max,
+        fatally_strike_res: 0,
+        life_replenish: stats.life_replenish,
+        hit_recover: t.hit_recover,
+        hurt_frame: t.hurt_frame,
+        base_hp_max: stats.hp_max,
+        base_exp: stats.exp,
+        base_ar: stats.ar,
+        base_def: stats.def,
+        base_min_dmg: stats.min_dmg,
+        base_max_dmg: stats.max_dmg,
+        base_walk_speed: t.walk_speed,
+        base_has_drops: t.has_drops,
+        base_treasure: t.treasure,
+        base_phys_res: stats.phys_res,
+        base_fire_res: stats.fire_res,
+        base_cold_res: stats.cold_res,
+        base_light_res: stats.light_res,
+        base_poison_res: stats.poison_res,
+        base_phys_res_max: t.phys_res_max,
+        base_fire_res_max: t.fire_res_max,
+        base_cold_res_max: t.cold_res_max,
+        base_light_res_max: t.light_res_max,
+        base_poison_res_max: t.poison_res_max,
+        base_life_replenish: stats.life_replenish,
+        series,
+        treasure: t.treasure,
+        revive_ticks: t.revive_ticks,
+        has_drops: t.has_drops,
+        drop_rate_file: t.drop_rate_file.clone(),
+        state: NpcState::Stand,
+        aggro: None,
+        next_attack_tick: 0,
+        patrol_target: None,
+        next_patrol_tick: 18 + ((id as u64 * 17) % 108),
+        status: crate::combat::CombatStatus::default(),
+        death_calc_exp: NpcDeathCalcExp::default(),
+        cur_camp: None,
+    })
 }
 
 pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTable) -> Vec<NpcInstance> {
@@ -3025,7 +3170,7 @@ pub fn tick_npcs_with_skills(
 
         if let Some(ref acct) = npc.aggro.clone() {
             npc.patrol_target = None;
-            if npc.max_dmg <= 0 {
+            if !npc.can_attack() {
                 npc.aggro = None;
                 continue;
             }
@@ -3311,7 +3456,7 @@ pub fn tick_npcs_with_skills(
             } else {
                 npc.state = NpcState::Stand;
             }
-        } else if npc.walk_speed > 0 && npc.max_dmg > 0 {
+        } else if npc.walk_speed > 0 && npc.can_attack() {
             let idle_decision = npc.process_ai_type(
                 false,
                 i64::MAX,
