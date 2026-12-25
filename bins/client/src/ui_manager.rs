@@ -219,6 +219,24 @@ impl Default for UiLayoutMetrics {
     }
 }
 
+/// Reference logical canvas that fits the 800×600 SHXT HUD plus all `1.24×` panels
+/// (Bag `265×588`, StoreBox `265×563`, KTC `718×650`, WorldMap `754×578`, Minimap, Chat)
+/// without edge clipping or button overlap on both 4:3 (`960×720`) and 16:9 (`1280×720`).
+pub const IN_GAME_REF_W: f32 = 960.0;
+pub const IN_GAME_REF_H: f32 = 720.0;
+
+pub fn in_game_ui_scale(win_w: f32, win_h: f32) -> f32 {
+    let w = win_w.max(1.0);
+    let h = win_h.max(1.0);
+    let raw = (w / IN_GAME_REF_W).min(h / IN_GAME_REF_H);
+    // Avoid uneven sub-12.5% upscales (e.g. 1024×768 and 1366×768 -> 1.067) so
+    // bitmap text and .spr borders stay razor-sharp at native 1.0×.
+    if (1.0..1.125).contains(&raw) {
+        return 1.0;
+    }
+    raw.clamp(0.5, 3.0)
+}
+
 /// Pure responsive layout calculator ensuring HUD, Left Dock, Right Dock, and Minimap never overlap.
 pub fn compute_layout(
     win_w: f32,
@@ -328,7 +346,7 @@ pub fn place_tooltip_near_cursor(cursor_logical: Vec2, tip_size: Vec2, win_size:
     }
     .clamp(min_x, max_x);
     let y = (cursor_logical.y - 20.0).clamp(min_y, max_y);
-    Vec2::new(x, y)
+    Vec2::new(x.floor(), y.floor())
 }
 
 #[derive(SystemParam)]
@@ -1154,5 +1172,191 @@ mod tests {
         press_esc(&mut world, &mut schedule);
         assert!(!world.resource::<InGameUiState>().inventory_open && !menu_open(&world));
         assert!(world.resource::<InventoryState>().held.is_none(), "the item goes back to the bag");
+    }
+
+    #[test]
+    fn in_game_ui_scale_covers_all_options_sizes_and_fullscreen() {
+        let expected = [
+            ((800, 600), 5.0 / 6.0),
+            ((1024, 768), 1.0),
+            ((1280, 720), 1.0),
+            ((1366, 768), 1.0),
+            ((1600, 900), 1.25),
+            ((1920, 1080), 1.5),
+            ((2560, 1440), 2.0),
+        ];
+        assert_eq!(expected.len(), crate::options::SIZES.len());
+        for (&(w, h), &(_, want)) in crate::options::SIZES.iter().zip(&expected) {
+            let scale = in_game_ui_scale(w as f32, h as f32);
+            assert!(
+                (scale - want).abs() < 1e-4,
+                "{w}x{h}: expected scale {want}, got {scale}"
+            );
+
+            let logical_w = w as f32 / scale;
+            let logical_h = h as f32 / scale;
+            assert!(
+                logical_w >= IN_GAME_REF_W - 0.1 && logical_h >= IN_GAME_REF_H - 0.1,
+                "{w}x{h} scaled by {scale} -> logical {logical_w}x{logical_h} below ref canvas"
+            );
+            assert!(logical_w >= HUD_FRAME_W && logical_h >= 600.0);
+
+            for &(inv, skills, box_open) in &[
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (true, false, true),
+                (true, true, true),
+            ] {
+                let m = compute_layout(logical_w, logical_h, inv, skills, box_open);
+                let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
+                let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
+                let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
+                let minimap_w = MINIMAP_STRIP_W - 8.0;
+                let minimap = Rect { x: logical_w - 4.0 - minimap_w, y: m.minimap_top, w: minimap_w, h: minimap_h };
+                let top_bar = Rect { x: logical_w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
+                let bottom_bar = Rect {
+                    x: (logical_w - HUD_FRAME_W) / 2.0,
+                    y: logical_h - BOTTOM_HUD_H,
+                    w: HUD_FRAME_W,
+                    h: BOTTOM_HUD_H,
+                };
+                let world_map = Rect {
+                    x: (logical_w - 754.0) / 2.0,
+                    y: (logical_h - 578.0) / 2.0,
+                    w: 754.0,
+                    h: 578.0,
+                };
+                let ktc_w = 579.0 * crate::bag_layout::SCALE;
+                let ktc_h = 524.0 * crate::bag_layout::SCALE;
+                let ktc = Rect {
+                    x: 1.0 * crate::bag_layout::SCALE,
+                    y: 5.0 * crate::bag_layout::SCALE,
+                    w: ktc_w,
+                    h: ktc_h,
+                };
+
+                for (name, r) in [
+                    ("top_bar", top_bar),
+                    ("bottom_bar", bottom_bar),
+                    ("minimap", minimap),
+                    ("quest", quest),
+                    ("world_map", world_map),
+                    ("ktc", ktc),
+                ] {
+                    assert!(
+                        r.x >= -0.1 && r.y >= -0.1 && r.x + r.w <= logical_w + 0.1 && r.y + r.h <= logical_h + 0.1,
+                        "{name} {r:?} out of bounds at {w}x{h} (logical {logical_w}x{logical_h})"
+                    );
+                }
+
+                if !m.minimap_auto_collapsed {
+                    assert!(!top_bar.intersects(minimap), "minimap covered top bar at {w}x{h}");
+                }
+                assert!(!auto_bar.intersects(quest), "auto_bar overlapped quest at {w}x{h}");
+
+                if inv {
+                    let inv_rect = Rect {
+                        x: logical_w - m.right_dock_right - INV_PANEL_W,
+                        y: m.right_dock_top,
+                        w: INV_PANEL_W,
+                        h: INV_PANEL_H,
+                    };
+                    assert!(
+                        inv_rect.x >= -0.1 && inv_rect.y + inv_rect.h <= logical_h + 0.1,
+                        "inventory clipped at {w}x{h} (logical {logical_w}x{logical_h})"
+                    );
+                    assert!(!inv_rect.intersects(minimap), "inventory overlapped minimap at {w}x{h}");
+                    if box_open {
+                        // StoreBox docks on the left edge (`left_dock_left`) since #509.
+                        let box_rect = Rect {
+                            x: m.left_dock_left,
+                            y: m.left_dock_top,
+                            w: STOREBOX_PANEL_W,
+                            h: STOREBOX_PANEL_H,
+                        };
+                        assert!(
+                            box_rect.x >= -0.1
+                                && box_rect.y >= -0.1
+                                && box_rect.x + box_rect.w <= logical_w + 0.1
+                                && box_rect.y + box_rect.h <= logical_h + 0.1,
+                            "storebox clipped at {w}x{h} (logical {logical_w}x{logical_h})"
+                        );
+                        assert!(!auto_bar.intersects(box_rect), "auto_bar overlapped storebox at {w}x{h}");
+                        assert!(!inv_rect.intersects(box_rect), "inventory overlapped storebox at {w}x{h}");
+                        assert!(!box_rect.intersects(minimap), "storebox overlapped minimap at {w}x{h}");
+                    }
+                }
+                if skills {
+                    let sk_rect = Rect {
+                        x: logical_w - m.right_dock_right - SKILLS_PANEL_W,
+                        y: m.right_dock_top,
+                        w: SKILLS_PANEL_W,
+                        h: SKILLS_PANEL_H,
+                    };
+                    assert!(
+                        sk_rect.x >= -0.1 && sk_rect.y + sk_rect.h <= logical_h + 0.1,
+                        "skills clipped at {w}x{h} (logical {logical_w}x{logical_h})"
+                    );
+                    assert!(!sk_rect.intersects(minimap), "skills overlapped minimap at {w}x{h}");
+                }
+            }
+        }
+
+        // Common fullscreen / HiDPI / ultrawide / 4K sizes.
+        for &(w, h, want) in &[
+            (1536.0, 864.0, 1.2),
+            (1920.0, 1200.0, 1.6666666),
+            (2560.0, 1080.0, 1.5),
+            (3440.0, 1440.0, 2.0),
+            (3840.0, 2160.0, 3.0),
+        ] {
+            let scale = in_game_ui_scale(w, h);
+            assert!((scale - want).abs() < 1e-4, "{w}x{h}: expected {want}, got {scale}");
+            assert!(w / scale >= IN_GAME_REF_W - 0.1 && h / scale >= IN_GAME_REF_H - 0.1);
+        }
+    }
+
+    #[test]
+    fn resolve_ui_pointer_divides_layout_and_cursor_by_ui_scale() {
+        for &(win_w, win_h, scale, cursor) in &[
+            (1920.0, 1080.0, 1.5, Vec2::new(960.0, 540.0)),
+            (800.0, 600.0, 5.0 / 6.0, Vec2::new(400.0, 300.0)),
+        ] {
+            let mut world = World::new();
+            let mut window = Window::default();
+            window.resolution.set(win_w, win_h);
+            window.set_cursor_position(Some(cursor));
+            world.spawn(window);
+            world.insert_resource(Form { in_game: true, ..Default::default() });
+            world.insert_resource(bevy::ui::UiScale(scale));
+            world.init_resource::<DialogState>();
+            world.init_resource::<EscMenuState>();
+            world.init_resource::<ShopState>();
+            world.init_resource::<WorldMapState>();
+            world.init_resource::<MinimapState>();
+            world.init_resource::<P0State>();
+            world.init_resource::<InGameUiState>();
+            world.init_resource::<UiPointerState>();
+            world.init_resource::<UiLayoutMetrics>();
+
+            let mut schedule = Schedule::default();
+            schedule.add_systems(resolve_ui_pointer);
+            schedule.run(&mut world);
+
+            let layout = *world.resource::<UiLayoutMetrics>();
+            assert!((layout.win_w - win_w / scale).abs() < 0.01);
+            assert!((layout.win_h - win_h / scale).abs() < 0.01);
+
+            let pointer = world.resource::<UiPointerState>();
+            let got = pointer.cursor_logical.expect("cursor_logical");
+            let want = cursor / scale;
+            assert!((got.x - want.x).abs() < 0.01 && (got.y - want.y).abs() < 0.01);
+
+            let tip = place_tooltip_near_cursor(got, Vec2::new(268.0, 200.0), Vec2::new(layout.win_w, layout.win_h));
+            assert_eq!(tip, tip.floor(), "tooltip position must stay pixel-aligned");
+            assert!(tip.x >= 8.0 && tip.x + 268.0 <= layout.win_w - 8.0);
+            assert!(tip.y >= 36.0 && tip.y + 200.0 <= layout.win_h - BOTTOM_HUD_H);
+        }
     }
 }
