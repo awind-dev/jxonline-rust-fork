@@ -941,6 +941,7 @@ impl SkillDef {
         let mut elem_dmg = 0i32;
         let mut passive_elem_dmg = 0i32;
         let mut weapon_fire = 0i32;
+        let mut weapon_light = 0i32;
         let mut light_gap = 0i32;
         let mut fire_max = 0i32;
 
@@ -996,15 +997,11 @@ impl SkillDef {
             }
         }
         if is_outer {
-            for (key, salt) in [
-                ("addcolddamage_v", 0x3302u64),
-                ("addlightingdamage_v", 0x3308),
-            ] {
-                if let Some(&t) = attrs.get(key) {
-                    passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
-                }
+            if let Some(&t) = attrs.get("addcolddamage_v") {
+                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3302);
             }
             weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
+            weapon_light = attrs.get("addlightingdamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3308));
         } else {
             for (key, salt) in [
                 ("addcoldmagic_v", 0x3303u64),
@@ -1149,6 +1146,7 @@ impl SkillDef {
             cold_enh,
             add_cold_time: passive_add_cold_time,
             eq_fire: weapon_fire,
+            eq_light: weapon_light,
             fire_enh: attrs.get("fireenhance_p").map_or(0, |&(value, _, _)| value),
             fire_max,
             ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
@@ -2630,7 +2628,7 @@ impl CharacterStats {
                 .slow_frames
                 .max(outer_cold_time.saturating_add(total_cold_enh as u64));
         }
-        eval.eq_light = eb.light_dmg.max(0);
+        eval.eq_light = eval.eq_light.saturating_add(eb.light_dmg.max(0));
         let eq_poison = eb.poison_dmg.max(0);
         // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
         // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
@@ -6407,6 +6405,109 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn lightning_enhance_and_add_light_sources_289() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        st.equipped[0] = Some(crate::item::ItemInstance {
+            uid: 1,
+            name: "Simulated Light Blade".into(),
+            genre: 0,
+            count: 1,
+            detail: 0,
+            particular: 0,
+            series: 4,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            price: 100,
+            base_price: 100,
+            icon: String::new(),
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 100,
+            max_durability: 100,
+            width: 1,
+            height: 2,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            obj_idx: 0,
+            magic: vec![
+                crate::item::MagicLine { attr_id: 124, val: 40, param3: 0 }, // light_dmg (active)
+                crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 },
+                crate::item::MagicLine { attr_id: 163, val: 25, param3: 0 }, // light_enhance +25% (active)
+            ],
+        });
+
+        // 1) Skill WITH lightning damage & gap, WITH passive addlightingdamage_v (eq_light) and light_enh:
+        //    - light_enh = 25 (equip) + 25 (skill) = 50%
+        //    - closes 50% of light_gap (80 -> +40) ONLY on skill's elem_dmg
+        //    - eq_light separates passive (30) + equip (40) = 70, unaffected by light_enh
+        let mut light_with_enh = EvaluatedSkillDamage {
+            phys_dmg: 10,
+            elem_dmg: 100,
+            elem: Some(SkillElement::Light),
+            is_outer: true,
+            light_enh: 25,
+            light_gap: 80,
+            eq_light: 30,
+            ..Default::default()
+        };
+        st.snapshot_equip_elem_damage(&mut light_with_enh);
+        assert_eq!(light_with_enh.elem_dmg, 140);
+        assert_eq!(light_with_enh.eq_light, 70);
+
+        // 2) Same skill WITHOUT light_enh from skill (only equip 25%):
+        //    - closes 25% of light_gap (80 -> +20)
+        //    - eq_light still 30 + 40 = 70
+        let mut light_no_skill_enh = EvaluatedSkillDamage {
+            phys_dmg: 10,
+            elem_dmg: 100,
+            elem: Some(SkillElement::Light),
+            is_outer: true,
+            light_enh: 0,
+            light_gap: 80,
+            eq_light: 30,
+            ..Default::default()
+        };
+        st.snapshot_equip_elem_damage(&mut light_no_skill_enh);
+        assert_eq!(light_no_skill_enh.elem_dmg, 120);
+        assert_eq!(light_no_skill_enh.eq_light, 70);
+
+        // 3) Non-lightning skill (Fire): light_enhance does NOT affect fire elem_dmg or eq_fire,
+        //    and equipment/passive lightning remains separated in eq_light.
+        let mut fire_skill = EvaluatedSkillDamage {
+            phys_dmg: 10,
+            elem_dmg: 100,
+            elem: Some(SkillElement::Fire),
+            is_outer: true,
+            fire_max: 100,
+            light_enh: 50,
+            light_gap: 80,
+            eq_fire: 20,
+            eq_light: 30,
+            ..Default::default()
+        };
+        st.snapshot_equip_elem_damage(&mut fire_skill);
+        assert_eq!(fire_skill.elem_dmg, 100);
+        assert_eq!(fire_skill.eq_fire, 20);
+        assert_eq!(fire_skill.eq_light, 70);
     }
 
     #[test]
