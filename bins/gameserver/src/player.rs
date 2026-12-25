@@ -2324,6 +2324,11 @@ impl CharacterStats {
         if item.is_broken() {
             return 0;
         }
+        // `KItemList::GetEquipEnhance` (`0x08078f20`, `0x08078f42..0x08078f4a` / `0x08078f69..0x08078f6f`):
+        // horse slot (`itempart_horse == 10`) always returns 3 before reading `ms_ActivedEquip`.
+        if slot == 10 {
+            return 3;
+        }
         if item.gold_set_id > 0 && item.gold_set_total > 0 {
             let mut distinct_ids: Vec<u16> = Vec::new();
             for other in self.equipped.iter().flatten() {
@@ -6407,6 +6412,49 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn horse_activation_matches_get_equip_enhance_310() {
+        let Some(tables) = load_tables() else { return };
+        let mut stats = CharacterStats::new_wood(&tables);
+
+        // Horse slot 10 always activates 3 lines regardless of player series, horse series, armor (3), or boots (9).
+        let mut horse = crate::item::ItemCatalog::make_horse(9001, "Test Horse", 50, "");
+        horse.magic = vec![
+            crate::item::MagicLine { attr_id: 111, val: 50, param3: 0 }, // speed_p (even, visible)
+            crate::item::MagicLine { attr_id: 85, val: 200, param3: 0 }, // life_max_v (odd, hidden)
+        ];
+        for (p_series, h_series) in [(0u8, 1u8), (1, 0), (2, 3), (4, 4)] {
+            stats.series = p_series;
+            horse.series = h_series;
+            stats.equipped[3] = None;
+            stats.equipped[9] = None;
+            stats.equipped[10] = Some(horse.clone());
+            assert_eq!(stats.equip_active_count(10), 3, "p={p_series} h={h_series} without armor/boots");
+        }
+
+        // Unmounted horse grants no bonus even though equip_active_count(10) == 3.
+        stats.horse = false;
+        let unmounted = stats.compute_equip_bonuses();
+        assert_eq!(unmounted.speed_pct, 0);
+        assert_eq!(unmounted.hp, 0);
+
+        // Mounted, unbroken horse grants both visible and hidden lines.
+        stats.horse = true;
+        let mounted = stats.compute_equip_bonuses();
+        assert_eq!(mounted.speed_pct, 50);
+        assert_eq!(mounted.hp, 200);
+
+        // Broken horse returns 0 active lines and grants no bonus even while mounted.
+        horse.durability = 0;
+        horse.max_durability = 100;
+        stats.equipped[10] = Some(horse);
+        assert_eq!(stats.equip_active_count(10), 0);
+        let broken = stats.compute_equip_bonuses();
+        assert_eq!(broken.speed_pct, 0);
+        assert_eq!(broken.hp, 0);
     }
 
     #[test]
