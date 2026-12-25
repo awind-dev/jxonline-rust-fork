@@ -106,7 +106,7 @@ pub const ACTIVATED_BY: [[usize; 2]; EQUIP_SLOT_COUNT] = [
     [5, 8], // 7 Nhẫn 2     <- Bao tay, Ngọc bội
     [9, 6], // 8 Ngọc bội   <- Giày, Nhẫn 1
     [2, 0], // 9 Giày       <- Vũ khí, Mũ
-    [3, 9], // 10 Ngựa      <- Áo, Giày
+    [10, 10], // 10 Ngựa    <- `ms_ActivedEquip[10]` (`0x082b1080`); `GetEquipEnhance` (`0x08078f20`) trả 3 trực tiếp
 ];
 
 /// Five-elements mutual generation (`KMath.cpp`: Kim 0 -> Thủy 2 -> Mộc 1 -> Hỏa 3 -> Thổ 4 -> Kim 0).
