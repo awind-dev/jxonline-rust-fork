@@ -1,0 +1,175 @@
+name: discord-pr-notify
+
+# Thông báo vòng đời PR lên Discord qua webhook miễn phí kèm @mention.
+# Dùng pull_request_target để secret DISCORD_WEBHOOK_URL hoạt động cả với PR từ fork.
+# An toàn: KHÔNG checkout code từ nhánh PR và KHÔNG nội suy dữ liệu sự kiện trực tiếp vào shell.
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, review_requested, closed]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Send Discord notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "Chưa cấu hình secret DISCORD_WEBHOOK_URL, bỏ qua thông báo Discord."
+            exit 0
+          fi
+
+          USERS_FILE=".github/discord-users.json"
+          if [ ! -f "$USERS_FILE" ]; then
+            USERS_FILE="/dev/null"
+          fi
+
+          PAYLOAD=$(jq -n \
+            --arg event_name "$EVENT_NAME" \
+            --slurpfile event "$GITHUB_EVENT_PATH" \
+            --slurpfile users_arr "$USERS_FILE" \
+            '
+            ($event[0]) as $e
+            | ($users_arr[0] // {}) as $raw_users
+            | (reduce ($raw_users | to_entries[]) as $kv ({};
+                if ($kv.key | startswith("_")) then .
+                else . + { ($kv.key | ascii_downcase): ($kv.value | tostring) }
+                end
+              )) as $users
+            | def discord_id($login):
+                if ($login == null or $login == "") then null
+                else ($users[$login | ascii_downcase] // null)
+                end | if (. != null and test("^[0-9]+$")) then . else null end;
+              def fmt_user($login):
+                (discord_id($login)) as $id
+                | if $id != null then "<@\($id)>" else ($login // "unknown") end;
+              def unique_ids($logins):
+                [$logins[] | discord_id(.) | select(. != null)] | unique;
+              def clip($s; $n):
+                if ($s == null) then ""
+                elif ($s | length) > $n then ($s[0:($n - 3)] + "...")
+                else $s end;
+
+            ($e.pull_request) as $pr
+            | ($e.action // "") as $action
+            | ($pr.number) as $num
+            | ($pr.html_url) as $url
+            | (clip($pr.title; 200)) as $title
+            | ($pr.user.login // "unknown") as $author
+            | ([$pr.requested_reviewers[]?.login]) as $req_reviewers
+
+            | (
+                if $event_name == "pull_request_target" and $action == "opened" then
+                  {
+                    skip: false,
+                    heading: (if $pr.draft then "📝 PR nháp mới #\($num)" else "🆕 PR mới #\($num)" end),
+                    color: (if $pr.draft then 9807270 else 3066993 end),
+                    desc: ("**\($title)**\nTác giả: `\($author)`" +
+                      (if ($req_reviewers | length) > 0
+                       then "\nReviewer: " + ([$req_reviewers[] | fmt_user(.)] | join(", "))
+                       else "" end)),
+                    ping_logins: (if $pr.draft then [] else $req_reviewers end)
+                  }
+                elif $event_name == "pull_request_target" and $action == "ready_for_review" then
+                  {
+                    skip: false,
+                    heading: "👀 PR sẵn sàng review #\($num)",
+                    color: 3447003,
+                    desc: ("**\($title)**\nTác giả: `\($author)`" +
+                      (if ($req_reviewers | length) > 0
+                       then "\nReviewer: " + ([$req_reviewers[] | fmt_user(.)] | join(", "))
+                       else "" end)),
+                    ping_logins: $req_reviewers
+                  }
+                elif $event_name == "pull_request_target" and $action == "review_requested" then
+                  ($e.requested_reviewer.login // null) as $r_login
+                  | ($e.requested_team.name // null) as $r_team
+                  | {
+                      skip: ($r_login == null and $r_team == null),
+                      heading: "🔔 Yêu cầu review PR #\($num)",
+                      color: 15844367,
+                      desc: ("**\($title)**\nTác giả: `\($author)`\nNgười được yêu cầu: " +
+                        (if $r_login != null then fmt_user($r_login)
+                         else "team `\($r_team)`" end)),
+                      ping_logins: (if $r_login != null then [$r_login] else [] end)
+                    }
+                elif $event_name == "pull_request_target" and $action == "closed" then
+                  {
+                    skip: false,
+                    heading: (if $pr.merged then "✅ PR đã merge #\($num)" else "❌ PR đã đóng #\($num)" end),
+                    color: (if $pr.merged then 10181046 else 15158332 end),
+                    desc: ("**\($title)**\nTác giả: " + fmt_user($author) +
+                      "\nThực hiện bởi: `\($e.sender.login // "unknown")`"),
+                    ping_logins: [$author]
+                  }
+                elif $event_name == "pull_request_review" and $action == "submitted" then
+                  ($e.review.state // "" | ascii_downcase) as $state
+                  | ($e.review.user.login // "unknown") as $reviewer
+                  | (clip($e.review.body; 300)) as $rbody
+                  | {
+                      skip: false,
+                      heading: (
+                        if $state == "approved" then "✅ Đã approve PR #\($num)"
+                        elif $state == "changes_requested" then "🔁 Yêu cầu chỉnh sửa PR #\($num)"
+                        else "💬 Đã review (comment) PR #\($num)"
+                        end),
+                      color: (
+                        if $state == "approved" then 3066993
+                        elif $state == "changes_requested" then 15105570
+                        else 3447003
+                        end),
+                      desc: ("**\($title)**\nTác giả: " + fmt_user($author) +
+                        "\nReviewer: `\($reviewer)`" +
+                        (if ($rbody | length) > 0 then "\n> " + ($rbody | gsub("\n"; "\n> ")) else "" end)),
+                      ping_logins: (if $reviewer == $author then [] else [$author] end)
+                    }
+                else
+                  { skip: true }
+                end
+              ) as $msg
+
+            | if $msg.skip then
+                empty
+              else
+                (unique_ids($msg.ping_logins)) as $ids
+                | {
+                    content: (if ($ids | length) > 0 then ([$ids[] | "<@\(.)>"] | join(" ")) else null end),
+                    allowed_mentions: { parse: [], users: $ids },
+                    embeds: [
+                      {
+                        title: clip($msg.heading; 256),
+                        url: $url,
+                        description: clip($msg.desc; 4000),
+                        color: $msg.color
+                      }
+                    ]
+                  }
+                | with_entries(select(.value != null))
+              end
+            ')
+
+          if [ -z "$PAYLOAD" ]; then
+            echo "Không có thông báo cần gửi cho sự kiện này."
+            exit 0
+          fi
+
+          curl --fail-with-body -sS -X POST \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "$DISCORD_WEBHOOK_URL" > /dev/null
+          echo "Đã gửi thông báo Discord thành công."

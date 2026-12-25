@@ -214,3 +214,32 @@ lua_cb!(cb_msg2player, |ctx, lib, l| {
     0
 });
 
+/// `Prise(title, opt1, opt2, opt3)` (`0x8130740`): 3-choice reward dialog where each option is
+/// `"<label>/<icon>/<args>/<callback>"`.
+lua_cb!(cb_prise, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let text = read_str(lib, l, 1).unwrap_or_default();
+    let mut options = Vec::new();
+    for i in 2..=top {
+        let Some(raw) = read_str(lib, l, i) else { continue };
+        let parts: Vec<&str> = raw.split('/').collect();
+        if parts.len() >= 4 {
+            let label = parts[0].trim().to_string();
+            let icon = parts[1].trim().parse::<u8>().unwrap_or(0);
+            let args = parts[2].trim();
+            let cb = parts[3].trim();
+            let cb_call = if args.is_empty() {
+                cb.to_string()
+            } else {
+                format!("#{cb}({args})")
+            };
+            options.push((label, cb_call, icon));
+        } else {
+            let (l, c) = split_opt(&raw);
+            options.push((l, c, 0));
+        }
+    }
+    ctx.outcome.dialog = Some(LuaDialog::Prise { text, options });
+    0
+});
+

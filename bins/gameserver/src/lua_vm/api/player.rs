@@ -22,6 +22,11 @@ lua_cb!(cb_get_faction, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_account, |_ctx, lib, l| {
+    push_str(lib, l, "player");
+    1
+});
+
 lua_cb!(cb_set_faction, |ctx, lib, l| {
     // Mirrors `LuaChangePlayerFaction` (`0x0812a860`):
     // 1. Always calls `LeaveCurFaction` (`0x080c3050`): clears current faction, sets camp = 4.
