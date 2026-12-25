@@ -29,6 +29,8 @@ const REGION_SCENE_H: f32 = 1024.0;
 const COMPACT_VP_W: f32 = 128.0;
 const COMPACT_VP_H: f32 = 128.0;
 const COMPACT_PANEL_W: f32 = 130.0;
+const COMPACT_PANEL_H: f32 = 144.0;
+const COMPACT_BAR_H: f32 = 14.0;
 const BIG_VP_W: f32 = 368.0;
 const BIG_VP_H: f32 = 298.0;
 const BIG_PANEL_W: f32 = 370.0;
@@ -150,6 +152,9 @@ pub struct MinimapWrap;
 pub struct MinimapRoot;
 
 #[derive(Component)]
+pub struct MinimapHeader;
+
+#[derive(Component)]
 pub struct MinimapTitle;
 
 #[derive(Component)]
@@ -184,6 +189,9 @@ pub struct MinimapFooter;
 
 #[derive(Component)]
 pub struct MinimapPosRow;
+
+#[derive(Component)]
+pub struct MinimapPosBtn;
 
 #[derive(Component)]
 pub struct MinimapPosText;
@@ -422,9 +430,11 @@ pub fn spawn_minimap_ui(
     let switch_icon = crate::ui::load_spr_frame(files, images, switch_path, 0);
     let world_icon = crate::ui::load_spr_frame(files, images, world_path, 0);
     let small_w = ini_sec("MiniMap").and_then(|s| s.num("Width")).unwrap_or(COMPACT_PANEL_W);
+    let _small_h = ini_sec("MiniMap").and_then(|s| s.num("Height")).unwrap_or(COMPACT_PANEL_H);
     let map_rect = ini_sec("MapRect");
     let small_vp_w = map_rect.and_then(|s| s.num("Width")).unwrap_or(COMPACT_VP_W);
     let small_vp_h = map_rect.and_then(|s| s.num("Height")).unwrap_or(COMPACT_VP_H);
+    let bar_h = ini_sec("NameShadow").and_then(|s| s.num("Height")).unwrap_or(COMPACT_BAR_H);
     let shadow_color = Color::srgba_u8(38, 25, 13, 120);
     let shxt_green = Color::srgb_u8(0, 255, 0);
     let pos_color = ini_sec("ScenePos").and_then(|s| s.color("Color")).unwrap_or(shxt_green);
@@ -446,8 +456,8 @@ pub fn spawn_minimap_ui(
                 Node {
                     width: Val::Px(small_w),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(1.0),
-                    padding: UiRect::all(Val::Px(1.0)),
+                    row_gap: Val::Px(0.0),
+                    padding: UiRect::all(Val::Px(0.0)),
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
@@ -457,88 +467,29 @@ pub fn spawn_minimap_ui(
                 MinimapRoot,
             ))
             .with_children(|root| {
-                // Header: Title + Expand/Collapse [Tab] + WorldMap button
+                // SHXT 2006 `[NameShadow]` + `[SceneName]`: overlaid inside top of viewport in compact mode
                 root.spawn((
                     Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(3.0), Val::Px(1.0)),
-                        justify_content: JustifyContent::SpaceBetween,
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        height: Val::Px(bar_h),
+                        padding: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
+                        justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(2.0),
                         ..default()
                     },
+                    ZIndex(10),
                     BackgroundColor(shadow_color),
+                    MinimapHeader,
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
                         BitmapText::label("Bản đồ", 12.0, shxt_green),
                         MinimapTitle,
                     ));
-                    hdr.spawn((
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            column_gap: Val::Px(2.0),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|btns| {
-                        btns.spawn((
-                            Node {
-                                padding: UiRect::all(Val::Px(0.0)),
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(2.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BG_BTN),
-                            BorderColor::all(BORDER_DIM),
-                            MinimapToggleBtn,
-                        ))
-                        .with_children(|btn| {
-                            if let Some(h) = switch_icon {
-                                btn.spawn((
-                                    ImageNode::new(h),
-                                    Node {
-                                        width: Val::Px(14.0),
-                                        height: Val::Px(14.0),
-                                        ..default()
-                                    },
-                                ));
-                            }
-                            btn.spawn((
-                                BitmapText::label("", 11.0, TEXT_MAIN),
-                                MinimapToggleLabel,
-                            ));
-                        });
-                        if let Some(wh) = world_icon {
-                            btns.spawn((
-                                Node {
-                                    width: Val::Px(14.0),
-                                    height: Val::Px(14.0),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(BG_BTN),
-                                BorderColor::all(BORDER_DIM),
-                                MinimapWorldBtn,
-                            ))
-                            .with_children(|wb| {
-                                wb.spawn((
-                                    ImageNode::new(wh),
-                                    Node {
-                                        width: Val::Px(14.0),
-                                        height: Val::Px(14.0),
-                                        ..default()
-                                    },
-                                ));
-                            });
-                        }
-                    });
                 });
 
                 // Map viewport (clipped, 128x128 in SHXT 2006 compact mode)
@@ -636,78 +587,163 @@ pub fn spawn_minimap_ui(
                     ));
                 });
 
-                // SHXT 2006 `[ScenePos]` readout (compact mode only; expanded title already shows coords)
+                // SHXT 2006 bottom bar (`Top=129, Height=14`): `[ScenePos]` / inline `[MapPosInput]` + `[SwitchBtn]` + `[WorldMapBtn]`
                 root.spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(15.0),
-                        justify_content: JustifyContent::Center,
+                        height: Val::Px(bar_h),
+                        padding: UiRect::axes(Val::Px(2.0), Val::Px(0.0)),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
+                        column_gap: Val::Px(2.0),
                         ..default()
                     },
                     BackgroundColor(shadow_color),
                     MinimapPosRow,
                 ))
                 .with_children(|r| {
+                    // Left: live coordinates (`203/198`), click to enter target coordinates in-place
                     r.spawn((
-                        BitmapText {
-                            align: crate::bitmap_font::Align::Center,
-                            ..BitmapText::label("0/0", 12.0, pos_color)
-                        },
-                        MinimapPosText,
-                    ));
-                });
-
-                // Coordinate go-to input row (visible in both compact & expanded modes)
-                root.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        column_gap: Val::Px(4.0),
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    MinimapCoordRow,
-                ))
-                .with_children(|row| {
-                    row.spawn((
                         Node {
                             flex_grow: 1.0,
-                            height: Val::Px(22.0),
-                            padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                            height: Val::Percent(100.0),
+                            justify_content: JustifyContent::FlexStart,
                             align_items: AlignItems::Center,
                             overflow: Overflow::clip(),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
                             ..default()
                         },
-                        BackgroundColor(BG_VP),
-                        BorderColor::all(BORDER_DIM),
-                        MinimapCoordBox,
+                        MinimapPosBtn,
                     ))
-                    .with_children(|b| {
-                        b.spawn((
-                            BitmapText::label("Tọa độ x, y", 11.5, TEXT_MUTED),
-                            MinimapCoordText,
+                    .with_children(|pb| {
+                        pb.spawn((
+                            BitmapText::label("0/0", 12.0, pos_color),
+                            MinimapPosText,
                         ));
                     });
-                    row.spawn((
+
+                    // Inline coordinate go-to input row (replaces `[ScenePos]` when focused in compact mode; always visible when expanded)
+                    r.spawn((
                         Node {
-                            width: Val::Px(34.0),
-                            height: Val::Px(22.0),
-                            justify_content: JustifyContent::Center,
+                            flex_grow: 1.0,
+                            column_gap: Val::Px(2.0),
                             align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            display: Display::None,
                             ..default()
                         },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        MinimapGoBtn,
+                        MinimapCoordRow,
                     ))
-                    .with_children(|btn| {
-                        btn.spawn((
-                            BitmapText::label("Đi", 11.5, TEXT_MAIN),
-                        ));
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                height: Val::Px(bar_h - 1.0),
+                                padding: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
+                                align_items: AlignItems::Center,
+                                overflow: Overflow::clip(),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_VP),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapCoordBox,
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                BitmapText::label("x, y", 10.5, TEXT_MUTED),
+                                MinimapCoordText,
+                            ));
+                        });
+                        row.spawn((
+                            Node {
+                                width: Val::Px(22.0),
+                                height: Val::Px(bar_h - 1.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_BTN),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapGoBtn,
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                BitmapText::label("Đi", 10.5, TEXT_MAIN),
+                            ));
+                        });
+                    });
+
+                    // Right: `[SwitchBtn]` (14x14) + `[WorldMapBtn]` (14x14)
+                    r.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(1.0),
+                            align_items: AlignItems::Center,
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|btns| {
+                        btns.spawn((
+                            Node {
+                                min_width: Val::Px(14.0),
+                                height: Val::Px(14.0),
+                                padding: UiRect::all(Val::Px(0.0)),
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(2.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_BTN),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapToggleBtn,
+                        ))
+                        .with_children(|btn| {
+                            if let Some(h) = switch_icon {
+                                btn.spawn((
+                                    ImageNode::new(h),
+                                    Node {
+                                        width: Val::Px(12.0),
+                                        height: Val::Px(12.0),
+                                        ..default()
+                                    },
+                                ));
+                            }
+                            btn.spawn((
+                                BitmapText::label("", 11.0, TEXT_MAIN),
+                                MinimapToggleLabel,
+                            ));
+                        });
+                        if let Some(wh) = world_icon {
+                            btns.spawn((
+                                Node {
+                                    width: Val::Px(14.0),
+                                    height: Val::Px(14.0),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(BG_BTN),
+                                BorderColor::all(BORDER_DIM),
+                                MinimapWorldBtn,
+                            ))
+                            .with_children(|wb| {
+                                wb.spawn((
+                                    ImageNode::new(wh),
+                                    Node {
+                                        width: Val::Px(12.0),
+                                        height: Val::Px(12.0),
+                                        ..default()
+                                    },
+                                ));
+                            });
+                        }
                     });
                 });
 
@@ -865,6 +901,17 @@ pub fn update_minimap_input(
             Without<MinimapCoordBox>,
         ),
     >,
+    pos_btn_q: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        (
+            With<MinimapPosBtn>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapWorldBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapCoordBox>,
+            Without<MinimapGoBtn>,
+        ),
+    >,
 ) {
     state.coord_consumed_key = false;
     if !f.in_game || dialog.open || dialog.dead {
@@ -889,6 +936,11 @@ pub fn update_minimap_input(
         .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
     state.coord_box_hot = box_hot;
 
+    let pos_hot = pos_btn_q
+        .single()
+        .ok()
+        .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
+
     let go_hot = go_btn_q
         .single()
         .ok()
@@ -899,9 +951,12 @@ pub fn update_minimap_input(
     state.go_was_hot = go_hot;
 
     if pressed {
-        if box_hot {
+        if box_hot || pos_hot {
             chat.typing = false;
             state.coord_focused = true;
+            if pos_hot {
+                ui_pointer.consume_left();
+            }
         } else if !go_hot {
             state.coord_focused = false;
         }
@@ -1055,12 +1110,13 @@ pub fn sync_minimap_coord_ui(
     for mut border in &mut box_q {
         *border = BorderColor::all(box_border);
     }
+    let placeholder = if state.expanded { "Tọa độ x, y" } else { "x, y" };
     let (display_txt, txt_col) = if state.coord_focused {
         (format!("{}_", state.coord_input), TEXT_MAIN)
     } else if !state.coord_input.is_empty() {
         (state.coord_input.clone(), TEXT_MAIN)
     } else {
-        ("Tọa độ x, y".into(), TEXT_MUTED)
+        (placeholder.into(), TEXT_MUTED)
     };
     for mut txt in &mut txt_q {
         txt.text = display_txt.clone();
@@ -1184,9 +1240,28 @@ pub fn sync_minimap_ui(
         Or<(With<MinimapTitle>, With<MinimapToggleLabel>, With<MinimapPosText>)>,
     >,
     mut aux_q: Query<
-        (&mut Node, Option<&MinimapFooter>, Option<&MinimapCoordRow>, Option<&MinimapPosRow>),
         (
-            Or<(With<MinimapFooter>, With<MinimapCoordRow>, With<MinimapPosRow>)>,
+            &mut Node,
+            Option<&MinimapFooter>,
+            Option<&MinimapCoordRow>,
+            Option<&MinimapPosRow>,
+            Option<&MinimapHeader>,
+            Option<&MinimapPosBtn>,
+            Option<&MinimapCoordBox>,
+            Option<&MinimapGoBtn>,
+            Option<&MinimapToggleBtn>,
+        ),
+        (
+            Or<(
+                With<MinimapFooter>,
+                With<MinimapCoordRow>,
+                With<MinimapPosRow>,
+                With<MinimapHeader>,
+                With<MinimapPosBtn>,
+                With<MinimapCoordBox>,
+                With<MinimapGoBtn>,
+                With<MinimapToggleBtn>,
+            )>,
             Without<MinimapWrap>,
             Without<MinimapRoot>,
             Without<MinimapViewport>,
@@ -1347,13 +1422,45 @@ pub fn sync_minimap_ui(
             t.text = pos_str.clone();
         }
     }
-    for (mut node, is_footer, is_coord, is_pos) in &mut aux_q {
+    for (mut node, is_footer, is_coord, is_pos_row, is_hdr, is_pos_btn, is_coord_box, is_go_btn, is_toggle) in &mut aux_q {
         if is_footer.is_some() {
             node.display = if state.expanded { Display::Flex } else { Display::None };
+        } else if is_hdr.is_some() {
+            if !state.expanded && !collapsed {
+                // SHXT 2006 compact mode: float `[NameShadow]` over top edge of the 128x128 viewport
+                node.position_type = PositionType::Absolute;
+                node.left = Val::Px(0.0);
+                node.right = Val::Px(0.0);
+                node.top = Val::Px(0.0);
+                node.height = Val::Px(COMPACT_BAR_H);
+                node.padding = UiRect::axes(Val::Px(3.0), Val::Px(0.0));
+                node.justify_content = JustifyContent::Center;
+            } else {
+                node.position_type = PositionType::Relative;
+                node.left = Val::Auto;
+                node.right = Val::Auto;
+                node.top = Val::Auto;
+                node.height = Val::Px(if state.expanded { 20.0 } else { 15.0 });
+                node.padding = UiRect::axes(Val::Px(4.0), Val::Px(1.0));
+                node.justify_content = if state.expanded { JustifyContent::FlexStart } else { JustifyContent::Center };
+            }
+        } else if is_pos_row.is_some() {
+            node.display = Display::Flex;
+            node.height = Val::Px(if state.expanded { 24.0 } else { COMPACT_BAR_H });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 4.0 } else { 2.0 }), Val::Px(0.0));
+        } else if is_pos_btn.is_some() {
+            node.display = if !state.expanded && (collapsed || !state.coord_focused) { Display::Flex } else { Display::None };
         } else if is_coord.is_some() {
-            node.display = if collapsed { Display::None } else { Display::Flex };
-        } else if is_pos.is_some() {
-            node.display = if !state.expanded && !collapsed { Display::Flex } else { Display::None };
+            node.display = if state.expanded || (!collapsed && state.coord_focused) { Display::Flex } else { Display::None };
+        } else if is_coord_box.is_some() {
+            node.height = Val::Px(if state.expanded { 22.0 } else { COMPACT_BAR_H - 1.0 });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 6.0 } else { 3.0 }), Val::Px(0.0));
+        } else if is_go_btn.is_some() {
+            node.width = Val::Px(if state.expanded { 34.0 } else { 22.0 });
+            node.height = Val::Px(if state.expanded { 22.0 } else { COMPACT_BAR_H - 1.0 });
+        } else if is_toggle.is_some() {
+            node.height = Val::Px(if state.expanded { 20.0 } else { COMPACT_BAR_H });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 4.0 } else { 0.0 }), Val::Px(0.0));
         }
     }
 }
@@ -1520,5 +1627,14 @@ mod tests {
         let secs = crate::ui::parse_ini(&txt);
         let sp = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ScenePos")).expect("ScenePos section");
         assert_eq!(sp.color("Color"), Some(Color::srgb_u8(0, 255, 0)));
+        let mm = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MiniMap")).expect("MiniMap section");
+        assert_eq!(mm.num("Width"), Some(COMPACT_PANEL_W));
+        assert_eq!(mm.num("Height"), Some(COMPACT_PANEL_H));
+        let mr = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MapRect")).expect("MapRect section");
+        assert_eq!(mr.num("Width"), Some(COMPACT_VP_W));
+        assert_eq!(mr.num("Height"), Some(COMPACT_VP_H));
+        let ns = secs.iter().find(|s| s.name.eq_ignore_ascii_case("NameShadow")).expect("NameShadow section");
+        assert_eq!(ns.num("Height"), Some(COMPACT_BAR_H));
+        assert_eq!(COMPACT_VP_H + COMPACT_BAR_H + 2.0, COMPACT_PANEL_H);
     }
 }

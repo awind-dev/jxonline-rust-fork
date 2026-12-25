@@ -827,7 +827,7 @@ mod tests {
                 let m = compute_layout(w, h, inv, false, box_open);
                 let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
                 let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
-                let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
+                let minimap_h = if m.minimap_auto_collapsed { 31.0 } else { 144.0 };
                 let minimap_w = MINIMAP_STRIP_W - 8.0;
                 let minimap = Rect { x: w - 4.0 - minimap_w, y: m.minimap_top, w: minimap_w, h: minimap_h };
                 let top_bar = Rect { x: w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
@@ -1211,7 +1211,7 @@ mod tests {
                 let m = compute_layout(logical_w, logical_h, inv, skills, box_open);
                 let auto_bar = Rect { x: 6.0, y: 21.0, w: 170.0, h: 26.0 };
                 let quest = Rect { x: m.left_dock_left, y: m.left_dock_top, w: m.quest_width, h: m.left_dock_max_h };
-                let minimap_h = if m.minimap_auto_collapsed { 36.0 } else { 210.0 };
+                let minimap_h = if m.minimap_auto_collapsed { 31.0 } else { 144.0 };
                 let minimap_w = MINIMAP_STRIP_W - 8.0;
                 let minimap = Rect { x: logical_w - 4.0 - minimap_w, y: m.minimap_top, w: minimap_w, h: minimap_h };
                 let top_bar = Rect { x: logical_w / 2.0 - 282.0, y: 0.0, w: 552.0, h: TOP_BAR_H };
