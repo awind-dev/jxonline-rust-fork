@@ -998,5 +998,16 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Hồi phục tự nhiên và thể lực theo trạng thái (`#309`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::ProcessState()` | `0x0809f6f0` | Chu kỳ 10 frame (`m_LoopFrames % 10 == 0`, `0x0809f717..0x0809f731`). Khi `m_Doing == 8` (`do_sit`, `0x0809fd29`): hồi 0.3% max HP/MP (tối thiểu 1). Không có hồi nền `+1` HP/MP và không có chốt 54 frame chiến đấu; chỉ cộng `m_CurrentLifeReplenish` (`+0x1180` * `+0x1184` / 100) và `m_CurrentManaReplenish` (`+0x1190`). | `player.rs` (`tick_update`, `tick_regen`), `listen/mod.rs` (gộp thành 1 vòng mỗi 10 frame, chỉ bật `stat_dirty` khi thay đổi) |
+| `KNpc::DoSit()` | `0x08096cc0` | Đặt `m_Doing = 8` và đồng bộ vùng lân cận. | `player.rs` (`MoveState::Sit`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
