@@ -6782,4 +6782,102 @@ mod tests {
         assert!(target_only_count > 100, "expected >100 TargetOnly rows, got {target_only_count}");
         assert!(target_no_npc_count >= 1, "expected >=1 TargetNoNpc row, got {target_no_npc_count}");
     }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn fire_inner_145_and_outer_361_levels_1_10_20_300() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let s145 = tables.skill_def(145).expect("skill 145 (Đơn Chỉ Liệt Diệm)");
+        let s361 = tables.skill_def(361).expect("skill 361 (Vân Long Kích)");
+        assert!(!s145.is_physical, "145 must be inner (bIsPhysical == 0)");
+        assert!(s361.is_physical, "361 must be outer (bIsPhysical != 0)");
+
+        let mut prev_145 = 0;
+        let mut prev_361 = 0;
+        for lv in [1, 10, 20] {
+            let ev145 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root,
+                Some(&tables),
+                &[],
+                Some(s145),
+                145,
+                100,
+                lv,
+                200, // energy -> GetEngergyDamage() > 0
+                Some(-1),
+                42,
+            );
+            assert_eq!(ev145.elem, Some(SkillElement::Fire), "145 Lv.{lv} must be Fire");
+            assert!(!ev145.is_outer, "145 Lv.{lv} must be inner");
+            assert!(ev145.fire_max > 0, "145 Lv.{lv} must have firedamage_v > 0");
+            assert!(ev145.elem_dmg > prev_145, "145 fire dmg must scale up at Lv.{lv}");
+            prev_145 = ev145.elem_dmg;
+
+            // `fireenhance_p` boosts `fire_max` only (`KNpc::CalcFireAttribDamage` 0x08092c10).
+            let mut enhanced = ev145.clone();
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.equipped[2] = Some(ItemInstance {
+                uid: 9901,
+                name: "Fire Enhance Staff".into(),
+                genre: 0,
+                detail: 0,
+                particular: 3,
+                series: 3,
+                level: 1,
+                req_level: 1,
+                req_str: 0,
+                req_dex: 0,
+                req_sex: None,
+                req_faction: None,
+                quality: 1,
+                price: 100,
+                count: 1,
+                min_dmg: 5,
+                max_dmg: 10,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: 30,
+                max_durability: 30,
+                width: 1,
+                height: 3,
+                grid_tab: 0,
+                gold_id: 0,
+                ma_levels: [0; 6],
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                base_price: 0,
+                grid_x: 0,
+                grid_y: 0,
+                obj_idx: 0,
+                icon: String::new(),
+                magic: vec![crate::item::MagicLine { attr_id: 170, val: 50, param3: 0 }],
+                magic_times: Vec::new(),
+            });
+            stats.snapshot_equip_elem_damage(&mut enhanced);
+            assert_eq!(enhanced.elem_dmg, ev145.elem_dmg + 50, "145 Lv.{lv} adds in_fire_dmg when fire_max > 0");
+
+            // Outer 361 (Vân Long Kích): must NOT receive `in_fire_dmg` (170).
+            let ev361 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root,
+                Some(&tables),
+                &[],
+                Some(s361),
+                361,
+                100,
+                lv,
+                200,
+                Some(3),
+                42,
+            );
+            assert!(ev361.is_outer, "361 Lv.{lv} must be outer");
+            assert!(ev361.phys_dmg + ev361.elem_dmg > prev_361, "361 total dmg must scale up at Lv.{lv}");
+            prev_361 = ev361.phys_dmg + ev361.elem_dmg;
+            let mut ev361_enh = ev361.clone();
+            stats.snapshot_equip_elem_damage(&mut ev361_enh);
+            assert_eq!(ev361_enh.elem_dmg, ev361.elem_dmg, "outer 361 Lv.{lv} must ignore inner fireenhance line 170");
+        }
+    }
 }
