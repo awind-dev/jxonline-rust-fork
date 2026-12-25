@@ -23,6 +23,13 @@ SECTS = (
     ("gb", "gaibang", (357, 359), (714, 1073, 1074)),
     ("kl", "kunlun", (372, 375, 394), (717, 1080, 1081)),
 )
+# Chỉ đếm ngoặc trong mã Lua: bỏ qua chuỗi có escape, long string/comment
+# (kể cả [=[...]=]) và comment một dòng. Không phụ thuộc mức thụt lề.
+TABLE_TOKENS = re.compile(
+    rb"(?P<long>(?:--)?\[(?P<eq>=*)\[).*?\](?P=eq)\]"
+    rb"|--[^\r\n]*|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[{}]",
+    re.S,
+)
 
 
 def patch_function(content: bytes, suffix: str, keep: tuple, remove: tuple) -> bytes:
@@ -60,9 +67,24 @@ def patch_support(content: bytes) -> bytes:
         return content
     if len(headers) != 1:
         raise ValueError("Có nhiều bảng tbAllSkill; không ghi")
-    start = headers[0].start()
-    following = re.search(rb"(?m)^function[ \t]+", content[headers[0].end():])
-    end = headers[0].end() + following.start() if following else len(content)
+    header = headers[0]
+    start = header.start()
+    following = re.search(rb"(?m)^function[ \t]+", content[header.end():])
+    limit = header.end() + following.start() if following else len(content)
+    # Dừng đúng dấu đóng của tbAllSkill, không lấy nhánh cùng tên từ bảng
+    # khác nằm trước hàm kế tiếp, kể cả khi dấu đóng thụt lề khác khai báo.
+    depth = 1
+    end = None
+    for token in TABLE_TOKENS.finditer(content, header.end(), limit):
+        if token[0] == b"{":
+            depth += 1
+        elif token[0] == b"}":
+            depth -= 1
+            if depth == 0:
+                end = token.end()
+                break
+    if end is None:
+        raise ValueError("Không nhận diện được dấu đóng tbAllSkill; không ghi")
     table = content[start:end]
     for _, faction, keep, remove in SECTS:
         blocks = list(re.finditer(

@@ -69,6 +69,51 @@ class SixSectsSyncTest(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 patched(source)
 
+    def test_same_named_branches_in_another_table_are_untouched(self):
+        other = b"other = {\n\tshaolin = {\n\t\t[9] = {318,319,321,709},\n\t},\n}\n"
+        before = fixture().replace(b"function unchanged()", other + b"function unchanged()")
+        after = fixture(False).replace(b"function unchanged()", other + b"function unchanged()")
+        self.assertEqual(patched(before), after)
+
+    def test_missing_branch_cannot_be_taken_from_another_table(self):
+        other = b"other = {\n\tshaolin = {\n\t\t[9] = {318,319,321,709},\n\t},\n}\n"
+        before = fixture().replace(b"\tshaolin = {", b"\tother_school = {")
+        before = before.replace(b"function unchanged()", other + b"function unchanged()")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / SCRIPT
+            path.parent.mkdir(parents=True)
+            path.write_bytes(before)
+            with self.assertRaises(ValueError):
+                sync(root)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_unknown_table_closing_is_rejected_without_writing(self):
+        before = fixture().replace(b"\n}\nfunction unchanged()", b"\nfunction unchanged()")
+        with self.assertRaisesRegex(ValueError, "dấu đóng tbAllSkill"):
+            patched(before)
+
+    def test_table_boundary_ignores_braces_in_strings_and_comments(self):
+        metadata = (
+            b'\tlabel = "escaped \\\" } {", -- }\n'
+            b"\ttext = 'escaped \\\' } {',\n"
+            b"\tlong = [==[ } { ]==],\n"
+            b"\t--[=[ } { ]=]\n"
+        )
+        before = fixture().replace(b"tbAllSkill = {\n", b"tbAllSkill = {\n" + metadata)
+        after = fixture(False).replace(b"tbAllSkill = {\n", b"tbAllSkill = {\n" + metadata)
+        self.assertEqual(patched(before), after)
+
+    def test_table_closing_indent_does_not_extend_into_another_table(self):
+        other = b"other = {\n\tshaolin = {\n\t\t[9] = {318,319,321,709},\n\t},\n}\n"
+        for indent in [b" ", b"\t", b""]:
+            before = fixture().replace(b"\n}\nfunction unchanged()", b"\n" + indent + b"}\n" + other + b"function unchanged()")
+            after = fixture(False).replace(b"\n}\nfunction unchanged()", b"\n" + indent + b"}\n" + other + b"function unchanged()")
+            with self.subTest(indent=indent):
+                self.assertEqual(patched(before), after)
+                with self.assertRaises(ValueError):
+                    patched(before.replace(b"\tshaolin = {", b"\tother_school = {", 1))
+
     def test_check_repeat_mode_and_role_untouched(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
