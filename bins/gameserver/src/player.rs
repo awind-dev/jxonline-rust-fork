@@ -2537,8 +2537,10 @@ impl CharacterStats {
     }
 
     /// Equipment steal (`136`/`137`/`138` and aliases `66`/`67`/`68`) plus any skill steal on this hit.
-    pub fn apply_steal(&mut self, dmg: i32, skill_life_pct: i32, skill_mana_pct: i32) {
-        if dmg <= 0 {
+    /// `KNpc::ReceiveDamage` (`0x080a1dd0`): steal is computed strictly from the **physical** HP loss
+    /// (clamped to the target's remaining HP before the hit), rounded down (may be `0`).
+    pub fn apply_steal(&mut self, phys_hp_lost: i32, skill_life_pct: i32, skill_mana_pct: i32) {
+        if phys_hp_lost <= 0 {
             return;
         }
         let eb = self.compute_equip_bonuses();
@@ -2546,16 +2548,22 @@ impl CharacterStats {
         let mana_pct = eb.steal_mana_pct + skill_mana_pct.max(0);
         let stamina_pct = eb.steal_stamina_pct;
         if life_pct > 0 && self.life > 0 {
-            let leech = (dmg * life_pct / 100).max(1);
-            self.life = (self.life + leech).min(self.life_max);
+            let leech = phys_hp_lost * life_pct / 100;
+            if leech > 0 {
+                self.life = (self.life + leech).min(self.life_max);
+            }
         }
         if mana_pct > 0 {
-            let leech = (dmg * mana_pct / 100).max(1);
-            self.mana = (self.mana + leech).min(self.mana_max);
+            let leech = phys_hp_lost * mana_pct / 100;
+            if leech > 0 {
+                self.mana = (self.mana + leech).min(self.mana_max);
+            }
         }
         if stamina_pct > 0 {
-            let leech = (dmg * stamina_pct / 100).max(1);
-            self.stamina = (self.stamina + leech).min(self.stamina_max);
+            let leech = phys_hp_lost * stamina_pct / 100;
+            if leech > 0 {
+                self.stamina = (self.stamina + leech).min(self.stamina_max);
+            }
         }
     }
 
@@ -7326,6 +7334,76 @@ mod tests {
         assert_eq!((s.life, s.mana, s.stamina), (0, 0, 0));
     }
 
+
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn steal_uses_physical_hp_loss_and_rounds_down_to_zero_345() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        s.life_max = 1000;
+        s.mana_max = 1000;
+        s.stamina_max = 100;
+        s.life = 100;
+        s.mana = 100;
+        s.stamina = 10;
+        s.equipped[0] = Some(crate::item::ItemInstance {
+            uid: 1,
+            name: "Steal Ring".into(),
+            genre: 0,
+            count: 1,
+            detail: 3,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            price: 100,
+            base_price: 100,
+            icon: String::new(),
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 100,
+            max_durability: 100,
+            width: 1,
+            height: 1,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            obj_idx: 0,
+            magic: vec![
+                crate::item::MagicLine { attr_id: 136, val: 5, param3: 0 }, // steal life 5%
+                crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 },
+                crate::item::MagicLine { attr_id: 137, val: 5, param3: 0 }, // steal mana 5%
+                crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 },
+                crate::item::MagicLine { attr_id: 138, val: 5, param3: 0 }, // steal stamina 5%
+            ],
+        });
+
+        // 1) Elemental-only / 0 physical HP loss -> steals 0.
+        s.apply_steal(0, 10, 10);
+        assert_eq!((s.life, s.mana, s.stamina), (100, 100, 10));
+
+        // 2) Small physical HP loss (10 * 5% = 0.5) -> rounds down to 0 (no forced min 1).
+        s.apply_steal(10, 0, 0);
+        assert_eq!((s.life, s.mana, s.stamina), (100, 100, 10));
+
+        // 3) Sufficient physical HP loss (40 * 5% = 2).
+        s.apply_steal(40, 0, 0);
+        assert_eq!((s.life, s.mana, s.stamina), (102, 102, 12));
+    }
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]

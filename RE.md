@@ -1089,6 +1089,16 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Mỗi hệ trong một đòn (vật lý, băng, hỏa, lôi, độc) được trừ kháng của chính hệ đó trước khi cộng tổng.
 - `EvaluatedSkillDamage.elem_channels: [i32; 5]` lưu tách biệt `[phys, cold, fire, light, poison]`. Khi mảng toàn 0 (các test dựng thủ công 1 hệ), tự rơi về `(elem_dmg, elem)`.
 - Dùng chung cho đánh quái (`combat.rs::apply_split_resist_eval`, `listen/combat_tick.rs`) và PK (`pk.rs::strike`).
+
+---
+
+## Phần 20 - Hút sinh lực, nội lực và thể lực theo phần vật lý (`#345`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`):
+- Lượng hút tính **chỉ từ phần sinh lực vật lý mất đi** (sau kháng, khiên nội lực và `rate` của PK), giới hạn trên là sinh lực còn lại của mục tiêu trước đòn đánh.
+- Phần băng, hỏa, lôi và độc không được tính.
+- Chia nguyên làm tròn xuống, **có thể bằng 0** (bỏ mức tối thiểu 1 điểm).
+- Áp dụng đồng bộ trong `player.rs` (`apply_steal`), `listen/combat_tick.rs`, `listen/commands.rs` và `pk.rs`.
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

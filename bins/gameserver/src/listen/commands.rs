@@ -4269,6 +4269,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &name,
                 )
                 .to_string();
+                let mut primary_phys_lost = 0i32;
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
@@ -4279,7 +4280,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         eval_dmg.ignore_def,
                         seed,
                     ) {
-                        let hit_res = compute_npc_hit_damage(
+                        let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &name,
@@ -4291,6 +4292,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             elem,
                             seed ^ 0xC817,
                         );
+                        primary_phys_lost = phys_lost;
                         let dmg = hit_res.dmg;
                         let tokens = hit_res.tokens();
                         if crate::player::roll_skill_exp_gain(seed ^ 0xC817) {
@@ -4400,7 +4402,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
                             continue;
                         }
-                        let hit_res = compute_npc_hit_damage(
+                        let (hit_res, s_phys_lost) = compute_npc_hit_damage_split(
                             other,
                             now,
                             &name,
@@ -4417,7 +4419,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         other.record_damage(&atk_key, sdmg);
                         other.hp = (other.hp - sdmg).max(0);
                         role.stats
-                            .apply_steal(sdmg, eval_dmg.steal_life, eval_dmg.steal_mana);
+                            .apply_steal(s_phys_lost, eval_dmg.steal_life, eval_dmg.steal_mana);
                         if other.hp <= 0 {
                             other.state = NpcState::Dead {
                                 death_tick: now,
@@ -4468,9 +4470,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
                 match &primary_step {
-                    CombatStep::Hit { dmg, .. } | CombatStep::Kill { dmg, .. } => {
+                    CombatStep::Hit { .. } | CombatStep::Kill { .. } => {
                         role.stats
-                            .apply_steal(*dmg, eval_dmg.steal_life, eval_dmg.steal_mana);
+                            .apply_steal(primary_phys_lost, eval_dmg.steal_life, eval_dmg.steal_mana);
                     }
                     CombatStep::Miss => {}
                 }

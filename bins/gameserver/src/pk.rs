@@ -430,7 +430,11 @@ pub fn strike_detailed(
         seed,
     );
 
+    let hp_before = target.stats.life.max(0);
     let (dmg, new_mana) = apply_mana_shield(scaled_dmg, target.stats.mana, tb.mana_shield_pct);
+    let (phys_after_shield, _) =
+        apply_mana_shield(tables.pk.scale(phys), target.stats.mana, tb.mana_shield_pct);
+    let phys_hp_lost = phys_after_shield.clamp(0, hp_before);
     target.stats.mana = new_mana;
     target.stats.life = (target.stats.life - dmg).max(0);
     let fatal_extra = apply_fatally_strike(target.stats.life, eval.fatally_strike_pct, 0, seed ^ 0xFA7A);
@@ -449,7 +453,7 @@ pub fn strike_detailed(
         target.x += (dx as f64 / len * 64.0) as i32;
         target.y += (dy as f64 / len * 64.0) as i32;
     }
-    attacker.stats.apply_steal(dmg, eval.steal_life, eval.steal_mana);
+    attacker.stats.apply_steal(phys_hp_lost, eval.steal_life, eval.steal_mana);
     if tb.dmg_to_mana > 0 {
         target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);
     }
