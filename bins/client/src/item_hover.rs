@@ -12,7 +12,8 @@ use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, HudBtn, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog, SkillCatalog, SkillSlotSide,
+    load_icon, quick_slot_icon, HudBtn, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
+    PotionCatalog, SkillCatalog, SkillSlotSide,
 };
 use crate::inv_ui::{
     activators, bag_or_status_has_pointer, client_faction_id, equip_slot_for_detail, faction_label,
@@ -134,6 +135,11 @@ impl ItemStories {
             }
         }
         out
+    }
+
+    pub fn by_name(&self, name: &str) -> Option<&str> {
+        let key = (name.to_string(), None);
+        self.named.get(&key).map(String::as_str)
     }
 
     pub fn of(&self, item: &ClientItem) -> Option<&str> {
@@ -466,7 +472,47 @@ impl DropPreview {
     }
 }
 
+/// Whether the mouse is carrying any item (bag, storebox, worn, trade, or quickbar slot).
+pub fn is_carrying_item(f: &Form, inv: &InventoryState, p0: &P0State, stats: &PlayerStats) -> bool {
+    if !f.in_game {
+        return false;
+    }
+    match inv.held {
+        Some(h) if matches!(h.origin, crate::inv_ui::HeldOrigin::QuickSlot(_)) => {
+            let crate::inv_ui::HeldOrigin::QuickSlot(slot) = h.origin else { unreachable!() };
+            stats
+                .quick_potions
+                .get(slot.saturating_sub(1) as usize)
+                .and_then(|o| *o)
+                .is_some()
+        }
+        _ => inv.find_held_item(p0).is_some(),
+    }
+}
+
+/// Icon path and cell dimensions for the item carried by the mouse.
+pub fn carried_item_visual<'a>(
+    f: &Form,
+    inv: &'a InventoryState,
+    p0: &'a P0State,
+    stats: &PlayerStats,
+    potions: &'a PotionCatalog,
+    magics: &'a MagicItemCatalog,
+) -> Option<(&'a str, (usize, usize))> {
+    if !f.in_game {
+        return None;
+    }
+    if let Some(crate::inv_ui::HeldItem { origin: crate::inv_ui::HeldOrigin::QuickSlot(slot), .. }) = inv.held {
+        let q = (*stats.quick_potions.get(slot.saturating_sub(1) as usize)?)?;
+        let icon = quick_slot_icon(q, potions, magics)?;
+        return Some((icon, (1, 1)));
+    }
+    let it = inv.find_held_item(p0)?;
+    Some((it.icon.as_str(), it.dims()))
+}
+
 /// The item on the mouse. While there is one, it is drawn and the cursor is hidden.
+#[allow(dead_code)]
 pub fn carried_item<'a>(f: &Form, inv: &'a InventoryState, p0: &'a P0State) -> Option<&'a ClientItem> {
     inv.find_held_item(p0).filter(|_| f.in_game)
 }
@@ -480,6 +526,7 @@ pub fn release_held_item(
     ui_state: Res<InGameUiState>,
     dialog: Res<DialogState>,
     shop: Res<ShopState>,
+    stats: Res<PlayerStats>,
     mut p0: ResMut<P0State>,
     mut inv: ResMut<InventoryState>,
     mut shop_was_open: Local<bool>,
@@ -487,15 +534,26 @@ pub fn release_held_item(
     let shop_opened = shop.open && !*shop_was_open;
     *shop_was_open = shop.open;
     let Some(held) = inv.held else { return };
+    let missing = match held.origin {
+        crate::inv_ui::HeldOrigin::QuickSlot(slot) => stats
+            .quick_potions
+            .get(slot.saturating_sub(1) as usize)
+            .and_then(|o| *o)
+            .is_none(),
+        _ => inv.find_held_item(&p0).is_none(),
+    };
+    let quick_blocked = matches!(held.origin, crate::inv_ui::HeldOrigin::QuickSlot(_)) && p0.trade.open;
     if !f.in_game
         || !held.origin.window_open(&ui_state, &p0)
         || shop_opened
         || dialog.open
         || dialog.dead
+        || quick_blocked
         || mouse.just_released(MouseButton::Right)
-        || inv.find_held_item(&p0).is_none()
+        || missing
     {
         inv.held = None;
+        inv.quick_drag_armed = false;
         p0.ui_dirty = true;
     }
 }
@@ -513,10 +571,14 @@ pub fn spawn_item_hover(commands: &mut Commands) {
     commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), ItemHoverPanel));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn sync_carried_item(
     f: Res<Form>,
     inv: Res<InventoryState>,
     p0: Res<P0State>,
+    stats: Res<PlayerStats>,
+    potions: Res<PotionCatalog>,
+    magics: Res<MagicItemCatalog>,
     pointer: Res<UiPointerState>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
@@ -524,8 +586,8 @@ pub fn sync_carried_item(
     mut icon: Query<(&mut Node, &mut ImageNode), With<CarriedItemIcon>>,
 ) {
     for (mut node, mut img) in &mut icon {
-        let shown = carried_item(&f, &inv, &p0).zip(pointer.cursor_logical);
-        let Some((item, at)) = shown else {
+        let shown = carried_item_visual(&f, &inv, &p0, &stats, &potions, &magics).zip(pointer.cursor_logical);
+        let Some(((icon_path, dims), at)) = shown else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
@@ -533,12 +595,12 @@ pub fn sync_carried_item(
         };
         node.display = Display::Flex;
         // `CoreDrawGameObj`: the cursor is hidden, so the middle of the item is what the player aims with.
-        let size = icon_size(item.dims());
+        let size = icon_size(dims);
         node.left = Val::Px((at.x - size.x / 2.0).floor());
         node.top = Val::Px((at.y - size.y / 2.0).floor());
         node.width = Val::Px(size.x);
         node.height = Val::Px(size.y);
-        if let Some(h) = load_icon(&files, &mut images, &mut cache, &item.icon) {
+        if let Some(h) = load_icon(&files, &mut images, &mut cache, icon_path) {
             if img.image != h {
                 img.image = h;
             }
@@ -620,6 +682,7 @@ pub struct HoverSources<'w, 's> {
     catalog: Res<'w, ShopCatalog>,
     pointer: Res<'w, UiPointerState>,
     potions: Res<'w, PotionCatalog>,
+    magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
     skill: SkillHover<'w>,
@@ -720,21 +783,21 @@ impl HoverSources<'_, '_> {
             return of_item(self.p0.box_items.iter().find(|it| it.uid == uid)?);
         }
         if let Some(slot) = self.hovered_quick_slot() {
-            let (genre, detail, level) = (*self.stats.quick_potions.get(slot as usize - 1)?)?;
-            let in_bag = self
-                .inv
-                .bag
-                .iter()
-                .find(|it| it.genre == genre && (genre == 5 || (it.detail == detail as u16 && it.level == level)));
+            let (genre, detail, particular, level) = (*self.stats.quick_potions.get(slot as usize - 1)?)?;
+            let in_bag = self.inv.bag.iter().find(|it| match genre {
+                1 => it.genre == 1 && it.detail == detail && it.level == level,
+                5 => it.genre == 5,
+                6 => it.genre == 6 && it.detail == detail && it.particular == particular,
+                _ => false,
+            });
             let tip = match in_bag {
                 Some(it) => self.describe(it, None),
-                None => {
-                    let (name, icon) = match genre {
-                        5 => ("Thổ Địa Phù", ""),
-                        _ => self.potions.0.get(&(detail, level)).map(|p| (p.name.as_str(), p.icon.as_str()))?,
-                    };
-                    Tip::of_item(icon, (1, 1), vec![line(name, WHITE)])
-                }
+                None => fallback_quick_slot_tip(
+                    (genre, detail, particular, level),
+                    &self.potions,
+                    &self.magics,
+                    &self.stories,
+                )?,
             };
             return Some((HoverTarget::QuickSlot(slot), tip));
         }
@@ -753,6 +816,50 @@ impl HoverSources<'_, '_> {
             HudBtnAction::UsePotion(slot) => Some(slot),
             _ => None,
         })
+    }
+}
+
+/// Builds a full tooltip for a quick-slot binding whose bag count has reached zero.
+fn fallback_quick_slot_tip(
+    (genre, detail, particular, level): (u8, u16, u16, i32),
+    potions: &PotionCatalog,
+    magics: &MagicItemCatalog,
+    stories: &ItemStories,
+) -> Option<Tip> {
+    match genre {
+        1 => {
+            let p = potions.0.get(&(detail as u8, level))?;
+            let mut lines = vec![line(p.name.clone(), WHITE)];
+            let eff = p.effect_summary();
+            if !eff.is_empty() {
+                lines.push(line(eff, BLUE));
+            }
+            if let Some(story) = stories.by_name(&p.name) {
+                lines.push(line(story, WHITE));
+            }
+            Some(Tip::of_item(&p.icon, (1, 1), wrap_lines(lines)))
+        }
+        5 => {
+            let name = "Thổ Địa Phù";
+            let mut lines = vec![line(name, WHITE)];
+            if let Some(story) = stories.by_name(name) {
+                lines.push(line(story, WHITE));
+            }
+            Some(Tip::of_item(r"\spr\item\special\Obj_TownPortal.spr", (1, 1), wrap_lines(lines)))
+        }
+        6 => {
+            let m = magics.0.get(&(detail, particular))?;
+            let mut lines = vec![line(m.name.clone(), WHITE)];
+            let story = stories
+                .by_name(&m.name)
+                .map(str::to_string)
+                .unwrap_or_else(|| story_text(&m.desc));
+            if !story.is_empty() {
+                lines.push(line(story, WHITE));
+            }
+            Some(Tip::of_item(&m.icon, (1, 1), wrap_lines(lines)))
+        }
+        _ => None,
     }
 }
 
@@ -1092,8 +1199,9 @@ mod tests {
         world.init_resource::<ButtonInput<MouseButton>>();
         world.insert_resource(Form { in_game: true, ..Default::default() });
         world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
-        world.init_resource::<DialogState>();
-        world.init_resource::<ShopState>();
+        world.insert_resource(DialogState::default());
+        world.insert_resource(ShopState::default());
+        world.insert_resource(PlayerStats::default());
         let it = sword(0, 0, 25, "none");
         world.insert_resource(P0State { box_open: true, box_items: vec![it.clone()], ..Default::default() });
         let mut equipped: [Option<ClientItem>; crate::inv_ui::EQUIP_SLOT_COUNT] = Default::default();
@@ -1110,7 +1218,66 @@ mod tests {
     }
 
     fn is_carrying(world: &World) -> bool {
-        carried_item(world.resource::<Form>(), world.resource::<InventoryState>(), world.resource::<P0State>()).is_some()
+        is_carrying_item(
+            world.resource::<Form>(),
+            world.resource::<InventoryState>(),
+            world.resource::<P0State>(),
+            world.resource::<PlayerStats>(),
+        )
+    }
+
+    #[test]
+    fn quick_slot_fallback_tooltip_and_carried_visual_cover_genres_1_5_6() {
+        let mut potions = PotionCatalog::default();
+        potions.0.insert(
+            (0, 1),
+            crate::hud_ui::ClientPotionDef {
+                name: "Kim Sáng Dược (tiểu)".into(),
+                price: 100,
+                icon: r"\spr\item\medecine\obj-potion01.spr".into(),
+                effects: vec![(153, 50, 100)],
+            },
+        );
+        let mut magics = MagicItemCatalog::default();
+        magics.0.insert(
+            (1, 14),
+            crate::hud_ui::ClientMagicItemDef {
+                name: "Tiểu Hồng Bao".into(),
+                icon: r"\spr\item\questkey\obj_item_burses.spr".into(),
+                desc: "Vật phẩm không thể thiếu.".into(),
+                width: 1,
+                height: 1,
+                quickbar_allowed: true,
+                usable_script: true,
+            },
+        );
+        let mut stories = ItemStories::default();
+        stories.named.insert(("Thổ Địa Phù".into(), None), "Quay về thành.".into());
+
+        let t1 = fallback_quick_slot_tip((1, 0, 0, 1), &potions, &magics, &stories).unwrap();
+        assert_eq!(t1.icon, r"\spr\item\medecine\obj-potion01.spr");
+        assert!(t1.lines.iter().any(|l| l.text.contains("Kim Sáng Dược")));
+        assert!(t1.lines.iter().any(|l| l.text.contains("+50 HP")));
+
+        let t5 = fallback_quick_slot_tip((5, 0, 0, 1), &potions, &magics, &stories).unwrap();
+        assert_eq!(t5.icon, r"\spr\item\special\Obj_TownPortal.spr");
+        assert!(t5.lines.iter().any(|l| l.text.contains("Quay về thành.")));
+
+        let t6 = fallback_quick_slot_tip((6, 1, 14, 1), &potions, &magics, &stories).unwrap();
+        assert_eq!(t6.icon, r"\spr\item\questkey\obj_item_burses.spr");
+        assert!(t6.lines.iter().any(|l| l.text.contains("Tiểu Hồng Bao")));
+        assert!(t6.lines.iter().any(|l| l.text.contains("Vật phẩm không thể thiếu.")));
+
+        let f = Form { in_game: true, ..Default::default() };
+        let mut stats = PlayerStats::default();
+        stats.quick_potions[3] = Some((6, 1, 14, 1));
+        let inv = InventoryState {
+            held: Some(HeldItem { origin: HeldOrigin::QuickSlot(4), uid: 4 }),
+            ..Default::default()
+        };
+        let p0 = P0State::default();
+        let vis = carried_item_visual(&f, &inv, &p0, &stats, &potions, &magics);
+        assert_eq!(vis, Some((r"\spr\item\questkey\obj_item_burses.spr", (1, 1))));
     }
 
     /// The cursor is hidden exactly while `carried_item` gives an item.
@@ -1189,6 +1356,7 @@ mod tests {
             world.init_resource::<UiPointerState>();
             world.init_resource::<UiLayoutMetrics>();
             world.init_resource::<PotionCatalog>();
+        world.init_resource::<MagicItemCatalog>();
             world.init_resource::<ItemStories>();
             world.init_resource::<DialogState>();
             world.init_resource::<SkillTexts>();

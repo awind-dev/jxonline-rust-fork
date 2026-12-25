@@ -8,8 +8,8 @@ use crate::lua_vm::{eval_skill_script_attribs, eval_skill_script_attribs_ordered
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit, plan_exchange,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
-    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MEDICINE,
-    ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC,
+    ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
     STORE_BOX_GRID_H, STORE_BOX_GRID_W, STORE_BOX_TABS,
 };
 
@@ -171,6 +171,7 @@ pub struct SkillDef {
     /// `Skills.txt` `DoHurt` (default 100 when empty; overridden by Lua `skill_dohurt`).
     pub do_hurt: i32,
     pub lvl_set_script: String,
+    pub level_up_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
 
@@ -1594,6 +1595,7 @@ impl PlayerTables {
                 let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
                 let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
+                let level_up_script = tab.get(row, "LevelUpScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
                 for idx in 1..=20 {
                     let s_col = format!("LvlSetting{idx}");
@@ -1676,6 +1678,7 @@ impl PlayerTables {
                         target_no_npc,
                         series,
                         lvl_set_script,
+                        level_up_script,
                         lvl_settings,
                     },
                 );
@@ -4041,13 +4044,37 @@ impl CharacterStats {
         true
     }
 
+    pub fn bag_gdp_count(&self, genre: u8, detail: u16, particular: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|i| i.genre == genre && i.detail == detail && i.particular == particular)
+            .map(|i| i.count as i32)
+            .sum()
+    }
+
+    pub fn has_duplicate_quick_gdp(
+        &self,
+        exclude_slot_idx: usize,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+    ) -> bool {
+        self.quick_potions.iter().enumerate().any(|(idx, slot)| {
+            idx != exclude_slot_idx
+                && slot.is_some_and(|q| {
+                    q.genre == genre && q.detail == detail && q.particular == particular
+                })
+        })
+    }
+
     pub fn quick_potion_count(&self, slot_idx: usize) -> i32 {
         self.quick_potions
             .get(slot_idx)
             .and_then(|o| *o)
             .map(|q| match q.genre {
-                ITEM_GENRE_MEDICINE => self.potion_count(q.detail, q.level),
+                ITEM_GENRE_MEDICINE => self.potion_count(q.detail as u8, q.level),
                 ITEM_GENRE_TOWNPORTAL => self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
+                ITEM_GENRE_MAGIC => self.bag_gdp_count(ITEM_GENRE_MAGIC, q.detail, q.particular),
                 _ => 0,
             })
             .unwrap_or(0)
@@ -4103,8 +4130,15 @@ impl CharacterStats {
         }
         if detail <= 2 {
             let slot_idx = detail as usize;
-            if self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0 {
-                self.quick_potions[slot_idx] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level });
+            if (self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0)
+                && !self.has_duplicate_quick_gdp(slot_idx, ITEM_GENRE_MEDICINE, detail as u16, 0)
+            {
+                self.quick_potions[slot_idx] = Some(QuickPotionRef {
+                    genre: ITEM_GENRE_MEDICINE,
+                    detail: detail as u16,
+                    particular: 0,
+                    level,
+                });
             }
         }
         Ok(tpl)
@@ -4596,8 +4630,13 @@ impl CharacterStats {
         };
         let qpot = |opt: Option<QuickPotionRef>| -> String {
             match opt {
-                Some(q) if q.genre == ITEM_GENRE_MEDICINE => format!("{}:{}", q.detail, q.level),
-                Some(q) => format!("{}:{}:{}", q.genre, q.detail, q.level),
+                Some(q) if q.genre == ITEM_GENRE_MEDICINE && q.particular == 0 => {
+                    format!("{}:{}", q.detail, q.level)
+                }
+                Some(q) if q.genre == ITEM_GENRE_TOWNPORTAL && q.particular == 0 => {
+                    format!("{}:{}:{}", q.genre, q.detail, q.level)
+                }
+                Some(q) => format!("{}:{}:{}:{}", q.genre, q.detail, q.particular, q.level),
                 None => "none".to_string(),
             }
         };
@@ -7042,19 +7081,21 @@ mod tests {
             + if e48.elem_channels[4] > 0 { (e48.elem_channels[4] * 50 / 100).max(1) } else { 0 };
         assert_eq!(m48, expected_48);
 
-        // 3) Inner physics+element split: skill 111 (bihai_chaosheng: physicsdamage_v + colddamage_v)
-        //    has real LvlData in skills.txt; 50% cold resist reduces ONLY cold (ch[1]), not physics (ch[0]).
-        let s111 = tables.skill_def(111).expect("skill 111");
-        let e111 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s111), 111, 100, 1, 0, 1,
-        );
-        assert!(e111.elem_channels[0] > 0 && e111.elem_channels[1] > 0, "111 channels: {:?}", e111.elem_channels);
+        // 3) Inner physics+element split: skills 111 (Bích Hải Triều Sinh) and 337 (Băng Tâm Tiên Tử)
+        //    have real LvlData in skills.txt; 50% cold resist reduces ONLY cold (ch[1]), not physics (ch[0]).
         npc.poison_res = 0;
         npc.cold_res = 50;
-        let (_, m111) = npc.apply_split_resist_eval(
-            e111.phys_dmg, e111.elem_dmg, e111.elem, e111.elem_channels, e111.series, e111.series_damage_p,
-        );
-        assert_eq!(m111, e111.elem_channels[0] + (e111.elem_channels[1] * 50 / 100).max(1));
+        for sid in [111u16, 337] {
+            let sdef = tables.skill_def(sid).unwrap_or_else(|| panic!("skill {sid}"));
+            let ev = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+                &root, Some(&tables), &[], Some(sdef), sid, 100, 1, 0, 1,
+            );
+            assert!(ev.elem_channels[0] > 0 && ev.elem_channels[1] > 0, "{sid} channels: {:?}", ev.elem_channels);
+            let (_, m_dmg) = npc.apply_split_resist_eval(
+                ev.phys_dmg, ev.elem_dmg, ev.elem, ev.elem_channels, ev.series, ev.series_damage_p,
+            );
+            assert_eq!(m_dmg, ev.elem_channels[0] + (ev.elem_channels[1] * 50 / 100).max(1), "skill {sid}");
+        }
 
         // Note: skill 117 has empty LvlData in data/server/settings/skills.txt; after #302 removed
         // ID-based element fallback, it evaluates as physical without panicking.
@@ -7804,6 +7845,18 @@ mod tests {
         assert_eq!((s105.missle_height, s105.missle_z_speed, s105.missle_z_acc), (450, 0, 1024));
         assert_eq!((s362.missle_height, s362.missle_z_speed, s362.missle_z_acc), (320, -40960, 1024));
         assert_eq!((s45.missle_height, s45.missle_z_speed, s45.missle_z_acc), (10, 10240, 5120));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn cuiyan_9x_req_level_is_80() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        for sid in [336u16, 337, 338] {
+            let sdef = tables.skill_def(sid).unwrap_or_else(|| panic!("skill {sid}"));
+            assert_eq!(sdef.req_level, 80, "skill {sid} ReqLevel must be 80 (SHXT #131)");
+        }
     }
 
     #[test]

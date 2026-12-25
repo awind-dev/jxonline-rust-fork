@@ -529,6 +529,9 @@ pub fn update_trade(
             audio.play_ui(UiSound::PickPutItem);
         }
         Hot::Cell(..) if inv.held.is_some() => {
+            if matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. })) {
+                return;
+            }
             let held = inv.held.and_then(|h| match h.origin {
                 HeldOrigin::Trade => state.mine.items.iter().find(|it| it.uid == h.uid),
                 _ => inv.bag.iter().find(|it| it.uid == h.uid),

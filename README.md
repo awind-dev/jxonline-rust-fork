@@ -108,6 +108,31 @@ cargo test
 python3 -m unittest discover -s scripts -p 'test_container_*.py'
 ```
 
+### Scenario test harness (headless PvE & PvP/PK)
+
+`gameserver` có sẵn harness chạy kịch bản không cần mở client đồ họa tại `bins/gameserver/src/listen/tests/scenario.rs` (chỉ spawn đúng vùng 3×3 trống, nhân vật và quái dummy cần test):
+
+- **Chạy các kịch bản mẫu và xem bảng báo cáo Markdown:**
+
+```bash
+cargo test -p gameserver -- scenario_pve_tianren_outer_skills_500 scenario_pvp_pk_modes_500 --nocapture
+```
+
+- **Các thành phần chính:**
+  - `ScenarioWorld::from_server_data(world_id)`: dựng `World` tối thiểu với lưới 3×3 region walkable, không nạp map/NPC thừa.
+  - `spawn_player(PlayerCfg)`: tạo người chơi với môn phái, hệ, `camp`, `pk_mode` (`0` Luyện công / `1` Chiến đấu / `2` Đồ sát), `pk_value`, `team_id`, `fight_state`, HP/MP, vũ khí và danh sách kỹ năng.
+  - `spawn_dummy(DummyCfg)`: tạo quái đứng yên tại `(x, y)` với HP, phòng thủ và kháng cố định.
+  - `exec(acct, cmd)`: gửi lệnh protocol thật của server (`move`, `cast`, `attack <target_hash> <skill_id>`, `pk <0|1|2>`, ...).
+  - `tick(frames)`: tiến vòng tick `pending_casts`, `pending_melee`, `projectiles`, `missiles` và `pk::tick`.
+  - `ScenarioReport`: ghi nhận từng bước (`kỳ vọng`, `thực tế`, `PASS`/`FAIL`, log protocol khi fail) và in bảng Markdown qua `assert_all_passed()`.
+
+- **Viết kịch bản mới:**
+  - Thêm hàm `#[test]` vào `bins/gameserver/src/listen/tests/scenario.rs`.
+  - Gắn `#[cfg_attr(no_server_data, ignore = "cần data/server")]` cho mọi test cần đọc `data/server` để CI không dữ liệu vẫn chạy xanh.
+  - Ví dụ kiểm thử nhanh: `cargo test -p gameserver -- <ten_ham_test> --nocapture`.
+
+> Harness chỉ kiểm chứng logic server (PvE, PvP, PK, đạn/va chạm, sát thương, trạng thái). Phần hiển thị VFX/UI vẫn cần kiểm tra trên Bevy client.
+
 ## Đóng góp
 
 Công việc nằm ở [GitHub Issues](https://github.com/huynq55-v3/jxonline-rust/issues). Xem việc nào còn trống và ai đang làm gì trên [bảng công việc](https://github.com/users/hukadev/projects/2).
