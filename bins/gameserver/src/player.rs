@@ -7112,4 +7112,37 @@ mod tests {
             assert_eq!(cd.child_skill_num, 4);
         }
     }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn emei_child_skills_243_329_331_match_spec_107() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        // 82 -> 243 always at level 1
+        let s82 = tables.skill_def(82).expect("skill 82").resolved_at_level(&root, 15);
+        assert_eq!(s82.start_event_skill_for(15), Some((243, 1)));
+
+        // 328 -> 329 off at level 10, on at level 11 and 20 (same level as parent)
+        let s328_10 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 10);
+        let s328_11 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 11);
+        let s328_20 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 20);
+        assert_eq!(s328_10.start_event_skill_for(10), None);
+        assert_eq!(s328_11.start_event_skill_for(11), Some((329, 11)));
+        assert_eq!(s328_20.start_event_skill_for(20), Some((329, 20)));
+
+        // 380 -> 331 off at level 10, on at level 11 and 20 (same level as parent)
+        let s380_10 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 10);
+        let s380_11 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 11);
+        let s380_20 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 20);
+        assert_eq!(s380_10.start_event_skill_for(10), None);
+        assert_eq!(s380_11.start_event_skill_for(11), Some((331, 11)));
+        assert_eq!(s380_20.start_event_skill_for(20), Some((331, 20)));
+
+        // 331 missile count: 1 at lv 11, 2 at lv 15, 3 at lv 20
+        let s331 = tables.skill_def(331).expect("skill 331");
+        assert_eq!(s331.resolved_at_level(&root, 11).child_skill_num, 1);
+        assert_eq!(s331.resolved_at_level(&root, 15).child_skill_num, 2);
+        assert_eq!(s331.resolved_at_level(&root, 20).child_skill_num, 3);
+    }
 }
