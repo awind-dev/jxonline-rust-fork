@@ -1124,6 +1124,62 @@ pub(super) fn compute_jump_pos(
     last_valid.filter(|&(lx, ly)| scene_dist(x0, y0, lx, ly) >= 16.0)
 }
 
+/// Computes landing position and travel frames for `DoRunAttack` (`0x0809b9c0`) / `OnRun` (`0x0809b4d0`).
+/// Unlike `compute_jump_pos`, run-attack obeys ground collision: any non-null obstacle (including
+/// `OBSTACLE_JUMP` and `OBSTACLE_JUMP_FLY`) and closed traps stop the character.
+pub(super) fn compute_run_attack_pos(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    traps: &HashMap<(i32, i32, i32), u32>,
+    toggle_gate_tids: &HashSet<u32>,
+    world_id: i32,
+    x0: i32,
+    y0: i32,
+    tx: i32,
+    ty: i32,
+    max_dist: f64,
+    speed_per_frame: i32,
+) -> ((i32, i32), u64) {
+    const STOP_SHORT: f64 = 48.0;
+    let dx = (tx - x0) as f64;
+    let dy = (ty - y0) as f64;
+    let raw_dist = (dx * dx + dy * dy).sqrt();
+    if raw_dist <= STOP_SHORT || max_dist <= 0.0 {
+        return ((x0, y0), 0);
+    }
+    let target_dist = (raw_dist - STOP_SHORT).min(max_dist);
+    let speed = speed_per_frame.max(1) as f64;
+    let step_len = speed.min(12.0);
+    let steps = (target_dist / step_len).floor() as i32;
+    let ux = dx / raw_dist;
+    let uy = dy / raw_dist;
+    let mut last_valid = (x0, y0);
+    for i in 1..=steps {
+        let sx = x0 + (ux * step_len * i as f64).round() as i32;
+        let sy = y0 + (uy * step_len * i as f64).round() as i32;
+        let ((rx, ry), cell, ox, oy) = jx_data::locate_with_offset(sx, sy);
+        let Some(grid) = obstacles.get(&(world_id, rx, ry)) else {
+            break;
+        };
+        if traps
+            .get(&(world_id, sx.div_euclid(32), sy.div_euclid(32)))
+            .is_some_and(|tid| !toggle_gate_tids.contains(tid))
+        {
+            break;
+        }
+        if jx_data::obstacle_kind_at(grid, cell, ox, oy) != jx_data::OBSTACLE_NULL {
+            break;
+        }
+        last_valid = (sx, sy);
+    }
+    let traveled = scene_dist(x0, y0, last_valid.0, last_valid.1);
+    let frames = if traveled > 0.0 {
+        (traveled / speed).ceil() as u64
+    } else {
+        0
+    };
+    (last_valid, frames)
+}
+
 pub(super) fn is_walkable_pos(
     obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
     world_id: i32,
@@ -2866,7 +2922,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             reply
         }
-        // jump <tx> <ty> [skill_id]  (210 Khinh Công, 710 Mê Ảnh Tung, 40 Đoạn Hồn Thích)
+        // jump <tx> <ty> [skill_id]  (210 Khinh Công, 710 Mê Ảnh Tung)
+        // Skill 40 (Đoạn Hồn Thích) is handled as a single `attack` command (`DoRunAttack`).
         "jump" => {
             let (Some(name), Some(tx), Some(ty)) = (
                 account.clone(),
@@ -2875,10 +2932,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             ) else {
                 return "fail jump <tx> <ty>\n".to_string();
             };
-            let skill_id = parts
-                .next()
-                .and_then(|v| v.parse::<u16>().ok())
-                .filter(|&id| matches!(id, 210 | 710 | 40))
+            let raw_skill_id = parts.next().and_then(|v| v.parse::<u16>().ok());
+            if raw_skill_id == Some(40) {
+                return "fail invalid_skill\n".to_string();
+            }
+            let skill_id = raw_skill_id
+                .filter(|&id| matches!(id, 210 | 710))
                 .unwrap_or(210);
             let mut accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -2900,7 +2959,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             let mana_cost = match skill_id {
                 710 => 18,
-                40 => 12,
                 _ => 1,
             };
             if role.stats.mana < mana_cost {
@@ -3683,7 +3741,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
 
             let mut splash_deaths: Vec<NpcDeathEvent> = Vec::new();
-            let pending_cast_push: Option<(i32, String)>;
+            let mut pending_cast_push: Option<(i32, String)>;
             let step = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -3945,9 +4003,41 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     seed: base_seed,
                                 });
                             }
-                            // `OnRunAttack` (`0x0809b880`): waits `GetMissleGenerateTime(0) + 2` frames.
+                            // `DoRunAttack` (`0x0809b9c0`) / `OnRunAttack` (`0x0809b880`) / `OnRun` (`0x0809b4d0`):
+                            // Run toward the target obeying ground collision at `run_speed + skill_param1_v`,
+                            // then wait `GetMissleGenerateTime(0) + 2` frames before firing the child skill.
                             11 => {
-                                let delay = d.missle_generate_time(0, base_seed) as u64 + 2;
+                                let (speed_bonus, run_range) = {
+                                    let root = world.root.lock().expect("root");
+                                    (
+                                        d.run_attack_speed_bonus(&root, skill_lv),
+                                        world.player_tables.skill_range_at_level(&root, skill_id, skill_lv) as f64,
+                                    )
+                                };
+                                let run_speed = (world.player_tables.run_speed + speed_bonus).max(1);
+                                let ((lx, ly), dash_frames) = compute_run_attack_pos(
+                                    &world.obstacles,
+                                    &world.traps,
+                                    &world.toggle_gate_tids,
+                                    tworld,
+                                    ax,
+                                    ay,
+                                    tx,
+                                    ty,
+                                    run_range,
+                                    run_speed,
+                                );
+                                if lx != ax || ly != ay {
+                                    role.x = lx;
+                                    role.y = ly;
+                                    let dash_ms = ((dash_frames * 1000) / 18).clamp(80, 1200) as u32;
+                                    pending_cast_push = Some((
+                                        tworld,
+                                        format!("pcast {caster_hash} {aact} {adir} {skill_id} {dash_ms} {ax} {ay} {lx} {ly}\n"),
+                                    ));
+                                    role.pending_events.push(format!("ok move {lx} {ly}"));
+                                }
+                                let delay = dash_frames + d.missle_generate_time(0, base_seed) as u64 + 2;
                                 strikes.push(PendingMeleeStrike {
                                     acct: name.clone(),
                                     world_id: tworld,

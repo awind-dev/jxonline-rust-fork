@@ -4126,6 +4126,31 @@ end
 }
 
 #[test]
+fn test_compute_run_attack_pos_stops_on_jump_obstacle() {
+    let mut obs = HashMap::new();
+    let mut grid = Box::new([0u8; 16 * 32]);
+    // Place an OBSTACLE_JUMP cell at gx=6, gy=5 in region (0, 0).
+    // Jump (210) leaps over OBSTACLE_JUMP, while run-attack (40) must stop before it.
+    grid[6 * 32 + 5] = jx_data::OBSTACLE_JUMP;
+    obs.insert((53, 0, 0), grid);
+    let traps = HashMap::new();
+    let toggle = HashSet::new();
+
+    let (x0, y0) = (3 * 32 + 16, 5 * 32 + 16);
+    let (tx, ty) = (10 * 32, 5 * 32 + 16);
+
+    // Jump leaps over OBSTACLE_JUMP and lands past x=7*32.
+    let jump_land = compute_jump_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty).unwrap();
+    assert!(jump_land.0 > 7 * 32, "jump should leap over OBSTACLE_JUMP: {jump_land:?}");
+
+    // Run-attack stops before cell x=6*32.
+    let ((rx, ry), frames) = compute_run_attack_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty, 352.0, 14);
+    assert!(rx < 6 * 32, "run-attack must stop before OBSTACLE_JUMP, got x={rx}");
+    assert_eq!(ry, y0);
+    assert!(frames > 0);
+}
+
+#[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn task_temps_stay_in_session_and_clear_on_reenter() {
     let dir = std::env::temp_dir().join(format!("jx-task-temps-listen-{}", std::process::id()));
@@ -4215,6 +4240,60 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
     assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
     assert!(role.stats.task_temps.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
+    let Some(world) = world_for_missiles() else { return };
+    let root = world.root.lock().unwrap();
+    let s40 = world.player_tables.skill_def(40).expect("skill 40");
+    assert_eq!(s40.missles_form, 11);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 1), 4);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 5), 12);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 20), 24);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 1), 352);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 20), 480);
+    assert_eq!(s40.mana_cost_at_level(&root, 1), 10);
+    assert_eq!(s40.mana_cost_at_level(&root, 20), 20);
+    drop(root);
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = FLY_ORIGIN.0;
+        role.y = FLY_ORIGIN.1;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.push(test_npc(53, 9040, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, "Target40"));
+    }
+
+    // `jump ... 40` must be rejected and must NOT move the player or spend mana.
+    let jump_resp = run_cmd(&world, &format!("jump {} {} 40", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    assert!(jump_resp.contains("fail invalid_skill"), "jump_resp={jump_resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!((role.x, role.y), FLY_ORIGIN);
+        assert_eq!(role.stats.mana, 500);
+    }
+
+    // Single `attack` with skill 40 moves toward the target and deducts mana ONCE (10 at lv 1).
+    let atk_resp = run_cmd(&world, "attack 9040 40");
+    assert!(atk_resp.contains("ok attack 9040"), "atk_resp={atk_resp}");
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.mana, 490, "skill 40 must deduct mana only once (10 at lv 1)");
+    assert!(role.x > FLY_ORIGIN.0, "skill 40 must rush player toward target, x={}", role.x);
+    assert!(role.x <= FLY_ORIGIN.0 + 200, "skill 40 must not overshoot target");
 }
 
 #[test]
