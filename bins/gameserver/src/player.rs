@@ -1673,24 +1673,24 @@ pub fn faction_camp(faction: &str) -> i32 {
 
 pub fn sect_skill_list(faction: &str) -> &'static [u16] {
     match faction {
-        // Thiếu Lâm (18 skills: 10x–120x + Khinh Công)
+        // Thiếu Lâm (17 skills: 10x–90x + Khinh Công)
         "少林派" | "shaolin" | "thieulam" => &[
-            14, 10, 8, 4, 6, 15, 16, 20, 271, 11, 19, 273, 21, 318, 319, 321, 709, 210,
+            14, 10, 8, 4, 6, 15, 16, 20, 271, 11, 19, 273, 21, 318, 319, 321, 210,
         ],
-        // Thiên Vương (21 skills: 10x–120x + Khinh Công)
+        // Thiên Vương (20 skills: 10x–90x + Khinh Công)
         "天王帮" | "tianwang" | "thienvuong" => &[
-            34, 30, 29, 26, 23, 24, 33, 37, 35, 31, 40, 42, 32, 36, 41, 324, 322, 323, 325, 708, 210,
+            34, 30, 29, 26, 23, 24, 33, 37, 35, 31, 40, 42, 32, 36, 41, 324, 322, 323, 325, 210,
         ],
-        // Đường Môn (20 skills — exact VLTK 1 F5 grid order: 10x..60x + 5-element traps + 90x + 120x + Khinh Công)
+        // Đường Môn (19 skills — exact VLTK 1 F5 grid order: 10x..60x + 5-element traps + 90x + Khinh Công)
         "唐门" | "tangmen" | "duongmon" => &[
             45, 43, 347, 303, 50,
             47, 54, 343, 345, 349,
             249, 341, 58, 48, 351,
-            339, 342, 302, 710, 210,
+            339, 342, 302, 210,
         ],
-        // Ngũ Độc (22 skills: 10x–120x + Khinh Công)
+        // Ngũ Độc (21 skills: 10x–90x + Khinh Công)
         "五毒教" | "wudu" | "ngudoc" => &[
-            63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 711, 210,
+            63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 210,
         ],
         // Nga Mi (18 skills: 10x–90x + Khinh Công)
         "峨嵋派" | "emei" | "ngami" => &[
@@ -1700,9 +1700,9 @@ pub fn sect_skill_list(faction: &str) -> &'static [u16] {
         "翠烟门" | "cuiyan" | "thuyyen" => &[
             99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111, 336, 337, 210,
         ],
-        // Cái Bang (16 skills: 10x–120x + Khinh Công)
+        // Cái Bang (15 skills: 10x–90x + Khinh Công)
         "丐帮" | "gaibang" | "caibang" => &[
-            122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360, 357, 359, 714, 210,
+            122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360, 357, 359, 210,
         ],
         // Thiên Nhẫn (18 skills: 10x–90x + Khinh Công)
         "天忍教" | "tianren" | "thiennhan" => &[
@@ -1712,9 +1712,9 @@ pub fn sect_skill_list(faction: &str) -> &'static [u16] {
         "武当派" | "wudang" | "vodang" => &[
             153, 155, 152, 151, 159, 164, 158, 160, 157, 165, 166, 267, 365, 368, 210,
         ],
-        // Côn Lôn (23 skills: 10x–120x + Khinh Công)
+        // Côn Lôn (22 skills: 10x–90x + Khinh Công)
         "昆仑派" | "kunlun" | "conlon" => &[
-            169, 179, 167, 168, 392, 171, 174, 178, 172, 393, 173, 175, 181, 176, 90, 275, 182, 630, 372, 375, 394, 717, 210,
+            169, 179, 167, 168, 392, 171, 174, 178, 172, 393, 173, 175, 181, 176, 90, 275, 182, 630, 372, 375, 394, 210,
         ],
         _ => &[210],
     }
