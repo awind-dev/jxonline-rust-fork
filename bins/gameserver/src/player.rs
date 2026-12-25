@@ -2073,6 +2073,9 @@ impl EquipBonuses {
     }
 }
 
+/// Maximum squared distance for `KTeam::GetAroundTeammateNum` (`0x080e4ee0`): `0xfffff` = 1,048,575.
+pub const AROUND_TEAMMATE_DIST_SQ: i64 = 0xfffff;
+
 impl CharacterStats {
     /// Wood-element (`木系`, `series = 1`) Lv 1 starter matching `NewPlayerIni02.ini`.
     pub fn new_wood(tables: &PlayerTables) -> Self {
@@ -2218,10 +2221,31 @@ impl CharacterStats {
     /// - Money loss: loses `cash / 2`; half of the lost amount (`lost_money / 2`) drops on the ground.
     /// Returns `(lost_exp, lost_money, dropped_money)`.
     pub fn apply_npc_death_punish(&mut self) -> (i32, i32, i32) {
+        self.apply_npc_death_punish_with_team(0)
+    }
+
+    /// Mirrors `KNpc::DeathPunish` (`0x08098140`) for death caused by an NPC:
+    /// - Level `<= 10`: loses `2%` of `next_exp`; level `>= 11`: loses `3%`.
+    /// - Capped at `130_000` (`0x1fbd0`).
+    /// - With `n` nearby teammates (`KTeam::GetAroundTeammateNum`, `0x080e4ee0`, excluding self),
+    ///   multiplies loss by `(7 - n) / 7`.
+    /// - Clamped to current `exp` (never de-levels).
+    /// - Money loss: loses `cash / 2`; drops `lost_money / 2`.
+    pub fn apply_npc_death_punish_with_team(&mut self, around_teammates: i32) -> (i32, i32, i32) {
         let lost_exp = if self.exp > 0 {
-            let pct: i64 = if self.level <= 10 { 2 } else { 4 };
-            let sub = ((self.next_exp as i64) * pct / 100) as i32;
-            let actual = self.exp.min(sub);
+            let pct: i64 = if self.level <= 10 { 2 } else { 3 };
+            let next = self.next_exp.max(0) as i64;
+            let raw = if next > 99_999 {
+                (next / 100) * pct
+            } else {
+                (next * pct) / 100
+            };
+            let mut sub = raw.min(130_000);
+            let n = around_teammates.clamp(0, 7) as i64;
+            if n > 0 {
+                sub = sub * (7 - n) / 7;
+            }
+            let actual = self.exp.min(sub as i32);
             self.exp -= actual;
             actual
         } else {
@@ -5022,7 +5046,7 @@ mod tests {
         assert_eq!(stats.exp, 480);
         assert_eq!(stats.cash, 200);
 
-        // Level > 10: loses 4% of next_exp, clamped at 0 exp (never de-levels)
+        // Level > 10: loses 3% of next_exp (not 4%), clamped at 0 exp (never de-levels)
         stats.level = 15;
         stats.next_exp = 10000;
         stats.exp = 150;
@@ -5031,6 +5055,43 @@ mod tests {
         assert_eq!((lost_exp, lost_money, dropped_money), (150, 1, 0));
         assert_eq!(stats.exp, 0);
         assert_eq!(stats.cash, 2);
+    }
+
+    #[test]
+    fn npc_death_punish_347_rates_cap_and_party_reduction() {
+        let dir = std::env::temp_dir().join(format!("jx-dp-347-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let root = DataRoot::open(&dir).expect("temp root");
+        let tables = PlayerTables::load(&root);
+        let mut stats = CharacterStats::new_wood(&tables);
+
+        // Level 10: 2% of 100_000 = 2_000
+        stats.level = 10;
+        stats.next_exp = 100_000;
+        stats.exp = 50_000;
+        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
+        assert_eq!(lost, 2_000);
+
+        // Level 11: 3% of 100_000 = 3_000 (not 4%)
+        stats.level = 11;
+        stats.next_exp = 100_000;
+        stats.exp = 50_000;
+        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
+        assert_eq!(lost, 3_000);
+
+        // High level: 3% of 10_000_000 = 300_000 -> capped at 130_000
+        stats.level = 90;
+        stats.next_exp = 10_000_000;
+        stats.exp = 5_000_000;
+        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
+        assert_eq!(lost, 130_000);
+
+        // Party with 2 nearby teammates: 130_000 * (7 - 2) / 7 = 92_857
+        stats.exp = 5_000_000;
+        let (lost, _, _) = stats.apply_npc_death_punish_with_team(2);
+        assert_eq!(lost, 130_000 * 5 / 7);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

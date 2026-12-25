@@ -1944,6 +1944,32 @@ pub struct NpcDeathEvent {
 
 /// Resolves `acct` to its `KNpcDeathCalcExp` slot key using a precomputed `team_leaders` map.
 #[inline]
+/// Mirrors `KTeam::GetAroundTeammateNum` (`0x080e4ee0`):
+/// counts other members of the same party on the same map with `dx^2 + dy^2 <= 0xfffff` (`1_048_575`).
+pub fn around_teammate_count(
+    team_leaders: &HashMap<String, String>,
+    players_in_world: &[(String, i32, i32)],
+    acct: &str,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let Some(my_leader) = team_leaders.get(acct) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (other, ox, oy) in players_in_world {
+        if other == acct || team_leaders.get(other) != Some(my_leader) {
+            continue;
+        }
+        let dx = (*ox - x) as i64;
+        let dy = (*oy - y) as i64;
+        if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a str) -> &'a str {
     team_leaders.get(acct).map(String::as_str).unwrap_or(acct)
 }
@@ -2283,7 +2309,12 @@ pub fn tick_npcs(
                         role.stat_dirty = true;
                         if role.stats.life <= 0 {
                             role.stats.clear_potion_states();
-                            let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
+                            let around = combat_players
+                                .get(&role.world)
+                                .map(|ps| around_teammate_count(team_leaders, ps, acct, role.x, role.y))
+                                .unwrap_or(0);
+                            let (lost_exp, lost_money, dropped_money) =
+                                role.stats.apply_npc_death_punish_with_team(around);
                             role.stats.move_state = crate::player::MoveState::Stand;
                             role.dialog = None;
                             if dropped_money > 0 {
@@ -3681,5 +3712,23 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(is_hostile_camp(Some(1), 2));
         assert!(!is_hostile_camp(Some(1), 1));
         assert!(is_hostile_camp(None, 0));
+    }
+
+    #[test]
+    fn around_teammate_count_excludes_self_and_checks_radius() {
+        let mut leaders = HashMap::new();
+        leaders.insert("dead".into(), "lead".into());
+        leaders.insert("near".into(), "lead".into());
+        leaders.insert("far".into(), "lead".into());
+        leaders.insert("other".into(), "other_lead".into());
+
+        let players = vec![
+            ("dead".into(), 1000, 1000),
+            ("near".into(), 2023, 1000), // dx = 1023 -> dx^2 = 1_046_529 <= 0xfffff (counted)
+            ("far".into(), 2024, 1000),  // dx = 1024 -> dx^2 = 1_048_576 > 0xfffff (excluded)
+            ("other".into(), 1000, 1000), // different party (excluded)
+        ];
+        assert_eq!(around_teammate_count(&leaders, &players, "dead", 1000, 1000), 1);
+        assert_eq!(around_teammate_count(&leaders, &players, "solo", 1000, 1000), 0);
     }
 }

@@ -998,3 +998,14 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Phạt kinh nghiệm khi chết do quái (`KNpc::DeathPunish`, `#347`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DeathPunish(int, int, int)` | `0x08098140` | Nhánh chết do quái (`0x08098347`): cấp `<= 10` mất `2%` `next_exp`, cấp `>= 11` mất `3%` (`next_exp > 99_999` chia `100` trước rồi nhân tỷ lệ); tối đa `130_000` (`0x1fbd0`); có tổ đội nhân `(7 - n) / 7`; không vượt quá `exp` hiện có. | `player.rs` (`apply_npc_death_punish_with_team`) |
+| `KTeam::GetAroundTeammateNum(int)` | `0x080e4ee0` | Đếm đồng đội khác (**không tính chính người chết**) cùng bản đồ có `GetDistanceSquare <= 0xfffff` (`1_048_575`, tức khoảng cách `< 1024` MPS). | `combat.rs` (`around_teammate_count`) |
