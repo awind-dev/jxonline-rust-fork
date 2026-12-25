@@ -69,7 +69,7 @@ pub fn roll_skill_exp_gain(seed: u64) -> bool {
 
 /// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
 pub fn is_trap_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 303 | 345 | 347 | 349 | 351)
+    matches!(skill_id, 303 | 343 | 345 | 347 | 349 | 351)
 }
 
 #[derive(Clone, Debug)]
@@ -7020,5 +7020,29 @@ mod tests {
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
         assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn all_six_tangmen_traps_including_343_are_recognized_326() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+        for (trap_id, child_id, expected_mid) in [
+            (303u16, 304u16, 127i32),
+            (343, 344, 153),
+            (345, 346, 155),
+            (347, 348, 157),
+            (349, 350, 159),
+            (351, 352, 161),
+        ] {
+            assert!(is_trap_skill(trap_id), "trap {trap_id} must be recognized");
+            let d = tables.skill_def(trap_id).expect("trap def");
+            assert_eq!(d.missles_form, 7);
+            assert_eq!(d.child_skill_id, expected_mid);
+            assert_eq!(d.collide_skill_id, child_id);
+            let cd = tables.skill_def(child_id).expect("trap child def");
+            assert_eq!(cd.missles_form, 6);
+            assert_eq!(cd.child_skill_num, 4);
+        }
     }
 }
