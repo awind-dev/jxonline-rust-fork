@@ -3830,3 +3830,176 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
         verify(&mut attacker, &mut defender, 956, direct, 100);
     }
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_pvp_curse_aoe_hits_three_enemies_skips_ally_and_outside() {
+    let Some(world) = world_for_missiles() else { return };
+    // Skill 73 (Vạn Độc Thực Tâm): Wudu curse with DmgRange=3 (is_curse() == true).
+    const CURSE_SKILL: u16 = 73;
+    let sdef = world.player_tables.skill_def(CURSE_SKILL).expect("skill 73");
+    assert!(sdef.is_curse(), "skill 73 must be a curse");
+    assert!(sdef.aoe_cells() >= 3, "skill 73 must have AoE cells >= 3, got {}", sdef.aoe_cells());
+
+    let make_player = |world: &World, acct: &str, x: i32, y: i32, camp: i32, pk_mode: u8, fight: i32| {
+        add_role(world, acct, "少林派");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = x;
+        role.y = y;
+        role.stats.level = 50;
+        role.stats.cur_camp = camp;
+        role.stats.camp = camp;
+        role.stats.pk_mode = pk_mode;
+        role.stats.fight_state = fight;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    };
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 1; // chiến đấu
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.team_id = 77;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    // 3 hostile players inside DmgRange=3 (3 * 32 = 96 px) of enemy1.
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    make_player(&world, "enemy1", cx, cy, 1, 1, 1);
+    make_player(&world, "enemy2", cx + 32, cy, 1, 1, 1);
+    make_player(&world, "enemy3", cx - 32, cy + 32, 1, 1, 1);
+    // Teammate inside range (must NOT be cursed).
+    make_player(&world, "teammate", cx + 16, cy, 1, 1, 1);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("teammate").unwrap().role.as_mut().unwrap().team_id = 77;
+    }
+    // Enemy player far outside range (must NOT be cursed).
+    make_player(&world, "far_enemy", cx + 400, cy, 1, 1, 1);
+
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy1"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+
+    let accounts = world.accounts.lock().unwrap();
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        let r = accounts.get(name).unwrap().role.as_ref().unwrap();
+        assert!(
+            r.stats.has_skill_state(CURSE_SKILL),
+            "{name} should have curse state {CURSE_SKILL}"
+        );
+    }
+    assert!(
+        !accounts.get("teammate").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "teammate must not be cursed"
+    );
+    assert!(
+        !accounts.get("far_enemy").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "far_enemy must not be cursed"
+    );
+    drop(accounts);
+
+    let mut pcurse_targets = std::collections::HashSet::new();
+    while let Ok(line) = rx.try_recv() {
+        for l in line.lines() {
+            let mut parts = l.split_whitespace();
+            if parts.next() == Some("pcurse") {
+                if let Some(h) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
+                    pcurse_targets.insert(h);
+                }
+            }
+        }
+    }
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        assert!(
+            pcurse_targets.contains(&crate::team::fnv1a(name)),
+            "expected pcurse broadcast for {name}, got {pcurse_targets:?}"
+        );
+    }
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("teammate")));
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("far_enemy")));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_curse_aoe_hits_both_players_and_monsters() {
+    let Some(world) = world_for_missiles() else { return };
+    const CURSE_SKILL: u16 = 73;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    add_role(&world, "enemy_near_mob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = cx + 32;
+        role.y = cy;
+        role.stats.level = 50;
+        role.stats.cur_camp = 1;
+        role.stats.camp = 1;
+        role.stats.pk_mode = 0;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    }
+    let mob_id = {
+        let mut npcs = world.npcs.lock().unwrap();
+        let mob = test_npc(53, 9001, cx, cy, "MobCurse");
+        npcs.push(mob);
+        9001u32
+    };
+
+    // Case 1: cast curse on enemy player -> nearby monster also gets cursed.
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy_near_mob"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    // Case 2: cast curse on monster -> nearby hostile player also gets cursed and receives pcurse.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        r.stats.skill_states.clear();
+        r.status.curses.clear();
+        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.iter_mut().find(|n| n.id == mob_id).unwrap().status.curses.clear();
+    }
+    let resp2 = run_cmd(&world, &format!("attack {mob_id} {CURSE_SKILL}"));
+    assert!(resp2.contains("ok attack"), "resp2={resp2}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    let mut saw_pcurse = false;
+    while let Ok(line) = rx.try_recv() {
+        if line.contains(&format!("pcurse {}", crate::team::fnv1a("enemy_near_mob"))) {
+            saw_pcurse = true;
+        }
+    }
+    assert!(saw_pcurse, "expected pcurse push for enemy_near_mob");
+}
