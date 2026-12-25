@@ -3028,6 +3028,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role.stats.forbid_change_pk {
+                    return "msg Hiện tại không thể thay đổi trạng thái PK!\nfail pk_forbidden\n".to_string();
+                }
                 let cur = role.stats.pk_mode;
                 let next = match arg {
                     Some(m) if m <= 2 => m,

@@ -2213,6 +2213,74 @@ end
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
+    let root = match DataRoot::open(Path::new("../../data/server")) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (1600 * 32, 3200 * 32))]);
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 1600 * 32,
+        y: 3200 * 32,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    assert!(pv.stats.death_punish);
+    assert!(!pv.stats.forbid_change_pk);
+    assert!(pv.stats.allow_create_team);
+
+    let run = |pv: &mut ScriptPlayerView, src: &str| {
+        let st = LuaState::new().expect("lua state");
+        register_jx_api(&st);
+        let mut ctx = ScriptCtx {
+            lib: lua_lib().expect("lib"),
+            root: &root,
+            tables: &tables,
+            loaded_worlds: &loaded_worlds,
+            included: HashSet::new(),
+            tab_files: HashMap::new(),
+            ini_files: HashMap::new(),
+            player: pv,
+            outcome: ScriptOutcome::default(),
+            str_stack: Vec::new(),
+            rand_seed: 1,
+            bench: None,
+        };
+        unsafe {
+            let lib = ctx.lib;
+            (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
+            (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
+            st.exec_chunk("test_punish_flags", src).expect("load chunk");
+            let _ = (lib.getglobal)(st.ptr, b"main\0".as_ptr() as *const c_char);
+            let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
+            if call_rc != 0 {
+                panic!("lua error: {}", pop_err(lib, st.ptr));
+            }
+        }
+    };
+
+    run(
+        &mut pv,
+        "function main()\n  SetPunish(0)\n  ForbidChangePK(1)\n  SetCreateTeam(0)\nend\n",
+    );
+    assert!(!pv.stats.death_punish);
+    assert!(pv.stats.forbid_change_pk);
+    assert!(!pv.stats.allow_create_team);
+
+    run(
+        &mut pv,
+        "function main()\n  SetPunish(1)\n  ForbidChangePK(0)\n  SetCreateTeam(1)\nend\n",
+    );
+    assert!(pv.stats.death_punish);
+    assert!(!pv.stats.forbid_change_pk);
+    assert!(pv.stats.allow_create_team);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scan_scripts_reports_unregistered_original_lua_calls() {
     let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")

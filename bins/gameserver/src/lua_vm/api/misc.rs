@@ -184,6 +184,24 @@ lua_cb!(cb_set_death_script, |ctx, lib, l| {
     0
 });
 
+lua_cb!(cb_set_punish, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.death_punish = flag != 0;
+    0
+});
+
+lua_cb!(cb_forbid_change_pk, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.forbid_change_pk = flag != 0;
+    0
+});
+
+lua_cb!(cb_set_create_team, |ctx, lib, l| {
+    let flag = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    ctx.player.stats.allow_create_team = flag != 0;
+    0
+});
+
 fn parse_ini_data(text: &str) -> IniFileData {
     let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut cur = String::new();

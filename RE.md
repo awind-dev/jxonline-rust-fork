@@ -1517,3 +1517,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Cột kháng của `level_add.txt` vì vậy là giá trị ở cấp `100`, không phải giá trị cố định. Ví dụ hệ Mộc có kháng lôi `25`: cấp `1` là `0`, cấp `50` là `12`, cấp `90` là `22`.
 - Bonus trang bị và kỹ năng cộng vào kháng nền trước, sau đó mới áp giới hạn kháng tối đa (`KNpc::CalcDamage` `0x0809e790`, `CalcCurRes` `0x08090320`).
 - `BaseValue.ini` và các dòng dữ liệu của `level_add.txt` giống nhau ở client SHXT và server.
+
+---
+
+## Cờ phạt chết và khóa đổi PK trong chiến trường (`#525`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaSetDeathPunish` (`SetPunish`) | `0x081228f0` | Bật/tắt cờ phạt khi chết của người chơi (`m_bDeathPunish`); khi bằng `0`, chết trong chiến trường không mất EXP, tiền hoặc rơi đồ. | `PlayerStats::death_punish`, `cb_set_punish`, `bins/gameserver/src/pk.rs` (`settle`), `bins/gameserver/src/combat.rs` |
+| `LuaForbidChangePKFlag` (`ForbidChangePK`) | `0x08122a20` | Đặt `m_bForbidClientChangePKFlag`; chặn người chơi tự đổi chế độ PK phía client. | `PlayerStats::forbid_change_pk`, `cb_forbid_change_pk`, `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `KPlayerPK::SetNormalPKState` | `0x080dad60` | Chỉ cho phép đổi chế độ PK khi `bForce != 0` hoặc `m_bForbidClientChangePKFlag == 0`. | `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Bật/tắt quyền tạo/mời tổ đội của người chơi trong chiến trường. | `PlayerStats::allow_create_team`, `cb_set_create_team`, `bins/gameserver/src/team/glue.rs` (`"team_invite"`) |
+| `KNpc::DeathPunish` | `0x08098140` | Bỏ qua phạt EXP, tiền và rơi đồ khi người chơi có cờ `death_punish == false`. | `bins/gameserver/src/pk.rs`, `bins/gameserver/src/combat.rs` |
