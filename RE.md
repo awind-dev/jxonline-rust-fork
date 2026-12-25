@@ -1012,6 +1012,13 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayer::LevelUp(int bAdd)` | `0x080c8f30` | Đặt `m_nExp = 0` (64-bit tại `+0x25c70/+0x25c74`) ngay đầu hàm (`0x080c8f41..0x080c8f4b`), không giữ EXP dư. Tăng cấp, cộng `+5` tiềm năng, `+1` kỹ năng, hồi đầy sinh/nội/thể lực tối đa. Giới hạn `200` (`0xc7`) là của 6.0; SHXT giữ nguyên `MAX_LEVEL` hiện có. | `player.rs` (`add_exp`, `shift_level`) |
 | `KPlayer::DirectAddExp(int64 nExp)` | `0x080c95e0` | Dùng số nguyên 64-bit (`i64`). Khi `nExp > 0`: kẹp `m_nExp <= m_nNextLevelExp` (ở cấp tối đa kẹp `<= 0` nếu đang âm); nếu `m_nExp >= m_nNextLevelExp` thì gọi `LevelUp(1)` đúng **1 lần** (`0x080c9736`). Khi `nExp < 0`: kẹp đáy tại `-m_nNextLevelExp`. | `player.rs` (`add_exp`) |
 | `KPlayer::AddExp(int, int, int)` | `0x080c9ba0` | Bỏ qua `nExp < 0`, chia tổ đội cùng bản đồ rồi gọi `DirectAddExp` cho từng người. | `player.rs` (`add_exp`), `lua_vm/api/player.rs` (`AddOwnExp`), `listen/commands.rs` |
+
+## Phần 20 - Đủ bộ Hoàng Kim kích hoạt dòng ẩn của mọi món (`#352`)
+
+Đối chiếu `KItemList::GetEquipEnhance` (`0x08078f20`) và `KItemGenerator::GetGoldEquipSuiteID` (`0x08073e70`):
+- Khi nhân vật mặc đủ các món khác nhau của bất kỳ bộ Hoàng Kim nào (`m_nActiveAllEquip != -1` tại `0x08078f60`), `GetEquipEnhance(slot, 0)` trả `3` cho **mọi ô đang mặc không hỏng**, kể cả món không thuộc bộ.
+- Khi thiếu 1 món (hoặc trùng `gold_id` như 2 nhẫn giống hệt), mọi ô quay lại đếm theo ngũ hành.
+- Cài đặt: `player.rs` (`has_full_gold_set`, `equip_active_count`).
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 
