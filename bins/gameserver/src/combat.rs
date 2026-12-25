@@ -1678,15 +1678,19 @@ pub fn check_hit_target(ar: i32, def: i32, ignore_def_pct: i32, seed: u64) -> bo
     let pct = if def < 0 {
         95
     } else {
-        let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
-        let denom = ar + defense;
+        let defense = i64::from(def) * i64::from(100 - ignore_def_pct.clamp(0, 100)) / 100;
+        let denom = i64::from(ar) + defense;
         if denom == 0 {
             50
         } else {
-            (ar * 100 / denom).clamp(5, 95)
+            (i64::from(ar) * 100 / denom).clamp(5, 95) as i32
         }
     };
     rng_percent(seed) < pct
+}
+
+pub fn attack_connects(uses_ar: bool, rating: i32, defense: i32, ignore_def: i32, seed: u64) -> bool {
+    !uses_ar || check_hit_target(rating, defense, ignore_def, seed)
 }
 
 /// Deadly strike doubles the hit. The Minh Phụng dump stores `m_CurrentDeadlyStrike` and skill
@@ -2629,6 +2633,7 @@ mod tests {
             status: CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,

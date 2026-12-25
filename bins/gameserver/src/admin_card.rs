@@ -11,16 +11,16 @@ const PAGE_SIZE: usize = 4;
 
 // The ten schools use the same order as GetLastFactionNumber and the VLOFFLINE skill tables.
 const SECT_SKILLS: [(&[u16], Option<u16>); 10] = [
-    (&[318, 319, 321], Some(709)),
-    (&[322, 323, 325], Some(708)),
-    (&[339, 342, 302, 351], Some(710)),
-    (&[353, 355, 390], Some(711)),
+    (&[318, 319, 321], None),
+    (&[322, 323, 325], None),
+    (&[339, 342, 302, 351], None),
+    (&[353, 355, 390], None),
     (&[328, 380, 332], None), // Nga My: SHXT không có kỹ năng 120.
     (&[336, 337], Some(713)),
-    (&[357, 359], Some(714)),
+    (&[357, 359], None),
     (&[361, 362, 391], None), // Thiên Nhẫn: SHXT không có kỹ năng 120.
     (&[365, 368], Some(716)),
-    (&[372, 375, 394], Some(717)),
+    (&[372, 375, 394], None),
 ];
 
 const SECT_BASIC_SKILLS: [&[u16]; 10] = [

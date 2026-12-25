@@ -871,6 +871,7 @@ mod tests {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             dir: 0,
             last_pushed_sflags: 0,
