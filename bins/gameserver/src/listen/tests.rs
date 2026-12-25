@@ -4748,6 +4748,80 @@ end
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn addskill_351_level_up_script_conditions_and_milestones_329() {
+    let Some(world) = world_for_missiles() else { return };
+    assert_eq!(
+        world.player_tables.skill_def(351).map(|d| d.level_up_script.as_str()),
+        Some(r"\script\skill\lvlup_luanhuan_ji.lua")
+    );
+    let prereqs = [347u16, 303, 343, 345, 349];
+    let set_state = |main_lv: i32, prereq_lvs: [i32; 5], pts: i32| {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 120;
+        role.stats.skill_points = pts;
+        role.stats.skills.retain(|s| s.id != 351 && !prereqs.contains(&s.id));
+        role.stats.skills.push(crate::player::PlayerSkill { id: 351, level: main_lv, exp: 0 });
+        for (sid, lv) in prereqs.into_iter().zip(prereq_lvs) {
+            if lv >= 0 {
+                role.stats.skills.push(crate::player::PlayerSkill { id: sid, level: lv, exp: 0 });
+            }
+        }
+    };
+    let get_state = || {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        (role.stats.have_magic(351), role.stats.skill_points)
+    };
+    let mut acct = Some("acc".to_string());
+
+    // 1. Missing prerequisite (< 5): no level up, no point lost, has message.
+    set_state(0, [4, 5, 5, 5, 5], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (0, 5));
+
+    // 2. Enough prerequisites: +1 level, -1 point (not deducted twice).
+    set_state(0, [5, 5, 5, 5, 5], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "got: {resp}");
+    assert_eq!(get_state(), (1, 4));
+
+    // 3. Milestone 15: all 5 prereqs must be >= 20 (15 + 5).
+    set_state(15, [20, 19, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message at lv 15, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (15, 5));
+
+    set_state(15, [20, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "got: {resp}");
+    assert_eq!(get_state(), (16, 4));
+
+    // 4. Milestone 16: only the FIRST prereq (347) needs to be >= 5.
+    set_state(16, [4, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected message at lv 16 with first prereq=4, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (16, 5));
+
+    set_state(16, [5, 0, 0, 0, 0], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("ok addskill 351"), "expected pass at lv 16 with only first prereq=5, got: {resp}");
+    assert_eq!(get_state(), (17, 4));
+
+    // 5. Milestone 20: already max level, fails with message and keeps points.
+    set_state(20, [20, 20, 20, 20, 20], 5);
+    let resp = command("addskill 351", &mut acct, 1, &world);
+    assert!(resp.contains("msg "), "expected max level message at lv 20, got: {resp}");
+    assert!(resp.contains("fail level_up_script"), "got: {resp}");
+    assert_eq!(get_state(), (20, 5));
+}
+
+#[test]
 fn test_boss_spawn_and_death_news_exactly_once() {
     let dir = std::env::temp_dir().join(format!(
         "jx_boss_news_276_{}_{}",

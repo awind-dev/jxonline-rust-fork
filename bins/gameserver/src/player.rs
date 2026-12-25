@@ -171,6 +171,7 @@ pub struct SkillDef {
     /// `Skills.txt` `DoHurt` (default 100 when empty; overridden by Lua `skill_dohurt`).
     pub do_hurt: i32,
     pub lvl_set_script: String,
+    pub level_up_script: String,
     pub lvl_settings: Vec<(String, String)>,
 }
 
@@ -1594,6 +1595,7 @@ impl PlayerTables {
                 let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
                 let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
+                let level_up_script = tab.get(row, "LevelUpScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
                 for idx in 1..=20 {
                     let s_col = format!("LvlSetting{idx}");
@@ -1676,6 +1678,7 @@ impl PlayerTables {
                         target_no_npc,
                         series,
                         lvl_set_script,
+                        level_up_script,
                         lvl_settings,
                     },
                 );
