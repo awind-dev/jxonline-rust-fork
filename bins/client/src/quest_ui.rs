@@ -185,6 +185,20 @@ impl QuestLayout {
     }
 }
 
+pub const WINDOW_SIZE: Vec2 = Vec2::new(433.0, 300.0);
+
+/// Returns true when `p` (local to the Quest panel) lies on a draggable bare frame area.
+pub fn is_bare_at(p: Vec2) -> bool {
+    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
+    if p.x < 0.0 || p.y < 0.0 || p.x >= WINDOW_SIZE.x || p.y >= WINDOW_SIZE.y {
+        return false;
+    }
+    let on_tabs = inside(19.0, 24.0, 391.0, 18.0);
+    let on_page = inside(18.0, 42.0, 397.0, 233.0);
+    let on_bottom_btns = inside(18.0, 275.0, 397.0, 22.0);
+    !(on_tabs || on_page || on_bottom_btns)
+}
+
 #[derive(Component)]
 pub struct QuestPanel;
 

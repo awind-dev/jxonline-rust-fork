@@ -33,7 +33,7 @@ macro_rules! set_if_neq {
 }
 
 mod hp;
-mod panel;
+pub(crate) mod panel;
 
 pub use hp::{spawn_team_hp, sync_team_hp};
 pub use panel::{spawn_team_panel, sync_team_panel, update_team_panel};

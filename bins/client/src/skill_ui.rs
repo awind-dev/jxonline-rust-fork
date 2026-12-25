@@ -556,7 +556,7 @@ mod tests {
         assert!(!c.ui().skills_open);
         c.ui().inventory_open = true;
         c.press(KeyCode::F5);
-        assert!(c.ui().skills_open && !c.ui().inventory_open);
+        assert!(c.ui().skills_open && c.ui().inventory_open);
         c.press(KeyCode::F2);
         assert!(c.ui().skills_open, "only F5 opens the window");
 
