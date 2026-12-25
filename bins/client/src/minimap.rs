@@ -504,6 +504,8 @@ pub fn spawn_minimap_ui(
                     MinimapViewport,
                 ))
                 .with_children(|vp| {
+                    // Parent all map markers under `MinimapImage` so Bevy transforms them rigidly
+                    // with the map texture even under fractional `UiScale` (no subpixel shimmer).
                     vp.spawn((
                         ImageNode::default(),
                         Node {
@@ -516,75 +518,76 @@ pub fn spawn_minimap_ui(
                         },
                         Visibility::Hidden,
                         MinimapImage,
-                    ));
+                    ))
+                    .with_children(|img| {
+                        for i in 0..MAX_NPC_DOTS {
+                            img.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(5.0),
+                                    height: Val::Px(5.0),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(DOT_NPC),
+                                Visibility::Hidden,
+                                MinimapNpcDot(i),
+                            ));
+                        }
 
-                    for i in 0..MAX_NPC_DOTS {
-                        vp.spawn((
+                        for i in 0..MAX_PATH_DOTS {
+                            img.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(4.0),
+                                    height: Val::Px(4.0),
+                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(DOT_TARGET),
+                                Visibility::Hidden,
+                                MinimapPathDot(i),
+                            ));
+                        }
+
+                        img.spawn((
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(0.0),
                                 top: Val::Px(0.0),
-                                width: Val::Px(5.0),
-                                height: Val::Px(5.0),
-                                border_radius: BorderRadius::all(Val::Px(3.0)),
-                                ..default()
-                            },
-                            BackgroundColor(DOT_NPC),
-                            Visibility::Hidden,
-                            MinimapNpcDot(i),
-                        ));
-                    }
-
-                    for i in 0..MAX_PATH_DOTS {
-                        vp.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(0.0),
-                                width: Val::Px(4.0),
-                                height: Val::Px(4.0),
-                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                width: Val::Px(7.0),
+                                height: Val::Px(7.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
                                 ..default()
                             },
                             BackgroundColor(DOT_TARGET),
+                            BorderColor::all(Color::BLACK),
                             Visibility::Hidden,
-                            MinimapPathDot(i),
+                            MinimapTargetDot,
                         ));
-                    }
 
-                    vp.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(7.0),
-                            height: Val::Px(7.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(DOT_TARGET),
-                        BorderColor::all(Color::BLACK),
-                        Visibility::Hidden,
-                        MinimapTargetDot,
-                    ));
-
-                    vp.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(8.0),
-                            height: Val::Px(8.0),
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(DOT_PLAYER),
-                        BorderColor::all(Color::BLACK),
-                        Visibility::Inherited,
-                        MinimapPlayerDot,
-                    ));
+                        img.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(8.0),
+                                height: Val::Px(8.0),
+                                border: UiRect::all(Val::Px(1.5)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(DOT_PLAYER),
+                            BorderColor::all(Color::BLACK),
+                            Visibility::Inherited,
+                            MinimapPlayerDot,
+                        ));
+                    });
                 });
 
                 // SHXT 2006 bottom bar (`Top=129, Height=14`): `[ScenePos]` / inline `[MapPosInput]` + `[SwitchBtn]` + `[WorldMapBtn]`
@@ -1339,16 +1342,16 @@ pub fn sync_minimap_ui(
         }
     }
 
-    // Snap dot coordinates to the same integer pixel grid as `(ox, oy)` so dots never shimmer
-    // relative to the map image while walking.
-    let to_vp = |sx: f32, sy: f32| -> Vec2 {
+    // Markers are children of `MinimapImage`, so place them in map-image local coordinates
+    // while culling against viewport bounds `[0..vp_w, 0..vp_h]`.
+    let to_local = |sx: f32, sy: f32| -> Vec2 {
         let p = state.scene_to_map_px(sx, sy);
-        Vec2::new(ox + (p.x * scale).round(), oy + (p.y * scale).round())
+        Vec2::new((p.x * scale).round(), (p.y * scale).round())
     };
 
     if let Ok((mut node, mut vis)) = player_dot_q.single_mut() {
         if state.has_image {
-            let p = to_vp(player.pos.x, player.pos.y);
+            let p = to_local(player.pos.x, player.pos.y);
             node.left = Val::Px(p.x - 4.0);
             node.top = Val::Px(p.y - 4.0);
             *vis = Visibility::Inherited;
@@ -1359,8 +1362,10 @@ pub fn sync_minimap_ui(
 
     if let Ok((mut node, mut vis)) = target_dot_q.single_mut() {
         if let (true, Some(t)) = (state.has_image, player.path_goal.or(player.target)) {
-            let p = to_vp(t.x, t.y);
-            if p.x >= -4.0 && p.x <= vp_w + 4.0 && p.y >= -4.0 && p.y <= vp_h + 4.0 {
+            let p = to_local(t.x, t.y);
+            let vx = ox + p.x;
+            let vy = oy + p.y;
+            if vx >= -4.0 && vx <= vp_w + 4.0 && vy >= -4.0 && vy <= vp_h + 4.0 {
                 node.left = Val::Px(p.x - 3.0);
                 node.top = Val::Px(p.y - 3.0);
                 *vis = Visibility::Inherited;
@@ -1378,8 +1383,10 @@ pub fn sync_minimap_ui(
             if n.action == NpcAction::Dead {
                 continue;
             }
-            let p = to_vp(n.x as f32, n.y as f32);
-            if p.x >= -3.0 && p.x <= vp_w + 3.0 && p.y >= -3.0 && p.y <= vp_h + 3.0 {
+            let p = to_local(n.x as f32, n.y as f32);
+            let vx = ox + p.x;
+            let vy = oy + p.y;
+            if vx >= -3.0 && vx <= vp_w + 3.0 && vy >= -3.0 && vy <= vp_h + 3.0 {
                 let col = if n.kind == 0 { DOT_MONSTER } else { DOT_NPC };
                 visible_npcs.push((p, col));
                 if visible_npcs.len() >= MAX_NPC_DOTS {
@@ -1488,17 +1495,17 @@ pub fn sync_minimap_path_dots(
         }
         poly.extend(player.path.iter().copied());
 
-        let to_vp = |sx: f32, sy: f32| -> Vec2 {
+        let to_local = |sx: f32, sy: f32| -> Vec2 {
             let p = state.scene_to_map_px(sx, sy);
-            Vec2::new(state.offset_x + p.x * state.scale, state.offset_y + p.y * state.scale)
+            Vec2::new((p.x * state.scale).round(), (p.y * state.scale).round())
         };
-        let vp_pts: Vec<Vec2> = poly.into_iter().map(|pt| to_vp(pt.x, pt.y)).collect();
-        let total_vp_len: f32 = vp_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let local_pts: Vec<Vec2> = poly.into_iter().map(|pt| to_local(pt.x, pt.y)).collect();
+        let total_vp_len: f32 = local_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
         if total_vp_len > 6.0 {
             let step = (total_vp_len / (MAX_PATH_DOTS as f32 + 1.0)).max(6.0);
             let mut next_d = step;
             let mut acc = 0.0f32;
-            for seg in vp_pts.windows(2) {
+            for seg in local_pts.windows(2) {
                 let len = seg[0].distance(seg[1]);
                 if len <= f32::EPSILON {
                     continue;
@@ -1506,10 +1513,12 @@ pub fn sync_minimap_path_dots(
                 while acc + len >= next_d && samples.len() < MAX_PATH_DOTS {
                     let frac = (next_d - acc) / len;
                     let pt = seg[0].lerp(seg[1], frac);
-                    if pt.x >= -2.0
-                        && pt.x <= state.vp_w + 2.0
-                        && pt.y >= -2.0
-                        && pt.y <= state.vp_h + 2.0
+                    let vx = state.offset_x + pt.x;
+                    let vy = state.offset_y + pt.y;
+                    if vx >= -2.0
+                        && vx <= state.vp_w + 2.0
+                        && vy >= -2.0
+                        && vy <= state.vp_h + 2.0
                     {
                         samples.push(pt);
                     }
@@ -1522,8 +1531,8 @@ pub fn sync_minimap_path_dots(
 
     for (dot, mut node, mut vis) in &mut dots_q {
         if let Some(&p) = samples.get(dot.0) {
-            node.left = Val::Px(p.x - 2.0);
-            node.top = Val::Px(p.y - 2.0);
+            node.left = Val::Px(p.x.round() - 2.0);
+            node.top = Val::Px(p.y.round() - 2.0);
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
