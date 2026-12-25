@@ -1013,6 +1013,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         skills: [(0, 0); 4],
                         aura_skill: (0, 0),
                         passive_skill: (0, 0),
+                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
                         phys_res: 0,
                         fire_res: 0,
                         cold_res: 0,
