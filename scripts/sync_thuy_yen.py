@@ -146,6 +146,15 @@ def add_worlds(server: Path, maps: list[int]) -> int:
 
 def edit_scripts(server: Path, shxt: Path) -> int:
     """Sửa tay theo bản 6.0: nhập môn chỉ cho skill cấp 10, thưởng 90 cho 336 và 337 cấp 1."""
+    client_skills = need(shxt, "settings/skills.txt").read_bytes()
+    client_levels = skill_required_levels(client_skills, {b"336", b"337", b"338"})
+    if client_levels != {b"336": b"90", b"337": b"90", b"338": b"90"}:
+        raise SyncError(f"{shxt}/settings/skills.txt: ReqLevel của skill 336, 337, 338 phải là 90")
+
+    skills_path = need(server, "settings/skills.txt")
+    skills_old = skills_path.read_bytes()
+    skills_new = set_skill_required_levels(skills_old, {skill_id: b"80" for skill_id in client_levels})
+
     changed = 0
 
     path = need(server, SKILLS_TABLE)
@@ -170,16 +179,8 @@ def edit_scripts(server: Path, shxt: Path) -> int:
         path.write_bytes(new)
         changed += 1
 
-    client_skills = need(shxt, "settings/skills.txt").read_bytes()
-    client_levels = skill_required_levels(client_skills, {b"336", b"337", b"338"})
-    if client_levels != {b"336": b"90", b"337": b"90", b"338": b"90"}:
-        raise SyncError(f"{shxt}/settings/skills.txt: ReqLevel của skill 336, 337, 338 phải là 90")
-
-    path = need(server, "settings/skills.txt")
-    old = path.read_bytes()
-    new = set_skill_required_levels(old, {skill_id: b"80" for skill_id in client_levels})
-    if new != old:
-        path.write_bytes(new)
+    if skills_new != skills_old:
+        skills_path.write_bytes(skills_new)
         changed += 1
     return changed
 
