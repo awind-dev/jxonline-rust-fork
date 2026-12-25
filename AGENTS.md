@@ -64,7 +64,7 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    ```rust
    #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
    ```
-5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
+5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. For UI tasks, post before/after in-game screenshots in the PR when possible. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
 6. **Stop.** If the work stops before a PR, first comment on the issue which conditions are not met, then comment `/unclaim`.
 
 **Completion conditions.** These rules apply to every issue, also in a shared PR:
@@ -90,6 +90,19 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
 **Triage** (write access, only when the user asks). For each open issue without a `P1`-`P4` label: check the scope, the text and duplicates, then set the priority label, the parent and the blocking issues from the first lines of the body.
 
 **Abandoned work.** If a claimed issue has no PR and no comment for 14 days, tell the user. Do not take it over yourself.
+
+**PR review flow.** Use GitHub's native signals so reviewers and AI agents can immediately pick the right PRs without scanning every thread:
+
+- **Skip** draft PRs and your own PRs unless explicitly asked.
+- **First review:** pick open, non-draft PRs with no review yet and green CI (`test`).
+- **Fix comments / fix review:** when asked to `"fix comments"`, `"fix review"`, or similar, list your own open PRs that have feedback (`CHANGES_REQUESTED` first), read their reviews and inline comments, apply fixes, run relevant tests, push, re-request review on GitHub (if possible), and post a short reply mentioning `@<reviewer>`:
+
+  ```bash
+  gh pr list -R huynq55-v3/jxonline-rust --state open --author @me \
+    --json number,title,headRefName,reviewDecision,reviews,comments \
+    --jq '.[] | select(.reviewDecision == "CHANGES_REQUESTED" or (.reviews | length > 0) or (.comments | length > 0)) | "#\(.number) [\(.reviewDecision)] \(.headRefName) - \(.title)"'
+  ```
+- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
 
 ## Runtime data
 

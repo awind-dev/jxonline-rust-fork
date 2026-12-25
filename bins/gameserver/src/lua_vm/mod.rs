@@ -860,6 +860,10 @@ pub enum LuaDialog {
         text: String,
         options: Vec<(String, String)>,
     },
+    Prise {
+        text: String,
+        options: Vec<(String, String, u8)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1041,6 +1045,22 @@ impl Default for LuaWorldSnapshot {
 
 thread_local! {
     static LUA_WORLD_SNAPSHOT: RefCell<LuaWorldSnapshot> = RefCell::new(LuaWorldSnapshot::default());
+    static GIVE_ITEMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct GiveItemsGuard(Vec<u32>);
+
+impl Drop for GiveItemsGuard {
+    fn drop(&mut self) {
+        GIVE_ITEMS.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_give_items(uids: Vec<u32>) -> GiveItemsGuard {
+    let prev = GIVE_ITEMS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), uids));
+    GiveItemsGuard(prev)
 }
 
 pub struct LuaWorldSnapshotGuard(LuaWorldSnapshot);
@@ -1080,6 +1100,7 @@ struct ScriptCtx<'a> {
     outcome: ScriptOutcome,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
     str_stack: Vec<String>,
+    rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
 }
@@ -1306,6 +1327,18 @@ fn register_jx_api(st: &LuaState) {
         ("AddPlayerEvent", cb_add_player_event),
         ("BT_GetData", cb_bt_get_data),
         ("GiveItemUI", cb_give_item_ui),
+        ("GetGiveItemUnit", cb_get_give_item_unit),
+        ("GetItemProp", cb_get_item_prop),
+        ("GetItemMagicAttrib", cb_get_item_magic_attrib),
+        ("RemoveItemByIndex", cb_remove_item_by_index),
+        ("Prise", cb_prise),
+        ("GetByte", cb_get_byte),
+        ("SetByte", cb_set_byte),
+        ("SetRandSeed", cb_set_rand_seed),
+        ("C_Random", cb_c_random),
+        ("GetTiredDegree", cb_noop_zero),
+        ("GetAccount", cb_get_account),
+        ("WriteLog", cb_write_log),
         ("CalcFreeItemCellCount", cb_calc_free_item_cell_count),
         ("GetGameTime", cb_get_game_time),
         ("PARTNER_GetCurPartner", cb_partner_get_cur_partner),
@@ -1418,6 +1451,7 @@ fn run_loaded_script(
         player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     ctx.included
