@@ -974,6 +974,7 @@ mod tests {
         world.init_resource::<DialogState>();
         world.init_resource::<EscMenuState>();
         world.init_resource::<InventoryState>();
+        world.init_resource::<crate::hud_ui::MagicItemCatalog>();
         world.init_resource::<ShopState>();
         world.init_resource::<WorldMapState>();
         world.init_resource::<MinimapState>();

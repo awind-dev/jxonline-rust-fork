@@ -8,7 +8,7 @@ use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
-use crate::hud_ui::{load_icon, InGameUiState, PlayerStats, UiBlocker};
+use crate::hud_ui::{load_icon, InGameUiState, MagicItemCatalog, PlayerStats, UiBlocker};
 use crate::bag_layout::{
     item_rect, money_text, tab_colors, tab_rect, xu_text, BagBtn, BAG_IMG, CELL, GOLD_ICON, GOLD_RECT, GOLD_RGB,
     GRID_LEFT, GRID_TOP, MONEY_FONT, MONEY_ICON, MONEY_RECT, MONEY_RGB, SCALE,
@@ -597,6 +597,8 @@ pub enum HeldOrigin {
     Worn,
     /// My box of the trade window.
     Trade,
+    /// A quickbar slot `1..=9` being moved, swapped, or dragged out to clear.
+    QuickSlot(u8),
 }
 
 impl HeldOrigin {
@@ -607,6 +609,7 @@ impl HeldOrigin {
             HeldOrigin::StoreBox => p0.box_open,
             HeldOrigin::Worn => ui_state.status_open,
             HeldOrigin::Trade => p0.trade.open,
+            HeldOrigin::QuickSlot(_) => true,
         }
     }
 }
@@ -645,7 +648,10 @@ pub struct InventoryState {
     pub pending_bag_move: Option<(u32, u8, u8, u8)>,
     pub pending_box_put: Option<(u32, Option<(u8, u8, u8)>)>,
     pub pending_box_take: Option<(u32, Option<(u8, u8, u8)>)>,
-    pub pending_bind_potion: Option<(u8, u8, u8, i32)>,
+    pub pending_bind_potion: Option<(u8, u8, u16, u16, i32)>,
+    pub pending_swap_qpot: Option<(u8, u8)>,
+    pub pending_clear_qpot: Option<u8>,
+    pub quick_drag_armed: bool,
 }
 
 impl InventoryState {
@@ -656,6 +662,7 @@ impl InventoryState {
             HeldOrigin::StoreBox => p0.box_items.iter().find(|i| i.uid == held.uid),
             HeldOrigin::Trade => p0.trade.mine.items.iter().find(|i| i.uid == held.uid),
             HeldOrigin::Worn => self.equipped[self.held_worn_slot()?].as_ref(),
+            HeldOrigin::QuickSlot(_) => None,
         }
     }
 
@@ -670,8 +677,8 @@ impl InventoryState {
         self.equipped.get(slot)?.as_ref().filter(|_| self.held_worn_slot() != Some(slot))
     }
 
-    pub fn hovered_is_medicine(&self) -> bool {
-        matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| i.genre == 1))
+    pub fn hovered_is_quick_bindable(&self, magics: &MagicItemCatalog) -> bool {
+        matches!(self.hovered, Some(InvSlotRef::Bag(idx)) if self.bag.get(idx).is_some_and(|i| magics.can_bind_item(i)))
     }
 
     /// Kingsoft `EqtLimit` weapon code for the currently equipped weapon (slot 2):
@@ -998,6 +1005,7 @@ pub fn update_inventory_ui(
     audio: Res<Audio>,
     dialog: Res<DialogState>,
     shop: Res<crate::jx_features::ShopState>,
+    magics: Res<MagicItemCatalog>,
     mut p0: ResMut<P0State>,
     ui_state: Res<InGameUiState>,
     mut inv: ResMut<InventoryState>,
@@ -1010,7 +1018,9 @@ pub fn update_inventory_ui(
     inv.click_consumed = false;
 
     if let Some(held) = inv.held {
-        if !held.origin.window_open(&ui_state, &p0) || inv.find_held_item(&p0).is_none() {
+        if !matches!(held.origin, HeldOrigin::QuickSlot(_))
+            && (!held.origin.window_open(&ui_state, &p0) || inv.find_held_item(&p0).is_none())
+        {
             inv.held = None;
         }
     }
@@ -1031,7 +1041,7 @@ pub fn update_inventory_ui(
     if !f.in_game || !equip_slots_live(ui_state.inventory_open, ui_state.status_open) || dialog.open || dialog.dead {
         inv.hovered = None;
         inv.hovered_bag_cell = None;
-        if !p0.box_open && !p0.trade.open {
+        if !p0.box_open && !p0.trade.open && !matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. })) {
             inv.held = None;
         }
         return;
@@ -1083,7 +1093,8 @@ pub fn update_inventory_ui(
     }
     inv.hovered_bag_cell = hovered_cell;
 
-    let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr;
+    let holding_quick = matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. }));
+    let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr && !holding_quick;
     let right_click = mouse.just_released(MouseButton::Right) && !ui_pointer.right_consumed && allow_ptr;
 
     if left_click {
@@ -1104,7 +1115,7 @@ pub fn update_inventory_ui(
                         inv.pending_box_equip = Some((held.uid, Some(slot)));
                     }
                     // Only its own slot takes it back.
-                    HeldOrigin::Trade => return,
+                    HeldOrigin::Trade | HeldOrigin::QuickSlot(_) => return,
                     HeldOrigin::Worn if inv.held_worn_slot() != Some(slot) => {
                         ui_pointer.consume_left();
                         return;
@@ -1133,7 +1144,7 @@ pub fn update_inventory_ui(
                     HeldOrigin::StoreBox => {
                         inv.pending_box_take = Some((held.uid, Some((dst_tab, gx, gy))));
                     }
-                    HeldOrigin::Trade => return,
+                    HeldOrigin::Trade | HeldOrigin::QuickSlot(_) => return,
                     HeldOrigin::Worn => {
                         let free = inv
                             .find_held_item(&p0)
@@ -1285,14 +1296,14 @@ pub fn update_inventory_ui(
 
     if !p0.blocks_keyboard() && allow_ptr {
         if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
-            if let Some((genre, detail, level)) = inv
+            if let Some((genre, detail, particular, level)) = inv
                 .bag
                 .get(idx)
-                .filter(|i| i.genre == 1 || i.genre == 5)
-                .map(|i| (i.genre, i.detail as u8, i.level))
+                .filter(|i| magics.can_bind_item(i))
+                .map(|i| (i.genre, i.detail, i.particular, i.level))
             {
                 if let Some(slot_num) = crate::hud_ui::pressed_quick_slot(&keys) {
-                    inv.pending_bind_potion = Some((slot_num, genre, detail, level));
+                    inv.pending_bind_potion = Some((slot_num, genre, detail, particular, level));
                     audio.play_ui(UiSound::PickPutItem);
                 }
             }
@@ -1611,6 +1622,7 @@ mod tests {
         world.insert_resource(Audio::silent());
         world.init_resource::<DialogState>();
         world.init_resource::<crate::jx_features::ShopState>();
+        world.init_resource::<MagicItemCatalog>();
         world.init_resource::<P0State>();
         world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
         world.insert_resource(InventoryState { bag: vec![item], ..Default::default() });
@@ -1644,6 +1656,7 @@ mod tests {
         world.insert_resource(Audio::silent());
         world.init_resource::<DialogState>();
         world.init_resource::<crate::jx_features::ShopState>();
+        world.init_resource::<MagicItemCatalog>();
         world.init_resource::<P0State>();
         world.insert_resource(InGameUiState { inventory_open: true, status_open: true, ..Default::default() });
         let mut inv = InventoryState { bag: vec![sword.clone()], active_tab: 0, ..Default::default() };

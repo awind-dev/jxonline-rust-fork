@@ -14,8 +14,8 @@ use crate::chat_ui::ChatState;
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    clean_asset_path, HudActions, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog,
-    SkillCatalog, UiBlocker, GAME_FPS,
+    clean_asset_path, HudActions, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
+    PotionCatalog, SkillCatalog, UiBlocker, GAME_FPS,
 };
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
 use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
@@ -2249,6 +2249,7 @@ pub fn handle_horse_and_potions(
     p0: Res<crate::p0_ui::P0State>,
     ui_state: Res<InGameUiState>,
     inv: Res<crate::inv_ui::InventoryState>,
+    magics: Res<MagicItemCatalog>,
     net: Res<Net>,
     audio: Res<Audio>,
     mut actions: ResMut<HudActions>,
@@ -2271,7 +2272,7 @@ pub fn handle_horse_and_potions(
             let _ = net.tx.send("horse".into());
             audio.play_ui(UiSound::WndOpenClose);
         }
-        let allow_pot_hotkeys = !(ui_state.inventory_open && inv.hovered_is_medicine());
+        let allow_pot_hotkeys = !(ui_state.inventory_open && inv.hovered_is_quick_bindable(&magics));
         let pot_slot = allow_pot_hotkeys
             .then(|| crate::hud_ui::pressed_quick_slot(&keys))
             .flatten()

@@ -1403,3 +1403,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
 | `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
 | `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |
+
+---
+
+## Phần 21 - Thanh ô nhanh 1–9 (`KItemList` immediacy bar, `#485`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemList::_CheckIsImmediaItemSkill` | `0x08075cb0` | Chỉ cho đặt vật phẩm `1×1` (`nWidth < 2 && nHeight < 2`) thuộc `nItemGenre == 1` (thuốc), `5` (Thổ Địa Phù), hoặc `6` (`magicscript`) khi `m_aryBaseAttrib[4].nValue[0] != 0` (cột `参数5(是否可放快捷栏)` trong `magicscript.txt`). Nếu `>= 2` gửi gói `0x8e` từ chối. | `bins/gameserver/src/item.rs` (`SimpleItemTemplate::quickbar_allowed`, `ItemCatalog::validate_quickbar_item`), `bins/client/src/hud_ui.rs` (`MagicItemCatalog::can_bind_item`) |
+| `KItemList::_CheckImmediaSameGDPItem` | `0x08075e40` | Quét `m_Room[5]` (`nX = 0..9`, bỏ qua ô trống và skill có bit `0x4000000`), trả `1` nếu đã tồn tại cùng bộ `(nItemGenre, nDetailType, nParticularType)`. | `bins/gameserver/src/player.rs` (`has_duplicate_quick_gdp`) |
+| `KItemList::_CheckImmediaExchange` | `0x08075ed0` | Từ chối khi `KPlayer::CheckTrading != 0`; kiểm tra `_CheckIsImmediaItemSkill(5, hand, 1)` và `!_CheckImmediaSameGDPItem(hand, 1)`. | `bins/gameserver/src/listen/commands.rs` (`bindpotion`) |
+| `KItemList::ExchangeItemHand` (`case 7`) | `0x0807e180` | Nhấc, đặt và hoán đổi vật phẩm `1×1` trong `m_Room[5]` (`nPlace = 7`); từ chối khi đang giao dịch (`CheckTrading`), kích thước `>= 2`, trùng GDP (`CheckSameParticularType`) hoặc `genre == 6` thiếu cờ `m_aryBaseAttrib[4].nValue[0]`. | `bins/gameserver/src/listen/commands.rs` (`swapqpot`, `clearqpot`), `bins/client/src/hud_ui.rs` (`HeldOrigin::QuickSlot`) |
+| `KItemList::EatMecidine` | `0x0807c190` / `0x0807c830` | Hỗ trợ `nPlace == 7` cho `genre == 1, 5, 6`. Với `genre == 6`, `detail == 1 \| 2`: gọi Lua `"main"`, tiêu hao 1 đơn vị khi script trả về `0` (nếu trả khác `0` hoặc gọi lỗi thì giữ nguyên); đứng dậy nếu đang `do_sit`. Ghi chú: nhánh `detail == 0` (thi triển skill theo `参数1`) và gắn skill vào ô nhanh (`SetImmediaObj` `nType == 4`) nằm ngoài phạm vi `#485`. | `bins/gameserver/src/listen/commands.rs` (`usepotion`, `execute_magic_script_item`) |

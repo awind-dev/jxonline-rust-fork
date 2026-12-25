@@ -667,6 +667,7 @@ fn main() {
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
         .insert_resource(hud_ui::PotionCatalog::default())
+        .insert_resource(hud_ui::MagicItemCatalog::default())
         .insert_resource(jx_features::ShopCatalog::default())
         .insert_resource(jx_features::MissleCatalog::default())
         .insert_resource(jx_features::StateGraphicCatalog::default())
@@ -859,6 +860,7 @@ fn setup(
     let potion_catalog = hud_ui::PotionCatalog::load(&files);
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
+    commands.insert_resource(hud_ui::MagicItemCatalog::load(&files));
     commands.insert_resource(item_hover::ItemStories::load(&files));
     commands.insert_resource(skill_tooltip::SkillTexts::load(&files));
     commands.insert_resource(shop_catalog);
@@ -1666,6 +1668,8 @@ fn network(
             && !msg.starts_with("ok usepotion ")
             && !msg.starts_with("ok useitem ")
             && !msg.starts_with("ok bindpotion ")
+            && !msg.starts_with("ok swapqpot ")
+            && !msg.starts_with("ok clearqpot ")
             && !msg.starts_with("ok box_")
             && !msg.starts_with("ok datau_")
             && !msg.starts_with("ok use_portal")
@@ -1744,6 +1748,8 @@ fn network(
             audio.play_game(audio::GameSound::UseItem);
             sync.force_stand = true;
         } else if (parts.len() == 3 && parts[..2] == ["ok", "bindpotion"])
+            || (parts.len() == 4 && parts[..2] == ["ok", "swapqpot"])
+            || (parts.len() == 3 && parts[..2] == ["ok", "clearqpot"])
             || (parts.len() >= 3 && parts[..2] == ["ok", "buy"] && parts[2] != "fail")
         {
             audio.play_ui(audio::UiSound::PickPutItem);
@@ -2378,8 +2384,14 @@ fn send_actions(
             }
         }
     }
-    if let Some((slot, genre, detail, level)) = inv.pending_bind_potion.take() {
-        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre}"));
+    if let Some((slot, genre, detail, particular, level)) = inv.pending_bind_potion.take() {
+        let _ = net.tx.send(format!("bindpotion {slot} {detail} {level} {genre} {particular}"));
+    }
+    if let Some((src, dst)) = inv.pending_swap_qpot.take() {
+        let _ = net.tx.send(format!("swapqpot {src} {dst}"));
+    }
+    if let Some(slot) = inv.pending_clear_qpot.take() {
+        let _ = net.tx.send(format!("clearqpot {slot}"));
     }
     if let Some(idx) = dialog.pending_choose.take() {
         if let Some(uids) = dialog.give_item_uids.take() {

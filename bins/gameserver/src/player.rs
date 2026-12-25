@@ -8,8 +8,8 @@ use crate::lua_vm::{eval_skill_script_attribs, eval_skill_script_attribs_ordered
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit, plan_exchange,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
-    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MEDICINE,
-    ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
+    BAG_GRID_W, BAG_TABS, EQUIP_SLOT_COUNT, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC,
+    ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL, POTION_MAX_STACK,
     STORE_BOX_GRID_H, STORE_BOX_GRID_W, STORE_BOX_TABS,
 };
 
@@ -4024,13 +4024,37 @@ impl CharacterStats {
         true
     }
 
+    pub fn bag_gdp_count(&self, genre: u8, detail: u16, particular: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|i| i.genre == genre && i.detail == detail && i.particular == particular)
+            .map(|i| i.count as i32)
+            .sum()
+    }
+
+    pub fn has_duplicate_quick_gdp(
+        &self,
+        exclude_slot_idx: usize,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+    ) -> bool {
+        self.quick_potions.iter().enumerate().any(|(idx, slot)| {
+            idx != exclude_slot_idx
+                && slot.is_some_and(|q| {
+                    q.genre == genre && q.detail == detail && q.particular == particular
+                })
+        })
+    }
+
     pub fn quick_potion_count(&self, slot_idx: usize) -> i32 {
         self.quick_potions
             .get(slot_idx)
             .and_then(|o| *o)
             .map(|q| match q.genre {
-                ITEM_GENRE_MEDICINE => self.potion_count(q.detail, q.level),
+                ITEM_GENRE_MEDICINE => self.potion_count(q.detail as u8, q.level),
                 ITEM_GENRE_TOWNPORTAL => self.bag_genre_count(ITEM_GENRE_TOWNPORTAL),
+                ITEM_GENRE_MAGIC => self.bag_gdp_count(ITEM_GENRE_MAGIC, q.detail, q.particular),
                 _ => 0,
             })
             .unwrap_or(0)
@@ -4086,8 +4110,15 @@ impl CharacterStats {
         }
         if detail <= 2 {
             let slot_idx = detail as usize;
-            if self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0 {
-                self.quick_potions[slot_idx] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level });
+            if (self.quick_potions[slot_idx].is_none() || self.quick_potion_count(slot_idx) == 0)
+                && !self.has_duplicate_quick_gdp(slot_idx, ITEM_GENRE_MEDICINE, detail as u16, 0)
+            {
+                self.quick_potions[slot_idx] = Some(QuickPotionRef {
+                    genre: ITEM_GENRE_MEDICINE,
+                    detail: detail as u16,
+                    particular: 0,
+                    level,
+                });
             }
         }
         Ok(tpl)
@@ -4579,8 +4610,13 @@ impl CharacterStats {
         };
         let qpot = |opt: Option<QuickPotionRef>| -> String {
             match opt {
-                Some(q) if q.genre == ITEM_GENRE_MEDICINE => format!("{}:{}", q.detail, q.level),
-                Some(q) => format!("{}:{}:{}", q.genre, q.detail, q.level),
+                Some(q) if q.genre == ITEM_GENRE_MEDICINE && q.particular == 0 => {
+                    format!("{}:{}", q.detail, q.level)
+                }
+                Some(q) if q.genre == ITEM_GENRE_TOWNPORTAL && q.particular == 0 => {
+                    format!("{}:{}:{}", q.genre, q.detail, q.level)
+                }
+                Some(q) => format!("{}:{}:{}:{}", q.genre, q.detail, q.particular, q.level),
                 None => "none".to_string(),
             }
         };

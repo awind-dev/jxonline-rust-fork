@@ -637,7 +637,12 @@ impl Role {
                     .find(|i| i.genre == ITEM_GENRE_MEDICINE && i.detail == d as u16 && i.count > 0)
                     .map(|i| i.level)
                     .unwrap_or(1);
-                stats.quick_potions[d as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail: d, level: lv });
+                stats.quick_potions[d as usize] = Some(QuickPotionRef {
+                    genre: ITEM_GENRE_MEDICINE,
+                    detail: d as u16,
+                    particular: 0,
+                    level: lv,
+                });
             }
         } else {
             stats.quick_potions = data.quick_potions;
