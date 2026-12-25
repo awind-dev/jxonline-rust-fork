@@ -1024,7 +1024,7 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 ---
 
-## Phần 20 - Điều kiện mặc trang bị (`#287`)
+## Điều kiện mặc trang bị (`#287`)
 
 Đối chiếu `re/dump/src/KItemList.c` (`re/dump/jx_linux_y`):
 
