@@ -57,27 +57,14 @@ pub enum SkillElement {
     Fire,
 }
 
-/// Tang Men (Đường Môn), Cui Yan (Thúy Yên), and Wudang (Võ Đang) attack skills and traps up to 9x,
-/// with the skills they trigger. Their missiles follow the `KMissle` rules of `jx_linux_y` exactly.
-pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
-    matches!(
-        skill_id,
-        45 | 54 | 58 | 102 | 105 | 108 | 111 | 112 | 113 | 162 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 365 | 368 | 371 | 382
-    )
-}
-
-/// Skills whose missiles the client draws from `mnew` and `mend` instead of guessing the
-/// flight from `pcast`.
-pub fn is_server_drawn_skill(skill_id: u16) -> bool {
-    matches!(
-        skill_id,
-        45 | 54 | 58 | 162 | 227 | 249 | 301..=304 | 336..=342 | 345..=352 | 365 | 368 | 371 | 382
-    )
-}
-
-/// Tang Men (Đường Môn) skills that open a standing area at the target (`SKILL_MF_AtTarget`).
-pub fn is_target_zone_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 54 | 249 | 302)
+/// `KNpc::ReceiveDamage` (`0x080a2308`) rolls `g_Random(100) < 0x3c` (60%)
+/// before calling `KSkillList::AddSkillExp` (`0x080fdd60`).
+pub fn roll_skill_exp_gain(seed: u64) -> bool {
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    (x % 100) < 60
 }
 
 /// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
@@ -97,6 +84,8 @@ pub struct SkillDef {
     pub skill_style: i32,
     pub missles_form: i32,
     pub child_skill_id: i32,
+    /// `BaseSkill != 0` (`KSkill::CastZone` `0x08107340`) and `ChildSkillId` exists in `Missles.txt`.
+    pub has_missile: bool,
     pub child_skill_level: i32,
     pub child_skill_num: i32,
     pub missle_dmg_range: i32,
@@ -144,10 +133,34 @@ pub struct SkillDef {
     pub target_self: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
+    /// `Skills.txt` `TargetOther`: allows neutral (`relation_none`) targets when `TargetAlly` is set.
+    pub target_other: bool,
+    /// `Skills.txt` `TargetOnly`: forbids coordinate casts unless `TargetSelf` rewrites target to self.
+    pub target_only: bool,
+    /// `Skills.txt` `TargetNoNpc`: forbids targeting non-player NPCs (`m_Kind != 1`).
+    pub target_no_npc: bool,
     /// `Skills.txt` `Series`: `-1` = no element, `0..=4` = Kim/Mộc/Thủy/Hỏa/Thổ.
     pub series: i32,
     pub lvl_set_script: String,
     pub lvl_settings: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillRelation {
+    Self_,
+    Ally,
+    Enemy,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillTarget {
+    Coord,
+    Entity {
+        is_player: bool,
+        is_dialoger: bool,
+        relation: SkillRelation,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,9 +323,66 @@ impl SkillDef {
 
     pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
         match self.horse_limit {
-            1 if on_horse => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
-            2 if !on_horse => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
-            _ => Ok(()),
+            0 => Ok(()),
+            1 if !on_horse => Ok(()),
+            1 => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            2 if on_horse => Ok(()),
+            2 => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
+            _ => Err("Trạng thái cưỡi ngựa không hợp lệ cho kỹ năng này."),
+        }
+    }
+
+    /// Mirrors `KSkill::CanCastSkill` (`0x08101010`) target/coordinate/relation matrix.
+    /// Returns the effective target (rewriting `Coord` to `Self_` when `target_self` is set).
+    pub fn check_target(&self, target: SkillTarget) -> Result<SkillTarget, &'static str> {
+        match target {
+            SkillTarget::Coord => {
+                if self.target_self {
+                    Ok(SkillTarget::Entity {
+                        is_player: true,
+                        is_dialoger: false,
+                        relation: SkillRelation::Self_,
+                    })
+                } else if self.target_only {
+                    Err("target_only")
+                } else {
+                    Ok(SkillTarget::Coord)
+                }
+            }
+            SkillTarget::Entity { is_player, is_dialoger, relation } => {
+                if self.target_self && relation == SkillRelation::Self_ {
+                    return Ok(target);
+                }
+                if self.target_no_npc && !is_player {
+                    return Err("target_no_npc");
+                }
+                if self.target_enemy && relation == SkillRelation::Enemy {
+                    return Ok(target);
+                }
+                if self.target_ally && !is_dialoger {
+                    if relation == SkillRelation::Ally
+                        || (self.target_self && relation == SkillRelation::Self_)
+                        || (self.target_other && relation == SkillRelation::None)
+                    {
+                        return Ok(target);
+                    }
+                }
+                Err("invalid_target")
+            }
+        }
+    }
+
+    /// Mirrors `KSkill::CanCastSkill` (`0x08101010`) range-check bitmask.
+    pub fn checks_cast_range(&self, target_is_entity: bool) -> bool {
+        match self.skill_style {
+            0 => match self.missles_form {
+                0 | 5 | 6 => true,
+                1 | 2 => self.target_only && target_is_entity,
+                3 => self.param1 == 1,
+                _ => false,
+            },
+            2 | 4 => true,
+            _ => false,
         }
     }
 
@@ -385,10 +455,32 @@ impl SkillDef {
             && (self.missle_is_range_dmg || self.missle_auto_explode)
     }
 
+    /// Total waiting ticks between consecutive steps of `DoManyAttack` (`0x0809bb10`):
+    /// `GetMissleGenerateTime(step).max(1)`.
+    pub fn melee_step_frames(&self, step: usize, seed: u64) -> u32 {
+        self.missle_generate_time(step, seed).max(1)
+    }
+
+    /// For `SkillStyle == 1` melee skills (`KNpc::CastMeleeSkill` `0x0809bfa0`),
+    /// `ChildSkillId` is a child skill in `Skills.txt`, never a row in `Missles.txt`.
+    pub fn melee_child_skill<'a>(&self, tables: &'a PlayerTables) -> Option<&'a SkillDef> {
+        if self.skill_style != 1 || self.child_skill_id <= 0 {
+            return None;
+        }
+        let child = tables.skill_def(self.child_skill_id as u16)?;
+        (child.skill_style == 0).then_some(child)
+    }
+
+    /// Returns `true` when this skill spawns authoritative server missiles:
+    /// `KSkill::Cast` (`0x08105b70`) requires `m_eSkillStyle == SKILL_SS_Missles` (`0`),
+    /// `KSkill::CastZone` (`0x08107340`) requires `m_bBaseSkill != 0` and a valid missile row.
+    /// Buffs, heals, passives, and curses keep their own dispatch paths.
     pub fn uses_server_missiles(&self) -> bool {
-        self.child_skill_id > 0
+        self.skill_style == 0
+            && self.has_missile
             && !self.client_send
-            && (self.missle_move_kind != 0 || self.is_stationary_area_missile())
+            && !self.is_buff_or_heal()
+            && !self.is_curse()
     }
 
     /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
@@ -521,6 +613,12 @@ impl SkillDef {
                 out.missle_life_time = v1;
             }
         }
+        if let Some(&(v1, _, _)) = attrs.get("skill_param1_v") {
+            out.param1 = v1;
+        }
+        if let Some(&(v1, _, _)) = attrs.get("skill_param2_v") {
+            out.param2 = v1;
+        }
         if let Some(&(v1, _, v3)) = attrs.get("skill_startevent") {
             out.start_event = v1 > 0;
             out.start_skill_id = v3.max(0) as u16;
@@ -541,14 +639,9 @@ impl SkillDef {
                 out.collide_skill_id = v3 as u16;
             }
         }
-        if let Some(&(life, _, _)) = attrs.get("missle_lifetime_v") {
-            if life > 0 && is_tangmen_missile_skill(self.id) {
-                out.missle_life_time = life;
-            }
-        }
         if let Some(&(v1, v2, v3)) = attrs.get("skill_flyevent") {
             out.fly_event = v1 != 0;
-            if v2 > 0 && is_tangmen_missile_skill(self.id) {
+            if v2 > 0 {
                 out.fly_event_time = v2;
             }
             if v3 > 0 {
@@ -1307,10 +1400,16 @@ impl PlayerTables {
                     missle_height,
                     missle_z_speed,
                     missle_z_acc,
-                ) = missle_meta
-                    .get(&child_skill_id)
-                    .copied()
-                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0));
+                ) = if skill_style == 1 {
+                    // `KNpc::CastMeleeSkill` (`0x0809bfa0`): for `SkillStyle == 1`, `ChildSkillId`
+                    // references a child skill in `Skills.txt`; missile data is resolved in pass 2.
+                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0)
+                } else {
+                    missle_meta
+                        .get(&child_skill_id)
+                        .copied()
+                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0))
+                };
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -1323,6 +1422,9 @@ impl PlayerTables {
                 let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
                 let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
                 let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
+                let target_other = tab.get_int(row, "TargetOther", 0) != 0;
+                let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
+                let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
                 let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
                 let mut lvl_settings = Vec::new();
                 for idx in 1..=20 {
@@ -1350,6 +1452,9 @@ impl PlayerTables {
                         skill_style,
                         missles_form,
                         child_skill_id,
+                        has_missile: skill_style == 0
+                            && tab.get_int(row, "BaseSkill", 1) != 0
+                            && missle_meta.contains_key(&child_skill_id),
                         child_skill_level,
                         child_skill_num,
                         missle_dmg_range,
@@ -1395,11 +1500,48 @@ impl PlayerTables {
                         target_self,
                         target_ally,
                         target_enemy,
+                        target_other,
+                        target_only,
+                        target_no_npc,
                         series,
                         lvl_set_script,
                         lvl_settings,
                     },
                 );
+            }
+        }
+
+        // Pass 2: for `SkillStyle == 1` melee skills, populate missile preview metadata from
+        // the referenced child skill in `Skills.txt` while keeping `child_skill_id` as the child
+        // skill ID (`has_missile` remains `false` so melee skills use `CastMeleeSkill` dispatch).
+        let melee_updates: Vec<(u16, SkillDef)> = skills
+            .iter()
+            .filter_map(|(&sid, s)| {
+                if s.skill_style != 1 || s.child_skill_id <= 0 {
+                    return None;
+                }
+                let child = skills.get(&(s.child_skill_id as u16))?;
+                if child.skill_style != 0 {
+                    return None;
+                }
+                Some((sid, child.clone()))
+            })
+            .collect();
+        for (sid, child) in melee_updates {
+            if let Some(parent) = skills.get_mut(&sid) {
+                parent.missle_dmg_range = child.missle_dmg_range;
+                parent.missle_collid_range = child.missle_collid_range;
+                parent.missle_dmg_interval = child.missle_dmg_interval;
+                parent.missle_is_range_dmg = child.missle_is_range_dmg;
+                parent.missle_col_vanish = child.missle_col_vanish;
+                parent.missle_col_follow_target = child.missle_col_follow_target;
+                parent.missle_auto_explode = child.missle_auto_explode;
+                parent.missle_move_kind = child.missle_move_kind;
+                parent.missle_speed = child.missle_speed;
+                parent.missle_life_time = child.missle_life_time;
+                parent.missle_height = child.missle_height;
+                parent.missle_z_speed = child.missle_z_speed;
+                parent.missle_z_acc = child.missle_z_acc;
             }
         }
 
@@ -5619,7 +5761,14 @@ mod tests {
         assert_eq!((eb.in_phys_dmg, eb.in_cold_dmg, eb.in_fire_dmg, eb.in_light_dmg, eb.in_poison_dmg), (1, 2, 3, 4, 5));
 
         let run = |elem, outer| {
-            let mut e = EvaluatedSkillDamage { elem_dmg: 100, elem, is_outer: outer, ..Default::default() };
+            let fire_max = if elem == Some(SkillElement::Fire) { 100 } else { 0 };
+            let mut e = EvaluatedSkillDamage {
+                elem_dmg: 100,
+                fire_max,
+                elem,
+                is_outer: outer,
+                ..Default::default()
+            };
             stats.snapshot_equip_elem_damage(&mut e);
             e.elem_dmg
         };
@@ -6400,5 +6549,335 @@ mod tests {
         assert_eq!((s105.missle_height, s105.missle_z_speed, s105.missle_z_acc), (450, 0, 1024));
         assert_eq!((s362.missle_height, s362.missle_z_speed, s362.missle_z_acc), (320, -40960, 1024));
         assert_eq!((s45.missle_height, s45.missle_z_speed, s45.missle_z_acc), (10, 10240, 5120));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn uses_server_missiles_selects_real_skills_across_ten_sects_252() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+
+        // Representative SkillStyle=0 missile skills across all 10 SHXT sects (up to 9x):
+        // Thiếu Lâm (321), Thiên Vương (none missile 9x — 322/323/325 are SkillStyle=1),
+        // Đường Môn (302, 339, 342), Ngũ Độc (353, 355), Nga Mi (328, 380),
+        // Thúy Yên (336, 337, 382), Cái Bang (357, 359), Thiên Nhẫn (361, 362),
+        // Võ Đang (365, 368, 371), Côn Lôn (372, 375).
+        for id in [
+            321, // Thiếu Lâm: Vô Tướng Trảm
+            302, 339, 342, // Đường Môn
+            353, 355, // Ngũ Độc
+            328, 380, // Nga Mi
+            336, 337, 382, // Thúy Yên
+            357, 359, // Cái Bang
+            138, 148, 361, 362, // Thiên Nhẫn
+            365, 368, 371, // Võ Đang
+            372, 375, // Côn Lôn
+        ] {
+            let sdef = tables.skill_def(id).unwrap_or_else(|| panic!("missing skill {id}"));
+            assert!(
+                sdef.uses_server_missiles(),
+                "skill {id} (style={}, form={}, child={}) should use shared server missiles",
+                sdef.skill_style,
+                sdef.missles_form,
+                sdef.child_skill_id
+            );
+        }
+
+        // Excluded by `KSkill::Cast` (`0x08105b70`): non-missile SkillStyle (1, 2, 3, 13) and curses.
+        assert!(!tables.skill_def(400).unwrap().uses_server_missiles(), "skill 400 has SkillStyle=13");
+        assert!(!tables.skill_def(318).unwrap().uses_server_missiles(), "skill 318 is SkillStyle=1 melee (#318)");
+        assert!(!tables.skill_def(322).unwrap().uses_server_missiles(), "skill 322 is SkillStyle=1 melee (#318)");
+        assert!(!tables.skill_def(160).unwrap().uses_server_missiles(), "passive must be excluded");
+        // Curse/debuff keeps its dedicated curse dispatch path.
+        let curse = tables.skill_def(67).unwrap();
+        assert!(curse.is_curse() && !curse.uses_server_missiles());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn melee_skills_resolve_child_skills_and_missiles_318() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let txt = root.read_text(r"\settings\missles.txt").expect("missles.txt");
+        let tab = TabFile::parse(&txt);
+        let mut by_id: HashMap<i32, (i32, i32, i32)> = HashMap::new();
+        for row in 2..=tab.height() {
+            let mid = tab.get_int(row, "MissleId", -1);
+            if mid >= 0 {
+                by_id.insert(
+                    mid,
+                    (
+                        tab.get_int(row, "MoveKind", 0),
+                        tab.get_int(row, "Speed", 0),
+                        tab.get_int(row, "LifeTime", 0),
+                    ),
+                );
+            }
+        }
+        // (parent_id, strikes, child_skill_id, expected_missle_id, child_num, child_form)
+        let cases: &[(u16, i32, u16, i32, i32, i32)] = &[
+            (10, 1, 216, 63, 1, 1),
+            (29, 1, 405, 63, 1, 1),
+            (30, 2, 219, 63, 1, 1),
+            (31, 1, 406, 63, 1, 1),
+            (32, 1, 220, 63, 1, 1),
+            (34, 1, 404, 63, 1, 1),
+            (35, 3, 221, 63, 1, 1),
+            (37, 1, 222, 63, 1, 1),
+            (40, 1, 224, 63, 1, 1),
+            (41, 4, 225, 63, 1, 1),
+            (271, 2, 272, 113, 1, 1),
+            (318, 2, 317, 134, 1, 1),
+            (322, 1, 326, 138, 3, 0),
+            (323, 5, 327, 139, 1, 1),
+            (324, 1, 407, 140, 1, 1),
+            (325, 1, 408, 141, 3, 2),
+        ];
+        for &(pid, strikes, cid, mid, cnum, cform) in cases {
+            let parent = tables.skill_def(pid).unwrap_or_else(|| panic!("missing parent {pid}"));
+            assert_eq!(parent.skill_style, 1, "skill {pid} must be SkillStyle=1");
+            assert_eq!(parent.child_skill_num, strikes, "skill {pid} strike count");
+            let child = parent
+                .melee_child_skill(&tables)
+                .unwrap_or_else(|| panic!("skill {pid} missing child {cid}"));
+            assert_eq!(child.id, cid, "skill {pid} child id");
+            assert_eq!(child.child_skill_num, cnum, "child {cid} missile count");
+            assert_eq!(child.missles_form, cform, "child {cid} form");
+            assert_eq!(child.child_skill_id, mid, "child {cid} missile id");
+            let expected = by_id[&mid];
+            assert_eq!(
+                (parent.missle_move_kind, parent.missle_speed, parent.missle_life_time),
+                expected,
+                "parent {pid} preview missile must come from child {cid} (M{mid})"
+            );
+            assert!(!parent.uses_server_missiles(), "SkillStyle=1 {pid} must use melee dispatch");
+        }
+        // Child 326 must NOT inherit parent 322's `attackrating_p`.
+        let s322 = tables.skill_def(322).unwrap();
+        let s326 = tables.skill_def(326).unwrap();
+        assert!(s322.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
+        assert!(!s326.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn can_cast_target_matrix_and_weapon_horse_gates_249() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let base = tables.skill_def(339).expect("skill 339").clone();
+
+        // 1. TargetOnly + !TargetSelf rejects coordinate casts; TargetSelf rewrites Coord -> Self_.
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_only = true;
+        assert_eq!(s.check_target(SkillTarget::Coord), Err("target_only"));
+        s.target_only = false;
+        assert_eq!(s.check_target(SkillTarget::Coord), Ok(SkillTarget::Coord));
+        s.target_self = true;
+        assert_eq!(
+            s.check_target(SkillTarget::Coord),
+            Ok(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Self_,
+            })
+        );
+
+        // 2. TargetNoNpc blocks non-player NPCs but allows players.
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_enemy = true;
+        s.target_no_npc = true;
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: false,
+                is_dialoger: false,
+                relation: SkillRelation::Enemy,
+            }),
+            Err("target_no_npc")
+        );
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Enemy,
+            })
+            .is_ok());
+
+        // 3. Ally / Dialoger / Neutral (`TargetOther`).
+        let mut s = base.clone();
+        s.target_self = false;
+        s.target_enemy = false;
+        s.target_ally = true;
+        s.target_other = false;
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::Ally,
+            })
+            .is_ok());
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: false,
+                is_dialoger: true,
+                relation: SkillRelation::Ally,
+            }),
+            Err("invalid_target")
+        );
+        assert_eq!(
+            s.check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::None,
+            }),
+            Err("invalid_target")
+        );
+        s.target_other = true;
+        assert!(s
+            .check_target(SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: SkillRelation::None,
+            })
+            .is_ok());
+
+        // 4. HorseLimit (0 any, 1 forbid mounted, 2 require mounted, other rejected).
+        let mut s = base.clone();
+        s.horse_limit = 0;
+        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_ok());
+        s.horse_limit = 1;
+        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_err());
+        s.horse_limit = 2;
+        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_ok());
+        s.horse_limit = 9;
+        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_err());
+
+        // 5. Range check bitmask (`KSkill::CanCastSkill` `0x08101010`).
+        let mut s = base.clone();
+        s.skill_style = 0;
+        s.missles_form = 0;
+        assert!(s.checks_cast_range(false));
+        s.missles_form = 1;
+        s.target_only = false;
+        assert!(!s.checks_cast_range(true));
+        s.target_only = true;
+        assert!(s.checks_cast_range(true) && !s.checks_cast_range(false));
+        s.missles_form = 3;
+        s.param1 = 0;
+        assert!(!s.checks_cast_range(false));
+        s.param1 = 1;
+        assert!(s.checks_cast_range(false));
+        s.skill_style = 2;
+        assert!(s.checks_cast_range(false));
+        s.skill_style = 3;
+        assert!(!s.checks_cast_range(true));
+
+        // 6. Real Skills.txt loads `TargetOnly` / `TargetNoNpc` flags.
+        let target_only_count = tables.skills.values().filter(|sk| sk.target_only).count();
+        let target_no_npc_count = tables.skills.values().filter(|sk| sk.target_no_npc).count();
+        assert!(target_only_count > 100, "expected >100 TargetOnly rows, got {target_only_count}");
+        assert!(target_no_npc_count >= 1, "expected >=1 TargetNoNpc row, got {target_no_npc_count}");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn fire_inner_145_and_outer_361_levels_1_10_20_300() {
+        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
+            .expect("open server DataRoot");
+        let tables = PlayerTables::load(&root);
+        let s145 = tables.skill_def(145).expect("skill 145 (Đơn Chỉ Liệt Diệm)");
+        let s361 = tables.skill_def(361).expect("skill 361 (Vân Long Kích)");
+        assert!(!s145.is_physical, "145 must be inner (bIsPhysical == 0)");
+        assert!(s361.is_physical, "361 must be outer (bIsPhysical != 0)");
+
+        let mut prev_145 = 0;
+        let mut prev_361 = 0;
+        for lv in [1, 10, 20] {
+            let ev145 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root,
+                Some(&tables),
+                &[],
+                Some(s145),
+                145,
+                100,
+                lv,
+                200, // energy -> GetEngergyDamage() > 0
+                Some(-1),
+                42,
+            );
+            assert_eq!(ev145.elem, Some(SkillElement::Fire), "145 Lv.{lv} must be Fire");
+            assert!(!ev145.is_outer, "145 Lv.{lv} must be inner");
+            assert!(ev145.fire_max > 0, "145 Lv.{lv} must have firedamage_v > 0");
+            assert!(ev145.elem_dmg > prev_145, "145 fire dmg must scale up at Lv.{lv}");
+            prev_145 = ev145.elem_dmg;
+
+            // `fireenhance_p` boosts `fire_max` only (`KNpc::CalcFireAttribDamage` 0x08092c10).
+            let mut enhanced = ev145.clone();
+            let mut stats = CharacterStats::new_wood(&tables);
+            stats.equipped[2] = Some(ItemInstance {
+                uid: 9901,
+                name: "Fire Enhance Staff".into(),
+                genre: 0,
+                detail: 0,
+                particular: 3,
+                series: 3,
+                level: 1,
+                req_level: 1,
+                req_str: 0,
+                req_dex: 0,
+                req_sex: None,
+                req_faction: None,
+                quality: 1,
+                price: 100,
+                count: 1,
+                min_dmg: 5,
+                max_dmg: 10,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: 30,
+                max_durability: 30,
+                width: 1,
+                height: 3,
+                grid_tab: 0,
+                gold_id: 0,
+                ma_levels: [0; 6],
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                base_price: 0,
+                grid_x: 0,
+                grid_y: 0,
+                obj_idx: 0,
+                icon: String::new(),
+                magic: vec![crate::item::MagicLine { attr_id: 170, val: 50, param3: 0 }],
+                magic_times: Vec::new(),
+            });
+            stats.snapshot_equip_elem_damage(&mut enhanced);
+            assert_eq!(enhanced.elem_dmg, ev145.elem_dmg + 50, "145 Lv.{lv} adds in_fire_dmg when fire_max > 0");
+
+            // Outer 361 (Vân Long Kích): must NOT receive `in_fire_dmg` (170).
+            let ev361 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root,
+                Some(&tables),
+                &[],
+                Some(s361),
+                361,
+                100,
+                lv,
+                200,
+                Some(3),
+                42,
+            );
+            assert!(ev361.is_outer, "361 Lv.{lv} must be outer");
+            assert!(ev361.phys_dmg + ev361.elem_dmg > prev_361, "361 total dmg must scale up at Lv.{lv}");
+            prev_361 = ev361.phys_dmg + ev361.elem_dmg;
+            let mut ev361_enh = ev361.clone();
+            stats.snapshot_equip_elem_damage(&mut ev361_enh);
+            assert_eq!(ev361_enh.elem_dmg, ev361.elem_dmg, "outer 361 Lv.{lv} must ignore inner fireenhance line 170");
+        }
     }
 }

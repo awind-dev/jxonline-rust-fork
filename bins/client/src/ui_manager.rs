@@ -786,8 +786,6 @@ pub fn sync_responsive_dock_layout(mut p: DockLayoutParams) {
     for mut n in &mut p.quest_q {
         n.left = Val::Px(m.left_dock_left);
         n.top = Val::Px(m.left_dock_top);
-        n.width = Val::Px(m.quest_width);
-        n.max_height = Val::Px(m.left_dock_max_h);
     }
     for mut n in &mut p.auto_q {
         n.left = Val::Px(m.left_dock_left);

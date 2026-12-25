@@ -124,6 +124,7 @@ pub struct SkillMeta {
     /// `Skills.txt` `LRSkill`: `0` both, `1` left only, `2` right only, `3` none/passive.
     pub lr_skill: i32,
     pub target_self: bool,
+    pub target_only: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
     pub attack_radius: i32,
@@ -318,10 +319,17 @@ impl SkillMeta {
         self.skill_style == 1 && self.missles_form == 12 && self.child_skill_num > 1
     }
 
-    /// Time between rapid consecutive strikes during a `Melee_ManyAttack` combo.
+    /// Time between consecutive strikes during a `Melee_ManyAttack` combo, matching
+    /// `KNpc::DoManyAttack` (`0x0809bb10`) and `KSkill::GetMissleGenerateTime` (`0x08100bd0`).
     pub fn melee_combo_interval_secs(&self) -> f32 {
-        let ticks = if self.param1 > 0 { self.param1 } else { 9 }.clamp(5, 12);
-        (ticks as f32 / GAME_FPS) * 0.42
+        let wait = self.wait_time.max(0);
+        let gen = self.msls_generate_data.max(0);
+        let ticks = match self.msls_generate {
+            1 => wait + gen,
+            _ => wait,
+        }
+        .max(1);
+        ticks as f32 / GAME_FPS
     }
 
     /// VLOFFLINE Lua-exact `skill_misslenum_v` scaling by skill level.
@@ -549,6 +557,7 @@ impl SkillCatalog {
         let c_aura = col("IsAura");
         let c_lr_skill = col("LRSkill");
         let c_target_self = col("TargetSelf");
+        let c_target_only = col("TargetOnly");
         let c_target_ally = col("TargetAlly");
         let c_target_enemy = col("TargetEnemy");
         let c_radius = col("AttackRadius");
@@ -658,6 +667,7 @@ impl SkillCatalog {
                     is_aura: cell_i32(&cells, c_aura) != 0,
                     lr_skill: cell_i32(&cells, c_lr_skill),
                     target_self: cell_i32(&cells, c_target_self) != 0,
+                    target_only: cell_i32(&cells, c_target_only) != 0,
                     target_ally: cell_i32(&cells, c_target_ally) != 0,
                     target_enemy: cell_i32_or(&cells, c_target_enemy, 1) != 0,
                     attack_radius: cell_i32(&cells, c_radius),

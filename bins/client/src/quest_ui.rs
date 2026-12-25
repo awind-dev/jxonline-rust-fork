@@ -1,21 +1,35 @@
-//! Quest Guide & Task Journal window (`F12`), matching JX Online `KUiTaskNote`.
+//! Quest Guide & Task Journal window (`F12`), matching JX Online `KUiTaskNote`
+//! (`Ui/ui3/任务记事.ini` and its `System`/`Personal` sub-pages).
 
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
-use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
+use crate::bitmap_font::BitmapText;
 use crate::dialog_ui::DialogState;
+use crate::files::Files;
 use crate::hud_ui::{
-    HudActions, UiBlocker, BG_CARD, BG_CLOSE, BG_HEADER, BG_PANEL, BORDER_DIM,
-    BORDER_GOLD, BORDER_GOLD_HI, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED,
+    HudActions, UiBlocker, BG_CLOSE, BG_PANEL, BORDER_GOLD, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED,
 };
+use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
-use crate::{Form};
+use crate::Form;
 
-const BG_CLOSE_HI: Color = Color::srgb_u8(154, 48, 38);
 const TEXT_JADE: Color = Color::srgb_u8(140, 228, 168);
 const TEXT_AMBER: Color = Color::srgb_u8(255, 206, 92);
 const TEXT_CYAN: Color = Color::srgb_u8(126, 214, 245);
+
+const INI_MAIN: &str = "任务记事";
+const INI_SYSTEM: &str = "任务记事-系统任务分页";
+const INI_PERSONAL: &str = "任务记事-个人记事分页";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuestTab {
+    Bulletin,
+    #[default]
+    System,
+    Personal,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientQuestEntry {
@@ -28,6 +42,8 @@ pub struct ClientQuestEntry {
 #[derive(Resource, Default)]
 pub struct QuestJournalState {
     pub open: bool,
+    pub tab: QuestTab,
+    pub scroll_y: f32,
     pub entries: Vec<ClientQuestEntry>,
     pub notes: Vec<String>,
     pub incoming_entries: Vec<ClientQuestEntry>,
@@ -70,95 +86,240 @@ impl QuestJournalState {
     }
 }
 
+#[derive(Clone, Debug)]
+struct BtnSpec {
+    rect: Rect4,
+    image: String,
+    up: usize,
+    down: usize,
+    over: usize,
+}
+
+#[derive(Clone, Debug)]
+struct QuestLayout {
+    main: Rect4,
+    main_img: String,
+    close: BtnSpec,
+    bulletin: BtnSpec,
+    system: BtnSpec,
+    personal: BtnSpec,
+    page: Rect4,
+    page_img: String,
+    list: Rect4,
+    delete: BtnSpec,
+    save: BtnSpec,
+}
+
+fn read_btn(ini: &Ini, section: &str, fallback_rect: Rect4, fallback_img: &str, checkbox: bool) -> BtnSpec {
+    let sec = ini.find(section);
+    let rect = sec
+        .map(|s| s.rect())
+        .filter(|r| r.w > 0.0 && r.h > 0.0)
+        .unwrap_or(fallback_rect);
+    let image = sec
+        .and_then(|s| s.str("Image"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_img)
+        .to_string();
+    let (def_up, def_down, def_over) = if checkbox { (1, 0, 0) } else { (0, 1, 2) };
+    let up = sec.and_then(|s| s.num("Up")).map(|v| v as usize).unwrap_or(def_up);
+    let down = sec.and_then(|s| s.num("Down")).map(|v| v as usize).unwrap_or(def_down);
+    let over = sec.and_then(|s| s.num("Over")).map(|v| v as usize).unwrap_or(def_over);
+    BtnSpec { rect, image, up, down, over }
+}
+
+fn rect4(x: f32, y: f32, w: f32, h: f32) -> Rect4 {
+    Rect4 { x, y, w, h }
+}
+
+impl QuestLayout {
+    fn load(files: &Files) -> Self {
+        let main_ini = Ini::load(files, INI_MAIN);
+        let sys_ini = Ini::load(files, INI_SYSTEM);
+        let per_ini = Ini::load(files, INI_PERSONAL);
+
+        let main = main_ini
+            .find("Main")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or_else(|| rect4(182.0, 100.0, 433.0, 300.0));
+        let main_img = main_ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事.spr")
+            .to_string();
+
+        let page = sys_ini
+            .find("Main")
+            .map(|s| s.rect())
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .unwrap_or_else(|| rect4(18.0, 42.0, 397.0, 255.0));
+        let page_img = sys_ini
+            .find("Main")
+            .and_then(|s| s.str("Image"))
+            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事－分页.spr")
+            .to_string();
+
+        let list_outer = sys_ini.find("List").map(|s| s.rect()).unwrap_or_else(|| rect4(2.0, 2.0, 395.0, 233.0));
+        let list_inner = sys_ini.find("List_List").map(|s| s.rect()).filter(|r| r.w > 0.0 && r.h > 0.0).unwrap_or_else(|| rect4(2.0, 0.0, 382.0, 233.0));
+        let list = rect4(
+            list_outer.x + list_inner.x,
+            list_outer.y + list_inner.y,
+            list_inner.w,
+            list_inner.h,
+        );
+
+        Self {
+            main,
+            main_img,
+            close: read_btn(&main_ini, "CloseBtn", rect4(209.0, 277.0, 205.0, 19.0), r"\spr\Ui3\任务记事\任务记事－关闭.spr", false),
+            bulletin: read_btn(&main_ini, "BulletinBtn", rect4(19.0, 24.0, 133.0, 18.0), r"\spr\Ui3\任务记事\游戏更新历史.spr", true),
+            system: read_btn(&main_ini, "SystemBtn", rect4(152.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\游戏任务记录.spr", true),
+            personal: read_btn(&main_ini, "PersonalBtn", rect4(281.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\个人游戏记事.spr", true),
+            page,
+            page_img,
+            list,
+            delete: read_btn(&sys_ini, "DeleteBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－删除.spr", false),
+            save: read_btn(&per_ini, "SaveBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－保存.spr", false),
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct QuestPanel;
 
 #[derive(Component)]
-pub struct QuestBody;
+pub struct QuestBodyViewport;
 
 #[derive(Component)]
-pub struct QuestCloseBtn {
+pub struct QuestBody;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuestBtnKind {
+    Close,
+    Tab(QuestTab),
+    Delete,
+    Save,
+}
+
+#[derive(Component)]
+pub struct QuestBtn {
+    kind: QuestBtnKind,
+    frames: Vec<Handle<Image>>,
+    up: usize,
+    down: usize,
+    over: usize,
     was_hot: bool,
 }
 
-pub fn spawn_quest_panel(commands: &mut Commands) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(24.0),
-                top: Val::Px(68.0),
-                width: Val::Px(540.0),
-                max_height: Val::Px(500.0),
-                display: Display::None,
-                flex_direction: FlexDirection::Column,
-                border: UiRect::all(Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(BG_PANEL),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(UiLayer::DOCK_LEFT),
-            UiBlocker,
-            UiSurface::new(UiSurfaceKind::QuestPanel, UiLayer::DOCK_LEFT),
-            QuestPanel,
-        ))
-        .with_children(|root| {
-            // Header
-            root.spawn((
+fn abs_node(r: Rect4) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(r.x),
+        top: Val::Px(r.y),
+        width: Val::Px(r.w),
+        height: Val::Px(r.h),
+        ..default()
+    }
+}
+
+fn spawn_spr_btn(
+    parent: &mut ChildSpawnerCommands,
+    files: &Files,
+    images: &mut Assets<Image>,
+    spec: &BtnSpec,
+    kind: QuestBtnKind,
+    initial_frame: usize,
+) {
+    let frames = load_spr_frames(files, images, &spec.image);
+    let img_node = frames
+        .get(initial_frame)
+        .or_else(|| frames.first())
+        .cloned()
+        .map(ImageNode::new)
+        .unwrap_or_else(|| ImageNode::solid_color(BG_CLOSE));
+    parent.spawn((
+        abs_node(spec.rect),
+        img_node,
+        QuestBtn {
+            kind,
+            frames,
+            up: spec.up,
+            down: spec.down,
+            over: spec.over,
+            was_hot: false,
+        },
+    ));
+}
+
+pub fn spawn_quest_panel(
+    commands: &mut Commands,
+    files: &Files,
+    images: &mut Assets<Image>,
+) {
+    let layout = QuestLayout::load(files);
+    let main_bg = load_spr_frame(files, images, &layout.main_img, 0);
+    let page_bg = load_spr_frame(files, images, &layout.page_img, 0);
+
+    let mut root = commands.spawn((
+        Node {
+            display: Display::None,
+            ..abs_node(layout.main)
+        },
+        GlobalZIndex(UiLayer::DOCK_LEFT),
+        UiBlocker,
+        UiSurface::new(UiSurfaceKind::QuestPanel, UiLayer::DOCK_LEFT),
+        QuestPanel,
+    ));
+    if let Some(bg) = main_bg {
+        root.insert(ImageNode::new(bg));
+    } else {
+        root.insert((BackgroundColor(BG_PANEL), BorderColor::all(BORDER_GOLD)));
+    }
+
+    root.with_children(|w| {
+        spawn_spr_btn(w, files, images, &layout.bulletin, QuestBtnKind::Tab(QuestTab::Bulletin), layout.bulletin.up);
+        spawn_spr_btn(w, files, images, &layout.system, QuestBtnKind::Tab(QuestTab::System), layout.system.down);
+        spawn_spr_btn(w, files, images, &layout.personal, QuestBtnKind::Tab(QuestTab::Personal), layout.personal.up);
+
+        let mut page = w.spawn(abs_node(layout.page));
+        if let Some(bg) = page_bg {
+            page.insert(ImageNode::new(bg));
+        }
+        page.with_children(|p| {
+            p.spawn((
                 Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(32.0),
-                    padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    border: UiRect::bottom(Val::Px(1.0)),
-                    ..default()
+                    overflow: Overflow::clip(),
+                    ..abs_node(layout.list)
                 },
-                BackgroundColor(BG_HEADER),
-                BorderColor::all(BORDER_DIM),
+                QuestBodyViewport,
             ))
-            .with_children(|hdr| {
-                hdr.spawn((
-                    BitmapText::label("Nhiệm Vụ & Nhật Ký  [F12]", 14.0, TEXT_GOLD),
-                ));
-                hdr.spawn((
+            .with_children(|vp| {
+                vp.spawn((
                     Node {
-                        width: Val::Px(24.0),
-                        height: Val::Px(22.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
+                        width: Val::Px(layout.list.w),
+                        padding: UiRect::all(Val::Px(6.0)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(6.0),
                         ..default()
                     },
-                    BackgroundColor(BG_CLOSE),
-                    BorderColor::all(BORDER_GOLD),
-                    QuestCloseBtn { was_hot: false },
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        BitmapText::label("X", 12.0, TEXT_MAIN),
-                    ));
-                });
+                    QuestBody,
+                ));
             });
 
-            // Dynamic body rebuilt when quest state or notes change
-            root.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    padding: UiRect::all(Val::Px(10.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    overflow: Overflow::clip_y(),
-                    ..default()
-                },
-                QuestBody,
-            ));
+            spawn_spr_btn(p, files, images, &layout.delete, QuestBtnKind::Delete, layout.delete.up);
+            spawn_spr_btn(p, files, images, &layout.save, QuestBtnKind::Save, layout.save.up);
         });
+
+        // Spawn CloseBtn after the sub-page so it sits on top at (209, 277).
+        spawn_spr_btn(w, files, images, &layout.close, QuestBtnKind::Close, layout.close.up);
+    });
 }
 
 pub fn update_quest_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<MouseWheel>,
     f: Res<Form>,
     dialog: Res<DialogState>,
     minimap: Res<crate::minimap::MinimapState>,
@@ -167,7 +328,9 @@ pub fn update_quest_input(
     mut state: ResMut<QuestJournalState>,
     mut ui_pointer: ResMut<UiPointerState>,
     audio: Res<Audio>,
-    mut close_q: Query<(&mut QuestCloseBtn, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>,
+    mut btn_q: Query<(&mut QuestBtn, &ComputedNode, &UiGlobalTransform, &mut ImageNode, &mut Node)>,
+    vp_q: Query<(&ComputedNode, &UiGlobalTransform), With<QuestBodyViewport>>,
+    body_q: Query<&ComputedNode, With<QuestBody>>,
 ) {
     if !f.in_game {
         return;
@@ -185,26 +348,102 @@ pub fn update_quest_input(
         audio.play_ui(UiSound::WndOpenClose);
     }
 
+    if !state.open {
+        return;
+    }
+
     let phys_cursor = if ui_pointer.allows(UiSurfaceKind::QuestPanel) {
         ui_pointer.cursor_phys
     } else {
         None
     };
+
+    // Scroll quest body with mouse wheel when hovering over the list viewport.
+    if let Some(pt) = phys_cursor {
+        let over_vp = vp_q
+            .iter()
+            .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+        if over_vp {
+            let vp_h = vp_q.iter().next().map(|(cn, _)| cn.size.y).unwrap_or(233.0);
+            let body_h = body_q.iter().next().map(|cn| cn.size.y).unwrap_or(0.0);
+            let max_scroll = (body_h - vp_h).max(0.0);
+            for ev in wheel.read() {
+                let dy = match ev.unit {
+                    MouseScrollUnit::Line => ev.y * 24.0,
+                    MouseScrollUnit::Pixel => ev.y,
+                };
+                state.scroll_y = (state.scroll_y - dy).clamp(0.0, max_scroll);
+            }
+        }
+    }
+
+    let pressed = mouse.pressed(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
     let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
-    for (mut btn, cn, tf, mut bg, mut border) in &mut close_q {
-        let hot = state.open
-            && cn.size.x > 0.0
-            && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+
+    for (mut btn, cn, tf, mut img, mut node) in &mut btn_q {
+        let visible = match btn.kind {
+            QuestBtnKind::Delete => state.tab == QuestTab::System,
+            QuestBtnKind::Save => state.tab == QuestTab::Personal,
+            _ => true,
+        };
+        let want_disp = if visible { Display::Flex } else { Display::None };
+        if node.display != want_disp {
+            node.display = want_disp;
+        }
+        if !visible {
+            btn.was_hot = false;
+            continue;
+        }
+
+        let hot = cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
         btn.was_hot = hot;
-        bg.0 = if hot { BG_CLOSE_HI } else { BG_CLOSE };
-        *border = BorderColor::all(if hot { BORDER_GOLD_HI } else { BORDER_GOLD });
+
+        let frame = match btn.kind {
+            QuestBtnKind::Tab(tab) => {
+                if state.tab == tab || (hot && pressed) {
+                    btn.down
+                } else {
+                    btn.up
+                }
+            }
+            _ => {
+                if hot && pressed {
+                    btn.down
+                } else if hot {
+                    btn.over
+                } else {
+                    btn.up
+                }
+            }
+        };
+        if let Some(h) = btn.frames.get(frame).or_else(|| btn.frames.first()) {
+            if img.image != *h {
+                img.image = h.clone();
+            }
+        }
+
         if hot && released {
-            state.open = false;
             ui_pointer.consume_left();
-            audio.play_ui(UiSound::WndOpenClose);
+            match btn.kind {
+                QuestBtnKind::Close => {
+                    state.open = false;
+                    audio.play_ui(UiSound::WndOpenClose);
+                }
+                QuestBtnKind::Tab(tab) => {
+                    if state.tab != tab {
+                        state.tab = tab;
+                        state.scroll_y = 0.0;
+                        state.dirty = true;
+                        audio.play_ui(UiSound::OverOutgameBtn);
+                    }
+                }
+                QuestBtnKind::Delete | QuestBtnKind::Save => {
+                    audio.play_ui(UiSound::OverOutgameBtn);
+                }
+            }
         }
     }
 }
@@ -223,7 +462,7 @@ pub fn sync_quest_ui(
     f: Res<Form>,
     mut state: ResMut<QuestJournalState>,
     mut panel_q: Query<&mut Node, With<QuestPanel>>,
-    body_q: Query<(Entity, Option<&Children>), With<QuestBody>>,
+    mut body_q: Query<(Entity, Option<&Children>, &mut Node), (With<QuestBody>, Without<QuestPanel>)>,
 ) {
     if !f.in_game {
         return;
@@ -238,66 +477,144 @@ pub fn sync_quest_ui(
             node.display = want_disp;
         }
     }
-    if !state.open || !state.dirty {
+    if !state.open {
+        return;
+    }
+
+    let Ok((body_entity, children, mut body_node)) = body_q.single_mut() else {
+        return;
+    };
+    let want_top = Val::Px(-state.scroll_y);
+    if body_node.top != want_top {
+        body_node.top = want_top;
+    }
+
+    if !state.dirty {
         return;
     }
     state.dirty = false;
 
-    let Ok((body_entity, children)) = body_q.single() else {
-        return;
-    };
     if let Some(ch) = children {
         for child in ch.iter() {
             commands.entity(child).despawn();
         }
     }
 
-    commands.entity(body_entity).with_children(|body| {
-        body.spawn((
-            BitmapText::label("HƯỚNG DẪN NHIỆM VỤ HIỆN TẠI", 12.0, TEXT_GOLD),
-        ));
+    let wrap_w = 370.0;
+    let list_green = Color::srgb_u8(218, 255, 165);
+    commands.entity(body_entity).with_children(|body| match state.tab {
+        QuestTab::System => {
+            let active_entries: Vec<&ClientQuestEntry> = state
+                .entries
+                .iter()
+                .filter(|q| q.status != "done")
+                .collect();
 
-        let active_entries: Vec<&ClientQuestEntry> = state
-            .entries
-            .iter()
-            .filter(|q| q.status != "done")
-            .collect();
-
-        if active_entries.is_empty() {
-            body.spawn((
-                BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", 12.5, TEXT_MUTED),
-            ));
-        } else {
-            for q in active_entries {
-                let (badge, badge_color) = status_badge(&q.status);
+            if active_entries.is_empty() {
                 body.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::all(Val::Px(8.0)),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(3.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(BG_CARD),
-                    BorderColor::all(BORDER_DIM),
-                ))
-                .with_children(|card| {
-                    card.spawn((
-                        BitmapText::label(format!("{badge} {}", q.title), 13.0, badge_color).wrapped(480.0),
+                    BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", 12.0, list_green)
+                        .wrapped(wrap_w),
+                ));
+            } else {
+                for q in active_entries {
+                    let (badge, badge_color) = status_badge(&q.status);
+                    body.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::bottom(Val::Px(6.0)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(2.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            BitmapText::label(format!("{badge} {}", q.title), 12.0, badge_color)
+                                .wrapped(wrap_w),
+                        ));
+                        if !q.location.is_empty() {
+                            card.spawn((
+                                BitmapText::label(format!("Vị trí: {}", q.location), 11.5, TEXT_GOLD)
+                                    .wrapped(wrap_w),
+                            ));
+                        }
+                        if !q.desc.is_empty() {
+                            card.spawn((
+                                BitmapText::label(q.desc.clone(), 11.5, list_green)
+                                    .wrapped(wrap_w),
+                            ));
+                        }
+                    });
+                }
+            }
+        }
+        QuestTab::Personal => {
+            if state.notes.is_empty() {
+                body.spawn((
+                    BitmapText::label("Chưa có ghi chú cá nhân nào.", 12.0, list_green)
+                        .wrapped(wrap_w),
+                ));
+            } else {
+                for note in &state.notes {
+                    body.spawn((
+                        BitmapText::label(note.clone(), 12.0, list_green)
+                            .wrapped(wrap_w),
                     ));
-                    if !q.location.is_empty() {
-                        card.spawn((
-                            BitmapText::label(format!("Vị trí: {}", q.location), 12.0, TEXT_GOLD).wrapped(480.0),
-                        ));
-                    }
-                    if !q.desc.is_empty() {
-                        card.spawn((
-                            BitmapText::label(q.desc.clone(), 12.0, TEXT_MAIN).wrapped(480.0),
-                        ));
-                    }
-                });
+                }
+            }
+        }
+        QuestTab::Bulletin => {
+            let done_entries: Vec<&ClientQuestEntry> = state
+                .entries
+                .iter()
+                .filter(|q| q.status == "done")
+                .collect();
+            if done_entries.is_empty() {
+                body.spawn((
+                    BitmapText::label("Chưa có nhiệm vụ nào hoàn thành.", 12.0, list_green)
+                        .wrapped(wrap_w),
+                ));
+            } else {
+                for q in done_entries {
+                    body.spawn((
+                        BitmapText::label(format!("[Hoàn thành] {}", q.title), 12.0, TEXT_CYAN)
+                            .wrapped(wrap_w),
+                    ));
+                }
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn quest_state_commit_incoming_marks_dirty() {
+        let mut st = QuestJournalState::default();
+        st.push_incoming_quest("active|Nhiệm vụ A|Ba Lăng|Nói chuyện với Dã Tẩu");
+        st.push_incoming_note("Ghi chú 1");
+        st.commit_incoming();
+        assert!(st.dirty);
+        assert_eq!(st.entries.len(), 1);
+        assert_eq!(st.notes, vec!["Ghi chú 1"]);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn quest_layout_matches_shxt_2006_ini() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let layout = QuestLayout::load(&files);
+        assert_eq!((layout.main.w, layout.main.h), (433.0, 300.0));
+        assert_eq!((layout.page.w, layout.page.h), (397.0, 255.0));
+        assert_eq!((layout.close.rect.x, layout.close.rect.y, layout.close.rect.w, layout.close.rect.h), (209.0, 277.0, 205.0, 19.0));
+        assert_eq!((layout.bulletin.rect.x, layout.bulletin.rect.w), (19.0, 133.0));
+        assert_eq!((layout.system.rect.x, layout.system.rect.w), (152.0, 129.0));
+        assert_eq!((layout.personal.rect.x, layout.personal.rect.w), (281.0, 129.0));
+        assert_eq!((layout.delete.rect.x, layout.delete.rect.y, layout.delete.rect.w), (1.0, 235.0, 191.0));
+        assert_eq!((layout.save.rect.x, layout.save.rect.y, layout.save.rect.w), (1.0, 235.0, 191.0));
+    }
 }
