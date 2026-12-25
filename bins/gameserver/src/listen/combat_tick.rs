@@ -1160,6 +1160,96 @@ pub(super) fn spawn_skill_missiles_delayed(
     }
 }
 
+/// Scheduled targeted NPC skill cast released at `IsReachFrame(60)` (`KNpc::OnSkill` `0x0809bdb0`),
+/// re-reading the caster's and target's live positions at release time instead of frame 0.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSkillCast {
+    pub acct: String,
+    pub world_id: i32,
+    pub skill_id: u16,
+    pub skill_lv: i32,
+    pub resolved: crate::player::SkillDef,
+    pub target_npc_id: u32,
+    pub aim_x: i32,
+    pub aim_y: i32,
+    pub player_ar: i32,
+    pub seed: u64,
+    pub uses_ar: bool,
+    pub phys_base: i32,
+    pub elem_base: i32,
+    pub elem: Option<crate::player::SkillElement>,
+    pub eval_dmg: crate::player::EvaluatedSkillDamage,
+    pub prev_temps: [i32; 3],
+    pub fire_tick: u64,
+}
+
+/// Fires any due `PendingSkillCast` using the caster's and target's **live** positions
+/// at `IsReachFrame(60)`, matching `KNpc::OnSkill` (`0x0809bdb0`).
+pub(super) fn tick_pending_casts(world: &World, now: u64) {
+    let due: Vec<PendingSkillCast> = {
+        let mut guard = world.pending_casts.lock().expect("pending_casts");
+        if guard.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut keep = Vec::new();
+        for c in guard.drain(..) {
+            if now >= c.fire_tick {
+                ready.push(c);
+            } else {
+                keep.push(c);
+            }
+        }
+        *guard = keep;
+        ready
+    };
+
+    for c in due {
+        let caster_pos = {
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&c.acct).and_then(|a| a.role.as_ref()) else {
+                continue;
+            };
+            if role.stats.is_dead() || role.world != c.world_id {
+                continue;
+            }
+            (role.x, role.y)
+        };
+        let (tx, ty) = {
+            let npcs = world.npcs.lock().expect("npcs");
+            npcs.iter()
+                .find(|n| n.id == c.target_npc_id && n.world == c.world_id && !n.state.is_dead())
+                .map(|n| (n.x, n.y))
+                .unwrap_or((c.aim_x, c.aim_y))
+        };
+        spawn_skill_missiles(
+            world,
+            &c.acct,
+            c.world_id,
+            c.skill_id,
+            caster_pos.0,
+            caster_pos.1,
+            caster_pos.0,
+            caster_pos.1,
+            tx,
+            ty,
+            Some(c.target_npc_id),
+            c.skill_lv,
+            &c.resolved,
+            c.player_ar,
+            c.seed,
+            c.uses_ar,
+            c.phys_base,
+            c.elem_base,
+            c.elem,
+            &c.eval_dmg,
+            c.prev_temps,
+            0,
+            now,
+        );
+    }
+}
+
 /// Scheduled child-skill strike for `SkillStyle == 1` melee skills:
 /// - `MisslesForm == 8`: `DoBlurAttack` (`0x0809bed0`) / `OnSpecial1` (`0x0809cae0`)
 /// - `MisslesForm == 11`: `OnRunAttack` (`0x0809b880`)
