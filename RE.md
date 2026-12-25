@@ -763,11 +763,12 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KMissle::PrePareFly()` | `0x0808d470` | `RollBack`: tính mốc quay đầu `start + (life - start) / 2`; đạn đảo hướng đúng một lần tại mốc này. | `listen/combat_tick.rs` (`MOVE_ROLL_BACK`) |
 | `KSkill::CastExtractiveLineMissle(...)` | `0x08106c30` | `Parabola`: `HeightSpeed = (khoảng cách / Speed - 1) * Zacc / 2`. Mỗi tick `Height += HeightSpeed`, `HeightSpeed -= Zacc`, `Z = Height >> 10`. | `listen/combat_tick.rs` (`spawn_skill_missiles`, `MOVE_PARABOLA`) |
 | `KMissle::CheckCollision()` | `0x0808ca60` | `Z > 20`: không va chạm. `Z < 1`: đạn biến mất, chỉ nổ khi `AutoExplode != 0`. Rust chỉ áp dụng cho `Parabola`. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KSkill::CastSpread(...)` | `0x08105f00` | Đạn thứ `i` lệch `(i - ChildSkillNum / 2) * Param1` bước, một vòng có 64 bước. Rust áp dụng cho 341 và 342. | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
-| `KMissle::Activate()` | `0x0808de30` | Đạn mất, không có sự kiện, khi người đánh thoát, đổi map, đổi phe hoặc đổi chế độ PK. `FlyEvent` chạy khi `(life - start) % FlyEventTime == 0`, gồm cả tick bay đầu tiên. Rust áp dụng phần phe, PK và tick đầu cho skill Đường Môn. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KMissle::ProcessCollision(...)` | `0x0808c950` | Bộ đếm `DamageInterval` bắt đầu khi có va chạm. Lần tiếp theo ở tick `t + d + 1`. Rust áp dụng cho skill Đường Môn. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KSkill::Cast(...)` | `0x08105b70` | Dispatch chặt theo `m_eSkillStyle`: chỉ `SKILL_SS_Missles` (`SkillStyle == 0`) mới vào `CastMissles`. Rust dùng chung cho mọi phái qua `SkillDef::uses_server_missiles()` (loại `SkillStyle != 0`, `BaseSkill == 0`, `ClientSend`, buff/heal và bùa). | `player.rs` (`uses_server_missiles`), `listen/commands.rs`, `listen/combat_tick.rs` |
+| `KSkill::CastSpread(...)` | `0x08105f00` | Đạn thứ `i` lệch `(i - ChildSkillNum / 2) * Param1` bước (chia nguyên `n / 2`), một vòng có 64 bước; `skill_param1_v`/`skill_param2_v` ghi đè `Param1`/`Param2` theo cấp. Áp dụng chung server & client (#252, #336). | `player.rs` (`resolved_at_level`), `listen/combat_tick.rs`, `client/src/jx_features.rs` |
+| `KMissle::Activate()` | `0x0808de30` | Đạn mất, không có sự kiện, khi người đánh thoát, đổi map, đổi phe hoặc đổi chế độ PK. `FlyEvent` chạy khi `(life - start) % FlyEventTime == 0`, gồm cả tick bay đầu tiên. Rust áp dụng chung cho mọi đạn `exact` (#252). | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::ProcessCollision(...)` | `0x0808c950` | Bộ đếm `DamageInterval` bắt đầu khi có va chạm. Lần tiếp theo ở tick `t + d + 1`. Rust áp dụng chung cho mọi đạn `exact` (#252). | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::DoCollision()` | `0x0808c670` | `CollideEvent` chạy một lần cho mỗi bước va chạm. Đạn xuyên qua hai ô có quái gọi hai lần, kể cả trong cùng một tick. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KSkill::CastZone(...)` | `0x08107340` | `Zone`, `AtTarget`, `AtFirer`: `ChildSkillNum = n` tạo lưới `n x n` cách nhau 32 px, góc đầu lùi `n * 32 / 2` px. Khi sự kiện gọi từ đạn, tâm lưới là vị trí của đạn. Rust áp dụng cho skill Đường Môn. | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
+| `KSkill::CastZone(...)` | `0x08107340` | `Zone`, `AtTarget`, `AtFirer`: kiểm tra `m_bBaseSkill != 0`, `ChildSkillNum = n` tạo lưới `n x n` cách nhau 32 px, góc đầu lùi `n * 32 / 2` px. Khi sự kiện gọi từ đạn, tâm lưới là vị trí của đạn. Rust áp dụng chung cho mọi đạn `exact` (#252). | `listen/combat_tick.rs` (`spawn_skill_missiles`) |
 | `KSkill::CastMissles(...)` | `0x081039e0` | `SKILL_MF_AtFirer`: đạn nằm tại chân người đánh, không cần mục tiêu. Năm bẫy Đường Môn (303, 345, 347, 349, 351) dùng dạng này với `MoveKind = 0`: nằm yên đến khi quái vào phạm vi va chạm rồi gọi `CollideEvent`, hết giờ thì mất và không nổ. Rust đặt cả năm bẫy cách 2 ô trước mặt người đánh theo quyết định của chủ dự án (khác bản gốc). | `listen/commands.rs` (`lay_trap`), `listen/combat_tick.rs` (`LaidTrap`) |
 | `KMissle::CheckBeyondRegion(dx, dy)` | `0x0808c1d0` | Kiểm tra vùng mới khi đạn bước qua ranh giới `16×32` ô; trả `0` khi `nNewRegion < 0` (xóa đạn sạch, không kích hoạt sát thương va chạm). | `listen/combat_tick.rs` (`is_in_loaded_region`) |
 
@@ -963,3 +964,37 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - Bản gốc không có dòng "Thời gian giãn cách", "Số chiêu thức" và "Thời gian duy trì".
 - Bỏ phần chỉ có ở kỹ năng cấp 120: `skill_desc` và `skill_appendskill`.
 - Server gửi cấp cộng thêm từ trang bị bằng dòng `skill_bonus`, theo cùng cách tính với `effective_skill_level`.
+
+---
+
+## Phần 18 - Chiêu cận chiến `SkillStyle = 1` gọi skill con và đánh nhiều đòn (`#318`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::CastMeleeSkill(pSkill)` | `0x0809bfa0` | Dispatch theo `m_eMisslesForm`: `8` → `DoBlurAttack`, `11` → `DoRunAttack`, `12` → `DoManyAttack`. `ChildSkillId` là ID skill con trong `Skills.txt`, không phải `Missles.txt`. | `player.rs` (`melee_child_skill`, pass 2 `PlayerTables::load`), `listen/commands.rs` |
+| `KNpc::DoManyAttack()` | `0x0809bb10` | Lặp `m_SpecialSkillStep < m_nChildSkillNum`; mỗi bước đặt `nTotalFrame = max(GetMissleGenerateTime(step), 1)`. | `player.rs` (`melee_step_frames`), `listen/commands.rs`, `client/src/hud_ui.rs` (`melee_combo_interval_secs`) |
+| `KNpc::OnManyAttack()` | `0x0809c680` | Hết frame thì gọi `KSkill::Cast` cho skill con ở cấp của skill cha (thuộc tính, số đạn và cách xếp lấy từ skill con), tăng `m_SpecialSkillStep` và gọi lại `DoManyAttack`. | `listen/combat_tick.rs` (`tick_pending_melee`) |
+| `KNpc::DoBlurAttack()` | `0x0809bed0` | Tính `nTotalFrame = max((m_AttackFrame * 100) / max(max(aspd_yan, aspd_yin) + 100, 1), 1)`. | `listen/commands.rs` (`missles_form == 8`) |
+| `KNpc::OnSpecial1()` | `0x0809cae0` | Tại mốc `IsReachFrame(this, 60)` (`0x3c`), cast skill con ở cấp của skill cha. | `listen/commands.rs` (`missles_form == 8`), `listen/combat_tick.rs` (`tick_pending_melee`) |
+| `KNpc::OnRunAttack()` | `0x0809b880` | Chờ `uVar1 <= GetMissleGenerateTime(0)` rồi mới cast skill con ở cấp của skill cha (`GetMissleGenerateTime(0) + 2` khung). | `listen/commands.rs` (`missles_form == 11`), `listen/combat_tick.rs` (`tick_pending_melee`) |
+| `KSkill::GetMissleGenerateTime(nNo)` | `0x08100bd0` | `SAMETIME` (`1`) = `WaitTime + MslsGenerateData`; `ORDER` (`2`) = `WaitTime + nNo * MslsGenerateData`; hỗ trợ `RANDONORDER` (`3`), `RANDONSAME` (`4`), `CENTEREXTENDLINE` (`5`). | `player.rs` (`missle_generate_time`), `client/src/hud_ui.rs` (`melee_combo_interval_secs`) |
+
+---
+
+## Phần 19 - Điều kiện mục tiêu, vũ khí, ngựa và kiểu thi triển (`#249`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KSkill::CanCastSkill(nLauncher, &nParam1, &nParam2)` | `0x08101010` | **Tọa độ (`nParam1 != -1`):** `TargetSelf` ghi đè mục tiêu về chính mình; ngược lại `TargetOnly` từ chối (`0`). **Thực thể (`nParam1 == -1`):** `TargetSelf` + `relation_self` cho qua; ngược lại `TargetNoNpc` chặn `m_Kind != 1`; `TargetEnemy` + `relation_enemy` cho qua; `TargetAlly` chặn dialoger (`m_Kind == 2`), nhận `relation_ally` / `relation_self` (khi có `TargetSelf`) / `relation_none` (khi có `TargetOther`). **Vũ khí (`m_nEquiptLimited`):** `-2` bất kỳ; `detail == 0 && particular == 6` hoặc `detail == -1` → `-1` (tay không); `detail == 1` → `particular + 100`. **Ngựa (`m_nHorseLimited`):** `0` bất kỳ, `1` cấm cưỡi ngựa, `2` bắt buộc cưỡi ngựa, giá trị khác từ chối. **Tầm đánh:** `SkillStyle == 0` với `MisslesForm` trong `{0, 5, 6}` (bitmask `0x61`), hoặc `{1, 2}` (`0x06`) khi `TargetOnly && target_is_entity`, hoặc `{3}` (`0x08`) khi `Param1 == 1`; `SkillStyle` `2`/`4` luôn kiểm tra tầm. | `player.rs` (`check_target`, `check_weapon`, `check_horse`, `checks_cast_range`), `listen/commands.rs` (`attack`, `attack_player_target`, `aura`) |
+| `KNpc::DoSkill(nX, nY)` | `0x0809c320` | Chặn `m_FightMode == 0` nếu skill không cho dùng trong vùng an toàn; gọi `CanCastSkill` trước khi trừ chi phí (`Cost`); chỉ dispatch `SkillStyle < 5` hoặc `0x0e` qua `DoOrdinSkill` (và `0x0d` qua vtable riêng). | `listen/commands.rs` |
+| `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | `SkillStyle == 1` gọi `CastMeleeSkill`; ngược lại chọn `do_attack` (`IsPhysical != 0`) hoặc `do_magic` (`IsPhysical == 0`). | `listen/commands.rs` |
+
+- **`TargetObj`:** Không được kiểm tra trong `CanCastSkill` (`0x08101010`), `DoSkill` (`0x0809c320`) hay `DoOrdinSkill` (`0x0809c160`), và `data/client/settings/skills.txt` có **0** dòng `TargetObj=1` → không thêm chốt giả cho đồ vật.
+- **Lệnh `aura`:** Tắt (`aura 0`) luôn được phép dù sai vũ khí/ngựa; bật phải qua `check_horse` và `check_weapon`.
+- **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
+  - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
+  - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
