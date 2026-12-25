@@ -1641,12 +1641,35 @@ impl PlayerTables {
 
 /// Canonical official VLTK 1 skill IDs for all 10 sects (matching `skills_table.lua` & F5 grid order).
 
+/// Numeric faction id (`0..=9`, matching `KFaction::GetID` / `GetLastFactionNumber`), or `-1` if unknown.
+pub fn faction_id(faction: &str) -> i32 {
+    match faction.trim().to_ascii_lowercase().as_str() {
+        "少林派" | "shaolin" => 0,
+        "天王帮" | "tianwang" => 1,
+        "唐门" | "tangmen" => 2,
+        "五毒教" | "wudu" => 3,
+        "峨嵋派" | "emei" => 4,
+        "翠烟门" | "cuiyan" => 5,
+        "丐帮" | "gaibang" => 6,
+        "天忍教" | "tianren" => 7,
+        "武当派" | "wudang" => 8,
+        "昆仑派" | "kunlun" => 9,
+        _ => -1,
+    }
+}
+
+/// Checks `KPlayerFaction::AddFaction(series, faction_id)` (`0x080d9a10`):
+/// `series` in `0..=4` and `series * 2 <= faction_id < series * 2 + 2`.
+pub fn faction_matches_series(series: u8, fid: i32) -> bool {
+    series <= 4 && (series as i32 * 2..series as i32 * 2 + 2).contains(&fid)
+}
+
 /// Alignment/camp from sect faction: 1 = Chính phái, 2 = Tà phái, 3 = Trung lập, 0 = chưa nhập phái.
 pub fn faction_camp(faction: &str) -> i32 {
-    match faction.trim() {
-        "少林派" | "峨嵋派" | "丐帮" | "武当派" | "Shaolin" | "Emei" | "Gaibang" | "Wudang" => 1,
-        "五毒教" | "天忍教" | "Wudu" | "Tianren" => 2,
-        "天王帮" | "唐门" | "翠烟门" | "昆仑派" | "Tianwang" | "Tangmen" | "Cuiyan" | "Kunlun" => 3,
+    match faction_id(faction) {
+        0 | 4 | 6 | 8 => 1,
+        3 | 7 => 2,
+        1 | 2 | 5 | 9 => 3,
         _ => 0,
     }
 }
@@ -1883,6 +1906,8 @@ pub struct CharacterStats {
     pub move_state: MoveState,
     pub skills: Vec<PlayerSkill>,
     pub faction: String,
+    /// Last joined faction id (`KPlayerFaction::m_nLastAddFaction` / `nLastSect`), `-1` if never joined.
+    pub last_faction: i32,
     pub camp: i32,
     pub cur_camp: i32,
     pub rank: i32,
@@ -2105,6 +2130,7 @@ impl CharacterStats {
                 PlayerSkill { id: 2, level: 1, exp: 0 },  // 远程物理攻击
             ],
             faction: String::new(),
+            last_faction: -1,
             camp: 0,
             cur_camp: 0,
             rank: 0,

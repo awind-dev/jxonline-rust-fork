@@ -1257,7 +1257,7 @@ fn register_jx_api(st: &LuaState) {
         ("BT_GetGameData", cb_noop_zero),
         ("AddNote", cb_add_note),
         ("GetLastFactionNumber", cb_get_last_faction_number),
-        ("SetLastFactionNumber", cb_noop_zero),
+        ("SetLastFactionNumber", cb_set_last_faction_number),
         ("AddOwnExp", cb_add_own_exp),
         ("AddRepute", cb_add_repute),
         ("GetRepute", cb_get_repute),

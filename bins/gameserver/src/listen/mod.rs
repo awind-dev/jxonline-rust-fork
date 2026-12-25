@@ -443,6 +443,7 @@ impl Role {
             attr_points: self.stats.attr_points,
             skill_points: self.stats.skill_points,
             faction: self.stats.faction.clone(),
+            last_faction: self.stats.last_faction,
             camp: self.stats.camp,
             // A party changes cur_camp only while it lasts; parties are not saved (spec R7).
             cur_camp: if self.team_id != 0 { self.stats.camp } else { self.stats.cur_camp },
@@ -541,6 +542,7 @@ impl Role {
         stats.attr_points = data.attr_points.max(0);
         stats.skill_points = data.skill_points.max(0);
         stats.faction = data.faction.clone();
+        stats.last_faction = data.last_faction;
         stats.camp = data.camp;
         stats.cur_camp = data.cur_camp;
         if stats.camp == 0 && !stats.faction.is_empty() {

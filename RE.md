@@ -998,3 +998,18 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Đổi phe môn phái và lưu `nLastSect` (`#277`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaChangePlayerFaction` (`SetFaction`) | `0x0812a860` | Luôn gọi `LeaveCurFaction` trước. Chuỗi rỗng trả `1`. Chuỗi khác rỗng gọi `AddFaction(char*)` và trả `0`/`1`. | `lua_vm/api/player.rs` (`cb_set_faction`) |
+| `KPlayer::LeaveCurFaction` | `0x080c3050` | Đặt `m_nCurFaction = -1` (giữ `m_nLastAddFaction`), gọi `KNpc::SetCamp(4)` (`camp_free`) và đồng bộ client. | `cb_set_faction` (`faction.clear()`, `camp = 4`, `cur_camp = 4`) |
+| `KPlayer::AddFaction` (chuỗi / số) | `0x080c3130` / `0x080c30b0` | Gọi `KPlayerFaction::AddFaction(series, fid)` (`0x080d9b40` / `0x080d9a10`): kiểm tra `0 <= series <= 4` và `series * 2 <= fid < series * 2 + 2`. Thành công: cập nhật `m_nCurFaction`, `m_nLastAddFaction` (`+0x25ce8`), `SetCamp(GetGurFactionCamp())`, đồng bộ client, trả `1`. | `player.rs` (`faction_id`, `faction_matches_series`, `faction_camp`) |
+| `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
+| `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
+| `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |

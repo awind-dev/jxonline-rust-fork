@@ -96,6 +96,7 @@ mod tests {
             attr_points: 5,
             skill_points: 1,
             faction: "唐门".into(),
+            last_faction: 2,
             camp: 3,
             cur_camp: 3,
             rank: 0,
@@ -258,6 +259,20 @@ mod tests {
         let mut json = serde_json::to_value(sample_role()).unwrap();
         json.as_object_mut().unwrap().remove("world_stat");
         assert_eq!(serde_json::from_value::<RoleData>(json).unwrap().world_stat, 0);
+    }
+
+    #[test]
+    fn last_faction_round_trips_and_defaults_to_minus_one_for_legacy_json() {
+        let mut role = sample_role();
+        role.faction.clear();
+        role.last_faction = 2;
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.last_faction, 2);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("last_faction");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.last_faction, -1);
     }
 
     #[test]
