@@ -839,7 +839,7 @@ impl SkillDef {
 
     fn detect_element_from_attrs(
         attrs: &HashMap<String, (i32, i32, i32)>,
-        skill_id: u16,
+        _skill_id: u16,
     ) -> Option<SkillElement> {
         let has_nonzero = |key: &str| {
             attrs
@@ -858,10 +858,7 @@ impl SkillDef {
         if has_nonzero("lightingdamage_v") || has_nonzero("addlightingdamage_v") || has_nonzero("addlightingmagic_v") {
             return Some(SkillElement::Light);
         }
-        if has_nonzero("magicdamage_v") || has_nonzero("addphysicsmagic_v") || has_nonzero("magicdamage_p") {
-            return Self::element_effect(skill_id);
-        }
-        Self::element_effect(skill_id)
+        None
     }
 
     pub fn evaluate_skill_damage(
@@ -959,23 +956,12 @@ impl SkillDef {
         }
         let Some(d) = sdef else {
             let total = (base_dmg + lv * 8).max(1);
-            let elem = Self::element_effect(skill_id);
-            return if elem.is_some() {
-                EvaluatedSkillDamage {
-                    phys_dmg: 0,
-                    elem_dmg: total,
-                    elem,
-                    is_outer: false,
-                    ..Default::default()
-                }
-            } else {
-                EvaluatedSkillDamage {
-                    phys_dmg: total,
-                    elem_dmg: 0,
-                    elem: None,
-                    is_outer: true,
-                    ..Default::default()
-                }
+            return EvaluatedSkillDamage {
+                phys_dmg: total,
+                elem_dmg: 0,
+                elem: None,
+                is_outer: true,
+                ..Default::default()
             };
         };
         // Pure curse/debuff skills (e.g. 72 Xuyên Tâm Độc Thích, 73 Vạn Độc Thực Tâm, 390 Đoạn Cân Hủ Cốt,
@@ -1145,12 +1131,11 @@ impl SkillDef {
                     poison_interval = if v3 > 0 { v3 as u64 } else { 10 };
                     poison_ticks = 60u64.div_ceil(poison_interval).clamp(1, 255) as u8;
                 }
-                let contrib = if is_outer {
-                    v1 * (poison_ticks.max(1) as i32) / 4
-                } else {
-                    v1
-                };
-                elem_dmg += contrib.max(1);
+                // Poison is damage-over-time (`poison_dmg` per `poison_interval` for `poison_ticks`);
+                // outer poison skills must not fold a tick fraction into instant `elem_dmg`.
+                if !is_outer {
+                    elem_dmg += v1;
+                }
             }
         }
         // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated,
@@ -1209,7 +1194,8 @@ impl SkillDef {
         let has_stun_only = stun_frames > 0
             || attrs.get("stun_p").is_some_and(|(v1, _, _)| *v1 > 0)
             || attrs.get("stun_v").is_some_and(|(v1, _, _)| *v1 > 0);
-        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only {
+        let has_poison = poison_dmg > 0;
+        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only && !has_poison {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
             } else {
@@ -1272,26 +1258,6 @@ impl SkillDef {
             series: d.series,
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             ..Default::default()
-        }
-    }
-
-    pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
-        match skill_id {
-            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng, Côn Lôn bùa làm chậm)
-            56 | 57 | 80 | 82 | 88 | 90 | 91 | 99..=111 | 174 | 175 | 328 | 336 | 337 | 345 | 380 | 1061..=1065 => {
-                Some(SkillElement::Cold)
-            }
-            // Poison / DoT (Ngũ Độc & bùa Ngũ Độc, Đường Môn độc)
-            45 | 54 | 55 | 63..=76 | 302 | 303 | 351 | 353 | 355 | 384 | 390 | 1066 | 1067 | 1069..=1072 => {
-                Some(SkillElement::Poison)
-            }
-            // Lightning / Stun (Thiếu Lâm Sư Tử Hống, Thiên Vương Đoạn Hồn Thích, Võ Đang, Côn Lôn, Đường Môn lôi)
-            20 | 40 | 153..=190 | 349 | 365 | 368 | 372 | 375 | 392 | 393 | 394 | 1078..=1081 => {
-                Some(SkillElement::Light)
-            }
-            // Fire / Burn (Cái Bang, Thiên Nhẫn & bùa Thiên Nhẫn, Đường Môn hỏa)
-            116..=150 | 347 | 357 | 359 | 361 | 362 | 364 | 391 | 1073..=1077 => Some(SkillElement::Fire),
-            _ => None,
         }
     }
 }
@@ -1967,6 +1933,16 @@ pub struct PortalPos {
     pub remaining_frames: i32,
 }
 
+/// Session-only death/temporary revival point (`KPlayer::m_sDeathRevivalPos`).
+/// Initialized from `rev_pos` on login; NOT persisted in `RoleData`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeathRevPos {
+    pub world: i32,
+    pub rev_id: i32,
+    /// Resolved MPS `(x, y)` coordinates when set via `SetTempRevPos` or lookup.
+    pub mps: Option<(i32, i32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1998,6 +1974,8 @@ pub struct CharacterStats {
     pub sex: i32,
     pub cash: i32,
     pub rev_pos: (i32, i32),
+    /// Session-only death revival point (`KPlayer::m_sDeathRevivalPos`); `None` uses `rev_pos`.
+    pub death_rev_pos: Option<DeathRevPos>,
     pub fight_state: i32,
     /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
@@ -2219,6 +2197,7 @@ impl CharacterStats {
             sex: 0,
             cash: 0,
             rev_pos: (53, 0),
+            death_rev_pos: None,
             fight_state: 0,
             tasks: HashMap::new(),
             task_temps: HashMap::new(),
@@ -5385,7 +5364,9 @@ mod tests {
         assert!(ev_outer.is_outer);
         assert_eq!(ev_inner.phys_dmg, 0, "inner skill should not scale outer physical weapon damage");
         assert!(ev_outer.phys_dmg > 0, "outer skill should scale physical weapon damage");
-        assert!(ev_inner.elem_dmg > 0 && ev_outer.elem_dmg > 0);
+        assert!(ev_inner.elem_dmg > 0);
+        assert!(ev_outer.poison_dmg > 0 && ev_outer.poison_ticks > 0);
+        assert_eq!(ev_outer.elem_dmg, 0, "outer poison must be DoT only, not added to instant elem_dmg");
         // In SHXT 2006 wudu.lua (`dusha_zhang`), poisondamage_v interpolates from {1,2} to {20,26} => floor(2 + 24*4/19) = 7 at lv.5
         assert_eq!(ev_inner.poison_dmg, 7);
 
@@ -7330,5 +7311,28 @@ mod tests {
             s353.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Vanish, 20),
             Some((354, 20))
         );
+    }
+
+    #[test]
+    fn issue_302_detect_element_uses_attrs_not_skill_id() {
+        // Skill ID 153 (traditionally lightning) with NO element attributes must return None.
+        let empty = HashMap::new();
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 153), None);
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 63), None);
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 116), None);
+
+        // Missing SkillDef must not guess element from skill ID either.
+        let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
+        let ev = SkillDef::evaluate_skill_damage(&root, None, 63, 40, 5, 1);
+        assert_eq!(ev.elem, None);
+        assert_eq!(ev.elem_dmg, 0);
+        assert_eq!(ev.phys_dmg, 40 + 5 * 8);
+        assert_eq!(ev.stun_pct, 0);
+        assert_eq!(ev.stun_frames, 0);
+
+        // Attribute-driven detection still works regardless of skill ID.
+        let mut attrs = HashMap::new();
+        attrs.insert("poisondamage_v".to_string(), (10, 50, 10));
+        assert_eq!(SkillDef::detect_element_from_attrs(&attrs, 9999), Some(SkillElement::Poison));
     }
 }

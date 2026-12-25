@@ -494,7 +494,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetTeam` | `LuaGetTeamId` | `0x8127600` | ✅ Có | `cb_get_team` |
 | `GetTeamMember` | `LuaGetTeamMemberId` | `0x8127510` | ✅ Có | `cb_get_team_member` |
 | `GetLeadLevel` | `LuaGetPlayerLeadLevel` | `0x8124c00` | ✅ Có | `cb_get_lead_level` |
-| `GetName` | `LuaGetPlayerName` | `0x8124d50` | ✅ Có | `cb_get_name` |
+| `GetName` | `LuaGetPlayerName` | `0x8124d50` | ✅ Có | `cb_get_name` (`ScriptPlayerView::name`; `nil` khi không có người chơi) |
 | `SubWorldIdx2ID` | `LuaSubWorldIndexToID` | `0x811da90` | ✅ Có | `cb_subworld_idx2id` |
 | `SubWorldID2Idx` | `LuaSubWorldIDToIndex` | `0x8119b80` | ✅ Có | `cb_subworld_id2idx` |
 | `ST_SyncMiniMapObj` | `LuaST_SyncMiniMapObj` | `0x81d6010` | ✅ Có | `cb_st_sync_minimap_obj` |
@@ -1144,3 +1144,41 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 | `KPlayerChat::SendSystemInfo(...)` | `0x081df070` | Cắt tối đa `256` byte (`0x100`). Khi arg 1 (`nType`) bằng `0`, duyệt `GetFirstPlayer()`/`GetNextPlayer()` gửi **tất cả người chơi online** trên gameserver (không lọc theo bản đồ). Khi `nType == 1`, chỉ gửi 1 người (`arg 2`). | `listen/mod.rs` (`broadcast_all_online`), `listen/commands.rs` (`apply_mission_and_npc_ops_depth`) |
 | `LuaAddGlobalNews(lua_State*)` | `0x081325c0` | Gói tin `0x63`/`0x05`, byte loại tin `0x00` (tin thường), cắt chuỗi tối đa `300` byte (`0x12c`) bằng `g_StrCpyLen`, gọi `KNewProtocolProcess::BroadcastGlobal` (`0x0808e9d0`), trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_news`) -> `BroadcastOp::GlobalNews` (`news 0 <msg>`) |
 | `LuaAddGlobalCountNews(lua_State*)` | `0x081323e0` | Gói tin `0x63`/`0x05`, byte loại tin `0x01` (tin đếm), tham số `count` (arg 2; thiếu hoặc `<= 0` đặt thành `1`), cắt chuỗi tối đa `300` byte (`0x12c`), gọi `BroadcastGlobal`, trả `0`. | `lua_vm/api/dialog.rs` (`cb_add_global_count_news`) -> `BroadcastOp::GlobalCountNews` (`news 1 <count> <msg>`) |
+
+---
+
+## `LuaGetPlayerName` / `GetName` (`#293`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaGetPlayerName(lua_State*)` | `0x08124d50` | Gọi `GetPlayerIndex(L)`. Nếu `idx > 0`, đẩy `Player[idx].m_PlayerName` (stride `0x28844`, offset `0x25c88`) bằng `lua_pushstring` và trả `1`. Nếu `idx <= 0`, đẩy `nil` (`lua_pushnil`) và trả `1`. | `lua_vm/api/misc.rs` (`cb_get_name`), đọc từ `ScriptPlayerView::name` |
+| `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global Lua `PlayerIndex` (chuỗi tại `0x0824a7b5`), kiểm tra `1 <= idx <= 0x4af` (`1199`) và tính hợp lệ của `Player[idx]`, ngược lại trả `-1`. | `lua_vm/mod.rs` (truyền tên theo nhân vật hiện tại; `String::new()` khi không có người chơi) |
+
+---
+
+## Biến task tạm (`KPlayerTask::ClearTempVar` / `task_temps`, `#288`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayerTask::GetClearVal(int)` | `0x080e3a40` | So sánh không dấu `id > 0xff` (`255`) thì trả `0`; ngược lại trả `nClear[id]` (256 phần tử `int`, `0x400` byte). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+| `KPlayerTask::SetClearVal(int, int)` | `0x080e3a60` | So sánh không dấu `id > 0xff` (`255`) thì bỏ qua; ngược lại ghi `nClear[id] = val`. | `lua_vm/api/player.rs` (`cb_set_task_temp`) |
+| `LuaSetTempTaskValue(lua_State*)` | `0x08130320` | Lấy `(id, val)` và `PlayerIndex`, nếu `idx > 0` gọi `SetClearVal(id, val)`. | `lua_vm/api/player.rs` (`cb_set_task_temp`) |
+| `LuaGetTempTaskValue(lua_State*)` | `0x081303f0` | Kiểm tra `id <= 255` rồi gọi `GetClearVal(id)` (ID âm cũng trả `0`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+| `KPlayerTask::ClearTempVar()` | `0x080e3cf0` | `memset(nClear, 0, 0x400)` — xóa toàn bộ 256 biến tạm về `0` (gọi qua `KPlayer::TaskClearTempVal` tại `0x080c2fc0`). | `listen/commands.rs` (`enter_role` xóa `task_temps` khi đăng nhập lại role trong bộ nhớ) |
+| `KPlayerTask::Save(TDBTaskData*, int)` | `0x080e3da0` | Chỉ duyệt `std::map` task thường ở offset `0x54c` (bỏ qua giá trị `0`), không lưu `nClear`. | `crates/jx-role/src/schema.rs` (bỏ trường `task_temps`), `listen/mod.rs` (`to_role_data` / `from_role_data`) |
+
+---
+
+## Tách điểm hồi sinh đăng nhập và hồi sinh khi chết (`SetRevPos` / `SetTempRevPos`, `#305`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaSetPlayerRevivalPos` (`SetRevPos`) | `0x0812b660` | `0` đối số: không đổi; `1` đối số: gọi `SetRevivalPos(-1, rev_id)` (bản đồ hiện tại); `>= 2` đối số: gọi `SetRevivalPos(world_id, rev_id)`. | `lua_vm/api/world.rs` (`cb_set_rev_pos`) |
+| `KPlayer::SetRevivalPos(int, int)` | `0x080c48c0` | Tra `GetRevivalPosFromId(world_id, rev_id, &pt)`. Thành công: cập nhật **cả** `m_sLoginRevivalPos` (`+0x10..0x1f`) và `m_sDeathRevivalPos` (`+0x20..0x2f`). Thất bại: khôi phục `m_sLoginRevivalPos.m_nSubWorldID` cũ, giữ nguyên cả hai điểm. | `lua_vm/api/world.rs` (`cb_set_rev_pos`), `player.rs` (`DeathRevPos`) |
+| `LuaSetDeathRevivalPos` (`SetTempRevPos`) | `0x08123ce0` | Chỉ sửa `m_sDeathRevivalPos` (`+0x20..0x2f`). `0` hoặc `2` đối số: không đổi. `1` đối số: tra `rev_id` trên bản đồ hiện tại; nếu lỗi fallback sang map `57`, tọa độ `(0xc720, 0x18f40)` = `(50976, 102208)`. `>= 3` đối số: ghi trực tiếp `(world, mps_x, mps_y)`. | `lua_vm/api/world.rs` (`cb_set_temp_rev_pos`), `listen/commands.rs` (hồi sinh khi chết dùng `death_rev_pos`, đăng nhập lại reset về `None` để dùng `rev_pos`) |

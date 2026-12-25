@@ -467,6 +467,7 @@ pub(super) fn run_role_script_arg(
             })
             .unwrap_or_default();
         ScriptPlayerView {
+            name: role.name.clone(),
             team,
             world: role.world,
             x: role.x,
@@ -556,6 +557,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
         missions,
         world_mission_values,
         world_mission_strings,
+        revive_positions: world.revive_positions.clone(),
     }
 }
 
@@ -580,6 +582,7 @@ pub(super) fn run_mission_script_hook(
         return;
     }
     let mut pv = ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: world_id,
         x: 0,
@@ -967,6 +970,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                     acct.clone(),
                     role.stats.timer_task_id,
                     ScriptPlayerView {
+                        name: role.name.clone(),
                         team: Default::default(),
                         world: role.world,
                         x: role.x,
@@ -1036,6 +1040,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
             continue;
         };
         let mut pv = ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: fire.world_id,
             x: 0,
@@ -1292,6 +1297,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         if let Some(existing) = record.role.as_mut() {
             if existing.name == role_name {
                 record.active_session = Some(session_id);
+                // Match `KPlayerTask::ClearTempVar`: a new login session starts with clean temp vars.
+                existing.stats.task_temps.clear();
+                // New login session resets death revival point back to login `rev_pos`.
+                existing.stats.death_rev_pos = None;
                 let min_cells = if world.indoor_worlds.contains(&existing.world) {
                     1
                 } else {
@@ -1702,6 +1711,88 @@ pub(super) fn format_potion_use_msg(tpl: &PotionTemplate) -> String {
     }
 }
 
+/// Applies a curse to every valid monster and hostile player within `curse_cells` around `(tx, ty)`.
+/// Returns `(world, "pcurse ...")` lines to broadcast after releasing locks.
+#[allow(clippy::too_many_arguments)]
+fn apply_curse_aoe(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    npcs: &mut [crate::combat::NpcInstance],
+    attacker_name: &str,
+    target_world: i32,
+    tx: i32,
+    ty: i32,
+    skill_id: u16,
+    skill_lv: i32,
+    curse: &crate::player::EvaluatedCurse,
+    curse_cells: i32,
+    primary_npc_idx: Option<usize>,
+    skip_player_key: Option<&str>,
+    now: u64,
+) -> Vec<(i32, String)> {
+    if let Some(pidx) = primary_npc_idx {
+        let primary = &mut npcs[pidx];
+        primary.apply_curse(now, curse);
+        if primary.aggro.is_none() {
+            primary.next_attack_tick = now + 8;
+            primary.aggro = Some(attacker_name.to_string());
+        }
+    }
+    if curse_cells > 0 {
+        for (idx, other) in npcs.iter_mut().enumerate() {
+            if Some(idx) == primary_npc_idx
+                || other.world != target_world
+                || other.kind != 0
+                || other.state.is_dead()
+            {
+                continue;
+            }
+            if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
+                continue;
+            }
+            other.apply_curse(now, curse);
+            if other.aggro.is_none() {
+                other.next_attack_tick = now + 10;
+                other.aggro = Some(attacker_name.to_string());
+            }
+        }
+    }
+
+    let mut pushes = Vec::new();
+    if curse_cells > 0 {
+        let hit_players: Vec<String> = if let Some(attacker) = accounts.get(attacker_name).and_then(|a| a.role.as_ref()) {
+            accounts
+                .iter()
+                .filter_map(|(k, a)| Some((k, a.role.as_ref()?)))
+                .filter(|(k, other)| {
+                    k.as_str() != attacker_name
+                        && Some(k.as_str()) != skip_player_key
+                        && other.world == target_world
+                        && !other.stats.is_dead()
+                        && other.stats.fight_state != 0
+                        && crate::pk::relation(attacker, other, k) == crate::pk::Relation::Enemy
+                        && crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let state_frames = curse.duration_frames.max(18) as i32;
+        for pkey in hit_players {
+            if let Some(target) = accounts.get_mut(&pkey).and_then(|a| a.role.as_mut()) {
+                target.status.apply_curse(now, curse);
+                target.stats.apply_skill_state(skill_id, skill_lv, state_frames);
+                target.stat_dirty = true;
+                let ids = active_visual_state_ids(target, &world.player_tables, now);
+                let phash = crate::team::fnv1a(&pkey);
+                pushes.push((target_world, format!("pcurse {phash} {}\n", format_curses_field(&ids))));
+            }
+        }
+    }
+    pushes
+}
+
 pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_hash: u32, skill_id: u16, now: u64) -> String {
     let mut accounts = world.accounts.lock().expect("accounts");
     let Some(target_key) = accounts
@@ -1843,10 +1934,13 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     // Apply curse/debuff BEFORE the damage so res-reduction curses take effect immediately.
     let is_curse_skill = sdef.is_some_and(|d| d.is_curse());
-    if let Some(d) = sdef.filter(|d| d.is_curse()) {
+    let curse_eval = sdef.filter(|d| d.is_curse()).map(|d| {
         let root = world.root.lock().expect("root");
         let curse = d.evaluate_curse(&root, skill_id, skill_lv);
-        target.status.apply_curse(now, &curse);
+        (curse, d.aoe_cells())
+    });
+    if let Some((ref curse, _)) = curse_eval {
+        target.status.apply_curse(now, curse);
         target
             .stats
             .apply_skill_state(skill_id, skill_lv, curse.duration_frames.max(18) as i32);
@@ -1994,6 +2088,27 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     } else {
         None
     };
+    let curse_pushes = if let Some((ref curse, curse_cells)) = curse_eval {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        apply_curse_aoe(
+            world,
+            &mut accounts,
+            &mut npcs,
+            attacker_name,
+            t_world,
+            t_x,
+            t_y,
+            skill_id,
+            skill_lv,
+            curse,
+            curse_cells,
+            None,
+            Some(target_key.as_str()),
+            now,
+        )
+    } else {
+        Vec::new()
+    };
     let splashed = if is_curse_skill || is_basic {
         Vec::new()
     } else {
@@ -2040,6 +2155,9 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     }
     if let Some(line) = t_curses_push {
         push_to_world_others(world, "", t_world, &line);
+    }
+    for (cw, cline) in curse_pushes {
+        push_to_world_others(world, "", cw, &cline);
     }
     if a_dead {
         push_to_world_others(world, "", a_world, &format!("pleave {attacker_hash}\n"));
@@ -3731,47 +3849,42 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.last_combat_tick = now;
 
                 // Target curse/debuff skills (bùa chú Ngũ Độc / Thiên Nhẫn / Côn Lôn):
-                // Apply persistent timed debuffs in AOE around the target without direct damage or AR miss.
+                // Apply persistent timed debuffs in AOE around the target (both monsters and hostile players)
+                // without direct damage or AR miss.
                 if let Some(d) = sdef.filter(|d| d.is_curse()) {
                     let curse = {
                         let root = world.root.lock().expect("root");
                         d.evaluate_curse(&root, skill_id, skill_lv)
                     };
-                    let curse_cells = aoe_cells;
-                    {
-                        let primary = &mut npcs[primary_idx];
-                        primary.apply_curse(now, &curse);
-                        if primary.aggro.is_none() {
-                            primary.next_attack_tick = now + 8;
-                            primary.aggro = Some(name.clone());
-                        }
-                    }
-                    for (idx, other) in npcs.iter_mut().enumerate() {
-                        if curse_cells == 0
-                            || idx == primary_idx
-                            || other.world != tworld
-                            || other.kind != 0
-                            || other.state.is_dead()
-                        {
-                            continue;
-                        }
-                        if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
-                            continue;
-                        }
-                        other.apply_curse(now, &curse);
-                        if other.aggro.is_none() {
-                            other.next_attack_tick = now + 10;
-                            other.aggro = Some(name.clone());
-                        }
-                    }
+                    let curse_pushes = apply_curse_aoe(
+                        world,
+                        &mut accounts,
+                        &mut npcs,
+                        &name,
+                        tworld,
+                        tx,
+                        ty,
+                        skill_id,
+                        skill_lv,
+                        &curse,
+                        aoe_cells,
+                        Some(primary_idx),
+                        None,
+                        now,
+                    );
                     drop(npcs);
-                    role.stat_dirty = true;
                     let mut out = String::new();
-                    flush_pending(role, &world.player_tables, &mut out);
+                    if let Some(r) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
+                        r.stat_dirty = true;
+                        flush_pending(r, &world.player_tables, &mut out);
+                    }
                     out.push_str(&format!("ok attack {npc_id}\n"));
                     drop(accounts);
                     if let Some((pw, pline)) = pending_cast_push {
                         push_to_world_others(world, "", pw, &pline);
+                    }
+                    for (cw, cline) in curse_pushes {
+                        push_to_world_others(world, "", cw, &cline);
                     }
                     return out;
                 }
@@ -4799,7 +4912,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.is_dead() {
                     return "fail not_dead\n".to_string();
                 }
-                let (rw, rx, ry) = world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world);
+                let (rw, rx, ry) = match role.stats.death_rev_pos {
+                    Some(d) => match d.mps {
+                        Some((x, y)) => (d.world, x, y),
+                        None => world.resolve_revive_pos(d.world, d.rev_id, role.world),
+                    },
+                    None => world.resolve_revive_pos(role.stats.rev_pos.0, role.stats.rev_pos.1, role.world),
+                };
                 role.world = rw;
                 role.x = rx;
                 role.y = ry;

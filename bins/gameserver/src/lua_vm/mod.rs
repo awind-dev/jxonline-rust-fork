@@ -868,6 +868,8 @@ pub enum LuaDialog {
 
 #[derive(Clone, Debug)]
 pub struct ScriptPlayerView {
+    /// Character name of the player running the script; empty when there is no player.
+    pub name: String,
     /// Party of the player (spec R9); default = no party.
     pub team: ScriptTeamView,
     pub world: i32,
@@ -1028,6 +1030,8 @@ pub struct LuaWorldSnapshot {
     pub world_mission_values: HashMap<i32, Vec<i32>>,
     /// Map-level `SubWorld.m_MissionArray.m_szMissionString[100][200]` (`LuaGetMissionString`, `0x0811d5a0`).
     pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
+    /// `(world_id, revive_id) -> (mps_x, mps_y)` from `RevivePos.ini` (`GetRevivalPosFromId`).
+    pub revive_positions: HashMap<(i32, i32), (i32, i32)>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1039,6 +1043,7 @@ impl Default for LuaWorldSnapshot {
             missions: HashMap::new(),
             world_mission_values: HashMap::new(),
             world_mission_strings: HashMap::new(),
+            revive_positions: HashMap::new(),
         }
     }
 }
@@ -1212,6 +1217,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetWorldPos", cb_get_world_pos),
         ("SetPos", cb_set_pos),
         ("SetRevPos", cb_set_rev_pos),
+        ("SetTempRevPos", cb_set_temp_rev_pos),
         ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
         ("SetProtectTime", cb_set_protect_time),

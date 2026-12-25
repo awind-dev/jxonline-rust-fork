@@ -695,28 +695,21 @@ pub fn apply_hit_element_effects(
         }
     }
 
-    // Skill poison (either when element is Poison or when `eval.poison_dmg > 0`).
-    if elem == Some(crate::player::SkillElement::Poison) || eval.poison_dmg > 0 {
-        let d2 = if eval.poison_dmg > 0 {
-            eval.poison_dmg
-        } else if elem == Some(crate::player::SkillElement::Poison) {
-            (15 + skill_lv * 3).max(10)
+    // Skill poison: only apply when the skill/hit actually carries `eval.poison_dmg > 0`.
+    // Do not synthesize fallback poison damage from `skill_lv` when effect attributes are missing.
+    let _ = (elem, skill_lv);
+    if eval.poison_dmg > 0 {
+        let ticks = if eval.poison_ticks > 0 {
+            eval.poison_ticks as u16
         } else {
-            0
+            default_poison_ticks.max(1)
         };
-        if d2 > 0 {
-            let ticks = if eval.poison_ticks > 0 {
-                eval.poison_ticks as u16
-            } else {
-                default_poison_ticks.max(1)
-            };
-            let interval = if eval.poison_interval > 0 {
-                eval.poison_interval
-            } else {
-                default_poison_interval.max(1)
-            };
-            status.apply_poison_mix(now, caster_acct, d2, ticks, interval, poison_reduce_pct);
-        }
+        let interval = if eval.poison_interval > 0 {
+            eval.poison_interval
+        } else {
+            default_poison_interval.max(1)
+        };
+        status.apply_poison_mix(now, caster_acct, eval.poison_dmg, ticks, interval, poison_reduce_pct);
     }
     if eq_poison_dmg > 0 {
         let c2 = (10u64 * (100 - eval.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
@@ -4008,5 +4001,123 @@ pc\战斗_wul20_罗宵七鬼.lua"
             tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
             assert_eq!(npcs[0].aggro, None, "mode {bad_mode} must not proactively aggro");
         }
+    }
+
+    #[test]
+    fn issue_302_apply_hit_element_effects_no_fallbacks() {
+        // 1. Poison element without poison_dmg must NOT synthesize `(15 + skill_lv * 3)` fallback.
+        let mut st = CombatStatus::default();
+        let eval_no_poison = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 20,
+            elem: Some(crate::player::SkillElement::Poison),
+            poison_dmg: 0,
+            poison_ticks: 0,
+            poison_interval: 0,
+            ..Default::default()
+        };
+        apply_hit_element_effects(
+            &mut st,
+            100,
+            "caster",
+            &eval_no_poison,
+            eval_no_poison.elem,
+            10,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4,
+            18,
+            22,
+            1,
+        );
+        assert_eq!(st.poison_dmg, 0, "missing poison_dmg must not fall back to formula");
+        assert_eq!(st.poison_ticks, 0);
+
+        // 2. Fixed-tick poison applies exact per-tick damage, ticks, and interval.
+        let eval_poison = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 50,
+            elem_dmg: 0,
+            elem: Some(crate::player::SkillElement::Poison),
+            poison_dmg: 12,
+            poison_ticks: 5,
+            poison_interval: 10,
+            ..Default::default()
+        };
+        apply_hit_element_effects(
+            &mut st,
+            100,
+            "caster",
+            &eval_poison,
+            eval_poison.elem,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            1,
+        );
+        assert_eq!(st.poison_dmg, 12);
+        assert_eq!(st.poison_ticks, 5);
+        assert_eq!(st.poison_interval, 10);
+
+        // 3. Hit without stun_p / stun_frames must never stun, even when stun_pct comes from equipment.
+        let eval_equip_stun_only = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 30,
+            elem: Some(crate::player::SkillElement::Light),
+            stun_pct: 100, // e.g. from equipment line 72/147
+            stun_frames: 0,
+            ..Default::default()
+        };
+        for seed in 0..16u64 {
+            apply_hit_element_effects(
+                &mut st,
+                100,
+                "caster",
+                &eval_equip_stun_only,
+                eval_equip_stun_only.elem,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                1,
+                22,
+                seed,
+            );
+        }
+        assert_eq!(st.stun_until, 0, "equipment stun_pct without skill stun_frames must not stun");
+
+        // 4. With skill stun_frames > 0, equipment stun_pct enables stunning at 100% chance.
+        let eval_with_skill_stun = crate::player::EvaluatedSkillDamage {
+            stun_pct: 100,
+            stun_frames: 9,
+            ..Default::default()
+        };
+        apply_hit_element_effects(
+            &mut st,
+            100,
+            "caster",
+            &eval_with_skill_stun,
+            None,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            7,
+        );
+        assert_eq!(st.stun_until, 109);
     }
 }
