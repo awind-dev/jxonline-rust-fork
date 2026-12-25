@@ -97,6 +97,9 @@ impl ChatEmoteCatalog {
     /// from `Ui/表情大全.ini`. Post-SHXT entries (59+) are excluded.
     pub fn load(files: &Files) -> Self {
         let allowed = load_chat_pics(files);
+        if allowed.is_empty() {
+            return Self::default();
+        }
         let Some(text) = files.text(r"\Ui\表情大全.ini") else {
             return Self::default();
         };
@@ -108,6 +111,9 @@ impl ChatEmoteCatalog {
             .unwrap_or(0.0) as usize;
         let mut entries = Vec::with_capacity(SHXT_EMOTE_COUNT);
         for i in 1..=count {
+            if entries.len() >= SHXT_EMOTE_COUNT {
+                break;
+            }
             let name = format!("Face{i}");
             let Some(sec) = sections.iter().find(|s| s.name.eq_ignore_ascii_case(&name)) else {
                 continue;
@@ -118,7 +124,7 @@ impl ChatEmoteCatalog {
             let Some(spr) = sec.str("Spr").filter(|p| !p.is_empty()) else {
                 continue;
             };
-            if !allowed.is_empty() && !allowed.contains(&spr_basename(spr)) {
+            if !allowed.contains(&spr_basename(spr)) {
                 continue;
             }
             let tip = sec.str("Tip").unwrap_or("").trim().to_string();
@@ -308,8 +314,8 @@ impl Default for FacePickerConfig {
             bg_color: Color::srgba(0.0, 0.0, 0.0, 0.88),
             bg_over: Color::srgb_u8(54, 86, 68),
             border_color: Color::srgb_u8(87, 85, 79),
-            more_img: r"\Spr\Ui3\主界面\表情符号扩展3.spr".into(),
-            less_img: r"\Spr\Ui3\主界面\表情符号扩展4.spr".into(),
+            more_img: r"\Spr\Ui3\主界面\表情符号扩展.spr".into(),
+            less_img: r"\Spr\Ui3\主界面\表情符号扩展2.spr".into(),
             more_tip: "Biểu thị nhiều hơn".into(),
             less_tip: "Biểu thị ít hơn".into(),
         }
@@ -318,15 +324,24 @@ impl Default for FacePickerConfig {
 
 impl FacePickerConfig {
     pub fn load(files: &Files) -> Self {
-        let mut cfg = Self::default();
         let ini = Ini::load(files, "表情符号选择窗口");
-        if let Some(main) = ini.find("Main") {
-            if let Some(v) = main.num("BigColumnCount").filter(|&v| v >= 1.0) {
-                cfg.cols_small = v as usize;
-            }
-            if let Some(v) = main.num("ColumnCount").filter(|&v| v >= 1.0) {
-                cfg.cols_large = v as usize;
-            }
+        Self::from_sections(ini.find("Main"), ini.find("BtnMore"), ini.find("BtnLess"))
+    }
+
+    #[cfg(test)]
+    pub fn from_ini_text(src: &str) -> Self {
+        let sections = parse_ini(src);
+        let find = |name: &str| sections.iter().find(|s| s.name.eq_ignore_ascii_case(name));
+        Self::from_sections(find("Main"), find("BtnMore"), find("BtnLess"))
+    }
+
+    fn from_sections(
+        main: Option<&crate::ui::Section>,
+        more: Option<&crate::ui::Section>,
+        less: Option<&crate::ui::Section>,
+    ) -> Self {
+        let mut cfg = Self::default();
+        if let Some(main) = main {
             if let Some(v) = main.num("Row").filter(|&v| v >= 1.0) {
                 cfg.rows = v as usize;
             }
@@ -335,6 +350,34 @@ impl FacePickerConfig {
             }
             if let Some(v) = main.num("BtnHeight").filter(|&v| v >= 8.0) {
                 cfg.btn_h = v;
+            }
+            let cols_from_width = main
+                .num("Width")
+                .filter(|&w| w >= cfg.btn_w)
+                .map(|w| (w / cfg.btn_w).round() as usize)
+                .filter(|&c| c >= 1);
+            let col = main.num("ColumnCount").filter(|&v| v >= 1.0).map(|v| v as usize);
+            let big = main.num("BigColumnCount").filter(|&v| v >= 1.0).map(|v| v as usize);
+            match (col, big) {
+                (Some(c), Some(b)) => {
+                    // SHXT 2006 INI uses `ColumnCount=5, BigColumnCount=5` (`BigColumnCount` is
+                    // the extra columns revealed when expanded -> `5 + 5 = 10`).
+                    // Later VNG INI uses `ColumnCount=10, BigColumnCount=5, Width=130` (`5` compact,
+                    // `10` expanded).
+                    cfg.cols_small = cols_from_width
+                        .filter(|&w| w == c || w == b)
+                        .unwrap_or_else(|| c.min(b));
+                    cfg.cols_large = if c == b { c + b } else { c.max(b) };
+                }
+                (Some(c), None) => {
+                    cfg.cols_small = cols_from_width.unwrap_or(c).min(c);
+                    cfg.cols_large = c;
+                }
+                (None, Some(b)) => {
+                    cfg.cols_small = b;
+                    cfg.cols_large = b;
+                }
+                (None, None) => {}
             }
             if let Some(v) = main.num("IndentH").filter(|&v| v >= 0.0) {
                 cfg.indent_h = v;
@@ -352,7 +395,7 @@ impl FacePickerConfig {
                 cfg.border_color = c;
             }
         }
-        if let Some(more) = ini.find("BtnMore") {
+        if let Some(more) = more {
             if let Some(img) = more.str("Image").filter(|s| !s.is_empty()) {
                 cfg.more_img = img.to_string();
             }
@@ -360,14 +403,21 @@ impl FacePickerConfig {
                 cfg.more_tip = tip.trim().to_string();
             }
         }
-        if let Some(less) = ini.find("BtnLess") {
+        if let Some(less) = less {
             if let Some(img) = less.str("Image").filter(|s| !s.is_empty()) {
                 cfg.less_img = img.to_string();
             }
             if let Some(tip) = less.str("Tip").filter(|s| !s.is_empty()) {
                 cfg.less_tip = tip.trim().to_string();
             }
+            if let Some(left) = less.num("Left").filter(|&l| l >= 0.0) {
+                let less_cols = (left / cfg.btn_w).floor() as usize + 1;
+                cfg.cols_large = cfg.cols_large.max(less_cols);
+            }
         }
+        // Always ensure expanded view can hold all 58 SHXT emotes + the `BtnLess` cell.
+        let min_cols_for_all = (SHXT_EMOTE_COUNT + 2).div_ceil(cfg.rows.max(1));
+        cfg.cols_large = cfg.cols_large.max(min_cols_for_all).max(cfg.cols_small);
         cfg
     }
 }
@@ -390,8 +440,9 @@ pub fn default_quick_phrases() -> [String; QUICK_PHRASE_COUNT] {
     std::array::from_fn(|i| DEFAULT_QUICK_PHRASES[i].to_string())
 }
 
-/// Parses `SetPhrase(n, "...")` lines from `Ui/autoexec.lua`, falling back to
-/// [`DEFAULT_QUICK_PHRASES`] for any missing slot.
+/// Parses `SetPhrase(n, "...")` lines from `Ui/autoexec.lua`, keeping [`DEFAULT_QUICK_PHRASES`]
+/// (Vietnamese) whenever a slot is missing or the shipped `autoexec.lua` is still unlocalized
+/// Chinese (e.g. SHXT 2006 `SetPhrase(0, "你在哪里？:S")`).
 pub fn load_quick_phrases(files: &Files) -> [String; QUICK_PHRASE_COUNT] {
     let mut phrases = default_quick_phrases();
     let Some(text) = files.text(r"\Ui\autoexec.lua") else {
@@ -399,6 +450,19 @@ pub fn load_quick_phrases(files: &Files) -> [String; QUICK_PHRASE_COUNT] {
     };
     parse_set_phrases(&text, &mut phrases);
     phrases
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3000..=0x303F
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+        )
+    })
 }
 
 pub fn parse_set_phrases(src: &str, out: &mut [String; QUICK_PHRASE_COUNT]) {
@@ -431,7 +495,7 @@ pub fn parse_set_phrases(src: &str, out: &mut [String; QUICK_PHRASE_COUNT]) {
         };
         if let Some(phrase) = parsed {
             let clean = phrase.trim().to_string();
-            if !clean.is_empty() {
+            if !clean.is_empty() && !contains_cjk(&clean) {
                 out[idx] = clean;
             }
         }
@@ -572,18 +636,66 @@ mod tests {
     }
 
     #[test]
-    fn parses_set_phrase_from_autoexec_lua() {
+    fn parses_set_phrase_from_autoexec_lua_and_keeps_vietnamese_over_chinese() {
         let mut out = default_quick_phrases();
         parse_set_phrases(
             "-- SetPhrase(0, \"commented\")\n\
-             SetPhrase(0, \"Xin chào!:)\")\n\
+             SetPhrase(0, \"你在哪里？:S\")\n\
+             SetPhrase(2, \"Xin chào!:)\")\n\
              SetPhrase(9, [[Tạm biệt :D]])\n\
              SetPhrase(10, \"out of bounds\")\n",
             &mut out,
         );
-        assert_eq!(out[0], "Xin chào!:)");
+        // Unlocalized Chinese `autoexec.lua` must not overwrite Vietnamese defaults.
+        assert_eq!(out[0], DEFAULT_QUICK_PHRASES[0]);
+        assert_eq!(out[2], "Xin chào!:)");
         assert_eq!(out[9], "Tạm biệt :D");
         assert_eq!(out[1], DEFAULT_QUICK_PHRASES[1]);
+    }
+
+    #[test]
+    fn face_picker_config_handles_both_shxt_2006_and_vng_ini_layouts() {
+        // SHXT 2006 original: `ColumnCount=5`, `BigColumnCount=5`, `BtnMore Left=105`, `BtnLess Left=235`.
+        let shxt_ini = "\
+[Main]
+Width=130
+Height=156
+ColumnCount=5
+BigColumnCount=5
+Row=6
+BtnWidth=26
+BtnHeight=26
+[BtnMore]
+Left=105
+Image=\\Spr\\Ui3\\主界面\\表情符号扩展.spr
+[BtnLess]
+Left=235
+Image=\\Spr\\Ui3\\主界面\\表情符号扩展2.spr
+";
+        let shxt = FacePickerConfig::from_ini_text(shxt_ini);
+        assert_eq!((shxt.cols_small, shxt.cols_large, shxt.rows), (5, 10, 6));
+        assert!(shxt.more_img.ends_with("表情符号扩展.spr"));
+        assert!(shxt.less_img.ends_with("表情符号扩展2.spr"));
+
+        // Localized VNG variant: `ColumnCount=10`, `BigColumnCount=5`, `Width=130`.
+        let vng_ini = "\
+[Main]
+Width=130
+Height=156
+ColumnCount=10
+BigColumnCount=5
+Row=6
+BtnWidth=26
+BtnHeight=26
+[BtnMore]
+Left=235
+Image=\\Spr\\Ui3\\主界面\\表情符号扩展3.spr
+[BtnLess]
+Left=209
+Image=\\Spr\\Ui3\\主界面\\表情符号扩展4.spr
+";
+        let vng = FacePickerConfig::from_ini_text(vng_ini);
+        assert_eq!((vng.cols_small, vng.cols_large, vng.rows), (5, 10, 6));
     }
 
     #[test]
@@ -604,16 +716,17 @@ mod tests {
             let spr = files.spr(&e.spr).unwrap_or_else(|| panic!("missing sprite {}", e.spr));
             assert!(!spr.frames.is_empty(), "empty sprite {}", e.spr);
         }
-        // Picker layout matches 表情符号选择窗口.ini.
+        // Picker layout matches 表情符号选择窗口.ini (both SHXT 2006 and VNG variants).
         let picker = FacePickerConfig::load(&files);
         assert_eq!((picker.cols_small, picker.cols_large, picker.rows), (5, 10, 6));
         assert_eq!((picker.btn_w, picker.btn_h), (26.0, 26.0));
         assert!(files.spr(&picker.more_img).is_some(), "missing {}", picker.more_img);
         assert!(files.spr(&picker.less_img).is_some(), "missing {}", picker.less_img);
-        // Quick phrases from autoexec.lua.
+        // Quick phrases must stay Vietnamese even when data/client ships Chinese autoexec.lua.
         let phrases = load_quick_phrases(&files);
         for (i, p) in phrases.iter().enumerate() {
             assert!(!p.is_empty(), "phrase {i} is empty");
+            assert!(!contains_cjk(p), "phrase {i} contains CJK: {p}");
         }
         assert!(phrases[0].contains(":S"), "{}", phrases[0]);
         assert!(phrases[5].contains("^o^"), "{}", phrases[5]);
