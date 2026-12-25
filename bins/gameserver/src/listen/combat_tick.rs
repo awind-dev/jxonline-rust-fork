@@ -821,10 +821,12 @@ pub(super) fn spawn_skill_missiles(
     let dmg_interval = sdef.missle_dmg_interval;
     let stationary_area_cells = sdef.is_stationary_area_missile().then_some(sdef.missle_dmg_range);
     // `KSkill::CastExtractiveLineMissle` (`0x08106c30`): the arc comes down at the aim point.
+    // For other move kinds, initialize from `Zspeed` (`KMissle::OnFly` `0x0808d8e0` integrates height
+    // whenever `m_nZAcceleration != 0`).
     let height_speed = if sdef.missle_move_kind == MOVE_PARABOLA && sdef.missle_speed > 0 {
         ((dx.hypot(dy).round() as i32) / sdef.missle_speed - 1) * sdef.missle_z_acc / 2
     } else {
-        0
+        sdef.missle_z_speed
     };
     let drawn = exact.is_some();
     let caster = crate::team::fnv1a(acct);
@@ -1402,6 +1404,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let prev_y = m.y;
 
             // `MoveKind` trajectory step (mirrors `KMissle::OnFly`).
+            // `KMissle::OnFly` (`0x0808d8e0`): integrate Z height for any move kind when `z_acc != 0`.
+            if m.z_acc != 0 {
+                m.height = (m.height + m.height_speed).max(0);
+                m.height_speed -= m.z_acc;
+            }
             match m.move_kind {
                 // 0: Stand (stationary zone/pillar/trap)
                 0 => {}
@@ -1465,10 +1472,8 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     m.x += m.vx;
                     m.y += m.vy;
                 }
-                // `KMissle::OnFly` (`0x0808d8e0`): straight on the map, an arc in height.
+                // `KMissle::OnFly` (`0x0808d8e0`): straight on the map (Z already updated above).
                 MOVE_PARABOLA => {
-                    m.height = (m.height + m.height_speed).max(0);
-                    m.height_speed -= m.z_acc;
                     m.x += m.vx;
                     m.y += m.vy;
                 }
@@ -1506,10 +1511,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             // `KMissle::CheckCollision` (`0x0808ca60`): no collision above `Z = 20`; below `Z = 1`
             // the missile is on the ground and ends, with an explosion only when `AutoExplode`.
+            // Applies to any missile whose Z height is simulated (`MOVE_PARABOLA` or `z_acc != 0`).
             let map_z = m.height >> 10;
-            let is_arc = m.move_kind == MOVE_PARABOLA;
-            let landed = is_arc && !vanished && map_z < 1;
-            let in_reach = !is_arc || (1..=20).contains(&map_z);
+            let has_z = m.move_kind == MOVE_PARABOLA || m.z_acc != 0;
+            let landed = has_z && !vanished && map_z < 1;
+            let in_reach = !has_z || (1..=20).contains(&map_z);
 
             // `KMissle::ProcessCollision` (`0x0808c950`): when `m_ulDamageInterval != 0`,
             // skip damage for the entire tick until `now >= m_ulNextCalDamageTime`.
