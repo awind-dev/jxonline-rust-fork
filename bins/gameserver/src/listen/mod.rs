@@ -627,6 +627,7 @@ impl Role {
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
         stats.disabled_use_town_p = (242..=248).contains(&data.world);
+        stats.disabled_team = data.world == 208;
         stats.skills = data
             .skills
             .iter()

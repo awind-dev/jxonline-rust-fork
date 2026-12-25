@@ -1088,6 +1088,11 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayer::PkPunish` | `0x080cd340` | Đọc trần `死亡掉落经验上限` (`PKPunish.txt`: PK 0 = `500000`, khác để trống = không trần). Khi `pct <= NotSubPKExpPercent` (`-50`), không giảm điểm PK. | `pk.rs` (`punish`, `settle`) |
 | `c2sPKApplyEnmity` | `0x080f36c0` | Từ chối cừu sát khi `pct <= NotEnmityExpPercent` (`-50`). | `listen/commands.rs` |
 | `c2sPKApplyChangeNormalFlag` | `0x080f1d20` | Từ chối bật Chiến đấu/Đồ sát và đưa về Luyện công khi `pct <= NotFightExpPercent` (`-80`). | `listen/commands.rs`, `pk.rs` (`settle`) |
+| `LuaGetExpPercent` | `0x0812e810` | Gọi `KPlayer::GetExpPercent(&out)` (`0x080bf7f0`), trả `out` (hoặc `0` khi lỗi). | `lua_vm/api/player.rs` (`cb_get_exp_percent`) |
+| `LuaDisabledTeam` | `0x08132aa0` | Bật/tắt bit `0x0400` qua `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) / `SetDisabledFuncFlag` (`0x080c0720`); trả `1` khi hợp lệ, `0` khi thiếu đối số hoặc `PlayerIndex` sai. | `lua_vm/api/player.rs` (`cb_disabled_team`) |
+| `LuaIsDisabledTeam` | `0x08145740` | Kiểm tra bit `0x0400` trong `GetDisabledFuncFlag`; trả `1` nếu đang tắt, ngược lại `0`. | `lua_vm/api/player.rs` (`cb_is_disabled_team`) |
+| `KPlayerTeam::CreateTeam` | `0x080e53a0` | Từ chối tạo đội nếu người gọi có bit `0x0400` (`GetDisabledFuncFlag`). | `team/glue.rs` (`team_invite`) |
+| `KPlayerTeam::InviteAdd` | `0x080e62a0` | Từ chối mời vào đội nếu người mời có bit `0x0400` (`GetDisabledFuncFlag`). | `team/glue.rs` (`team_invite`) |
 
 ---
 
