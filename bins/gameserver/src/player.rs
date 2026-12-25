@@ -4016,18 +4016,29 @@ impl CharacterStats {
         (gained, levels)
     }
 
+    /// Mirrors `KPlayer::DirectAddExp` (`0x080c95e0`) + `KPlayer::LevelUp` (`0x080c8f30`):
+    /// - Uses `i64` intermediates to avoid overflow on large grants.
+    /// - Levels up at most ONCE per call and resets `exp` to `0` (overflow is dropped).
+    /// - Clamps negative EXP debt at `-next_exp`; at `MAX_LEVEL`, positive EXP cannot push `exp > 0`.
     pub fn add_exp(&mut self, amount: i32, tables: &PlayerTables) -> i32 {
-        if amount <= 0 {
+        if amount == 0 {
             return 0;
         }
-        self.exp = self.exp.saturating_add(amount);
-        let mut gained = 0;
-        while self.level < MAX_LEVEL && self.exp >= self.next_exp {
-            self.exp -= self.next_exp;
-            self.shift_level(1, tables);
-            gained += 1;
+        if amount > 0 && self.level >= MAX_LEVEL && self.exp >= 0 {
+            return 0;
         }
-        gained
+        let next = self.next_exp.max(1) as i64;
+        let max_exp = if self.level >= MAX_LEVEL { 0 } else { next };
+        let new_exp = (self.exp as i64)
+            .saturating_add(amount as i64)
+            .clamp(-next, max_exp);
+        if self.level < MAX_LEVEL && new_exp >= next {
+            self.exp = 0;
+            self.shift_level(1, tables);
+            return 1;
+        }
+        self.exp = new_exp as i32;
+        0
     }
 
     /// The level and what comes with it: points, maximums and the EXP of the next level.
@@ -4503,7 +4514,7 @@ mod tests {
         let gained = stats.add_exp(150, &tables);
         assert_eq!(gained, 1);
         assert_eq!(stats.level, 2);
-        assert_eq!(stats.exp, 50);
+        assert_eq!(stats.exp, 0, "KPlayer::LevelUp resets m_nExp to 0 and drops overflow");
         assert_eq!(stats.next_exp, 500);
         assert_eq!(stats.attr_points, 5);
         assert_eq!(stats.skill_points, 1);
@@ -6548,6 +6559,56 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn direct_add_exp_and_level_up_drop_overflow_like_original_292() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        let next1 = s.next_exp;
+
+        // 0 EXP: no change.
+        assert_eq!(s.add_exp(0, &tables), 0);
+        assert_eq!((s.level, s.exp), (1, 0));
+
+        // Missing 1 EXP: no level up.
+        assert_eq!(s.add_exp(next1 - 1, &tables), 0);
+        assert_eq!((s.level, s.exp), (1, next1 - 1));
+
+        // Exact threshold: +1 level, exp reset to 0.
+        assert_eq!(s.add_exp(1, &tables), 1);
+        assert_eq!((s.level, s.exp), (2, 0));
+        assert_eq!(s.attr_points, 5);
+        assert_eq!(s.skill_points, 1);
+
+        // Huge grant spanning many levels (i32::MAX): levels up ONLY ONCE and drops overflow.
+        s.life = 1;
+        s.mana = 1;
+        s.stamina = 1;
+        assert_eq!(s.add_exp(i32::MAX, &tables), 1);
+        assert_eq!((s.level, s.exp), (3, 0));
+        assert_eq!(s.attr_points, 10);
+        assert_eq!(s.skill_points, 2);
+        assert_eq!(s.life, s.life_max);
+        assert_eq!(s.mana, s.mana_max);
+        assert_eq!(s.stamina, s.stamina_max);
+
+        // Negative EXP clamps floor at -next_exp.
+        let next3 = s.next_exp;
+        assert_eq!(s.add_exp(-50, &tables), 0);
+        assert_eq!(s.exp, -50);
+        assert_eq!(s.add_exp(-100_000_000, &tables), 0);
+        assert_eq!(s.exp, -next3);
+
+        // At MAX_LEVEL: negative debt recovers up to 0, positive EXP cannot exceed 0.
+        s.level = MAX_LEVEL;
+        s.next_exp = tables.next_exp(MAX_LEVEL);
+        s.exp = -50;
+        assert_eq!(s.add_exp(200, &tables), 0);
+        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
+        assert_eq!(s.add_exp(10_000, &tables), 0);
+        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
     }
 
     #[test]
