@@ -531,18 +531,15 @@ impl CombatStatus {
     }
 
     pub fn scale_poison_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_poison_or_stun_time_reduce(base_frames, self.poison_time_reduce_p(now)).max(1)
     }
 
     pub fn scale_freeze_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.freeze_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_freeze_time_reduce(base_frames, self.freeze_time_reduce_p(now)).max(1)
     }
 
     pub fn scale_stun_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.stun_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_poison_or_stun_time_reduce(base_frames, self.stun_time_reduce_p(now)).max(1)
     }
 
     pub fn curse_res_delta(&self, now: u64, elem: Option<crate::player::SkillElement>) -> i32 {
@@ -602,8 +599,9 @@ impl CombatStatus {
         } else {
             (dmg as u64, t2, iv)
         };
-        let scaled_t = self.scale_poison_time(raw_t, now);
-        let final_t = (scaled_t * (100 - extra_reduce_pct.clamp(0, 95)) as u64 / 100).max(1);
+        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat.
+        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
+        let final_t = apply_poison_or_stun_time_reduce(raw_t, total_reduce).max(1);
         self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
         self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
         self.poison_interval = final_c;
@@ -688,8 +686,8 @@ pub fn apply_hit_element_effects(
 ) {
     // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
     if eval.slow_frames > 0 && now >= status.slow_until {
-        let scaled = status.scale_freeze_time(eval.slow_frames, now);
-        let t = apply_time_reduce(scaled, freeze_reduce_pct);
+        let total_freeze_reduce = status.freeze_time_reduce_p(now) + freeze_reduce_pct;
+        let t = apply_freeze_time_reduce(eval.slow_frames, total_freeze_reduce);
         if t > 0 {
             status.slow_until = now + t;
         }
@@ -726,16 +724,36 @@ pub fn apply_hit_element_effects(
     if now >= status.stun_until && eval.stun_frames > 0 {
         let stun_frames = roll_stun_frames(eval.stun_pct, eval.stun_frames, seed ^ 0x57A1);
         if stun_frames > 0 {
-            let scaled = status.scale_stun_time(stun_frames, now);
-            let t = apply_time_reduce(scaled, stun_reduce_pct);
-            status.stun_until = status.stun_until.max(now + t.max(1));
+            let total_stun_reduce = status.stun_time_reduce_p(now) + stun_reduce_pct;
+            let t = apply_poison_or_stun_time_reduce(stun_frames, total_stun_reduce);
+            if t > 0 {
+                status.stun_until = status.stun_until.max(now + t);
+            }
         }
     }
 }
 
+/// Cap for poison and stun time reduction in `KNpc::ReceiveDamage` (`0x080a1dd0`, `0x4b = 75%`):
+/// at `>= 75%`, duration is always `frames / 4`.
+pub const POISON_STUN_TIME_REDUCE_MAX: i32 = 75;
+
+/// `g_GlobalSetting.m_nFreezeTimeReduceMax` (`data/server/settings/gamesetting.ini:254`).
+pub const FREEZE_TIME_REDUCE_MAX: i32 = 77;
+
 #[inline]
-fn apply_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
-    frames * (100 - reduce_pct.clamp(0, 100)) as u64 / 100
+pub fn apply_poison_or_stun_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
+    if reduce_pct >= POISON_STUN_TIME_REDUCE_MAX {
+        frames / 4
+    } else {
+        let clamped = reduce_pct.max(-300);
+        ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
+    }
+}
+
+#[inline]
+pub fn apply_freeze_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
+    let clamped = reduce_pct.clamp(-300, FREEZE_TIME_REDUCE_MAX);
+    ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
 }
 
 /// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
@@ -4724,5 +4742,34 @@ pc\战斗_wul20_罗宵七鬼.lua"
         ];
         assert_eq!(around_teammate_count(&leaders, &players, "dead", 1000, 1000), 1);
         assert_eq!(around_teammate_count(&leaders, &players, "solo", 1000, 1000), 0);
+    }
+
+    #[test]
+    fn status_time_reduce_caps_and_additive_curse_stacking_333() {
+        // Poison and stun cap at 75% (frames / 4 at >= 75%).
+        for pct in [74, 75, 100] {
+            let expected = if pct >= 75 { 25 } else { 26 };
+            assert_eq!(apply_poison_or_stun_time_reduce(100, pct), expected, "pct={pct}");
+        }
+        // Freeze/slow caps at FreezeTimeReduceMax = 77.
+        assert_eq!(apply_freeze_time_reduce(100, 76), 24);
+        assert_eq!(apply_freeze_time_reduce(100, 77), 23);
+        assert_eq!(apply_freeze_time_reduce(100, 100), 23);
+
+        // Exact issue example: 60-frame poison, curse 73 lv 20 (-200), equipment +50% ->
+        // summed reduce = -150% -> 60 * (100 - (-150)) / 100 = 150 frames (NOT 90 frames).
+        let mut status = CombatStatus::default();
+        status.apply_curse(
+            0,
+            &crate::player::EvaluatedCurse {
+                skill_id: 73,
+                level: 20,
+                duration_frames: 1000,
+                poison_time_reduce_p: -200,
+                ..Default::default()
+            },
+        );
+        status.apply_poison_mix(0, "attacker", 10, 6, 10, 50);
+        assert_eq!(status.poison_ticks as u64 * status.poison_interval, 150);
     }
 }

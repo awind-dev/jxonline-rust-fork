@@ -1028,6 +1028,18 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 |---|---|---|---|
 | `KNpc::ProcessState()` | `0x0809f6f0` | Chu kỳ 10 frame (`m_LoopFrames % 10 == 0`, `0x0809f717..0x0809f731`). Khi `m_Doing == 8` (`do_sit`, `0x0809fd29`): hồi 0.3% max HP/MP (tối thiểu 1). Không có hồi nền `+1` HP/MP và không có chốt 54 frame chiến đấu; chỉ cộng `m_CurrentLifeReplenish` (`+0x1180` * `+0x1184` / 100) và `m_CurrentManaReplenish` (`+0x1190`). | `player.rs` (`tick_update`, `tick_regen`), `listen/mod.rs` (gộp thành 1 vòng mỗi 10 frame, chỉ bật `stat_dirty` khi thay đổi) |
 | `KNpc::DoSit()` | `0x08096cc0` | Đặt `m_Doing = 8` và đồng bộ vùng lân cận. | `player.rs` (`MoveState::Sit`) |
+
+---
+
+## Phần 20 - Giới hạn giảm thời gian độc, choáng và làm chậm (`#333`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`, `re/dump/src/KNpc_combat.c`) và `data/server/settings/gamesetting.ini:254`:
+
+| Trạng thái | Giới hạn | Công thức | Cài đặt Rust |
+|---|---|---|---|
+| Độc (`m_CurrentPoisonTimeReducePercent`) | `75%` (`0x4b`) | Cộng bùa + buff + trang bị thành 1 chỉ số; `< 75%`: `frames * (100 - r) / 100`; `>= 75%`: `frames / 4`. | `combat.rs` (`POISON_STUN_TIME_REDUCE_MAX = 75`, `apply_poison_or_stun_time_reduce`, `apply_poison_mix`) |
+| Choáng (`m_CurrentStunTimeReducePercent`) | `75%` (`0x4b`) | Cộng bùa + buff + trang bị thành 1 chỉ số; `< 75%`: `frames * (100 - r) / 100`; `>= 75%`: `frames / 4`. | `combat.rs` (`POISON_STUN_TIME_REDUCE_MAX = 75`, `apply_poison_or_stun_time_reduce`, `apply_hit_element_effects`) |
+| Làm chậm (`m_CurrentFreezeTimeReducePercent`) | `77%` (`g_GlobalSetting.m_nFreezeTimeReduceMax`, `data/server/settings/gamesetting.ini:254`) | Cộng bùa + buff + trang bị thành 1 chỉ số, kẹp `<= 77%`: `frames * (100 - r) / 100`. | `combat.rs` (`FREEZE_TIME_REDUCE_MAX = 77`, `apply_freeze_time_reduce`, `apply_hit_element_effects`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 
