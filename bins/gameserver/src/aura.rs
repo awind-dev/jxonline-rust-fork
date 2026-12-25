@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::combat::{scene_dist, NpcDeathEvent, NpcInstance, NpcState};
+use crate::combat::{in_skill_cells, NpcDeathEvent, NpcInstance, NpcState, SKILL_CELL_SIZE};
 use crate::listen::Account;
 use crate::player::{PlayerTables, SkillDef, SkillElement};
 
@@ -16,7 +16,7 @@ pub const AURA_PULSE_INTERVAL_TICKS: u64 = 10;
 struct AuraEffectSpec {
     skill_id: u16,
     skill_level: i32,
-    radius: f64,
+    cells: i32,
     target_enemy: bool,
     target_ally: bool,
     target_self: bool,
@@ -59,15 +59,12 @@ fn resolve_aura_spec(
         None
     };
 
-    let mut radius = aura_def.attack_radius.max(0) as f64;
-    if let Some(c) = child_def {
-        if c.attack_radius > 0 {
-            radius = c.attack_radius as f64;
-        }
-    }
-    if radius <= 1.0 {
-        radius = 400.0;
-    }
+    let cells = child_def
+        .filter(|skill| skill.missle_dmg_range > 0)
+        .map_or_else(
+            || (aura_def.attack_radius.max(1) - 1) / SKILL_CELL_SIZE + 1,
+            |skill| skill.missle_dmg_range,
+        );
 
     let target_enemy = aura_def.target_enemy || child_def.is_some_and(|c| c.target_enemy);
     let target_ally = aura_def.target_ally || child_def.is_some_and(|c| c.target_ally);
@@ -173,7 +170,7 @@ fn resolve_aura_spec(
     Some(AuraEffectSpec {
         skill_id: aura_id,
         skill_level: level,
-        radius,
+        cells,
         target_enemy,
         target_ally,
         target_self,
@@ -258,31 +255,11 @@ fn apply_aura_poison(
 }
 
 /// Advances active auras for all online roles each tick:
-/// - Deactivates auras when dead or inside a safe zone (matching `KNpc::SetAuraSkill` lifecycle).
-/// - Applies enemy aura effects (e.g. poison DoT via `wuxing-gu.lua`) within `AttackRadius`.
-/// - Applies self/ally support aura effects (e.g. life/mana recovery) within `AttackRadius`.
-fn npc_missing_poison(
-    npcs: &[NpcInstance],
-    world: i32,
-    x: i32,
-    y: i32,
-    tables: &PlayerTables,
-    root: &jx_data::DataRoot,
-    stats: &crate::player::CharacterStats,
-    aura_id: u16,
-    level: i32,
-) -> bool {
-    let Some(spec) = resolve_aura_spec(tables, root, stats, aura_id, level) else {
-        return false;
-    };
-    if !spec.target_enemy || spec.poison_dmg <= 0 {
-        return false;
-    }
-    npcs.iter().any(|n| {
-        n.world == world && n.kind == 0 && !n.state.is_dead() && n.status.poison_ticks == 0 && scene_dist(x, y, n.x, n.y) <= spec.radius
-    })
-}
-
+/// - Deactivates auras when dead or pauses offensive auras inside a safe zone (`KNpc::CastAura` `0x0809f4a0`).
+/// - Pulses strictly on `now % AURA_PULSE_INTERVAL_TICKS == 0` (`KNpc::ProcessState` `0x0809f6f0`
+///   checks `m_LoopFrames % 10 == 0`), with no extra out-of-schedule pulse for newly entered NPCs.
+/// - Applies enemy aura effects within `AttackRadius`.
+/// - Applies self/ally support aura effects within `AttackRadius`.
 /// `pk_kills` gets `(victim, caster)` for each player that an aura kills.
 pub fn tick_auras(
     now: u64,
@@ -330,10 +307,8 @@ pub fn tick_auras(
         if spec.target_enemy && (role.stats.fight_state == 0 || in_safe) {
             continue;
         }
-        let pulse_due = now % AURA_PULSE_INTERVAL_TICKS == 0
-            || (spec.target_enemy
-                && npc_missing_poison(npcs, role.world, role.x, role.y, tables, root, &role.stats, aura_sid, aura_lv));
-        if !pulse_due {
+        // Strict 10-frame cadence matching `KNpc::ProcessState` (`0x0809f6f0`: `m_LoopFrames % 10 == 0`).
+        if now % AURA_PULSE_INTERVAL_TICKS != 0 {
             continue;
         }
 
@@ -356,7 +331,7 @@ pub fn tick_auras(
                 if npc.world != job.world || npc.kind != 0 || npc.state.is_dead() {
                     continue;
                 }
-                if scene_dist(job.x, job.y, npc.x, npc.y) <= job.spec.radius {
+                if in_skill_cells((job.x, job.y), (npc.x, npc.y), job.spec.cells) {
                     // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
                     let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
                     let key = crate::combat::party_key_from(team_leaders, &job.caster_acct);
@@ -439,7 +414,7 @@ pub fn tick_auras(
                             && !r.stats.is_dead()
                             && r.stats.fight_state != 0
                             && !t_safe
-                            && scene_dist(job.x, job.y, r.x, r.y) <= job.spec.radius
+                            && in_skill_cells((job.x, job.y), (r.x, r.y), job.spec.cells)
                             && crate::pk::can_attack(caster, r, acct).is_ok()
                     })
                     .map(|(acct, _)| acct.clone())
@@ -500,7 +475,7 @@ pub fn tick_auras(
                 if !is_self && !job.spec.target_ally {
                     continue;
                 }
-                if scene_dist(job.x, job.y, *tx, *ty) > job.spec.radius {
+                if !in_skill_cells((job.x, job.y), (*tx, *ty), job.spec.cells) {
                     continue;
                 }
                 if let Some(trole) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
@@ -613,7 +588,7 @@ pub(crate) fn apply_aura_buff_now(
         if !is_self && !spec.target_ally {
             continue;
         }
-        if !is_self && scene_dist(cx, cy, trole.x, trole.y) > spec.radius {
+        if !is_self && !in_skill_cells((cx, cy), (trole.x, trole.y), spec.cells) {
             continue;
         }
         if !is_self && !is_aura_ally(camp, pk_mode, team_id, trole) {
@@ -631,6 +606,64 @@ pub(crate) mod tests {
     use crate::player::CharacterStats;
     use std::path::Path;
     use std::time::Instant;
+
+    #[test]
+    fn uk2n_aura_86_run_speed_comes_from_aura_state() {
+        if std::env::var_os("JX_LUA_LIB").is_none() {
+            return;
+        }
+        let root = jx_data::DataRoot::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n"),
+        ).unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut role = make_test_role("Nga My", &tables, 1, 0, 0);
+        let base = role.stats.run_speed;
+        role.stats.learn_magic(86, 20);
+        role.stats.refresh_passives(&tables, || &root);
+        assert_eq!(role.stats.run_speed, base);
+        role.active_aura = Some((86, 20));
+        let spec = resolve_aura_spec(&tables, &root, &role.stats, 86, 20).unwrap();
+        assert_eq!(spec.speed_pct, 66);
+        apply_aura_self_spec(&spec, &mut role, &tables, false);
+        assert!(role.stats.run_speed > base);
+        role.active_aura = None;
+        for _ in 0..spec.speed_frames.max(spec.timed_frames).max(18) {
+            role.stats.tick_skill_states();
+        }
+        role.stats.recalc_equip_bonuses(&tables);
+        assert_eq!(role.stats.run_speed, base);
+    }
+
+    #[test]
+    fn aura_and_other_sect_area_85l6_use_configured_cell_range() {
+        let path = std::env::temp_dir().join(format!("jx-85l6-{}", std::process::id()));
+        std::fs::create_dir_all(path.join("settings")).unwrap();
+        let mut skills = String::from("SkillId\tIsAura\tChildSkillId\tAttackRadius\n");
+        for (id, child) in [(86, 901), (89, 901), (92, 901), (282, 901), (332, 902)] {
+            skills.push_str(&format!("{id}\t1\t{child}\t180\n"));
+        }
+        skills.push_str("901\t0\t101\t75\n902\t0\t102\t75\n302\t0\t103\t75\n");
+        std::fs::write(path.join("settings/Skills.txt"), skills).unwrap();
+        std::fs::write(path.join("settings/Missles.txt"), "MissleId\tDmgRange\n101\t10\n102\t14\n103\t4\n").unwrap();
+        let root = jx_data::DataRoot::open(&path).unwrap();
+        let tables = PlayerTables::load(&root);
+        let stats = CharacterStats::new_wood(&tables);
+        for (id, range) in [(86, 10), (89, 10), (92, 10), (282, 10), (332, 14)] {
+            let spec = resolve_aura_spec(&tables, &root, &stats, id, 1).unwrap();
+            assert_eq!(spec.cells, range, "aura {id}");
+            let edge = (range - 1) * SKILL_CELL_SIZE;
+            assert!(in_skill_cells((0, 0), (edge, edge), spec.cells));
+            assert!(!in_skill_cells((0, 0), (edge + SKILL_CELL_SIZE, 0), spec.cells));
+        }
+        let range = tables.skill_def(302).unwrap().aoe_cells();
+        assert_eq!(range, 4);
+        assert!(in_skill_cells((0, 0), (96, 96), range));
+        assert!(!in_skill_cells((0, 0), (128, 0), range));
+        std::fs::remove_file(path.join("settings/Skills.txt")).unwrap();
+        std::fs::remove_file(path.join("settings/Missles.txt")).unwrap();
+        std::fs::remove_dir(path.join("settings")).unwrap();
+        std::fs::remove_dir(path).unwrap();
+    }
 
     pub(crate) fn make_test_npc(id: u32, world: i32, x: i32, y: i32, hp: i32) -> NpcInstance {
         NpcInstance {
@@ -746,6 +779,7 @@ pub(crate) mod tests {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -777,10 +811,25 @@ pub(crate) mod tests {
             },
         );
 
-        let near_npc = make_test_npc(10, 193, 37450, 93758, 500);
+        // `69` Vô Hình Độc -> `M94` has `DmgRange = 4` (`|dx| < 4`, max 3 cells from cell 1166 -> 1169).
+        let near_npc = make_test_npc(10, 193, 37410, 93758, 500);
         let far_npc = make_test_npc(11, 193, 39000, 93758, 500);
         let mut npcs = vec![near_npc.clone(), far_npc.clone()];
         let safe_zones: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+
+        // Off-schedule frame (`now % 10 != 0`) must NOT pulse even when near NPC has no poison yet (`#301`).
+        tick_auras(
+            AURA_PULSE_INTERVAL_TICKS - 1,
+            &root,
+            &tables,
+            &safe_zones,
+            &mut accounts,
+            &mut npcs,
+            &mut Vec::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(npcs[0].hp, 500, "off-schedule frame must not hit NPC");
+        assert_eq!(npcs[0].status.poison_ticks, 0, "off-schedule frame must not poison newly entered NPC");
 
         tick_auras(
             AURA_PULSE_INTERVAL_TICKS,
@@ -806,7 +855,7 @@ pub(crate) mod tests {
             .expect("role present");
         let _ = Instant::now();
         let _ = NpcGoldTemplateTable::default();
-        npcs[0] = make_test_npc(10, 193, 37450, 93758, 500);
+        npcs[0] = make_test_npc(10, 193, 37410, 93758, 500);
         let mut sz = HashMap::new();
         sz.insert(193, HashSet::from([cell]));
         tick_auras(

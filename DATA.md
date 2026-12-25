@@ -67,6 +67,158 @@ client hoặc chứng minh mọi producer/callback đã chạy. Nội dung task 
 lọc menu/hook và phần thưởng thuộc các issue triển khai; không chuyển logic Lua
 sang Rust hoặc thay dữ liệu phái khác trong PR nền.
 
+## Hồi quy nhập môn Ngũ Độc và phòng môn phái (#394)
+
+Test `sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step` chạy
+NPC Ngũ Độc và Long Ngũ hiện tại qua Lua VM. Khi có data/server, thiếu script
+bắt buộc phải lỗi; chỉ bỏ qua bằng `no_server_data` khi không có cây dữ liệu.
+Bước người đã nhập phái chạy tiếp bằng callback do `main` trả về, kiểm tra
+task 1000 đi 240→250→260; không đổi luật nhập môn hoặc dựng helper thay Lua.
+
+`scripts/sect_room_manifest.json` ghi tám phòng 63/64/88/89/107/108/156/157.
+`scripts/sync_sect_rooms.py` dùng hạ tầng kiểm tra/rollback của `sync_quest_data.py`
+để bổ sung map, đăng ký WorldSet không trùng và sửa đúng hai ô tên trong cả
+`client/settings/item/questkey.txt` và `server/settings/item/questkey.txt`:
+loại 4, mã 429 là `"Vũ”`, mã 432 là `"Tư”`. Các cột khác, BOM và CRLF giữ nguyên;
+tên hiện tại khác cả bản lỗi đã đối chiếu lẫn bản đã sửa thì báo lỗi thay vì
+ghi đè tùy ý. Có thể chạy trên checkout đầy đủ của `jxonline-data` hoặc runtime.
+Bảng phải có header UTF-8 chín cột đã đối chiếu; hai dòng đích phải đủ số cột.
+Header sai hoặc dòng bị cắt cũng dừng trước khi ghi bất kỳ phòng/vật phẩm nào.
+
+```sh
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --check --report /tmp/sect-rooms.json
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --report /tmp/sect-rooms.json
+python3 -m unittest discover -s scripts -p test_sync_sect_rooms.py
+cargo test -p gameserver sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step
+cargo test -p gameserver sect_room_tests
+```
+
+Nguồn được tìm trong client SHXT trước. Đã có nguồn cho bốn phòng:
+`中原北区/少林派/弟子房1`, `弟子房2` và
+`西南南区/翠烟门/弟子房1`, `弟子房2` (đường dẫn dưới `maps/`).
+`.wor` và 25 Region_C lấy từ snapshot cây client đã giải nén; 23 Region_S lấy
+từ snapshot cây server 6.0 đã giải nén vì client không có vùng NPC/trap server.
+Đây là các file đã đối chiếu định dạng và chạy loader, không phải xác nhận lại
+archive gốc. Công cụ ghi nguồn được chọn và SHA-256 theo từng file trong report;
+các file đích đã có, gồm `.wor` client, được giữ nguyên. Không dùng sparse checkout
+che khuất file đã theo dõi ở đích khi chạy công cụ, vì file vắng trên đĩa sẽ
+được coi là thiếu nguồn/đích như đối với cây dữ liệu thường.
+
+**Còn thiếu nguồn 63/64/88/89:** `两湖区/天王帮/帮众家1`, `帮众家2`,
+`中原南区/武当派/雅室1`, `雅室2`. Mặc định công cụ yêu cầu đủ tám phòng và từ chối
+ghi nếu thiếu. Chỉ khi chủ động chọn tập đã có nguồn mới chạy từng phần:
+
+```sh
+python3 scripts/sync_sect_rooms.py CLIENT_SHXT SERVER_60 --output DATA_ROOT --maps 107 108 156 157 --report /tmp/sect-rooms-known.json
+```
+
+Report luôn ghi cả `maps` đã chọn và `unselected_maps`; đồng bộ bốn phòng không
+có nghĩa đã hoàn tất cả tám. Hai lần áp dụng tập bốn phòng trên nhánh dữ liệu
+cho thấy lần hai không cần ghi thêm; WorldSet tăng 497→501, giữ các map cũ.
+Test dữ liệu thật nạp bốn phòng cùng map cha 103/154, kiểm tra hash trap được
+đặt thực và chạy Lua `main` vào/ra đúng map; ItemCatalog đọc đúng hai tên mới.
+Test đặt người chơi tại ô trap và kiểm tra tọa độ đích nằm trong vùng đã nạp.
+Chưa thử di chuyển qua trap trong client, chưa có nguồn bốn phòng còn lại và
+chưa coi issue #394 hoàn tất.
+
+## Nền nhiệm vụ Cái Bang (#242)
+
+`scripts/gaibang_data_manifest.json` liệt kê **62 script bắt buộc**, gồm tiếp dẫn,
+NPC/trap/obj Cái Bang và năm tầng địa đạo, ba NPC Dương Châu, lính Kim Thục Cương
+Sơn, Ngự Hoa Viên/địa đạo, sát thủ Long Cung Động và đủ mười sát thủ cùng Giới Vô
+Tà ở Trường Giang Nguyên Đầu. Công cụ chỉ đồng bộ ba map **177/178/180** theo
+manifest, không đăng ký lại map 9 của #112, không mở map 10 và không thay `add_gb`.
+
+Nguồn ưu tiên: cây client SHXT 2006 đã giải nén, sau đó cây server 6.0 đã giải
+nén khi client thiếu. Snapshot client được kiểm kê không có cả 62 script này;
+61 file server đã được đọc để kiểm tra encoding/Include tĩnh, không chỉ liệt kê
+tên. Tất cả đường dẫn chính xác nằm trong manifest; JSON kiểm kê ghi đường dẫn,
+nguồn được chọn, SHA-256 của bytes gốc và mức kiểm tra. Việc giữ file đích không
+chứng minh file ấy còn nguyên bản; kiểm kê không đồng nghĩa đã chạy callback.
+
+**Nguồn còn thiếu:** `script/江南区/临安/御花园/npc/路人_曹公公.lua`.
+File cùng tên ở `script/江南区/临安/御花园山洞/npc/路人_曹公公.lua` có tồn tại,
+nhưng không phải bằng chứng cho script ở Ngự Hoa Viên: không sao chép thay thế,
+đổi đường dẫn NPC hoặc tạo stub. Tìm nguồn client SHXT trước, sau đó server hợp
+lệ; khi chưa có, công cụ trả mã lỗi và issue phải giữ mở.
+
+Snapshot `script/中原南区/丐帮/丐帮/npc/路人_何人我.lua` còn Include
+`script/task/lv120skill/head.lua` và `script/misc/daiyitoushi/toushi_function.lua`.
+Các đường dẫn này và `150skilltask`/`global/pgaming` bị chặn trước khi ghi, kể cả
+khi thư viện đã có ở đích. Phần sửa lựa chọn/hook nhiệm vụ SHXT thuộc task con;
+PR nền không tự xóa luật Lua để khiến kiểm kê đạt, không chép thư viện đời sau.
+Các Include ngoài manifest khác chỉ kiểm tra sự hiện diện ở runtime, không
+được đồng bộ cả thư mục; closure đệ quy và callback vẫn chưa được chứng minh.
+Đường dẫn Include được chuẩn hóa cả thành phần `./` trước khi đối chiếu bộ lọc;
+đường dẫn rỗng, lùi thư mục hoặc escape chưa hỗ trợ bị từ chối. `.wor` phải có
+đúng một `rect` hợp lệ trong section `MAIN`, không lấy `rect` của section khác.
+
+```sh
+# Hai cây nguồn phải được giải nén, giữ đường dẫn maps/ và script/.
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --inventory --report /tmp/gaibang-inventory.json
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --check --report /tmp/gaibang-check.json
+# Chỉ thực hiện sau khi đã giải quyết mọi nguồn thiếu/Include bị chặn:
+python3 scripts/sync_gaibang.py CLIENT_SHXT SERVER_60 --output data --report /tmp/gaibang-sync.json
+python3 -m unittest discover -s scripts -p 'test_sync_*.py'
+cargo test -p gameserver gaibang_maps_load_server_producers_and_garden_round_trip
+```
+
+`--inventory` chỉ đọc script và ghi báo cáo ngoài cây nguồn/đích; có blocker thì
+trả 1. Nó không kiểm tra map và không phải một cách bỏ qua điều kiện đồng bộ.
+Đích đồng bộ cần có `server/settings/maplist.ini`, `server/maps/worldset.ini`
+và thư viện Lua cơ bản. Phần đồng bộ dùng `scripts/sync_quest_data.py` dùng chung
+với nền Đường Môn/Thiếu Lâm, không phụ thuộc vào branch PR khác. Nó giữ file đã
+dịch/vá, xử lý hoa/thường, UTF-8/BOM/GBK/TCVN3 qua `convert_data_utf8.py`, kiểm tra
+`.wor` nằm cạnh thư mục vùng, bounds Region_S/Region_C, WorldSet Count/index và
+đăng ký không trùng. Thiếu vùng server thì báo lỗi, không dùng geometry client
+để coi như đã có NPC/trap. Kiểm tra xong mới ghi; lỗi có thể bắt được rollback
+file mới. Không chạy đồng thời với người sửa runtime; không cam kết giao dịch
+nguyên tử khi tiến trình bị dừng đột ngột.
+
+Nếu cần giải nén map bằng công cụ hiện có (vùng NPC/trap không có ở client):
+
+```sh
+JX_OUT_ROOT="$PWD/data" JX_GAME_ROOT=CLIENT_SHXT JX_SERVER_ROOT=SERVER_60 \
+  cargo run -p pak-export -- map 177 178 180
+```
+
+Lệnh pak-export riêng này ghi trực tiếp runtime, không được bao trong giao dịch
+của sync_gaibang; chỉ chạy khi đã xác nhận nguồn cần giải nén và sao lưu bản vá.
+Trước khi đọc/dùng nguồn server phải thông báo tên file theo AGENTS.md.
+
+Kiểm chứng snapshot: map 177/178/180 đã đăng ký, có lần lượt 48/81/202 file vùng
+server. Test loader kiểm tra vùng thật, trap, NPC Cao Công Công/Hoàng Cung Vệ Sĩ
+ở 178, sát thủ ở 180 và tọa độ nằm trong vùng đã nạp; cặp trap 177↔178 được đặt
+thật và trỏ đúng map. Chưa kiểm chứng toàn bộ đường ra/vào 180, callback của
+script còn thiếu hoặc đi thử trong client, nên không coi chuỗi đã chơi được.
+
+Fixture độc lập kiểm tra đồng bộ đủ manifest hai lần không đổi thêm, bảo toàn
+`skills_table.lua`/phái khác/map 9 và từ chối nguồn thiếu/Include hậu SHXT trước
+khi ghi. Hai lần chạy đồng bộ trên snapshot thực đều bị chặn đúng; đối chiếu
+SHA-256 của 742 file trong phạm vi nguồn/đích cho thấy không đổi. Đây không phải
+bằng chứng đã đồng bộ thành công trên runtime thiếu nguồn.
+
+## Giới hạn kỹ năng sáu phái theo SHXT (#321)
+
+Sau khi đồng bộ dữ liệu, chạy trước khi khởi động GameServer:
+
+```bash
+python3 scripts/sync_six_sects_shxt.py data/server
+python3 scripts/sync_six_sects_shxt.py data/server --check
+```
+
+Công cụ chỉ sửa `script/global/skills_table.lua`: bỏ skill 120/150 trong
+`add_sl`, `add_tw`, `add_tm`, `add_wu`, `add_gb`, `add_kl` và hàng cấp 9x tương
+ứng trong `tbAllSkill` (bảng này được `HoTroSkill` dùng để cấp skill). Skill
+630 của Côn Lôn vẫn được giữ. Client SHXT gốc không có `tbAllSkill` và đã sạch,
+nên chạy trên bản đó không đổi file. Bản mở rộng server có bảng này nên cần vá
+riêng, không thay toàn bộ file bằng bản client.
+
+Công cụ kiểm tra đủ sáu phái trước khi ghi, từ chối dạng Lua hoặc danh sách
+skill chưa nhận diện; giữ BOM, xuống dòng và quyền file. Chạy lại không đổi
+thêm. Không sửa nhân vật đã lưu hay dữ liệu bốn phái ngoài phạm vi. Dữ liệu
+runtime không nằm trong PR code: mỗi máy cần chạy hai lệnh trên sau khi cập nhật.
+
 ## Quy ước chung
 
 - **Đường dẫn trên đĩa luôn viết chữ thường** (`spr/`, `sound/`, `music/`, `ui/`, `font/`, `settings/npcres/`, `script/global/`, `trap/`), dù file `.ini`/`.txt`/`.lua` gốc có thể ghi lẫn hoa/thường.
@@ -89,7 +241,7 @@ sang Rust hoặc thay dữ liệu phái khác trong PR nền.
 | `settings/GameSetting.ini` (`536x`) | Chữ lưu phái `[SkillAttrib]` và vũ khí `[WeaponLimit]` của bảng gợi ý kỹ năng | `SHXT 2006` | Lấy từ `update01.pak`, đổi TCVN3 sang UTF-8. Chú thích gốc là GBK |
 | `settings/SoundList.txt`, `music/MusicSet.txt` | Bảng mapping âm thanh & nhạc nền | `SHXT 2006` | |
 | `settings/buysell.txt`, `goods.txt` | Bảng cửa hàng NPC & Kỳ Trân Các | `SHXT 2006` | |
-| `settings/item/*.txt` | Trang bị (`meleeweapon`, `rangeweapon`, `armor`, `helm`, `boot`, `belt`, `cuff`, `ring`, `amulet`, `pendant`, `horse`), `potion`, `questkey`, `TownPortal`, `magicscript`, `goldequip`, `*Res.txt` | `SHXT 2006` | |
+| `settings/item/*.txt` | Trang bị (`meleeweapon`, `rangeweapon`, `armor`, `helm`, `boot`, `belt`, `cuff`, `ring`, `amulet`, `pendant`, `horse`), `potion`, `questkey`, `TownPortal`, `magicscript`, `goldequip`, `*Res.txt` | `SHXT 2006`; riêng dòng Phiên Vũ trong `horse.txt` lấy từ Server 6.0 | Client SHXT thiếu dòng `detail=10, particular=7, level=10`; đồng bộ vào repo dữ liệu `huynq55-v3/jxonline-data` |
 | `settings/item/GoldEquipRes.txt` | Bộ phận ngoại hình của đồ Hoàng Kim (`9mch`) | `Client VLOFFLINE` | Chủ dự án chọn bản VLOFFLINE. Bản SHXT 2006 mới nhất (`update01.pak`, 204 dòng) cho ngoại hình khác ở 12 mũ và áo. Bản 6.0 khác ở vài dòng. Thiếu file thì dùng bộ phận theo loại và cấp |
 | `Ui/ui3/{UiShop,UiTradeConfirmWnd,UiItem,UiStatus}.ini` | Bố cục cửa hàng, hộp mua, hành trang và nhân vật (`tozz`) | `Client VLOFFLINE` | Chủ dự án chọn giao diện VLOFFLINE. `UiItem.ini` và `UiStatus.ini` chỉ dùng trong test |
 | `Spr/Ui3/vltk_vi/{npcshop,confirm}_*.spr` | Hình cửa hàng và hộp mua (`tozz`) | `SHXT 2006` | Lấy từ pak của client, giống hình trong VLOFFLINE. Đặt ở `vltk_vi` vì thư mục gốc có hình khác cùng tên |
@@ -139,7 +291,7 @@ sang Rust hoặc thay dữ liệu phái khác trong PR nền.
 | `maps/` (~309 MB) | `WorldSet.ini`, `*.wor`, `*_Region_S.dat` | `SHXT 2006` / `Server 6.0` | |
 | `script/npclevelscript/*.lua` (~696 KB) | Công thức chỉ số quái 4 tham số (49 file) | `SHXT 2006` | Đồng bộ với client |
 | `script/skill/*.lua` (~1.3 MB) | Công thức kỹ năng server (≤ 9x) | `SHXT 2006` | |
-| `script/global/` (~700 KB) | Script dùng chung (thợ rèn, tạp hóa, rương, tiếp dẫn 10 phái, `faction_entry.lua`, ...) | `Server 6.0` / `SHXT 2006` | Đã gộp `Global/` → `global/` |
+| `script/global/` (~700 KB) | Script dùng chung (thợ rèn, tạp hóa, rương, tiếp dẫn 10 phái, ...) | `Server 6.0` / `SHXT 2006` | Đã gộp `Global/` → `global/` |
 | `script/item/`, `script/lib/` | Vật phẩm dùng bằng Lua & thư viện helper | `Server 6.0` / `SHXT 2006` | |
 | `script/missions/` (~280 KB) | Mission cốt lõi (tẩy tủy, Tống Kim...) | `Server 6.0` | |
 | `script/task/newtask/` (~1.4 MB) | Chuỗi nhiệm vụ tân thủ / chính / phụ | `Server 6.0` | |
@@ -206,7 +358,7 @@ BOM/CRLF, bảng `settings/` và role đã lưu; từ chối dạng dữ liệu 
 - **8 khu vực bản đồ** (script NPC thoại, chiến đấu, `trap/`, `obj/` — tổng **1.654** file không có trong pak client):
   - `东北区` (1), `两湖区` (249), `中原北区` (255), `中原南区` (341), `江南区` (218), `西北北区` (54), `西北南区` (118), `西南北区` (288), `西南南区` (124).
 - `script/serverscript.lua` (1)
-- `script/global/` (15/60 thiếu): `equip_system.lua`, `faction_entry.lua`, `global_tiejiang.lua`, `global_zahuodian.lua`, `head_qianzhuang.lua`, `itemset.lua`, `judgeoffline_special.lua`, `recoin_goldenequip.lua`, `systemconfig.lua`, `各派接引弟子/sect_common.lua`, `特殊用地/宋金报名点/obj/jin_box.lua`, `song_box.lua`, `紫色及黄金装备铸造.lua`, `路人_易容术士.lua`, `路人_衙门卫兵.lua`
+- `script/global/` (các file còn thiếu theo kiểm kê cũ): `equip_system.lua`, `global_tiejiang.lua`, `global_zahuodian.lua`, `head_qianzhuang.lua`, `itemset.lua`, `judgeoffline_special.lua`, `recoin_goldenequip.lua`, `systemconfig.lua`, `各派接引弟子/sect_common.lua`, `特殊用地/宋金报名点/obj/jin_box.lua`, `song_box.lua`, `紫色及黄金装备铸造.lua`, `路人_易容术士.lua`, `路人_衙门卫兵.lua`
 - `script/item/` (2/11 thiếu): `battles/songjinskill.lua`, `class/virtualitem.lua`
 - `script/lib/` (16/24 thiếu): `awardtemplet.lua`, `baseclass.lua`, `composeclass.lua`, `composeex.lua`, `compose_jinnang.lua`, `composelistclass.lua`, `coordinate.lua`, `droptemplet.lua`, `file.lua`, `log.lua`, `objbuffer_head.lua`, `pay.lua`, `pfunction.lua`, `progressbar.lua`, `sharedata.lua`, `timerlist.lua`
 - `script/missions/` (13/29 thiếu): `basemission/lib.lua`, `boss/bigboss.lua`, `bw/{bwhead,bwmanager_chengdu,bwmanager}.lua`, `championship/obj/box.lua`, `citywar_global/{citywar_function,infocenter_head,ladder}.lua`, `freshman_match/{freshman_data,freshman_info,head,obj/box}.lua`

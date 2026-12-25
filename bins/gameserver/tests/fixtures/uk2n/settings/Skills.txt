@@ -1,0 +1,4 @@
+SkillId	SkillStyle	EqtLimit	IsPhysical	IsAura	LvlSetScript	LvlSetting1	LvlData1	LvlSetting2	LvlData2
+252	3	3	0	0	speed.lua	attackspeed_v	0	castspeed_v	0
+86	0	-2	0	1	speed.lua	fastwalkrun_p	0
+912	0	-2	0	0

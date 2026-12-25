@@ -1,0 +1,5 @@
+SkillId	SkillStyle	ChildSkillId	ChildSkillNum	MisslesForm	Param2	TargetEnemy	EqtLimit	IsUseAR	IsPhysical	LvlSetScript	LvlSetting1	LvlData1	LvlSetting2	LvlData2	LvlSetting3	LvlData3	LvlSetting4	LvlData4
+135	0	54	1	0	0	1	3	0	1	attack.lua	physicsdamage_v	2
+141	0	56	2	0	48	1	3	0	1	attack.lua	physicsdamage_v	3	skill_misslenum_v	16	skill_misslesform_v	3	deadlystrike_p	7
+142	0	69	1	0	0	1	3	1	1	attack.lua	physicsdamage_v	4	steallife_p	5
+361	0	169	1	0	0	1	3	1	1	attack.lua	physicsdamage_v	5	stealmana_p	6

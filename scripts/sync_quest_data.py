@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Đồng bộ dữ liệu nhiệm vụ môn phái từ cây đã giải nén; không thay luật Lua.
 
-python3 scripts/sync_tangmen.py CLIENT_SHXT SERVER_60 --output data --check
+Công cụ được gọi qua wrapper/manifest riêng của từng môn phái.
 --check chỉ kiểm tra/lập danh sách. Bỏ --check để bổ sung file còn thiếu.
 File đích đã có luôn được giữ nguyên (bản dịch/bản vá do task khác quản lý).
 """
@@ -54,16 +54,22 @@ def static_includes(text: str) -> list[str]:
             quote = text[i]
             i += 1
             value = []
+            supported = True
             while i < len(text) and text[i] != quote:
                 if text[i] == "\\" and i + 1 < len(text):
                     i += 1
-                    value.append({"n": "\n", "r": "\r", "t": "\t"}.get(text[i], text[i]))
+                    escapes = {"a": "\a", "b": "\b", "f": "\f", "n": "\n",
+                               "r": "\r", "t": "\t", "v": "\v",
+                               "\\": "\\", "'": "'", '"': '"', "\n": "\n"}
+                    if text[i] not in escapes:
+                        supported = False
+                    value.append(escapes.get(text[i], text[i]))
                 else:
                     value.append(text[i])
                 i += 1
             if i == len(text):
                 raise SyncError("Lua: chuỗi chưa kết thúc")
-            tokens.append(("string", "".join(value)))
+            tokens.append(("string" if supported else "unsupported_string", "".join(value)))
             i += 1
         else:
             ident = re.match(r"[A-Za-z_][A-Za-z_0-9]*", text[i:])
@@ -79,7 +85,9 @@ def static_includes(text: str) -> list[str]:
             continue
         if i and tokens[i-1] in (("symbol", "."), ("symbol", ":"), ("ident", "function")):
             continue
-        if i + 1 < len(tokens) and tokens[i+1][0] == "string":
+        if i + 1 < len(tokens) and tokens[i+1][0] in ("string", "unsupported_string"):
+            if tokens[i+1][0] == "unsupported_string":
+                raise SyncError("Include có escape chưa được hỗ trợ")
             paths.append(tokens[i+1][1])
             continue
         if tokens[i+1:i+2] != [("symbol", "(")]:
@@ -89,6 +97,17 @@ def static_includes(text: str) -> list[str]:
             raise SyncError("Include dùng đường dẫn động/đối số chưa được hỗ trợ")
         paths.append(args[0][1])
     return paths
+
+
+def include_path(ref: str) -> str:
+    """Normalize Lua's virtual root before comparison and filesystem lookup."""
+    parts = ref.replace("\\", "/").split("/")
+    if ".." in parts or "\0" in ref:
+        raise SyncError(f"Include có đường dẫn không hợp lệ: {ref}")
+    path = "/".join(p for p in parts if p not in ("", "."))
+    if not path:
+        raise SyncError("Include có đường dẫn rỗng")
+    return path
 
 
 def ini_entries(raw: bytes, wanted: str) -> list[tuple[bytes, bytes, int, int]]:
@@ -192,10 +211,12 @@ def script_bytes(raw: bytes) -> bytes:
 
 
 def validate_wor(raw: bytes) -> None:
-    raw = raw.removeprefix(BOM)
-    rect = re.search(rb"(?mi)^rect\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$", raw)
-    if not re.search(rb"(?mi)^\[MAIN\]\s*$", raw) or rect is None:
-        raise SyncError(".wor thiếu MAIN/rect")
+    values = [v for k, v, _, _ in ini_entries(raw, "MAIN") if k == b"rect"]
+    if len(values) != 1:
+        raise SyncError(".wor thiếu hoặc trùng MAIN/rect")
+    rect = re.fullmatch(rb"(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)", values[0])
+    if rect is None:
+        raise SyncError(".wor có MAIN/rect không hợp lệ")
     left, top, right, bottom = map(int, rect.groups())
     if left > right or top > bottom:
         raise SyncError(".wor có rect đảo ngược")
@@ -256,7 +277,7 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
         if lua:
             text = script_bytes(raw).decode("utf-8-sig")
             for ref in static_includes(text):
-                path = "/".join(p for p in ref.replace("\\", "/").split("/") if p)
+                path = include_path(ref)
                 if path.lower() not in {p.lower() for p in manifest["scripts"]}:
                     report["external_includes"].append({"script": rel, "include": path})
 

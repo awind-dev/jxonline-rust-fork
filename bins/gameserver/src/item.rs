@@ -2477,6 +2477,19 @@ impl ItemCatalog {
             self.hydrate_medicine(it);
             return;
         }
+        // Older saved horses can have no magic lines. Restore only an exact
+        // template match and never overwrite persisted attributes.
+        if it.genre == ITEM_GENRE_EQUIP && it.detail == 10 && it.magic.is_empty() {
+            if let Some(tpl) = self.templates.iter().find(|tpl| {
+                tpl.detail == 10 && tpl.particular == it.particular as u8 && tpl.level == it.level
+            }) {
+                it.magic = tpl
+                    .base_attribs
+                    .iter()
+                    .map(|&(attr_id, min, max)| MagicLine { attr_id, val: (min + max) / 2, param3: 0 })
+                    .collect();
+            }
+        }
         if it.genre == ITEM_GENRE_EQUIP && it.gold_id > 0 {
             if let Some(ge) = self.gold_equips.get((it.gold_id - 1) as usize) {
                 it.gold_set_id = ge.set_id;
@@ -3962,5 +3975,29 @@ mod tests {
                 .any(|s| s.genre == ITEM_GENRE_QUEST && s.price == 0),
             "expected at least one questkey item with price 0"
         );
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn hydrate_empty_phien_vu_restores_only_the_exact_horse_template() {
+        let Some(root) = server_data() else { return };
+        let cat = ItemCatalog::load(&root);
+        let tpl = cat
+            .templates
+            .iter()
+            .find(|t| t.detail == 10 && t.particular == 7 && t.level == 10)
+            .expect("Phiên Vũ template");
+        assert_eq!(tpl.req_level, 150);
+        assert_eq!(tpl.base_attribs.iter().map(|a| a.0).collect::<Vec<_>>(), vec![111, 93, 85, 150, 114]);
+        let mut saved = ItemCatalog::build_equip_instance(tpl, 0, Vec::new(), 7);
+        saved.magic.clear();
+        cat.hydrate_item(&mut saved);
+        assert_eq!(
+            saved.magic.iter().map(|m| (m.attr_id, m.val)).collect::<Vec<_>>(),
+            vec![(111, 100), (93, 1000), (85, 500), (150, 500), (114, 10)]
+        );
+        let existing = saved.magic.clone();
+        cat.hydrate_item(&mut saved);
+        assert_eq!(saved.magic, existing, "hydration must not overwrite persisted attributes");
     }
 }

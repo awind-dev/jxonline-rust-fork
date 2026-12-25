@@ -97,6 +97,28 @@ class SyncTests(unittest.TestCase):
                 self.plan()
             self.assertFalse(self.out.exists())
 
+    def test_wor_rect_must_be_unique_and_inside_main(self):
+        for raw in (b"[MAIN]\n[Other]\nrect=1,2,3,4\n",
+                    b"[MAIN]\nrect=1,2,3,4\nrect=9,8,7,6\n"):
+            with self.subTest(raw=raw):
+                self.put(self.client, "maps/cave.wor", raw)
+                with self.assertRaises(sync.SyncError):
+                    self.plan()
+                self.assertFalse(self.out.exists())
+        sync.validate_wor(sync.BOM + b"[ MAIN ] ; map\nrect = 1,2,3,4 ; bounds\n[Other]\nrect=9,8,7,6\n")
+
+    def test_unsupported_include_escapes_fail_instead_of_changing_the_path(self):
+        for text in (r'Include("script/task/\04950skilltask/g_task.lua")',
+                     r'Include "script/task/\x3150skilltask/g_task.lua"'):
+            with self.subTest(text=text), self.assertRaises(sync.SyncError):
+                sync.static_includes(text)
+
+    def test_include_path_normalizes_dot_components_and_rejects_invalid_references(self):
+        self.assertEqual(sync.include_path(r"\script\task\./quest.lua"), "script/task/quest.lua")
+        for ref in ("", "/./", "script/../quest.lua", "script/quest\0.lua"):
+            with self.subTest(ref=ref), self.assertRaises(sync.SyncError):
+                sync.include_path(ref)
+
     def test_external_includes_are_reported_not_imported(self):
         self.put(self.server, "script/npc.lua", b'Include("\\\\script\\\\global\\\\shared.lua")\n')
         writes, report = self.plan()

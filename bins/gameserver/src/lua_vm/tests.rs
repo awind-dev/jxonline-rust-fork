@@ -1,7 +1,42 @@
 use super::*;
 use std::path::Path;
 
+#[test]
+fn uk2n_passive_speed_applies_once_without_weapon_gate() {
+    use crate::player::{action_total_frames, PlayerSkill};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let run_speed = stats.run_speed;
+    assert!(tables.skill_def(252).unwrap().check_weapon(-1).is_err());
+    for (level, speed) in [(1, 12), (10, 28), (20, 46), (30, 65)] {
+        stats.skills = vec![PlayerSkill { id: 252, level, exp: 0 }, PlayerSkill { id: 86, level, exp: 0 }];
+        assert!(stats.refresh_passives(&tables, || &root));
+        assert!(!stats.refresh_passives(&tables, || &root));
+        assert!(stats.stat_line(&tables).contains(&format!(" as={speed} cs={speed} ")));
+        for (skill, base) in [(1, tables.attack_frame), (912, tables.cast_frame)] {
+            assert_eq!(stats.attack_interval_ms(&tables, skill), action_total_frames(base, speed) as u128 * 1000 / 18);
+        }
+        assert_eq!(stats.run_speed, run_speed, "learning aura 86 does not activate it");
+    }
+    stats.skills.clear();
+    assert!(stats.refresh_passives(&tables, || &root));
+    assert!(stats.stat_line(&tables).contains(" as=0 cs=0 "));
+}
+
+#[test]
+fn uk2n_action_frames_clamp_at_integer_limits() {
+    use crate::player::action_total_frames;
+    assert_eq!(action_total_frames(i32::MAX, i32::MIN), i32::MAX);
+    assert_eq!(action_total_frames(18, i32::MAX), 1);
+    assert_eq!(action_total_frames(18, 28), 14);
+}
+
 mod emei;
+mod six_sects;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
@@ -86,6 +121,99 @@ fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply(
     );
     assert_eq!(hit.phys_dmg, 110);
     assert_eq!(hit.deadly_pct, 0);
+}
+
+#[test]
+fn cxxc_ladder_validates_board_ids_in_lua() {
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cxxc")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut player = ScriptPlayerView {
+        team: ScriptTeamView::default(),
+        world: 1,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    for (entry, expected) in [
+        ("pair", vec![4, 15]),
+        ("clamped", vec![7, 18]),
+        ("six", vec![2, 3, 7, 9, 18, 20]),
+        ("invalid", vec![]),
+    ] {
+        let result = run_script(&root, &tables, &HashMap::new(), "ladder.lua", entry, &mut player);
+        let outcome = match result {
+            Err(e) if e.contains("cannot load Lua") => return,
+            other => other.unwrap(),
+        };
+        assert_eq!(outcome.ladder_boards, expected, "entry={entry}");
+    }
+}
+
+#[test]
+fn zero_ne4_outer_damage_uses_independent_skill_attributes() {
+    use crate::player::SkillDef;
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
+    let tables = PlayerTables::load(&root);
+    for (id, coefficient, uses_ar, bonuses) in [
+        (135, 2, false, (0, 0, 0)),
+        (141, 3, false, (7, 0, 0)),
+        (142, 4, true, (0, 5, 0)),
+        (361, 5, true, (0, 0, 6)),
+    ] {
+        let def = tables.skill_def(id).unwrap();
+        assert_eq!(def.is_use_ar, uses_ar);
+        assert!(def.check_weapon(3).is_ok());
+        assert!(def.check_weapon(103).is_err());
+        for level in [1, 10, 20] {
+            let hit = SkillDef::evaluate_skill_damage(&root, Some(def), id, 100, level, 1);
+            assert_eq!(hit.phys_dmg, 100 + coefficient * level);
+            assert_eq!((hit.deadly_pct, hit.steal_life, hit.steal_mana), bonuses);
+        }
+    }
+}
+
+#[test]
+fn rpek_fire_sources_and_enhancement_are_separate() {
+    use crate::player::{AuraStateBonus, PlayerSkill, SkillDef};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpek")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let mut weapon = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.magic = vec![crate::item::MagicLine { attr_id: 162, val: 20, param3: 0 }];
+    stats.equipped[2] = Some(weapon);
+    stats.set_aura_bonus(913, AuraStateBonus {
+        add_fire_dmg: 10,
+        add_fire_magic: 5,
+        fire_enhance_p: 20,
+        ..Default::default()
+    });
+    let learned = [910, 912].map(|id| PlayerSkill { id, level: 1, exp: 0 });
+    let evaluate = |id, level| {
+        let mut hit = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &learned, tables.skill_def(id), id, 100, level, 15, 42,
+        );
+        stats.snapshot_equip_elem_damage(&mut hit);
+        hit
+    };
+    for level in [1, 10, 20] {
+        // `CalcFireAttribDamage` (`0x08092c10`): `fire_enh` (10+20+20=50%) boosts only the
+        // skill's own `firedamage_v` `max` (after `synergy_pct` 50% for 145), NOT `addfiremagic_v` (20),
+        // Energy (15), aura `add_fire_magic` (5), `addfiredamage_v` (30), or aura `add_fire_dmg` (10).
+        let inner = evaluate(145, level);
+        let inner_skill = 15 * level;
+        assert_eq!((inner.elem_dmg, inner.eq_fire), (inner_skill + inner_skill * 50 / 100 + 40, 0));
+        let outer = evaluate(135, level);
+        let outer_skill = 10 * level;
+        assert_eq!((outer.elem_dmg, outer.eq_fire), (outer_skill + outer_skill * 50 / 100, 40));
+    }
+    let unrelated = evaluate(911, 1);
+    assert_eq!((unrelated.elem_dmg, unrelated.eq_fire), (5, 0));
 }
 
 #[test]
@@ -725,6 +853,9 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
                         Some(LuaDialog::Select { options, .. }) => {
                             options.iter().map(|(_, c)| c.clone()).collect()
                         }
+                        Some(LuaDialog::Prise { options, .. }) => {
+                            options.iter().map(|(_, c, _)| c.clone()).collect()
+                        }
                         Some(LuaDialog::Talk { callback, .. }) => vec![callback.clone()],
                         None => Vec::new(),
                     };
@@ -1263,14 +1394,11 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
-    let Ok(root) = DataRoot::open("../../data/server") else {
-        return;
-    };
+    let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
     let wudu_guide = r"\script\两湖区\巴陵县\npc\巴陵_职能_五毒散人.lua";
     let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
-    let faction_entry = r"\script\global\faction_entry.lua";
-    if !root.exists(wudu_guide) || !root.exists(long_wu) || !root.exists(faction_entry) {
-        return;
+    for script in [wudu_guide, long_wu] {
+        assert!(root.exists(script), "thiếu script bắt buộc: {script}");
     }
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400)), (183, (55872, 85536))]);
@@ -1319,30 +1447,13 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     let o_talk = run_script(&root, &tables, &loaded_worlds, wudu_guide, "main", &mut pv2)
         .expect("wudu guide main should succeed");
     assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(250));
-    assert!(
-        matches!(o_talk.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "jx_sect_uworld1000_done"),
-        "expected jx_sect_uworld1000_done callback, got {:?}",
-        o_talk.dialog
-    );
-    run_script(&root, &tables, &loaded_worlds, wudu_guide, "jx_sect_uworld1000_done", &mut pv2)
-        .expect("jx_sect_uworld1000_done should succeed");
-    assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(260));
-
-    // 3. faction_entry.lua helper also advances Uworld1000 240 -> 260
-    let mut pv3 = ScriptPlayerView {
-        team: Default::default(),
-        world: 183,
-        x: 55872,
-        y: 85536,
-        stats: CharacterStats::new_wood(&tables),
+    let callback = match o_talk.dialog {
+        Some(LuaDialog::Talk { callback, .. }) if !callback.is_empty() => callback,
+        dialog => panic!("expected guide main to return a Talk callback, got {dialog:?}"),
     };
-    pv3.stats.level = 10;
-    pv3.stats.tasks.insert(1000, 240);
-    // Verify via a direct call to jx_complete_entry_quest("wudu") in Lua
-    run_script_with_arg(&root, &tables, &loaded_worlds, faction_entry, "#jx_complete_entry_quest('wudu')", 0, &mut pv3)
-        .expect("jx_complete_entry_quest should succeed");
-    assert_eq!(pv3.stats.faction, "wudu");
-    assert_eq!(pv3.stats.tasks.get(&1000).copied(), Some(260));
+    run_script(&root, &tables, &loaded_worlds, wudu_guide, &callback, &mut pv2)
+        .expect("callback returned by guide main should succeed");
+    assert_eq!(pv2.stats.tasks.get(&1000).copied(), Some(260));
 }
 
 #[test]
@@ -2035,6 +2146,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {
@@ -2223,6 +2335,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {

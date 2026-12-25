@@ -3185,13 +3185,11 @@ fn spawn_skill_visuals(
                         ));
                     }
                 } else {
-                    let n = count.min(8);
-                    let cone = ((n.saturating_sub(1) as f32) * 12.0_f32.to_radians())
-                        .min(64.0_f32.to_radians());
+                    // `KSkill::CastSpread` (`0x08105f00`): integer `count / 2` center, `Param1` steps of 1/64 turn.
+                    let step_rad = meta.param1 as f32 * std::f32::consts::TAU / 64.0;
                     let fly_len = aim_dist.max(220.0);
-                    for i in 0..n {
-                        let frac = i as f32 / (n - 1) as f32;
-                        let angle = -cone * 0.5 + cone * frac;
+                    for i in 0..count {
+                        let angle = (i as i32 - (count as i32 / 2)) as f32 * step_rad;
                         let ray = rotate_iso(aim_unit * fly_len, angle);
                         trajectories.push((
                             from_scene,
@@ -4135,6 +4133,13 @@ mod tests {
         assert_eq!(skills.0[&357].missles_form, 0);
         assert_eq!(skills.0[&357].child_skill_num, 3);
         assert_eq!(skills.0[&362].vanished_skill_id, 363);
+        assert_eq!(skills.0[&148].start_skill_id, 192);
+        assert_eq!(skills.0[&192].missles_form, 3);
+        assert_eq!(skills.0[&192].child_skill_num, 8);
+        assert_eq!(skills.0[&138].missles_form, 0);
+        assert_eq!(skills.0[&138].child_skill_num, 10);
+        assert_eq!(skills.0[&141].missles_form, 3);
+        assert_eq!(skills.0[&141].child_skill_num, 16);
 
         // Parabolic arc & sky-drop vertical physics + sub-missile SPR presence
         let m45 = missles.for_skill(&skills, 45).expect("M35");
@@ -4143,7 +4148,7 @@ mod tests {
         let m362 = missles.for_skill(&skills, 362).expect("M171");
         assert!(m362.height >= 300 && m362.z_speed < 0);
 
-        for sid in [301u16, 302, 329, 342, 357, 362, 363, 371] {
+        for sid in [138u16, 141, 192, 301, 302, 329, 342, 357, 362, 363, 371] {
             let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
             assert!(
                 files.spr(&m.fly_spr).is_some(),

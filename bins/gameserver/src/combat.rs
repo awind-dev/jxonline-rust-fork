@@ -467,7 +467,27 @@ impl CombatStatus {
             all_res_p: curse.all_res_p,
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
+            cast_speed_v: curse.cast_speed_v,
+            range_return_p: curse.range_return_p,
+            life_replenish_v: curse.life_replenish_v,
+            mana_replenish_v: curse.mana_replenish_v,
         });
+    }
+
+    pub fn curse_cast_speed_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.cast_speed_v).sum()
+    }
+
+    pub fn curse_range_return_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.range_return_p).sum()
+    }
+
+    pub fn curse_life_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.life_replenish_v).sum()
+    }
+
+    pub fn curse_mana_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.mana_replenish_v).sum()
     }
 
     pub fn curse_def_add(&self, now: u64) -> i32 {
@@ -927,6 +947,10 @@ pub struct NpcCurseState {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub cast_speed_v: i32,
+    pub range_return_p: i32,
+    pub life_replenish_v: i32,
+    pub mana_replenish_v: i32,
 }
 
 impl NpcInstance {
@@ -1678,15 +1702,19 @@ pub fn check_hit_target(ar: i32, def: i32, ignore_def_pct: i32, seed: u64) -> bo
     let pct = if def < 0 {
         95
     } else {
-        let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
-        let denom = ar + defense;
+        let defense = i64::from(def) * i64::from(100 - ignore_def_pct.clamp(0, 100)) / 100;
+        let denom = i64::from(ar) + defense;
         if denom == 0 {
             50
         } else {
-            (ar * 100 / denom).clamp(5, 95)
+            (i64::from(ar) * 100 / denom).clamp(5, 95) as i32
         }
     };
     rng_percent(seed) < pct
+}
+
+pub fn attack_connects(uses_ar: bool, rating: i32, defense: i32, ignore_def: i32, seed: u64) -> bool {
+    !uses_ar || check_hit_target(rating, defense, ignore_def, seed)
 }
 
 /// Deadly strike doubles the hit. The Minh Phụng dump stores `m_CurrentDeadlyStrike` and skill
@@ -1767,10 +1795,113 @@ pub fn damage_roll(min_dmg: i32, max_dmg: i32, seed: u64) -> i32 {
     lo + (z % span) as i32
 }
 
+pub const SKILL_CELL_SIZE: i32 = 32;
+
+pub fn in_skill_cells(center: (i32, i32), target: (i32, i32), range: i32) -> bool {
+    let cell = |x: i32| x.div_euclid(SKILL_CELL_SIZE);
+    let range = range.max(0) as u32;
+    cell(center.0).abs_diff(cell(target.0)) < range
+        && cell(center.1).abs_diff(cell(target.1)) < range
+}
+
+/// KMissle::ProcessCollision uses GetNextNpcRound, except a direct hit
+/// with DmgRange=1 searches only the struck NPC's cell.
+pub fn in_missile_damage_cells(center: (i32, i32), target: (i32, i32), range: i32, direct: bool) -> bool {
+    if range < 1 {
+        return false;
+    }
+    if direct && range == 1 {
+        return in_skill_cells(center, target, 1);
+    }
+    let cell = |v: i32| i64::from(v.div_euclid(SKILL_CELL_SIZE));
+    let dx = cell(center.0) - cell(target.0);
+    let dy = cell(center.1) - cell(target.1);
+    dx * dx + dy * dy <= i64::from(range).pow(2)
+}
+
+/// Intersect the flight segment with the target cell and its surrounding cells.
+pub fn skill_cell_contact(start: (f64, f64), end: (f64, f64), target: (i32, i32), range: i32) -> Option<(f64, f64)> {
+    let size = f64::from(SKILL_CELL_SIZE);
+    let range = f64::from(range.saturating_sub(1).max(0));
+    let mut enter: f64 = 0.0;
+    let mut exit: f64 = 1.0;
+    for (from, to, coord) in [(start.0, end.0, target.0), (start.1, end.1, target.1)] {
+        let cell = f64::from(coord.div_euclid(SKILL_CELL_SIZE));
+        let low = (cell - range) * size;
+        let high = (cell + range + 1.0) * size;
+        let delta = to - from;
+        if delta == 0.0 {
+            if from < low || from >= high {
+                return None;
+            }
+        } else {
+            let a = (low - from) / delta;
+            let b = (high - from) / delta;
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+        }
+    }
+    if enter > exit {
+        return None;
+    }
+    let point = (start.0 + (end.0 - start.0) * enter, start.1 + (end.1 - start.1) * enter);
+    (enter < exit || in_skill_cells(target, (point.0.floor() as i32, point.1.floor() as i32), range as i32 + 1))
+        .then_some(point)
+}
+
 pub fn scene_dist(ax: i32, ay: i32, bx: i32, by: i32) -> f64 {
     let dx = (ax - bx) as f64;
     let dy = (ay - by) as f64;
     (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod skill_cell_tests {
+    use super::*;
+
+    #[test]
+    fn cell_range_85l6_counts_the_full_square() {
+        let center = (-1, 31);
+        for range in 1..=4 {
+            let mut hits = 0;
+            for dx in -5..=5 {
+                for dy in -5..=5 {
+                    let target = (center.0 + dx * SKILL_CELL_SIZE, center.1 + dy * SKILL_CELL_SIZE);
+                    hits += i32::from(in_skill_cells(center, target, range));
+                }
+            }
+            assert_eq!(hits, (2 * range - 1).pow(2));
+        }
+        assert!(in_skill_cells((-32, 0), (-1, 31), 1));
+        assert!(!in_skill_cells((-1, 31), (0, 31), 1));
+        assert!(in_skill_cells((0, 0), (63, 63), 2));
+        assert!(!in_skill_cells((0, 0), (64, 63), 2));
+    }
+
+    #[test]
+    fn cell_range_85l6_explosion_is_round_and_direct_range_one_uses_hit_cell() {
+        let center = (-1, 0);
+        assert!(!in_missile_damage_cells(center, center, 0, true));
+        assert!(in_missile_damage_cells(center, (63, 0), 2, false));
+        assert!(!in_missile_damage_cells(center, (63, 32), 2, false));
+        assert!(in_missile_damage_cells(center, (31, 32), 2, true));
+        assert!(in_missile_damage_cells(center, (-32, 31), 1, true));
+        assert!(!in_missile_damage_cells(center, (0, 0), 1, true));
+        assert!(in_missile_damage_cells(center, (0, 0), 1, false));
+    }
+
+    #[test]
+    fn cell_range_85l6_swept_projectile_respects_cell_edges() {
+        let target = (0, 0);
+        assert!(skill_cell_contact((-100.0, 15.0), (100.0, 15.0), target, 0).is_some());
+        assert!(skill_cell_contact((100.0, 15.0), (-100.0, 15.0), target, 0).is_some());
+        assert!(!skill_cell_contact((-100.0, 32.0), (100.0, 32.0), target, 0).is_some());
+        assert!(skill_cell_contact((-100.0, 32.0), (100.0, 32.0), target, 2).is_some());
+        assert!(skill_cell_contact((-10.0, -10.0), (0.0, 0.0), target, 0).is_some());
+        assert!(!skill_cell_contact((40.0, 40.0), (32.0, 32.0), target, 0).is_some());
+        assert!(skill_cell_contact((4.0, 4.0), (4.0, 4.0), target, 0).is_some());
+        assert!(!skill_cell_contact((-4.0, 4.0), (-4.0, 4.0), target, 0).is_some());
+    }
 }
 
 fn walkable(obstacles: &HashMap<(i32, i32, i32), Obstacles>, world: i32, x: i32, y: i32) -> bool {
@@ -2526,6 +2657,7 @@ mod tests {
             status: CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -3301,6 +3433,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             all_res_p: 0,
             def_add: 0,
             walk_speed_p: 0,
+            ..Default::default()
         };
         npc.apply_curse(100, &curse);
         role_status.apply_curse(100, &curse);

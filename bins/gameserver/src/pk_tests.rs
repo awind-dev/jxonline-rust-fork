@@ -38,6 +38,7 @@ fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
         status: CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -100,7 +101,7 @@ pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
 }
 
 fn blow(eval: &EvaluatedSkillDamage) -> Blow<'_> {
-    Blow { eval, is_melee: true, uses_ar: false, now: 100, seed: 7 }
+    Blow { eval, attack_rating: 0, is_melee: true, uses_ar: false, now: 100, seed: 7 }
 }
 
 #[test]
@@ -195,7 +196,8 @@ fn a_miss_takes_nothing() {
     let missed = (0..200).any(|seed| {
         b.status.clear();
         b.stats.life = 10_000;
-        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, seed: seed * 7919, ..blow(&eval) });
+        let attack_rating = a.stats.attack_rating_with(eval.ar_pct);
+        let hit = strike(&t, &mut a, "a", &mut b, "b", &Blow { uses_ar: true, attack_rating, seed: seed * 7919, ..blow(&eval) });
         hit.is_none() && b.stats.life == 10_000 && b.status.poison_ticks == 0
     });
     assert!(missed);
@@ -217,14 +219,14 @@ fn splash_hits_only_enemies_in_fight_mode_and_at_most_six() {
     }
     let mut acc = accounts(people);
     let eval = EvaluatedSkillDamage { phys_dmg: 1000, ..Default::default() };
-    let hit = splash(&t, &mut acc, "a", "main", 150.0, &blow(&eval));
-    assert_eq!(hit.len(), 6);
+    let hit = splash(&t, &mut acc, "a", "main", 4, &blow(&eval));
+    assert_eq!(hit.len(), 7);
     assert!(hit.iter().all(|k| k.starts_with('e')), "{hit:?}");
     for k in ["a", "main", "ally", "safe", "far"] {
         assert_eq!(r(&mut acc, k).stats.life, 10_000, "{k}");
     }
     let res = r(&mut acc, "e1").stats.resistances(&t).0;
-    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 750 * (100 - res) / 100 * 20 / 100);
+    assert_eq!(r(&mut acc, "e1").stats.life, 10_000 - 1000 * (100 - res) / 100 * 20 / 100);
 }
 
 #[test]

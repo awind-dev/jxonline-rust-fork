@@ -176,10 +176,124 @@ lua_cb!(cb_add_note, |ctx, lib, l| {
     0
 });
 
+lua_cb!(cb_show_ladder, |ctx, lib, l| {
+    // Matches `LuaShowLadder` (`0x081236e0`): `ShowLadder(nLadderCount, id1, id2, ...)`,
+    // clamps `count = min(nLadderCount, argc - 1)`, sends opcode `0x97`, always returns 0.
+    let argc = (lib.gettop)(l);
+    if argc > 1 {
+        let mut ok = 0;
+        let requested = (lib.tonumberx)(l, 1, &mut ok);
+        let raw_count = if ok != 0 { requested.round() as i64 } else { 0 };
+        if raw_count > 0 {
+            let count = raw_count.min((argc - 1) as i64).min(51) as usize;
+            let mut boards = Vec::with_capacity(count);
+            for i in 0..count {
+                let mut id_ok = 0;
+                let raw_id = (lib.tonumberx)(l, (i + 2) as c_int, &mut id_ok);
+                if id_ok != 0 {
+                    let id = raw_id.round() as i64;
+                    if (1..=jx_role::LADDER_COUNT as i64).contains(&id) {
+                        boards.push(id as usize);
+                    }
+                }
+            }
+            if !boards.is_empty() {
+                ctx.outcome.ladder_boards = boards;
+            }
+        }
+    }
+    0
+});
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 lua_cb!(cb_msg2player, |ctx, lib, l| {
     if let Some(msg) = read_str(lib, l, 1) {
         if !msg.trim().is_empty() {
             ctx.outcome.messages.push(msg);
+        }
+    }
+    0
+});
+
+/// `Prise(title, opt1, opt2, opt3)` (`0x8130740`): 3-choice reward dialog where each option is
+/// `"<label>/<icon>/<args>/<callback>"`.
+lua_cb!(cb_prise, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let text = read_str(lib, l, 1).unwrap_or_default();
+    let mut options = Vec::new();
+    for i in 2..=top {
+        let Some(raw) = read_str(lib, l, i) else { continue };
+        let parts: Vec<&str> = raw.split('/').collect();
+        if parts.len() >= 4 {
+            let label = parts[0].trim().to_string();
+            let icon = parts[1].trim().parse::<u8>().unwrap_or(0);
+            let args = parts[2].trim();
+            let cb = parts[3].trim();
+            let cb_call = if args.is_empty() {
+                cb.to_string()
+            } else {
+                format!("#{cb}({args})")
+            };
+            options.push((label, cb_call, icon));
+        } else {
+            let (l, c) = split_opt(&raw);
+            options.push((l, c, 0));
+        }
+    }
+    ctx.outcome.dialog = Some(LuaDialog::Prise { text, options });
+    0
+});
+
+lua_cb!(cb_msg2subworld, |ctx, lib, l| {
+    if let Some(msg) = read_str(lib, l, 1) {
+        if !msg.trim().is_empty() {
+            ctx.outcome.broadcasts.push(BroadcastOp::SystemInfo {
+                msg: truncate_utf8_bytes(&msg, 256),
+            });
+        }
+    }
+    0
+});
+
+lua_cb!(cb_add_global_news, |ctx, lib, l| {
+    if (lib.gettop)(l) >= 1 {
+        if let Some(msg) = read_str(lib, l, 1) {
+            if !msg.trim().is_empty() {
+                ctx.outcome.broadcasts.push(BroadcastOp::GlobalNews {
+                    msg: truncate_utf8_bytes(&msg, 300),
+                });
+            }
+        }
+    }
+    0
+});
+
+lua_cb!(cb_add_global_count_news, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    if top >= 1 {
+        let count = if top >= 2 {
+            let v = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+            if v <= 0 { 1 } else { v }
+        } else {
+            1
+        };
+        if let Some(msg) = read_str(lib, l, 1) {
+            if !msg.trim().is_empty() {
+                ctx.outcome.broadcasts.push(BroadcastOp::GlobalCountNews {
+                    msg: truncate_utf8_bytes(&msg, 300),
+                    count,
+                });
+            }
         }
     }
     0

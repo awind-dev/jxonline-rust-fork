@@ -245,6 +245,9 @@ impl FilesInner {
 
     /// Decode (and cache) a sprite without holding the cache lock during I/O or RLE decode.
     pub fn spr(&self, vpath: &str) -> Option<Arc<Spr>> {
+        if vpath.trim().is_empty() {
+            return None;
+        }
         let k = key(vpath);
         if let Some(hit) = self.sprites.read().unwrap().get(&k) {
             return hit.clone();

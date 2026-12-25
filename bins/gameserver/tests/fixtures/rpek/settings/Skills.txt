@@ -1,0 +1,6 @@
+SkillId	SkillStyle	IsPhysical	LvlSetScript	LvlSetting1	LvlData1	LvlSetting2	LvlData2	LvlSetting3	LvlData3
+145	0	0	fire.lua	firedamage_v	10
+135	0	1	fire.lua	firedamage_v	10
+910	3	0	fire.lua	addfiremagic_v	20	addfiredamage_v	30	fireenhance_p	10
+911	0	0	fire.lua	magicdamage_v	5
+912	0	0	fire.lua	addskilldamage1	145,0,50

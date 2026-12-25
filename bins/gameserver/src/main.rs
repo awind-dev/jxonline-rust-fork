@@ -9,6 +9,8 @@ mod combat;
 #[cfg(test)]
 mod cuiyan_quest_tests;
 mod enchase;
+#[cfg(test)]
+mod gaibang_data_tests;
 mod item;
 mod listen;
 mod lua_vm;
@@ -24,6 +26,8 @@ mod replenish;
 mod team;
 mod trade;
 mod region;
+#[cfg(test)]
+mod sect_room_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
