@@ -513,8 +513,9 @@ pub fn splash(
             break;
         }
         let one = Blow { eval: &eval, uses_ar: false, seed: blow.seed ^ fnv1a(&acct) as u64, ..*blow };
-        if let Some(dmg) = strike(tables, a, a_acct, t, &acct, &one) {
-            a.pending_events.push(format!("hit {} {dmg} {} {} elem=poison", fnv1a(&acct), t.stats.life, t.stats.life_max));
+        if let Some(res) = strike_detailed(tables, a, a_acct, t, &acct, &one) {
+            let tokens = res.tokens();
+            a.pending_events.push(format!("hit {} {} {} {} {tokens}", fnv1a(&acct), res.dmg, t.stats.life, t.stats.life_max));
         }
         hit.push(acct);
     }
