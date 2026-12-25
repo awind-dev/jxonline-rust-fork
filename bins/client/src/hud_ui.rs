@@ -1470,12 +1470,8 @@ pub struct InGameUiState {
 }
 
 impl InGameUiState {
-    /// The skill window and the bag have the same place.
     pub fn toggle_skills(&mut self) {
         self.skills_open = !self.skills_open;
-        if self.skills_open {
-            self.inventory_open = false;
-        }
     }
 }
 
@@ -2517,9 +2513,6 @@ pub fn update_ui_input(
         }
         if keys.just_pressed(KeyCode::KeyI) {
             ui_state.inventory_open = !ui_state.inventory_open;
-            if ui_state.inventory_open {
-                ui_state.skills_open = false;
-            }
             audio.play_ui(UiSound::WndOpenClose);
         }
         if keys.just_pressed(KeyCode::KeyS) {
@@ -2608,9 +2601,6 @@ pub fn update_ui_input(
                 HudBtnAction::ToggleStatus => ui_state.status_open = !ui_state.status_open,
                 HudBtnAction::ToggleInventory => {
                     ui_state.inventory_open = !ui_state.inventory_open;
-                    if ui_state.inventory_open {
-                        ui_state.skills_open = false;
-                    }
                 }
                 HudBtnAction::ToggleSkills => ui_state.toggle_skills(),
                 HudBtnAction::ToggleQuests => actions.toggle_quests = true,
@@ -2618,7 +2608,6 @@ pub fn update_ui_input(
                 HudBtnAction::Bag(bag_btn) => apply_bag_btn(bag_btn, &mut ui_state, &mut p0, stats.cash),
                 HudBtnAction::OpenInventory => {
                     ui_state.inventory_open = true;
-                    ui_state.skills_open = false;
                 }
                 HudBtnAction::ToggleTeam => actions.toggle_team = true,
                 HudBtnAction::OpenSystemMenu => actions.open_system_menu = true,

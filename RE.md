@@ -637,6 +637,11 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::LoadDataFromTemplate` | `0x0809ffe0` | Sao chép 10 cột sát thương cơ bản từ `NpcS.txt` (`PhysicalDamageBase`, `PhysicalMagicBase`, `PoisonDamageBase`, `PoisonMagicBase`, `ColdDamageBase`, `ColdMagicBase`, `FireDamageBase`, `FireMagicBase`, `LightingDamageBase`, `LightingMagicBase`, định dạng `min|max`) vào `KNpc` (+`0x156c..+0x1590`); 5 cột `*DamageBase` cộng vào đòn ngoại công (`is_outer`), 5 cột `*MagicBase` cộng vào đòn nội công (`!is_outer`). `AuraSkillId`/`AuraSkillLevel` và `PasstSkillId`/`PasstSkillLevel` được áp theo phe / chỉ số quái |
+| `LuaKillPlayer` | `0x08135e30` | Gây `200_000_000` sát thương vật lý lên chính người chơi qua `ReceiveDamage` (`ignore_defense = 1`, `ar = 50000`); nếu `m_FightMode == 0` thì `KNpc::DoDeath` (`0x0809def0`) giữ lại `1` sinh lực |
+| `KNpc::DoKnockBack` | `0x08099b80` | Đẩy lùi theo hướng ngược từ kẻ đánh, dùng `TestMovePos` (`0x08099900`) để dừng ở vật cản, đặt trạng thái `do_knockback` (`0x18`) và thời lượng `nTime` (tối thiểu 1 frame), broadcast lệnh `0x18` |
+| `KNpcAttribModify::ReturnresP` | `0x080acfc0` | `0xcd` (205): cộng vào `m_CurrentReturnResist`; trong `KNpc::CalcDamage` (`0x0809e790`), `damage_return` bị chặn kháng tối đa `0x5f` (95%) rồi áp tỷ lệ PK và `m_CurrentManaShield` |
+| `KNpcAttribModify::FatallyStrikeResP` | `0x080ad840` | `0xad` (173): cộng vào `m_CurrentFatallyStrikeRes`, dùng ở `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`) cho cả quái và người chơi |
 | `KProtocolProcess::StoreMoneyCommand` | `0x080f1ee0` | Gọi `KPlayer::CheckTrading` (`0x080bf4b0`) trước khi gọi `KItemList::ExchangeMoney` (`0x08076f50`) |
 | `KItemList::ExchangeMoney` | `0x08076f50` | Từ chối chuyển tiền giữa hành trang và rương khi `m_FightMode != 0` |
 | `LuaOpenBox` | `0x0813ee70` | Chỉ mở rương khi `m_FightMode == 0` (offset `0x15a0`) |
@@ -1408,6 +1413,7 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KBuySell::Buy(int, int, int, int, int, int)` | `0x081fe950` | Chỉ bán món nằm trong cửa hàng đang mở (`buysell.txt`), tính giá theo `KGoods::GetPrice`. | `listen/commands.rs` (`buy`) |
 | `KGoods::GetPrice(CurrencyType)` | `0x082050e0` | Trả về giá bán của mặt hàng trong `goods.txt` (khi cột giá trống thì rơi về giá gốc của vật phẩm). | `item.rs` (`resolve_good_price`), `listen/commands.rs` (`buy` nhánh thuốc) |
 | `KBuySell::AddGoodsToPlayer(...)` | `0x081fc3c0` | Gọi `KItemSet::Add(pGoods, -1, ...)` giữ nguyên giá gốc của `KItem` từ bảng vật phẩm, không ghi đè bằng giá cửa hàng. | `item.rs` (`make_good_instance` đặt `ItemInstance.price = tpl.price`) |
+| `KBuySell::Sell(int, int, int)` | `0x081fbd50` | Kiểm tra sở hữu, `m_FightMode == 0`, không phải vật phẩm nhiệm vụ (`nItemGenre != 4`), không khóa/cấm bán và khớp cửa hàng `m_nBuyIdx`. Tính giá `KItem::GetPrice(pItem) / 4` (chia nguyên có dấu về 0, không ép tối thiểu 1). Bản gốc luôn gọi `KItemList::Remove` + `KItemSet::Remove` để bán cả chồng. Mở rộng Rust (`#475`): hỗ trợ `sell <uid> <qty>` qua cờ `shop_open <id> sell_qty=1`, tính tiền theo đúng số lượng bán `(price * qty) / 4`, chỉ xóa vật phẩm khi bán hết. | `item.rs` (`sell_price_for_qty`), `listen/commands.rs` (`sell`, `shop_open`) |
 
 ---
 

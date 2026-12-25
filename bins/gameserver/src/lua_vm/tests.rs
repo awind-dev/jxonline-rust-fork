@@ -2591,3 +2591,58 @@ fn open_box_refused_in_fight_mode_377() {
     assert!(out2.open_box, "OpenBox must open in non-fight mode");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn kill_player_cuiyan_scripts_and_non_fight_mode_360() {
+    let dir = std::path::Path::new("../../data/server");
+    if !dir.is_dir() {
+        return;
+    }
+    let root = DataRoot::open(dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::new();
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+
+    // 1. cy20_ontimer.lua final poison stage calls SetFightState(1) then KillPlayer().
+    let cy20 = "script/西南南区/翠烟门/守玉厅/npc/cy20_ontimer.lua";
+    let cy20_src = std::fs::read_to_string(dir.join(cy20)).expect("cy20_ontimer.lua");
+    let cy20_src = cy20_src.trim_start_matches('\u{feff}');
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 154,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    pv.stats.life = 500;
+    pv.stats.fight_state = 0;
+    pv.stats.tasks.insert(6, 20 * 256 + 50);
+    let out = run_loaded_script(&st, &root, &tables, &loaded_worlds, cy20, cy20_src, "OnTimer", 0, &mut pv, true)
+        .expect("cy20 OnTimer");
+    assert_eq!(pv.stats.fight_state, 1);
+    assert_eq!(pv.stats.life, 0);
+    assert!(out.killed_player);
+
+    // 2. 路人_cyl60_无名老者.lua kills player without quest in fight mode.
+    let cyl60 = "script/西南南区/翠烟门/禁地迷宫/npc/路人_cyl60_无名老者.lua";
+    let cyl60_src = std::fs::read_to_string(dir.join(cyl60)).expect("cyl60");
+    let cyl60_src = cyl60_src.trim_start_matches('\u{feff}');
+    pv.stats.life = 500;
+    pv.stats.fight_state = 1;
+    pv.stats.tasks.insert(6, 0);
+    let out2 = run_loaded_script(&st, &root, &tables, &loaded_worlds, cyl60, cyl60_src, "main", 0, &mut pv, true)
+        .expect("cyl60 fight mode");
+    assert_eq!(pv.stats.life, 0);
+    assert!(out2.killed_player);
+
+    // 3. In non-fight mode, KNpc::DoDeath keeps 1 HP.
+    pv.stats.life = 500;
+    pv.stats.fight_state = 0;
+    let out3 = run_loaded_script(&st, &root, &tables, &loaded_worlds, cyl60, cyl60_src, "main", 0, &mut pv, true)
+        .expect("cyl60 non-fight mode");
+    assert_eq!(pv.stats.life, 1);
+    assert!(!out3.killed_player);
+}

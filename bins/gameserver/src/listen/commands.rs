@@ -386,6 +386,13 @@ pub(super) fn emit_script_outcome(
             role.stats.apply_skill_state(skill_id as u16, level, frames);
         }
     }
+    if outcome.killed_player {
+        crate::listen::clear_role_effects_on_death(role);
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+    }
     if inv_changed {
         out.push_str(&role.stats.inv_lines());
     }
@@ -408,7 +415,7 @@ pub(super) fn emit_script_outcome(
         role.open_shop_at = Some((role.world, role.x, role.y));
         role.open_shop_id = shop_id;
         role.open_ktc = false;
-        out.push_str(&format!("shop_open {shop_id}\n"));
+        out.push_str(&format!("shop_open {shop_id} sell_qty=1\n"));
     }
     if outcome.open_box {
         role.open_box_at = Some((role.world, role.x, role.y));
@@ -1006,6 +1013,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         skills: [(0, 0); 4],
                         aura_skill: (0, 0),
                         passive_skill: (0, 0),
+                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
                         phys_res: 0,
                         fire_res: 0,
                         cold_res: 0,
@@ -1016,6 +1024,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         cold_res_max: 0,
                         light_res_max: 0,
                         poison_res_max: 0,
+                        fatally_strike_res: 0,
                         life_replenish: 0,
                         hit_recover: 0,
                         hurt_frame: 10,
@@ -4520,11 +4529,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 npc.try_do_hurt_with_chance(now, eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if crate::combat::roll_knockback(eval_dmg.knockback_pct, seed ^ 0x4B42) {
-                                let dx = npc.x - ax;
-                                let dy = npc.y - ay;
-                                let len = ((dx as f64).hypot(dy as f64)).max(1.0);
-                                npc.x += (dx as f64 / len * 64.0) as i32;
-                                npc.y += (dy as f64 / len * 64.0) as i32;
+                                let (nx, ny) = crate::combat::knockback_pos(
+                                    npc.x,
+                                    npc.y,
+                                    ax,
+                                    ay,
+                                    64,
+                                    npc.world,
+                                    &world.obstacles,
+                                );
+                                npc.x = nx;
+                                npc.y = ny;
                             }
                             if was_unaggroed {
                                 npc.next_attack_tick = now + 8;
@@ -6271,8 +6286,21 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
-                return "fail sell <uid>\n".to_string();
+                return "fail sell <uid> [qty]\n".to_string();
             };
+            let requested_qty = match parts.next() {
+                None => None,
+                Some(raw) if !raw.is_empty() && raw.bytes().all(|c| c.is_ascii_digit()) => {
+                    match raw.parse::<u16>() {
+                        Ok(q) if q > 0 => Some(q),
+                        _ => return "fail sell <uid> [qty]\n".to_string(),
+                    }
+                }
+                Some(_) => return "fail sell <uid> [qty]\n".to_string(),
+            };
+            if parts.next().is_some() {
+                return "fail sell <uid> [qty]\n".to_string();
+            }
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -6292,18 +6320,30 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.bag[idx].is_sellable() {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
                 }
-                let gain = role.stats.bag[idx].sell_price();
+                let available = role.stats.bag[idx].count.max(1);
+                let sell_qty = match requested_qty {
+                    None => available,
+                    Some(q) if q <= available => q,
+                    Some(_) => {
+                        return "msg Số lượng bán không hợp lệ!\nfail bad_qty\n".to_string();
+                    }
+                };
+                let gain = role.stats.bag[idx].sell_price_for_qty(sell_qty);
                 let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
-                let item = role.stats.bag.remove(idx);
-                let cnt = item.count;
-                let iname = item.name;
+                let iname = if sell_qty == available {
+                    role.stats.bag.remove(idx).name
+                } else {
+                    let item = &mut role.stats.bag[idx];
+                    item.count = available - sell_qty;
+                    item.name.clone()
+                };
                 role.stats.cash = next_cash;
                 role.stat_dirty = false;
-                if cnt > 1 {
+                if sell_qty > 1 {
                     format!(
-                        "msg Đã bán x{cnt} [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
+                        "msg Đã bán x{sell_qty} [{iname}] (+{gain} lượng).\n{}{}ok sell {uid}\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
                     )

@@ -2051,6 +2051,10 @@ pub struct AuraStateBonus {
     pub mana_max_pct: i32,
     /// `manareplenish_v` (from passive skills only; auras tick `heal_mana` on their own).
     pub mana_regen: i32,
+    /// `returnres_p` (`KNpcAttribModify::ReturnresP`, `0xcd` = 205).
+    pub return_res_p: i32,
+    /// `fatallystrikeres_p` (`KNpcAttribModify::FatallyStrikeResP`, `0xad` = 173).
+    pub fatally_strike_res: i32,
 }
 
 /// `KPlayer::m_sPortalPos` lifetime in frames (`0x708` = 1800 frames = 100s @ 18 FPS in `jx_linux_y`).
@@ -2271,6 +2275,10 @@ pub struct EquipBonuses {
     pub deadly_strike: i32,
     /// `152` (`magic_fatallystrikeenhance_p`): fatal strike chance `+%`.
     pub fatally_strike: i32,
+    /// `173` (`magic_fatallystrikeres_p`): fatal strike resistance `+%`.
+    pub fatally_strike_res: i32,
+    /// `205` (`magic_returnres_p`): damage return resistance `+%` (capped at 95%).
+    pub return_res_p: i32,
     /// `72` / `147` (`magic_stun*_p`): stun chance `+%`.
     pub stun_pct: i32,
     /// `58` (`magic_ignoredefense_p`): ignore target defense `+%`.
@@ -2794,8 +2802,10 @@ impl CharacterStats {
                     170 => b.in_fire_dmg += line.val,
                     171 => b.in_light_dmg += line.val,
                     172 => b.in_poison_dmg += line.val,
+                    173 => b.fatally_strike_res += line.val,
                     176 => b.exp_pct += line.val,
                     181 => b.dynamic_magic_shield += line.val,
+                    205 => b.return_res_p += line.val,
                     _ => {}
                 }
             }
@@ -2822,6 +2832,8 @@ impl CharacterStats {
             b.dynamic_magic_shield += ab.dynamic_magic_shield;
             b.mp_pct += ab.mana_max_pct;
             b.mp_regen += ab.mana_regen;
+            b.return_res_p += ab.return_res_p;
+            b.fatally_strike_res += ab.fatally_strike_res;
         }
         b
     }
@@ -5822,6 +5834,7 @@ mod tests {
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
             phys_res: 80,
             fire_res: 0,
             cold_res: 0,
@@ -5832,6 +5845,7 @@ mod tests {
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,

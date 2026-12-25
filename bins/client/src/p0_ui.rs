@@ -423,6 +423,27 @@ pub struct P0BarRoot;
 #[derive(Component)]
 pub struct P0PanelRoot;
 
+pub const AUTO_PANEL_SIZE: Vec2 = Vec2::new(312.0, 464.0);
+pub const DATAU_PANEL_SIZE: Vec2 = Vec2::new(433.0, 286.0);
+
+pub fn auto_is_bare_at(p: Vec2) -> bool {
+    if p.x < 0.0 || p.y < 0.0 || p.x >= AUTO_PANEL_SIZE.x || p.y >= AUTO_PANEL_SIZE.y {
+        return false;
+    }
+    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
+    !(inside(9.0, 39.0, 294.0, 24.0)
+        || inside(8.0, 68.0, 296.0, 358.0)
+        || inside(12.0, 432.0, 288.0, 26.0))
+}
+
+pub fn datau_is_bare_at(p: Vec2) -> bool {
+    if p.x < 0.0 || p.y < 0.0 || p.x >= DATAU_PANEL_SIZE.x || p.y >= DATAU_PANEL_SIZE.y {
+        return false;
+    }
+    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
+    !(inside(30.0, 40.0, 373.0, 140.0) || inside(20.0, 185.0, 393.0, 92.0))
+}
+
 #[derive(Component)]
 pub struct AutoSettingsPanelRoot;
 
