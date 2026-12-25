@@ -3876,32 +3876,55 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     if let Some((pw, pline)) = pending_cast_push {
                         push_to_world_others(world, "", pw, &pline);
                     }
-                    spawn_skill_missiles_delayed(
-                        world,
-                        &name,
-                        tworld,
-                        skill_id,
-                        ax,
-                        ay,
-                        ax,
-                        ay,
-                        tx,
-                        ty,
-                        Some(npc_id),
-                        skill_lv,
-                        &resolved,
-                        player_ar,
-                        seed,
-                        uses_ar,
-                        phys_base,
-                        elem_base,
-                        elem,
-                        &eval_dmg,
-                        prev_temps,
-                        0,
-                        cast_delay,
-                        now,
-                    );
+                    if cast_delay > 0 {
+                        world.pending_casts.lock().expect("pending_casts").push(
+                            PendingSkillCast {
+                                acct: name.clone(),
+                                world_id: tworld,
+                                skill_id,
+                                skill_lv,
+                                resolved,
+                                target_npc_id: npc_id,
+                                aim_x: tx,
+                                aim_y: ty,
+                                player_ar,
+                                seed,
+                                uses_ar,
+                                phys_base,
+                                elem_base,
+                                elem,
+                                eval_dmg,
+                                prev_temps,
+                                fire_tick: now + cast_delay as u64,
+                            },
+                        );
+                    } else {
+                        spawn_skill_missiles(
+                            world,
+                            &name,
+                            tworld,
+                            skill_id,
+                            ax,
+                            ay,
+                            ax,
+                            ay,
+                            tx,
+                            ty,
+                            Some(npc_id),
+                            skill_lv,
+                            &resolved,
+                            player_ar,
+                            seed,
+                            uses_ar,
+                            phys_base,
+                            elem_base,
+                            elem,
+                            &eval_dmg,
+                            prev_temps,
+                            0,
+                            now,
+                        );
+                    }
                     return out;
                 }
 

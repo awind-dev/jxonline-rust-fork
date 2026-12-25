@@ -45,6 +45,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         projectiles: Default::default(),
         missiles: Default::default(),
         pending_melee: Default::default(),
+        pending_casts: Default::default(),
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
@@ -948,6 +949,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         projectiles: Mutex::new(Vec::new()),
     missiles: Mutex::new(Vec::new()),
     pending_melee: Mutex::new(Vec::new()),
+    pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
@@ -1891,6 +1893,7 @@ fn fly_for(world: &World, ticks: u64) -> Vec<(Vec<(u16, i32, i32)>, Vec<u32>)> {
     (1..=ticks)
         .map(|now| {
             let before: Vec<i32> = world.npcs.lock().unwrap().iter().map(|n| n.hp).collect();
+            tick_pending_casts(world, now);
             tick_missiles(world, now);
             let npcs = world.npcs.lock().unwrap();
             let hits =
@@ -2408,6 +2411,11 @@ fn the_area_is_announced_and_stays_where_the_target_was_r5mj() {
     let (x, y) = (FLY_ORIGIN.0 + 200, FLY_ORIGIN.1);
     add_target(&world, 1, x, y);
     run_cmd(&world, "attack 1 302");
+    // Advance until `IsReachFrame(60)` releases the cast, then move the target out of the area.
+    let release_ticks = world.pending_casts.lock().unwrap()[0].fire_tick;
+    for now in 1..=release_ticks {
+        tick_pending_casts(&world, now);
+    }
     world.npcs.lock().unwrap()[0].x = x + 200;
     fly_for(&world, 60);
     let lines: Vec<String> = rx.try_iter().collect();
@@ -3239,4 +3247,55 @@ fn tianren_362_vanish_event_spawns_363_at_missile_pos_266() {
             );
         }
     }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
+    let Some(world) = world_for_missiles() else { return };
+    let (tx0, ty0) = (FLY_ORIGIN.0 + 160, FLY_ORIGIN.1);
+    let (tx1, ty1) = (FLY_ORIGIN.0 + 280, FLY_ORIGIN.1 + 40);
+    add_target(&world, 1, tx0, ty0);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
+        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
+        w.detail = 0;
+        w.particular = 1;
+        role.stats.equipped[2] = Some(w);
+    }
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let resp = command("attack 1 362", &mut acct, 1, &world);
+    assert!(resp.contains("ok attack 1"), "resp={resp}");
+    // Nothing emitted yet while waiting for `IsReachFrame(60)`.
+    assert!(
+        rx.try_iter().all(|l| !l.starts_with("mnew ")),
+        "targeted cast must wait until IsReachFrame(60) before emitting mnew"
+    );
+    // Monster moves before the release frame.
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let npc = npcs.iter_mut().find(|n| n.id == 1).unwrap();
+        npc.x = tx1;
+        npc.y = ty1;
+    }
+    for tick in 1..=20u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_pending_casts(&world, tick);
+    }
+    let mnew = rx
+        .try_iter()
+        .find(|l| l.starts_with("mnew "))
+        .expect("pending cast must emit mnew at release frame");
+    let p: Vec<&str> = mnew.split_whitespace().collect();
+    let (mx, my): (i32, i32) = (p[5].parse().unwrap(), p[6].parse().unwrap());
+    let delay: u32 = p[10].parse().unwrap();
+    assert_eq!((mx, my), (tx1, ty1), "362 must spawn at the monster's LIVE position, not stale frame 0");
+    assert_eq!(delay, 0, "mnew released at IsReachFrame(60) starts falling immediately");
 }
