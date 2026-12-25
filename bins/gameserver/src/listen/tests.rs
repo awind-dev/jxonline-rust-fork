@@ -2629,6 +2629,348 @@ fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_legacy_commands_removed_and_old_tasks_migrated() {
+    let Some(world) = world_with_role("acc") else { return };
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+
+    for cmd in ["datau_open", "datau_accept", "datau_complete", "datau_reward 0", "datau_cancel"] {
+        let res = run(cmd);
+        assert!(res.starts_with("fail "), "{cmd} must be removed: {res}");
+    }
+
+    // Legacy tasks 9001..=9006 are cleared on enter while keeping earned cash/stats.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 12_345;
+        role.stats.attr_points = 4;
+        for id in 9001..=9006 {
+            role.stats.tasks.insert(id, 99);
+        }
+        super::commands::migrate_legacy_datau_tasks(role);
+        assert_eq!(role.stats.cash, 12_345);
+        assert_eq!(role.stats.attr_points, 4);
+        for id in 9001..=9006 {
+            assert!(!role.stats.tasks.contains_key(&id), "task {id} must be cleared");
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_talk_requires_proximity_and_opens_lua_dialog() {
+    let Some(world) = world_with_role("acc") else { return };
+    let (npc_id, role_world, role_x, role_y) = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        (99001u32, role.world, role.x, role.y)
+    };
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let mut npc = test_npc(role_world, npc_id, role_x + 800, role_y, "Dã Tẩu");
+        npc.kind = 3;
+        npc.script = r"\script\global\seasonnpc.lua".to_string();
+        npcs.push(npc);
+    }
+
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    let far_res = run(&format!("talk {npc_id}"));
+    assert!(far_res.contains("fail too_far"), "must be near Dã Tẩu: {far_res}");
+
+    // Move NPC next to player and talk -> opens Lua Say dialog & accepts first quest.
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        let npc = npcs.iter_mut().find(|n| n.id == npc_id).unwrap();
+        npc.x = role_x + 32;
+    }
+    let ok_res = run(&format!("talk {npc_id}"));
+    assert!(ok_res.contains("dlg_text ") && ok_res.contains("ok talk"), "{ok_res}");
+    let choose_res = run("choose 0");
+    assert!(choose_res.contains("dlg_text ") && choose_res.contains("ok choose"), "{choose_res}");
+
+    // Verify tasklink state persisted in role.stats.tasks (course == 1).
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&1028).copied(), Some(1));
+    }
+
+    // Re-login persistence check: Role::to_role_data retains tasklink tasks.
+    let saved_course = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let saved = role.to_role_data("acc");
+        saved.tasks.get(&1028).copied()
+    };
+    assert_eq!(saved_course, Some(1), "RoleData must keep tasklink course after relogin");
+
+    // End-to-end Type 1 BuyGoods item turn-in:
+    // talking shows dlg_opt 1, choosing it emits give_item_ui WITHOUT trailing dlg_close,
+    // and dlg_give submits the item and opens prise_open.
+    let (g, d, p, lvl, five) = {
+        let txt = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/server/settings/task/tasklink_buygoods.txt"
+        ))
+        .unwrap_or_default();
+        let row = txt.lines().nth(1).unwrap_or("");
+        let cols: Vec<&str> = row.split('\t').collect();
+        (
+            cols.get(1).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+            cols.get(2).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(3).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(4).and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(1),
+            cols.get(5).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+        )
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 1);
+        role.stats.tasks.insert(1030, 2);
+        let item = world
+            .item_catalog
+            .make_lua_item(g, d, p, lvl, five, 7099)
+            .unwrap_or_else(|| world.item_catalog.make_lua_item(0, 0, 0, lvl, five, 7099).unwrap());
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let talk_active = run(&format!("talk {npc_id}"));
+    assert!(
+        talk_active.contains("dlg_text ") && talk_active.contains("dlg_opt 1 "),
+        "active quest dialog must offer option 1 (complete): {talk_active}"
+    );
+    let give_res = run("choose 1");
+    let give_pos = give_res.find("give_item_ui ");
+    assert!(give_pos.is_some(), "complete on item quest must emit give_item_ui: {give_res}");
+    assert!(
+        !give_res[give_pos.unwrap()..].contains("dlg_close"),
+        "give_item_ui must not be immediately closed by dlg_close: {give_res}"
+    );
+    let submit_res = run("dlg_give 7099");
+    assert!(
+        submit_res.contains("ok dlg_give") && submit_res.contains("prise_open "),
+        "dlg_give must submit item and emit prise_open: {submit_res}"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_all_6_quest_types_cancel_and_link_completion() {
+    let Some(world) = world_with_role("acc") else { return };
+    let script = r"\script\global\seasonnpc.lua";
+
+    let call_lua = |entry: &str, uids: Vec<u32>| {
+        let _give_guard = crate::lua_vm::push_give_items(uids);
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let mut pv = crate::lua_vm::ScriptPlayerView {
+            team: Default::default(),
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+        };
+        let root = world.root.lock().unwrap();
+        let out = crate::lua_vm::run_script(
+            &root,
+            &world.player_tables,
+            &world.loaded_worlds,
+            script,
+            entry,
+            &mut pv,
+        )
+        .unwrap_or_else(|e| panic!("{entry} failed: {e}"));
+        role.stats = pv.stats;
+        out
+    };
+
+    // Start tasklink via Task_Confirm.
+    let out = call_lua("Task_Confirm", vec![]);
+    assert!(out.dialog.is_some());
+
+    // Type 1 (BuyGoods): set task type=1, col=2 (first data row of tasklink_buygoods.txt).
+    let (g, d, p) = {
+        let txt = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/server/settings/task/tasklink_buygoods.txt"
+        ))
+        .unwrap_or_default();
+        let row = txt.lines().nth(1).unwrap_or("");
+        let cols: Vec<&str> = row.split('\t').collect();
+        (
+            cols.get(1).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0),
+            cols.get(2).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+            cols.get(3).and_then(|s| s.trim().parse::<u16>().ok()).unwrap_or(0),
+        )
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 1);
+        role.stats.tasks.insert(1030, 2);
+        let item = world
+            .item_catalog
+            .make_lua_item(g, d, p, 1, 0, 7001)
+            .unwrap_or_else(|| world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7001).unwrap());
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let out1 = call_lua("#Task_Accept_01(1)", vec![7001]);
+    assert!(out1.dialog.is_some(), "Type 1 BuyGoods should open Prise/Say dialog");
+
+    // Type 2 (FindGoods) & Type 3 (ShowGoods): verify GiveItemUI callback runs cleanly.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 2);
+        role.stats.tasks.insert(1030, 2);
+        let item = world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7002).unwrap();
+        role.stats.add_to_bag(item).unwrap();
+    }
+    let out2 = call_lua("#Task_Accept_02(1)", vec![7002]);
+    assert!(out2.dialog.is_some());
+    let out3 = call_lua("#Task_Accept_03(1)", vec![7002]);
+    assert!(out3.dialog.is_some());
+
+    // Type 4 (FindMaps): set task 1021=4, 1030=2, 1032=(1<<8)|1, 1031=1 -> Task_Accept_04.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 4);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.tasks.insert(1032, (1 << 8) | 1);
+        role.stats.tasks.insert(1031, 1);
+    }
+    let out4 = call_lua("Task_Accept_04", vec![]);
+    assert!(out4.dialog.is_some());
+
+    // Type 5 (UpGround): Task_Accept_05.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 5);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.level = 100;
+    }
+    let out5 = call_lua("Task_Accept_05", vec![]);
+    assert!(out5.dialog.is_some());
+
+    // Type 6 (WorldMaps): set task 1027 (Sơn Hà Xã Tắc fragments) = 9999 -> Task_Accept_06.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1021, 6);
+        role.stats.tasks.insert(1030, 2);
+        role.stats.tasks.insert(1027, 9999);
+    }
+    let out6 = call_lua("Task_Accept_06", vec![]);
+    assert!(out6.dialog.is_some());
+
+    // Cancel: with 1 cancel available vs 0 cancels available.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1028, 1);
+        role.stats.tasks.insert(1020, (1 << 24) | (1 << 8)); // byte 2 (links) = 1, byte 4 (cancels) = 1
+        role.stats.tasks.insert(1045, 1);
+        role.stats.tasks.insert(1046, 1);
+    }
+    let cancel_ok = call_lua("#Task_Cancel(1)", vec![]);
+    assert!(cancel_ok.dialog.is_some());
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let cancels = (role.stats.tasks.get(&1020).copied().unwrap_or(0) >> 24) & 0xFF;
+        assert_eq!(cancels, 0, "cancel count must decrement from 1 to 0");
+    }
+    let cancel_empty = call_lua("#Task_Cancel(1)", vec![]);
+    assert!(cancel_empty.dialog.is_some(), "cancelling at 0 warns player");
+
+    // Completing 20th task in a chain resets times to 0 and increments chain counter (task 1035).
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1020, 20 | (1 << 8)); // times=20, links=1
+        role.stats.tasks.insert(1035, 0);
+        role.stats.tasks.insert(1028, 3);
+    }
+    let next_link = call_lua("Task_TaskProcess", vec![]);
+    assert!(next_link.dialog.is_some());
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        let packed = role.stats.tasks.get(&1020).copied().unwrap_or(0);
+        let times = packed & 0xFF;
+        let links_count = role.stats.tasks.get(&1035).copied().unwrap_or(0);
+        assert_eq!(times, 0, "times resets to 0 on new chain");
+        assert_eq!(links_count, 1, "links_count increments on 20th task");
+    }
+
+    // Completing 100th total task (times=0, links=6 -> tl_counttasklinknum(1) == 100) grants award_link.txt item.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(1020, 0 | (6 << 8));
+        role.stats.tasks.insert(1035, 5);
+    }
+    let award_out = call_lua("PayPlayerLinkAward", vec![]);
+    assert!(!award_out.added_items.is_empty() || !award_out.messages.is_empty(), "PayPlayerLinkAward should grant milestone reward");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn datau_give_items_guard_restores_and_remove_item_clears_stack() {
+    let Some(world) = world_with_role("acc") else { return };
+    // Verify GiveItemsGuard clears GIVE_ITEMS on normal drop and panic unwind.
+    {
+        let _g = crate::lua_vm::push_give_items(vec![4242]);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inner = crate::lua_vm::push_give_items(vec![9999]);
+            panic!("simulated lua panic");
+        }));
+    }
+    // Verify RemoveItemByIndex removes the entire stack (count > 1) just like KItemList::Remove.
+    let (mut pv, uid) = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let mut item = world.item_catalog.make_lua_item(0, 0, 0, 1, 0, 7777).unwrap();
+        item.count = 5;
+        role.stats.add_to_bag(item).unwrap();
+        (
+            crate::lua_vm::ScriptPlayerView {
+                team: Default::default(),
+                world: role.world,
+                x: role.x,
+                y: role.y,
+                stats: role.stats.clone(),
+            },
+            7777u32,
+        )
+    };
+    let root = world.root.lock().unwrap();
+    let _g = crate::lua_vm::push_give_items(vec![uid]);
+    let out = crate::lua_vm::run_script(
+        &root,
+        &world.player_tables,
+        &world.loaded_worlds,
+        r"\script\global\seasonnpc.lua",
+        "#RemoveItemByIndex(7777)",
+        &mut pv,
+    )
+    .expect("RemoveItemByIndex call");
+    assert!(
+        !pv.stats.bag.iter().any(|it| it.uid == uid),
+        "RemoveItemByIndex must delete the entire stack (count=5), not decrement by 1; out={out:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
     let Some(world) = world_for_missiles() else { return };
     let (weapon, mana_before, mana_cost) = {

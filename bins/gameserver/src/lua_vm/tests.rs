@@ -852,6 +852,9 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
                         Some(LuaDialog::Select { options, .. }) => {
                             options.iter().map(|(_, c)| c.clone()).collect()
                         }
+                        Some(LuaDialog::Prise { options, .. }) => {
+                            options.iter().map(|(_, c, _)| c.clone()).collect()
+                        }
                         Some(LuaDialog::Talk { callback, .. }) => vec![callback.clone()],
                         None => Vec::new(),
                     };
@@ -2142,6 +2145,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {
@@ -2330,6 +2334,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     unsafe {

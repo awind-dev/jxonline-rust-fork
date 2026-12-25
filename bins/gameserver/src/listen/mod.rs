@@ -45,6 +45,10 @@ pub(crate) enum ActiveDialog {
         script: String,
         options: Vec<(String, String)>,
     },
+    GiveItem {
+        script: String,
+        ok_cb: String,
+    },
 }
 
 pub(crate) struct Role {
