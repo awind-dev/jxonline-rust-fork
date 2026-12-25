@@ -2335,8 +2335,35 @@ impl CharacterStats {
         }
     }
 
+    /// True when the player wears every distinct unbroken piece of any Hoàng Kim set
+    /// (`m_nActiveAllEquip != -1` in `KItemList::GetEquipEnhance` `0x08078f20`).
+    pub fn has_full_gold_set(&self) -> bool {
+        let mut counts: Vec<(u16, u8, Vec<u16>)> = Vec::new();
+        for item in self.equipped.iter().flatten() {
+            if item.is_broken() || item.gold_set_id == 0 || item.gold_set_total == 0 || item.gold_id == 0 {
+                continue;
+            }
+            if let Some((_, total, ids)) = counts.iter_mut().find(|(sid, _, _)| *sid == item.gold_set_id) {
+                if !ids.contains(&item.gold_id) {
+                    ids.push(item.gold_id);
+                }
+                if ids.len() >= *total as usize {
+                    return true;
+                }
+            } else {
+                let total = item.gold_set_total;
+                if total <= 1 {
+                    return true;
+                }
+                counts.push((item.gold_set_id, total, vec![item.gold_id]));
+            }
+        }
+        false
+    }
+
     /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
-    /// or all 3 if wearing the complete Hoàng Kim set (`gold_set_id` with `gold_set_total` distinct pieces).
+    /// or all 3 for EVERY worn unbroken slot when wearing a complete Hoàng Kim set
+    /// (`KItemList::GetEquipEnhance` `0x08078f20`).
     pub fn equip_active_count(&self, slot: usize) -> u8 {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
             return 0;
@@ -2344,20 +2371,8 @@ impl CharacterStats {
         if item.is_broken() {
             return 0;
         }
-        if item.gold_set_id > 0 && item.gold_set_total > 0 {
-            let mut distinct_ids: Vec<u16> = Vec::new();
-            for other in self.equipped.iter().flatten() {
-                if !other.is_broken()
-                    && other.gold_set_id == item.gold_set_id
-                    && other.gold_id > 0
-                    && !distinct_ids.contains(&other.gold_id)
-                {
-                    distinct_ids.push(other.gold_id);
-                }
-            }
-            if distinct_ids.len() >= item.gold_set_total as usize {
-                return 3;
-            }
+        if self.has_full_gold_set() {
+            return 3;
         }
         let mut count = u8::from(accrues(self.series, item.series));
         for &act_slot in &ACTIVATED_BY[slot] {
@@ -6427,6 +6442,73 @@ mod tests {
         assert_eq!(eval.stun_pct, 15);
         assert_eq!(eval.knockback_pct, 10);
         assert_eq!(eval.fatally_strike_pct, 8);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn full_gold_set_activates_all_worn_slots_including_non_set_and_two_rings_352() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        let mk = |uid: u32, gold_id: u16, set_id: u16, total: u8, series: u8| {
+            crate::item::ItemInstance {
+                uid,
+                name: format!("g_{gold_id}"),
+                genre: 0,
+                count: 1,
+                detail: 0,
+                particular: 0,
+                series,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_faction: None,
+                quality: if set_id > 0 { 2 } else { 0 },
+                price: 100,
+                base_price: 100,
+                icon: String::new(),
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: 100,
+                max_durability: 100,
+                width: 1,
+                height: 1,
+                grid_x: 0,
+                grid_y: 0,
+                grid_tab: 0,
+                gold_id,
+                ma_levels: [0; 6],
+                gold_set_id: set_id,
+                gold_set_total: total,
+                magic_level_sum: 0,
+                magic_times: Vec::new(),
+                obj_idx: 0,
+                magic: Vec::new(),
+            }
+        };
+
+        // Suite 39 with two distinct rings (gold_id 201, 202) and one non-set item (slot 0).
+        s.series = 0; // Metal
+        s.equipped[0] = Some(mk(1, 0, 0, 0, 3)); // non-set Fire helm (Metal does NOT accrue Fire)
+        s.equipped[6] = Some(mk(2, 201, 39, 2, 3)); // ring 1 of suite 39
+        s.equipped[7] = Some(mk(3, 202, 39, 2, 3)); // ring 2 of suite 39
+        assert!(s.has_full_gold_set());
+        assert_eq!(s.equip_active_count(0), 3, "non-set slot gets 3 hidden lines when full set is worn");
+        assert_eq!(s.equip_active_count(6), 3);
+        assert_eq!(s.equip_active_count(7), 3);
+
+        // Wearing two identical rings (same gold_id) must NOT count as completing a 2-piece set.
+        s.equipped[7] = Some(mk(4, 201, 39, 2, 3));
+        assert!(!s.has_full_gold_set());
+        assert_eq!(s.equip_active_count(0), 0, "falls back to five-element activation");
+
+        // Removing one piece also falls back to five-element activation.
+        s.equipped[7] = None;
+        assert!(!s.has_full_gold_set());
+        assert_eq!(s.equip_active_count(0), 0);
     }
 
     #[test]
