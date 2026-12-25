@@ -998,5 +998,14 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Tỉ lệ khựng hai bước theo `DoHurt` của skill (`#327`)
+
+Đối chiếu `KNpc::ReceiveDamage` (`0x080a1dd0`), `KNpc::CalcDamage` (`0x0809e790`), `KNpc::DoHurt` (`0x08099270`), `SSkillTableData::GetInfoFromTabFile` (`0x08101710`):
+1. **Bước 1 (`nDoHurt`):** đọc từ cột `DoHurt` trong `Skills.txt` (mặc định `100` khi trống), bị `skill_dohurt` trong Lua ghi đè (ví dụ skill `47` = `80`, skill `249` = `10` ở cấp 1 và `60` ở cấp 20). Phải qua `g_Random(100) < nDoHurt`; nếu `DoHurt = 0` thì không bao giờ khựng.
+2. **Bước 2 (`KNpc::DoHurt`):** kiểm tra `hit_recover < 100` và xác suất khựng `50%` (`g_Random(100) > 49`), thời gian khựng `(hurt_frame * (100 - hit_recover) / 100).max(1)`.
+- Áp dụng đồng bộ trong `player.rs`, `combat.rs`, `listen/combat_tick.rs`, `listen/commands.rs`, `pk.rs`.
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.

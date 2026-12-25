@@ -1336,6 +1336,20 @@ impl NpcInstance {
         (m_phys, m_elem)
     }
 
+    /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`) with the `nDoHurt` pre-gate from
+    /// `KNpc::ReceiveDamage` (`0x080a1dd0`) / `KNpc::CalcDamage` (`0x0809e790`).
+    /// Step 1: `g_Random(100) < do_hurt` (`do_hurt == 0` never staggers).
+    /// Step 2: `hit_recover < 100` and 50% stagger chance (`g_Random(100) > 49`).
+    pub fn try_do_hurt_with_chance(&mut self, now: u64, do_hurt: i32, seed: u64) -> bool {
+        if do_hurt <= 0 {
+            return false;
+        }
+        if do_hurt < 100 && rng_percent(seed ^ 0xD048_5552) >= do_hurt {
+            return false;
+        }
+        self.try_do_hurt(now, seed)
+    }
+
     /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope: strips post-SHXT
     /// `m_cAntiHitRecover` and `m_CurrentIgnoreNegativeStatePercent`):
     /// - ignored if already `Hurt` or `Dead`, or if `hit_recover >= 100`
@@ -3681,5 +3695,15 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(is_hostile_camp(Some(1), 2));
         assert!(!is_hostile_camp(Some(1), 1));
         assert!(is_hostile_camp(None, 0));
+    }
+
+    #[test]
+    fn do_hurt_zero_never_staggers_327() {
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 100);
+        npc.hit_recover = 0;
+        npc.hurt_frame = 10;
+        for seed in 0..500u64 {
+            assert!(!npc.try_do_hurt_with_chance(100, 0, seed), "DoHurt=0 must never stagger");
+        }
     }
 }
