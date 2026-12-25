@@ -1040,6 +1040,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | Độc (`m_CurrentPoisonTimeReducePercent`) | `75%` (`0x4b`) | Cộng bùa + buff + trang bị thành 1 chỉ số; `< 75%`: `frames * (100 - r) / 100`; `>= 75%`: `frames / 4`. | `combat.rs` (`POISON_STUN_TIME_REDUCE_MAX = 75`, `apply_poison_or_stun_time_reduce`, `apply_poison_mix`) |
 | Choáng (`m_CurrentStunTimeReducePercent`) | `75%` (`0x4b`) | Cộng bùa + buff + trang bị thành 1 chỉ số; `< 75%`: `frames * (100 - r) / 100`; `>= 75%`: `frames / 4`. | `combat.rs` (`POISON_STUN_TIME_REDUCE_MAX = 75`, `apply_poison_or_stun_time_reduce`, `apply_hit_element_effects`) |
 | Làm chậm (`m_CurrentFreezeTimeReducePercent`) | `77%` (`g_GlobalSetting.m_nFreezeTimeReduceMax`, `data/server/settings/gamesetting.ini:254`) | Cộng bùa + buff + trang bị thành 1 chỉ số, kẹp `<= 77%`: `frames * (100 - r) / 100`. | `combat.rs` (`FREEZE_TIME_REDUCE_MAX = 77`, `apply_freeze_time_reduce`, `apply_hit_element_effects`) |
+
+---
+
+## Phần 20 - Buff và bị động cộng kháng từng hệ (`#323`)
+
+- `aura.rs::extract_timed_bonus_from_attrs` bổ sung đọc `physicsres_p`, `coldres_p`, `fireres_p`, `lightingres_p`, `poisonres_p` vào `AuraStateBonus`.
+- `player.rs::compute_equip_bonuses` cộng các kháng từng hệ (có thể âm, ví dụ 42 Kim Chung Tráo trừ kháng hỏa `-5%` / `-15%`) vào `rphy`, `rcold`, `rfire`, `rlight`, `rpois` trước khi áp giới hạn kháng hiện có.
+- Không thay đổi đường bùa chú (đã đọc sẵn các dòng này).
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 
