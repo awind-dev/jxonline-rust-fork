@@ -127,6 +127,7 @@ fn cxxc_ladder_validates_board_ids_in_lua() {
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cxxc")).unwrap();
     let tables = PlayerTables::load(&root);
     let mut player = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: ScriptTeamView::default(),
         world: 1,
         x: 0,
@@ -246,7 +247,8 @@ fn lua_team_functions_and_leave_team() {
     stats.camp = 1;
     stats.cur_camp = 3;
     let mut pv = ScriptPlayerView {
-       team: ScriptTeamView { id: 7, is_leader: true, members: vec![11, 22] },
+        name: "Thiếu hiệp".into(),
+        team: ScriptTeamView { id: 7, is_leader: true, members: vec![11, 22] },
         world: 53,
         x: 0,
         y: 0,
@@ -285,6 +287,7 @@ fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
     ] {
         // 1. Lv 5 Wood novice -> Talk -> select -> rejected ("cấp 10"), no skill 45
         let mut pv5 = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: wid,
             x: pos.0,
@@ -315,6 +318,7 @@ fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
 
         // 2. Lv 10 Wood -> recruiter inducts into Tangmen (camp=3, task2=10*256, entry skill 45 only)
         let mut pv10 = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: wid,
             x: pos.0,
@@ -366,6 +370,7 @@ fn tianren_script_is_identical_across_all_5_starter_villages() {
     let mut expected_main: Option<LuaDialog> = None;
     for (wid, script) in villages {
         let mut pv = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: wid,
             x: 50000,
@@ -501,6 +506,7 @@ fn baling_east_gate_trap_toggles_fight_state_and_pos() {
     let loaded_worlds = HashMap::new();
     let script = r"\script\两湖区\巴陵县\trap\巴陵县东门.lua";
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 52864,
@@ -530,6 +536,7 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
     let dummy = r"\script\两湖区\巴陵县\npc\巴陵县木人.lua";
 
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 53493,
@@ -610,6 +617,7 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
 
     // Verify Vĩnh Lạc Trấn Võ Sư opens the exact same "Võ Sư:" dialog via shared template
     let mut pv_yl = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 99,
         x: 52160,
@@ -648,6 +656,7 @@ fn all_10_sect_masters_run_without_vng_event_errors() {
     ];
     for script in masters {
         let mut pv = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: 189,
             x: 51484,
@@ -682,6 +691,7 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
     let script = r"\script\江南区\五毒教\墨蛛寨\npc\路人_桑珠.lua";
 
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 186,
         x: 51111,
@@ -742,6 +752,7 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
     let npc_script = r"\script\江南区\五毒教\银蟾寨\npc\路人_白莹莹.lua";
 
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 179,
         x: 57909,
@@ -813,6 +824,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
                 continue;
             }
             let mut pv = ScriptPlayerView {
+                name: "Thiếu hiệp".into(),
                 team: Default::default(),
                 world: wid,
                 x: npc.x,
@@ -930,6 +942,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
 
     // End-to-end check on Ba Lăng Huyện key NPCs: Xa Phu, Chủ Tiệm Tạp Hóa, Thuyền Phu.
     let mk_pv = || ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1030,6 +1043,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
 
     // 1. Long Ngũ (dragonfive.lua) opens Sơ nhập / Chính tuyến dialog cleanly
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1099,6 +1113,7 @@ fn collectmeat_pickup_increments_uworld1065_and_consumes_item() {
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1144,6 +1159,7 @@ fn long_wu_collectmeat_wushi_to_long_wu_flow() {
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1222,6 +1238,7 @@ fn yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog() {
     let cat = crate::item::ItemCatalog::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1327,6 +1344,7 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
     let cat = crate::item::ItemCatalog::load(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1404,6 +1422,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
 
     // 1. Fresh Lv.10 player at Uworld1000 == 240 joins Wudu via village sect guide -> 260
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1433,6 +1452,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
 
     // 2. Already-joined Wudu player stuck at Uworld1000 == 240 talks to Wudu guide -> 250 -> 260
     let mut pv2 = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -1457,6 +1477,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
 
     // 3. faction_entry.lua helper also advances Uworld1000 240 -> 260
     let mut pv3 = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 183,
         x: 55872,
@@ -1514,6 +1535,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
 
     // Walk a Wudu Lv.20 character through Uworld1000: 300 -> 320 -> 340 -> 360 -> 380 -> 400 -> 420 -> 440
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 37,
         x: 1679 * 32,
@@ -1637,6 +1659,7 @@ fn partner_get_cur_partner_reports_no_summoned_companion() {
     .unwrap();
     let root = DataRoot::open(&dir).unwrap();
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 0,
@@ -1658,6 +1681,7 @@ fn activity_functionlib_loads_lib_table() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 0,
@@ -1683,6 +1707,7 @@ fn baling_grocery_opens_dailog_class_dialog() {
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (50432, 100864));
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 50432,
@@ -1716,6 +1741,7 @@ fn baling_blacksmith_opens_task_say_dialog() {
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (50432, 100864));
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 50432,
@@ -1753,7 +1779,7 @@ fn reputation_opens_the_quest_that_asks_for_it() {
     let mut stats = CharacterStats::new_wood(&tables);
     stats.level = 90;
     stats.tasks.insert(30, 127);
-    let mut pv = ScriptPlayerView { team: Default::default(), world: 37, x: 0, y: 0, stats };
+    let mut pv = ScriptPlayerView { name: "Thiếu hiệp".into(), team: Default::default(), world: 37, x: 0, y: 0, stats };
     let mut offered = |repute: i32| {
         pv.stats.add_repute(repute);
         let out = run_script(&root, &tables, &HashMap::new(), script, "main", &mut pv).expect("main should run");
@@ -1798,6 +1824,7 @@ fn clear_skill_island_full_flow() {
     stats.skill_points = 3;
 
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 1,
         x: 1557 * 32,
@@ -1903,6 +1930,7 @@ fn all_seven_city_stations_offer_clear_skill_island() {
         stats.camp = 2;
         stats.cur_camp = 2;
         let mut pv = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: city_w,
             x: 1600 * 32,
@@ -1969,6 +1997,7 @@ fn get_price_to_waypoint_allows_same_station_and_waypoint_id() {
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (100, 100));
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 100,
@@ -2000,6 +2029,7 @@ fn use_town_portal_and_return_from_portal_match_jx_linux_y() {
     loaded_worlds.insert(53, (100, 100));
     loaded_worlds.insert(195, (100, 100));
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 195,
         x: 12345,
@@ -2073,6 +2103,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
     stats.stamina = 1;
     let base_attr = stats.attr_points;
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 53,
         x: 1600 * 32,
@@ -2314,6 +2345,7 @@ fn inifile_apis_load_and_get_revivepos_data() {
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::from([(11, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
         team: Default::default(),
         world: 11,
         x: 51200,
@@ -2386,6 +2418,7 @@ fn tianren_lua_grants_stop_before_715_u33b() {
     let book = r"\script\task\lv120skill\item\lv120skillbook.lua";
     if root.exists(book) {
         let mut player = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(), world: 53, x: 0, y: 0,
             stats: CharacterStats::new_wood(&tables),
         };
@@ -2409,6 +2442,7 @@ fn assert_tianren_lua_grants(root: &DataRoot, tables: &PlayerTables, script: &st
             continue; // This support helper does not exist in the original SHXT client script.
         }
         let mut player = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
             team: Default::default(),
             world: 53,
             x: 0,
@@ -2451,4 +2485,46 @@ fn tianren_client_shxt_grants_stop_before_715_u33b() {
     let root = DataRoot::open(&directory).unwrap();
     assert_tianren_lua_grants(&root, &tables, r"\script\u33b_client_skills.lua");
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn get_name_returns_player_name_and_nil_without_player() {
+    let dir = std::env::temp_dir().join(format!("jx-get-name-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_get_name_293.lua";
+    std::fs::write(
+        dir.join("script/test_get_name_293.lua"),
+        r##"
+function report()
+    local n = select("#", GetName())
+    local v = GetName()
+    Msg2Player(tostring(n) .. "|" .. type(v) .. "|" .. tostring(v))
+end
+"##,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let worlds = HashMap::new();
+
+    let run = |name: &str| {
+        let mut pv = ScriptPlayerView {
+            name: name.to_string(),
+            team: Default::default(),
+            world: 53,
+            x: 0,
+            y: 0,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        run_script(&root, &tables, &worlds, script, "report", &mut pv)
+            .expect("run report")
+            .messages
+    };
+
+    // Reuses the same script VM across calls: Vietnamese name, another name, then no player.
+    assert_eq!(run("Độc Cô Cầu Bại"), vec!["1|string|Độc Cô Cầu Bại"]);
+    assert_eq!(run("KiemKhach"), vec!["1|string|KiemKhach"]);
+    assert_eq!(run(""), vec!["1|nil|nil"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

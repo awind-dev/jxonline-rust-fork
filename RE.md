@@ -494,7 +494,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetTeam` | `LuaGetTeamId` | `0x8127600` | ✅ Có | `cb_get_team` |
 | `GetTeamMember` | `LuaGetTeamMemberId` | `0x8127510` | ✅ Có | `cb_get_team_member` |
 | `GetLeadLevel` | `LuaGetPlayerLeadLevel` | `0x8124c00` | ✅ Có | `cb_get_lead_level` |
-| `GetName` | `LuaGetPlayerName` | `0x8124d50` | ✅ Có | `cb_get_name` |
+| `GetName` | `LuaGetPlayerName` | `0x8124d50` | ✅ Có | `cb_get_name` (`ScriptPlayerView::name`; `nil` khi không có người chơi) |
 | `SubWorldIdx2ID` | `LuaSubWorldIndexToID` | `0x811da90` | ✅ Có | `cb_subworld_idx2id` |
 | `SubWorldID2Idx` | `LuaSubWorldIDToIndex` | `0x8119b80` | ✅ Có | `cb_subworld_id2idx` |
 | `ST_SyncMiniMapObj` | `LuaST_SyncMiniMapObj` | `0x81d6010` | ✅ Có | `cb_st_sync_minimap_obj` |
@@ -998,3 +998,14 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - `LuaGetPlayerName` / `GetName` (`#293`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaGetPlayerName(lua_State*)` | `0x08124d50` | Gọi `GetPlayerIndex(L)`. Nếu `idx > 0`, đẩy `Player[idx].m_PlayerName` (stride `0x28844`, offset `0x25c88`) bằng `lua_pushstring` và trả `1`. Nếu `idx <= 0`, đẩy `nil` (`lua_pushnil`) và trả `1`. | `lua_vm/api/misc.rs` (`cb_get_name`), đọc từ `ScriptPlayerView::name` |
+| `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global Lua `PlayerIndex` (chuỗi tại `0x0824a7b5`), kiểm tra `1 <= idx <= 0x4af` (`1199`) và tính hợp lệ của `Player[idx]`, ngược lại trả `-1`. | `lua_vm/mod.rs` (truyền tên theo nhân vật hiện tại; `String::new()` khi không có người chơi) |
