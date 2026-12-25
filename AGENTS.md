@@ -40,13 +40,13 @@ GitHub Issues in `huynq55-v3/jxonline-rust` is the only task tracker. Do not use
 
 The user usually gives an issue URL ("implement this issue") or says "implement open tasks". Do all the steps yourself: the user does not have to know them.
 
-1. **Find.** An issue is ready when it is open, has no assignee, has a priority label (`P1` first, `P4` last), has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. List the ready issues, best first:
+1. **Find.** An issue is ready when it is open, has no assignee, has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. A priority label (`P1` first, `P4` last, unlabeled after `P4`) is optional for claiming. List the ready issues, best first:
 
    ```bash
    gh issue list -R huynq55-v3/jxonline-rust --state open --limit 200 \
-     --search 'no:assignee -is:blocked -label:blocked label:P1,P2,P3,P4 sort:created-asc' \
+     --search 'no:assignee -is:blocked -label:blocked sort:created-asc' \
      --json number,title,labels,subIssuesSummary \
-     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by([.labels[].name | select(test("^P[1-4]$"))][0]) | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
+     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by(([.labels[].name | select(test("^P[1-4]$"))][0]) // "P9") | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
    ```
 
    - With an issue URL, take that issue. If it is not ready, tell the user why, and propose a ready issue: first from the same epic, then from the top of the list. If the issue is already assigned to the user, continue it.

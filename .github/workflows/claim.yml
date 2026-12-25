@@ -65,10 +65,6 @@ jobs:
               reply "Epic này đã có task con. Hãy nhận một task con."
               exit 0
             fi
-            if ! jq -e 'any(.labels[]; .name | test("^P[1-4]$"))' <<< "$issue" > /dev/null; then
-              reply "Issue này chưa được duyệt: người có quyền ghi cần gắn nhãn ưu tiên P1-P4 trước."
-              exit 0
-            fi
             if jq -e 'any(.labels[]; .name == "blocked")' <<< "$issue" > /dev/null; then
               reply "Issue này đang bị chặn (nhãn blocked). Xem nguyên nhân trong nội dung issue."
               exit 0
