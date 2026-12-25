@@ -1088,6 +1088,76 @@ pub(super) fn spawn_skill_missiles_delayed(
     for line in &announce {
         push_to_world_others(world, "", world_id, line);
     }
+    // `KSkill::CastMissles` (`0x081039e0`) calls `KSkill::OnStartEvent` (`0x08107780`) right
+    // after spawning the parent missiles, passing the same launcher and target parameters.
+    if event_depth < 2 {
+        if let Some((esid, elv)) = sdef.start_event_skill_for(skill_lv) {
+            if let Some(esdef) = world.player_tables.skill_def(esid) {
+                let resolved = {
+                    let root = world.root.lock().expect("root");
+                    esdef.resolved_at_level(&root, elv)
+                };
+                let eseed = seed ^ ((esid as u64) << 16) ^ 0x51A7;
+                let child_eval = {
+                    let accounts = world.accounts.lock().expect("accounts");
+                    accounts.get(acct).and_then(|a| a.role.as_ref()).and_then(|role| {
+                        if role.world != world_id {
+                            return None;
+                        }
+                        let base_dmg = damage_roll(
+                            role.stats.damage_min(),
+                            role.stats.damage_max(),
+                            eseed ^ 0xA55A,
+                        );
+                        let root = world.root.lock().expect("root");
+                        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+                        let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                            &root,
+                            Some(&world.player_tables),
+                            &boosted,
+                            Some(&resolved),
+                            esid,
+                            base_dmg,
+                            elv,
+                            role.stats.energy,
+                            Some(role.stats.equipped_weapon_code()),
+                            eseed ^ 0x5A5A,
+                        );
+                        role.stats.snapshot_equip_elem_damage(&mut dmg);
+                        let ar = role.stats.attack_rating_with(dmg.ar_pct);
+                        Some((dmg, ar))
+                    })
+                };
+                if let Some((cdmg, car)) = child_eval {
+                    spawn_skill_missiles(
+                        world,
+                        acct,
+                        world_id,
+                        esid,
+                        launcher_x,
+                        launcher_y,
+                        origin_x,
+                        origin_y,
+                        aim_x,
+                        aim_y,
+                        target_npc_id,
+                        elv,
+                        &resolved,
+                        car,
+                        eseed,
+                        resolved.is_use_ar,
+                        cdmg.phys_dmg,
+                        cdmg.elem_dmg,
+                        cdmg.elem,
+                        &cdmg,
+                        prev_temps,
+                        event_depth + 1,
+                        now,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Scheduled child-skill strike for `SkillStyle == 1` melee skills:
