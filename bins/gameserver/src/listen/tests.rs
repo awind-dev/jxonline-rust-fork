@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod scenario;
 mod six_sects;
 
 #[test]
