@@ -341,9 +341,9 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
         return None;
     }
-    let (rphy, rcold, rlight, rfire, rpois) = target.stats.resistances(tables);
+    let res_pairs = target.stats.resistances_raw_and_max(tables);
     let tb = target.stats.compute_equip_bonuses();
-    // `seriesdamage_p`: the countering element lowers every resistance of the target.
+    // `seriesdamage_p`: the countering element lowers every resistance AND max resistance (`series_delta / 7`).
     let series_delta = if eval.series_damage_p > 0 && series_counters(eval.series, target.stats.series as i32) {
         -eval.series_damage_p
     } else {
@@ -353,12 +353,12 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         if amount <= 0 {
             return 0;
         }
-        let (base, armor) = match elem {
-            None => (rphy, tb.physics_armor_v),
-            Some(SkillElement::Cold) => (rcold, tb.cold_armor_v),
-            Some(SkillElement::Light) => (rlight, tb.light_armor_v),
-            Some(SkillElement::Fire) => (rfire, tb.fire_armor_v),
-            Some(SkillElement::Poison) => (rpois, tb.poison_armor_v),
+        let ((base, max_res), armor) = match elem {
+            None => (res_pairs[0], tb.physics_armor_v),
+            Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
+            Some(SkillElement::Light) => (res_pairs[2], tb.light_armor_v),
+            Some(SkillElement::Fire) => (res_pairs[3], tb.fire_armor_v),
+            Some(SkillElement::Poison) => (res_pairs[4], tb.poison_armor_v),
         };
         let res_delta = target.status.curse_res_delta(now, elem);
         let after_res = crate::combat::mitigate_channel(
@@ -367,7 +367,7 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
             res_delta,
             series_delta,
             crate::combat::MIN_RESIST_FLOOR,
-            crate::combat::MAX_RESIST_CAP,
+            max_res,
         );
         apply_elemental_armor(after_res, armor).0
     };

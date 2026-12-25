@@ -998,6 +998,17 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Tương khắc ngũ hành hạ cả kháng tối đa (`#351`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::ModifyAllMaxRes(int, int)` | `0x08091b90` | Khi khắc hệ (phạm vi SHXT, bỏ `m_CurrentFiveElementsEnhance`/`m_CurrentFiveElementsResist` đời sau), hạ cả 5 kháng tối đa thêm `series_delta / 7` (`0x5d9f7391 >> 8` = chia `700` sau khi nhân `100`). | `combat.rs` (`mitigate_channel`) |
+| `KNpc::ReceiveDamage` / `CalcCurRes` | `0x080a1dd0` / `0x08090320` | Trừ `seriesdamage_p` vào kháng **chưa cắt** trước khi áp kháng tối đa đã hạ. | `player.rs` (`resistances_raw_and_max`), `pk.rs` (`strike`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

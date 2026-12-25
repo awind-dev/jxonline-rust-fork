@@ -2863,6 +2863,20 @@ impl CharacterStats {
         self.compute_equip_bonuses().exp_pct.max(0)
     }
 
+    /// Uncapped `(base_res, max_res)` per channel `[phys, cold, light, fire, poison]`
+    /// so `mitigate_channel` can apply `seriesdamage_p` BEFORE capping (matching `KNpc::ReceiveDamage`).
+    pub fn resistances_raw_and_max(&self, tables: &PlayerTables) -> [(i32, i32); 5] {
+        let g = &tables.series[(self.series as usize).min(4)];
+        let eb = self.compute_equip_bonuses();
+        [
+            (g.physics_res + eb.rphy, (75 + eb.rphy_max).clamp(0, 95)),
+            (g.cold_res + eb.rcold, (75 + eb.rcold_max).clamp(0, 95)),
+            (g.light_res + eb.rlight, (75 + eb.rlight_max).clamp(0, 95)),
+            (g.fire_res + eb.rfire, (75 + eb.rfire_max).clamp(0, 95)),
+            (g.poison_res + eb.rpois, (75 + eb.rpois_max).clamp(0, 95)),
+        ]
+    }
+
     pub fn resistances(&self, tables: &PlayerTables) -> (i32, i32, i32, i32, i32) {
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();

@@ -627,7 +627,8 @@ pub const MIN_RESIST_FLOOR: i32 = -150;
 
 /// Shared per-channel resistance mitigation used by both PvE (`NpcInstance`) and PvP (`Role`).
 ///
-/// Mirrors `KNpc::CalcDamage` (`0x0809e790`) + `KNpc::CalcCurRes` (`0x08090320`).
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`), `KNpc::CalcCurRes` (`0x08090320`), and
+/// `KNpc::ModifyAllMaxRes` (`0x08091b90`, SHXT scope: lowers all 5 max resists by `series_delta / 7`).
 #[inline]
 pub fn mitigate_channel(
     raw_dmg: i32,
@@ -637,9 +638,10 @@ pub fn mitigate_channel(
     min_res: i32,
     max_res: i32,
 ) -> i32 {
+    let eff_max = (max_res + series_delta / 7).min(MAX_RESIST_CAP);
     let mut res = base_res + curse_delta + series_delta;
-    if res > max_res {
-        res = ((res - max_res) * (MAX_RESIST_CAP - max_res)) / 400 + max_res;
+    if res > eff_max {
+        res = ((res - eff_max) * (MAX_RESIST_CAP - eff_max)) / 400 + eff_max;
     }
     let res = res.clamp(min_res, MAX_RESIST_CAP);
     ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
@@ -3681,5 +3683,26 @@ pc\战斗_wul20_罗宵七鬼.lua"
         assert!(is_hostile_camp(Some(1), 2));
         assert!(!is_hostile_camp(Some(1), 1));
         assert!(is_hostile_camp(None, 0));
+    }
+
+    #[test]
+    fn series_counter_lowers_max_resist_and_uses_uncapped_base_351() {
+        // Below max (50 < 75): no counter -> 50% (500 dmg); counter -60 -> -10% (1100 dmg).
+        assert_eq!(mitigate_channel(1000, 50, 0, 0, MIN_RESIST_FLOOR, 75), 500);
+        assert_eq!(mitigate_channel(1000, 50, 0, -60, MIN_RESIST_FLOOR, 75), 1100);
+
+        // At max (75 == 75): no counter -> 75% (250 dmg); counter -60 -> 15% (850 dmg).
+        assert_eq!(mitigate_channel(1000, 75, 0, 0, MIN_RESIST_FLOOR, 75), 250);
+        assert_eq!(mitigate_channel(1000, 75, 0, -60, MIN_RESIST_FLOOR, 75), 850);
+
+        // Over max (120 > 75):
+        // - no counter: ((120 - 75) * (95 - 75)) / 400 + 75 = 77 -> 230 dmg.
+        // - counter -60: eff_max = 75 + (-60 / 7) = 67; res = 120 - 60 = 60 (<= 67) -> 400 dmg.
+        assert_eq!(mitigate_channel(1000, 120, 0, 0, MIN_RESIST_FLOOR, 75), 230);
+        assert_eq!(mitigate_channel(1000, 120, 0, -60, MIN_RESIST_FLOOR, 75), 400);
+
+        // Over max after counter (140 > 75, counter -60 -> res = 80 > eff_max 67):
+        // ((80 - 67) * (95 - 67)) / 400 + 67 = (13 * 28) / 400 + 67 = 67 -> 330 dmg.
+        assert_eq!(mitigate_channel(1000, 140, 0, -60, MIN_RESIST_FLOOR, 75), 330);
     }
 }
