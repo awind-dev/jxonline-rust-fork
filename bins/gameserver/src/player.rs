@@ -7297,4 +7297,38 @@ mod tests {
         assert_eq!(s22.missles_form, 3);
         assert_eq!(s22.child_skill_num, 32);
     }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn wudu_zone_skills_71_353_vanished_354_and_orbit_384_331() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        for (sid, expect_form, expect_mid) in [
+            (71u16, 6i32, 33i32),
+            (353, 6, 163),
+            (354, 0, 164),
+            (384, 7, 190),
+        ] {
+            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
+            assert_eq!(d.missles_form, expect_form, "skill {sid} MisslesForm");
+            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
+        }
+
+        // 353 -> 354 VanishedEvent: off at lv 10, on at lv 11 and 20 with parent level
+        let s353 = tables.skill_def(353).expect("skill 353");
+        assert_eq!(
+            s353.resolved_at_level(&root, 10).event_skill_for(MissleEventKind::Vanish, 10),
+            None
+        );
+        assert_eq!(
+            s353.resolved_at_level(&root, 11).event_skill_for(MissleEventKind::Vanish, 11),
+            Some((354, 11))
+        );
+        assert_eq!(
+            s353.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Vanish, 20),
+            Some((354, 20))
+        );
+    }
 }
