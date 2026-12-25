@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod six_sects;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -71,13 +72,16 @@ fn admin_card_redeems_rewards_through_game_commands() {
 
     assert_eq!(command(&use_card, &mut account.clone(), 2, &world), "fail admin_card_denied
 ");
-    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert!(!run(&use_card).contains("120"));
+    let skill_menu = run("choose 0");
+    assert!(skill_menu.contains("Kỹ năng 90"));
+    assert!(!skill_menu.contains("120"));
     assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
 fail admin_card_denied
 ");
-    // Skill 710 is a post-SHXT 120 skill absent from SHXT 2006 `skills.txt`.
-    let _ = run("choose 2");
+    // Vị trí 2 trở về menu chính; không còn đường cấp 710.
+    assert!(run("choose 2").contains("Thẻ Admin"));
+    assert_eq!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.have_magic(710), -1);
     assert!(run(&use_card).contains("Thẻ Admin"));
     run("choose 0");
     assert!(run("choose 1").contains("skill 339 20"));
@@ -1812,7 +1816,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let expected = crate::player::sect_skill_list("tianren");
     let mut table = String::from("SkillId\tMaxLevel\n");
-    for id in expected.iter().copied().chain([715, 339, 342, 302, 351, 710]) {
+    for id in expected.iter().copied().chain([715, 365, 368, 716]) {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -1860,15 +1864,15 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     // switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
-        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
     }
     assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
     assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 710 1"));
+    assert!(run("choose 2").contains("skill 716 1"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
         }
         run(&use_card);
         run("choose 0");

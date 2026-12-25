@@ -79,6 +79,27 @@ khi ghi. Hai lần chạy đồng bộ trên snapshot thực đều bị chặn 
 SHA-256 của 742 file trong phạm vi nguồn/đích cho thấy không đổi. Đây không phải
 bằng chứng đã đồng bộ thành công trên runtime thiếu nguồn.
 
+## Giới hạn kỹ năng sáu phái theo SHXT (#321)
+
+Sau khi đồng bộ dữ liệu, chạy trước khi khởi động GameServer:
+
+```bash
+python3 scripts/sync_six_sects_shxt.py data/server
+python3 scripts/sync_six_sects_shxt.py data/server --check
+```
+
+Công cụ chỉ sửa `script/global/skills_table.lua`: bỏ skill 120/150 trong
+`add_sl`, `add_tw`, `add_tm`, `add_wu`, `add_gb`, `add_kl` và hàng cấp 9x tương
+ứng trong `tbAllSkill` (bảng này được `HoTroSkill` dùng để cấp skill). Skill
+630 của Côn Lôn vẫn được giữ. Client SHXT gốc không có `tbAllSkill` và đã sạch,
+nên chạy trên bản đó không đổi file. Bản mở rộng server có bảng này nên cần vá
+riêng, không thay toàn bộ file bằng bản client.
+
+Công cụ kiểm tra đủ sáu phái trước khi ghi, từ chối dạng Lua hoặc danh sách
+skill chưa nhận diện; giữ BOM, xuống dòng và quyền file. Chạy lại không đổi
+thêm. Không sửa nhân vật đã lưu hay dữ liệu bốn phái ngoài phạm vi. Dữ liệu
+runtime không nằm trong PR code: mỗi máy cần chạy hai lệnh trên sau khi cập nhật.
+
 ## Quy ước chung
 
 - **Đường dẫn trên đĩa luôn viết chữ thường** (`spr/`, `sound/`, `music/`, `ui/`, `font/`, `settings/npcres/`, `script/global/`, `trap/`), dù file `.ini`/`.txt`/`.lua` gốc có thể ghi lẫn hoa/thường.
