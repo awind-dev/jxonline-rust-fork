@@ -577,3 +577,66 @@ lua_cb!(cb_get_game_time, |_ctx, lib, l| {
     (lib.pushnumber)(l, secs as f64);
     1
 });
+
+/// `GetByte(val, idx)` (`0x81172a0`): 1-based byte index (`1..=4`).
+lua_cb!(cb_get_byte, |_ctx, lib, l| {
+    let val = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let idx = (lib.tointegerx)(l, 2, ptr::null_mut());
+    let byte = if (1..=4).contains(&idx) {
+        ((val >> ((idx - 1) * 8)) & 0xFF) as i64
+    } else {
+        0
+    };
+    (lib.pushinteger)(l, byte);
+    1
+});
+
+/// `SetByte(val, idx, byte)` (`0x81171e0`): 1-based byte index (`1..=4`).
+lua_cb!(cb_set_byte, |_ctx, lib, l| {
+    let val = (lib.tointegerx)(l, 1, ptr::null_mut()) as u32;
+    let idx = (lib.tointegerx)(l, 2, ptr::null_mut());
+    let b = ((lib.tointegerx)(l, 3, ptr::null_mut()) as u32) & 0xFF;
+    let out = if (1..=4).contains(&idx) {
+        let shift = (idx - 1) * 8;
+        (val & !(0xFF << shift)) | (b << shift)
+    } else {
+        val
+    };
+    (lib.pushinteger)(l, out as i32 as i64);
+    1
+});
+
+lua_cb!(cb_set_rand_seed, |ctx, lib, l| {
+    let seed = (lib.tointegerx)(l, 1, ptr::null_mut()) as u64;
+    let prev = ctx.rand_seed;
+    ctx.rand_seed = seed;
+    (lib.pushinteger)(l, prev as i64);
+    1
+});
+
+lua_cb!(cb_c_random, |ctx, lib, l| {
+    let top = (lib.gettop)(l);
+    let (lo, hi) = if top >= 2 {
+        (
+            (lib.tointegerx)(l, 1, ptr::null_mut()),
+            (lib.tointegerx)(l, 2, ptr::null_mut()),
+        )
+    } else if top == 1 {
+        (1, (lib.tointegerx)(l, 1, ptr::null_mut()))
+    } else {
+        (0, 1)
+    };
+    let next = ctx.rand_seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    ctx.rand_seed = next;
+    let r = if hi > lo {
+        lo + ((next >> 16) as i64 % (hi - lo + 1)).abs()
+    } else {
+        lo
+    };
+    (lib.pushinteger)(l, r);
+    1
+});
+
+lua_cb!(cb_write_log, |_ctx, _lib, _l| {
+    0
+});

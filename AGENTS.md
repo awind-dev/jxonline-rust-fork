@@ -91,6 +91,19 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
 
 **Abandoned work.** If a claimed issue has no PR and no comment for 14 days, tell the user. Do not take it over yourself.
 
+**PR review flow.** Use GitHub's native signals so reviewers and AI agents can immediately pick the right PRs without scanning every thread:
+
+- **Skip** draft PRs and your own PRs unless explicitly asked.
+- **First review:** pick open, non-draft PRs with no review yet and green CI (`test`).
+- **Fix comments / fix review:** when asked to `"fix comments"`, `"fix review"`, or similar, list your own open PRs that have feedback (`CHANGES_REQUESTED` first), read their reviews and inline comments, apply fixes, run relevant tests, push, re-request review on GitHub (if possible), and post a short reply mentioning `@<reviewer>`:
+
+  ```bash
+  gh pr list -R huynq55-v3/jxonline-rust --state open --author @me \
+    --json number,title,headRefName,reviewDecision,reviews,comments \
+    --jq '.[] | select(.reviewDecision == "CHANGES_REQUESTED" or (.reviews | length > 0) or (.comments | length > 0)) | "#\(.number) [\(.reviewDecision)] \(.headRefName) - \(.title)"'
+  ```
+- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. If an approved PR has merge conflicts, the reviewer's agent may resolve the conflicts (merging `main`, never force-pushing), wait for CI (`test`) to go green, and merge it if it has merge access. Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
+
 ## Runtime data
 
 - Do not commit runtime data such as `data/client/skill_binds/` (already in `.gitignore`).
