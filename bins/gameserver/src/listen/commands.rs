@@ -685,20 +685,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     depth: u8,
 ) {
     if !outcome.broadcasts.is_empty() {
-        for op in &outcome.broadcasts {
-            let line = match op {
-                crate::lua_vm::BroadcastOp::SystemInfo { msg } => {
-                    format!("msg {}\n", msg.replace(['\r', '\n'], " "))
-                }
-                crate::lua_vm::BroadcastOp::GlobalNews { msg } => {
-                    format!("news 0 {}\n", msg.replace(['\r', '\n'], " "))
-                }
-                crate::lua_vm::BroadcastOp::GlobalCountNews { msg, count } => {
-                    format!("news 1 {count} {}\n", msg.replace(['\r', '\n'], " "))
-                }
-            };
-            broadcast_all_online(world, &line);
-        }
+        broadcast_script_ops(world, &outcome.broadcasts);
     }
 
     if !outcome.mission_ops.is_empty() {
@@ -869,6 +856,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     }
 
     if !outcome.npc_ops.is_empty() {
+        let mut remaining_script_news = outcome.global_news_count();
+        let mut missing_boss_spawns: Vec<(i32, String)> = Vec::new();
         let mut npcs = world.npcs.lock().expect("npcs");
         for op in &outcome.npc_ops {
             match op {
@@ -1014,9 +1003,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     spawned.state = NpcState::Stand;
                     spawned.aggro = None;
                     spawned.elite = if *is_boss != 0 { 1 } else { 0 };
+                    if *is_boss != 0 {
+                        if remaining_script_news > 0 {
+                            remaining_script_news -= 1;
+                        } else {
+                            missing_boss_spawns.push((*world_id, spawned.name.clone()));
+                        }
+                    }
                     npcs.push(spawned);
                 }
             }
+        }
+        drop(npcs);
+        for (wid, boss_name) in missing_boss_spawns {
+            let msg = boss_spawn_news_msg(world, wid, &boss_name);
+            broadcast_global_news(world, &msg);
         }
     }
 }

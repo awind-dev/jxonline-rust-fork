@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod scenario;
 mod six_sects;
 
 #[test]
@@ -4818,4 +4819,222 @@ fn addskill_351_level_up_script_conditions_and_milestones_329() {
     assert!(resp.contains("msg "), "expected max level message at lv 20, got: {resp}");
     assert!(resp.contains("fail level_up_script"), "got: {resp}");
     assert_eq!(get_state(), (20, 5));
+}
+
+#[test]
+fn test_boss_spawn_and_death_news_exactly_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_boss_news_276_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+
+    let spawn_script = r"\script\test_boss_spawn_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_spawn_276.lua"),
+        r##"
+function spawn_with_news()
+    AddNpc(739, 95, 53, 1000, 1000, 0, 1, "Vuong Ta")
+    AddGlobalNews("script_spawn_vuong_ta")
+end
+
+function spawn_without_news()
+    AddNpc(740, 95, 53, 1000, 1000, 0, 1, "Huyen Giac")
+end
+
+function spawn_two_without_news()
+    AddNpc(741, 95, 53, 1000, 1000, 0, 1, "Duong Bat Nhiem")
+    AddNpc(741, 95, 53, 1032, 1000, 0, 1, "Duong Bat Nhiem")
+end
+
+function spawn_two_one_news()
+    AddNpc(742, 95, 53, 1000, 1000, 0, 1, "Bach Doanh Doanh")
+    AddNpc(742, 95, 53, 1032, 1000, 0, 1, "Bach Doanh Doanh")
+    AddGlobalNews("script_spawn_bdd_one")
+end
+
+function spawn_normal()
+    AddNpc(100, 10, 53, 1000, 1000, 0, 0, "Heo Rung")
+end
+"##,
+    )
+    .unwrap();
+
+    let death_with_news = r"\script\test_boss_death_news_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_death_news_276.lua"),
+        r##"
+function OnDeath()
+    AddGlobalNews("script_death_boss")
+end
+"##,
+    )
+    .unwrap();
+
+    let death_without_news = r"\script\test_boss_death_silent_276.lua";
+    std::fs::write(
+        dir.join("script/test_boss_death_silent_276.lua"),
+        r##"
+function OnDeath()
+    Msg2Player("personal_loot_only")
+end
+"##,
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx1);
+        txs.insert(2, tx2);
+    }
+    assert!(enter_role(&world, "p1", "DaiHiepA", 1).starts_with("ok "));
+    assert!(enter_role(&world, "p2", "DaiHiepB", 2).starts_with("ok "));
+
+    let drain = |rx: &std::sync::mpsc::Receiver<String>| {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(line);
+        }
+        out
+    };
+
+    // 1. Spawn WITH script self-news: exactly 1 news (script's own, no duplicate fallback).
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_with_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1, vec!["news 0 script_spawn_vuong_ta\n"]);
+    assert_eq!(p2, p1);
+
+    // 2. Spawn WITHOUT script self-news: exactly 1 fallback news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_without_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Boss Huyen Giac"), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 3. Two bosses of the same type near each other WITHOUT script news: 2 separate news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_two_without_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 2, "two bosses must emit two news: {p1:?}");
+    assert!(p1[0].starts_with("news 0 Boss Duong Bat Nhiem"));
+    assert!(p1[1].starts_with("news 0 Boss Duong Bat Nhiem"));
+    assert_eq!(p2, p1);
+
+    // 4. Two bosses of the same type with only 1 script news: 1 script + 1 fallback = 2 news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_two_one_news", 0).unwrap();
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 2, "got: {p1:?}");
+    assert_eq!(p1[0], "news 0 script_spawn_bdd_one\n");
+    assert!(p1[1].starts_with("news 0 Boss Bach Doanh Doanh"));
+    assert_eq!(p2, p1);
+
+    // 5. Normal monster spawn: 0 boss news.
+    run_role_script_arg(&world, "p1", spawn_script, "spawn_normal", 0).unwrap();
+    assert!(drain(&rx1).is_empty());
+    assert!(drain(&rx2).is_empty());
+
+    let mk_death_ev = |elite: u8, name: &str, script: &str| NpcDeathEvent {
+        acct: "p1".into(),
+        npc_id: 99,
+        exp: 0,
+        hp_max: 1000,
+        npc_level: 95,
+        npc_elite: elite,
+        npc_name: name.into(),
+        npc_world: 53,
+        npc_x: 1000,
+        npc_y: 1000,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        treasure: 0,
+        series: 0,
+        script: script.into(),
+        prev_temps: [0; 3],
+        damage_records: Vec::new(),
+    };
+
+    // 6. Boss death WITH script news: exactly 1 news (script's own, forwarded to all).
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Vương Tá", death_with_news));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1, vec!["news 0 script_death_boss\n"]);
+    assert_eq!(p2, p1);
+
+    // 7a. Boss death WITH silent script (no AddGlobalNews): exactly 1 fallback news.
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Huyền Giác", death_without_news));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Đại hiệp DaiHiepA "), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 7b. Boss death WITH empty script: exactly 1 fallback news.
+    run_ondeath_script(&world, &mk_death_ev(2, "[Hoàng Kim] Hàn Mông", ""));
+    let p1 = drain(&rx1);
+    let p2 = drain(&rx2);
+    assert_eq!(p1.len(), 1);
+    assert!(p1[0].starts_with("news 0 Đại hiệp DaiHiepA "), "got: {p1:?}");
+    assert_eq!(p2, p1);
+
+    // 8. Normal monster (elite=0) and random elite (elite=1) without script news: 0 boss news.
+    run_ondeath_script(&world, &mk_death_ev(0, "Heo Rừng", ""));
+    run_ondeath_script(&world, &mk_death_ev(1, "[Tinh Anh] Heo Rừng", death_without_news));
+    assert!(drain(&rx1).is_empty());
+    assert!(drain(&rx2).is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

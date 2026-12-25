@@ -1285,6 +1285,19 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 
 ---
 
+## Thông báo boss xuất hiện và bị hạ (`#276`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaAddNpcEx(lua_State*)` | `0x0812b900` | Không gọi `AddGlobalNews`, `BroadcastGlobal` hay `SendSystemInfo`. Chỉ gọi `KNpcSet::Add`, `KNpcGold::SetGoldTypeAndBackData`/`RandChangeGold`, `KNpc::AppendBossProp` (`0x0809f360`). Tin xuất hiện do script Lua tự phát (ví dụ `callboss_incity.lua`). | `listen/commands.rs` (`NpcOp::Add` với `is_boss != 0`): theo dõi số tin `GlobalNews`/`GlobalCountNews` script đã phát; chỉ bổ sung `news 0` khi thiếu. |
+| `LuaAddNpc(lua_State*)` | `0x0813cf70` | Tương tự `LuaAddNpcEx`, không tự phát tin toàn máy chủ. | Như trên. |
+| `KNpc::AppendBossProp()` | `0x0809f360` | Chỉ gắn kỹ năng boss qua `KSkillList::SetNpcSkill`, không phát tin. | Không phát tin. |
+| `KNpc::OnDeathProcess()` | `0x0809dad0` | Không phát tin toàn máy chủ; chỉ chạy script `OnDeath` qua `KPlayer::ExecuteScript` (`0x080c8d30`, `0x080c8590`, `0x080c7760`). (Hai lời gọi `SendSystemInfo` trong `KNpc::DoDeath` tại `0x0809e218`/`0x0809e3b0` là thông báo người chơi chết trước `KPlayer::Revive`.) | `listen/combat_tick.rs` (`run_ondeath_script`): chuyển tiếp `outcome.broadcasts` của script `OnDeath`; chỉ bổ sung `news 0` cho boss Hoàng Kim (`npc_elite >= 2`) khi script không tự phát `GlobalNews`/`GlobalCountNews`. |
+
+---
+
 ## `LuaGetPlayerName` / `GetName` (`#293`)
 
 Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
@@ -1442,3 +1455,21 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 |---|---|---|---|
 | `KPlayer::AddSkillPoint` | `0x080ca3e0` | Tìm skill trong `KSkillList` (`FindSame`), kiểm tra cờ không nâng cấp được và `IsExpSkill` (nếu `0` thì kiểm tra đủ điểm `m_nSkillPoint >= nAddPoint`). Lấy `ISkill::GetSkillLevelUpScriptId()` (vtable `+0x54`): nếu `!= 0`, gọi `KPlayer::ExecuteScript(scriptId, "main", nAddPoint, 0)`, đọc lại cấp từ `KSkillList`, gửi gói đồng bộ `0x5e` và **thoát ngay** (không chạy kiểm tra `max_level`, `req_level` hay `IncreaseLevel` / trừ điểm trong C++). Script tự gọi `AddMagic`, `AddMagicPoint(-1)` và `Msg2Player`. | `player.rs` (`SkillDef::level_up_script`), `listen/commands.rs` (`add_skill_with_script`) |
 | `KSkill::GetSkillLevelUpScriptId` | `0x08107e30` | Trả `m_dwSkillLevelUpScriptID` đọc từ cột `LevelUpScript` trong `Skills.txt` (5 skill SHXT: `332`, `351`, `390`, `391`, `394`). | `player.rs` (`PlayerTables::load`) |
+
+---
+
+## Thiên Nhẫn ngoại công Chiến Nhẫn 135, 141, 142, 361 (`#238`)
+
+Đối chiếu `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `data/client/settings/skills.txt`:
+
+| Kỹ năng | ID | `Child` | `Form` / `Num` | `Rad` | `EqtLimit` | `IsUseAR` | Hàm gốc liên quan |
+|---|---|---|---|---|---|---|---|
+| Tàn Dương Như Huyết | `135` | `54` | `1` / `1` | `270` | `3` (mâu) | `0` | `KSkill::Cast` (`0x08105b70`), `KSkill::CastMissles` (`0x081039e0`) |
+| Liệt Hỏa Tình Thiên | `141` | `56` | `3` / `16` | `300` | `3` (mâu) | `0` | `KSkill::CastCircle` (`0x08106490`) |
+| Thâu Thiên Hoán Nhật | `142` | `69` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+| Vân Long Kích | `361` | `169` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+
+- Cả 4 kỹ năng đều yêu cầu cầm mâu (`EqtLimit=3`, thiếu/sai vũ khí trả `fail wrong_weapon`).
+- Đạn vòng `141` tỏa đúng 16 viên theo `KSkill::CastCircle` (`0x08106490`) và bị chặn trong khu an toàn (`fight_state == 0` trả `fail safe_zone`).
+- `142` và `361` có `IsUseAR=1` (tung roll chính xác theo AR vs né tránh/def mục tiêu); `135` và `141` có `IsUseAR=0` (không trượt do AR).
+- Đã kiểm chứng đầy đủ qua scenario test headless `scenario_pve_tianren_238_full` trong `bins/gameserver/src/listen/tests/scenario.rs`.
