@@ -54,8 +54,9 @@ lua_cb!(cb_set_pos, |ctx, lib, l| {
 });
 
 lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
-    // Mirrors `LuaSetPlayerRevivalPos` (`ScriptFuns.cpp:2120`):
+    // Mirrors `LuaSetPlayerRevivalPos` (`0x0812b660`) -> `KPlayer::SetRevivalPos` (`0x080c48c0`):
     // `SetRevPos(rev_id)` uses current world; `SetRevPos(world_id, rev_id)` uses explicit world_id (or current if < 0).
+    // Valid lookup updates BOTH login `rev_pos` and session `death_rev_pos`; invalid lookup leaves both unchanged.
     let top = (lib.gettop)(l);
     let (wid, idx) = if top >= 2 {
         let w = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
@@ -67,7 +68,71 @@ lua_cb!(cb_set_rev_pos, |ctx, lib, l| {
     } else {
         return 0;
     };
-    ctx.player.stats.rev_pos = (wid, idx);
+    let lookup = LUA_WORLD_SNAPSHOT.with(|cell| {
+        let snap = cell.borrow();
+        if snap.revive_positions.is_empty() {
+            None
+        } else {
+            Some(snap.revive_positions.get(&(wid, idx)).copied())
+        }
+    });
+    match lookup {
+        Some(Some((x, y))) => {
+            ctx.player.stats.rev_pos = (wid, idx);
+            ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+                world: wid,
+                rev_id: idx,
+                mps: Some((x, y)),
+            });
+        }
+        Some(None) => {
+            // Invalid `(wid, idx)` in RevivePos table: leave both points unchanged (`0x080c4936`).
+        }
+        None => {
+            ctx.player.stats.rev_pos = (wid, idx);
+            ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+                world: wid,
+                rev_id: idx,
+                mps: None,
+            });
+        }
+    }
+    0
+});
+
+lua_cb!(cb_set_temp_rev_pos, |ctx, lib, l| {
+    // Mirrors `LuaSetDeathRevivalPos` (`0x08123ce0`):
+    // Only modifies `m_sDeathRevivalPos`, never `m_sLoginRevivalPos`.
+    // - 0 or 2 args: no-op.
+    // - 1 arg `(rev_id)`: lookup on current world; on failure fallback to map 57 (0xc720, 0x18f40).
+    // - >= 3 args `(world, mps_x, mps_y)`: set directly without lookup.
+    let top = (lib.gettop)(l);
+    if top >= 3 {
+        let wid = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        let mps_x = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+        let mps_y = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+        ctx.player.stats.death_rev_pos = Some(crate::player::DeathRevPos {
+            world: wid,
+            rev_id: 0,
+            mps: Some((mps_x, mps_y)),
+        });
+    } else if top == 1 {
+        let wid = ctx.player.world;
+        let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+        let found = LUA_WORLD_SNAPSHOT.with(|cell| cell.borrow().revive_positions.get(&(wid, idx)).copied());
+        ctx.player.stats.death_rev_pos = Some(match found {
+            Some((x, y)) => crate::player::DeathRevPos {
+                world: wid,
+                rev_id: idx,
+                mps: Some((x, y)),
+            },
+            None => crate::player::DeathRevPos {
+                world: 57,
+                rev_id: 0,
+                mps: Some((0xc720, 0x18f40)),
+            },
+        });
+    }
     0
 });
 
