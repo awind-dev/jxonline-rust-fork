@@ -1,4 +1,6 @@
 use super::*;
+use crate::combat::attack_connects;
+use crate::player::AttackRatingSnapshot;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PendingProjectile {
@@ -118,6 +120,7 @@ pub(crate) struct ActiveMissile {
     /// Player accounts already struck during the current `DmgInterval` (`#253`).
     pub hit_players: Vec<String>,
     pub player_ar: i32,
+    attack_rating: AttackRatingSnapshot,
     pub seed: u64,
     pub uses_ar: bool,
     pub phys_base: i32,
@@ -378,8 +381,13 @@ pub(super) fn distribute_npc_death_exp(
         }
         let exp_mult = role.stats.exp_multiplier();
         let exp_pct = role.stats.exp_bonus_pct();
-        let boosted = (share_exp.saturating_mul(exp_mult) as i64 * (100 + exp_pct) as i64 / 100) as i32;
-        let (gained, levels) = role.stats.add_combat_exp(boosted, ev.npc_level as i32, &world.player_tables);
+        let (gained, levels) = role.stats.add_combat_exp_boosted(
+            share_exp,
+            ev.npc_level as i32,
+            exp_mult,
+            exp_pct,
+            &world.player_tables,
+        );
         role.stat_dirty = true;
         if party_acct == &ev.acct {
             killer_exp = (killer_exp.0 + gained, killer_exp.1 + levels);
@@ -606,14 +614,13 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
             {
                 let npc = &mut npcs[primary_idx];
                 let was_unaggroed = npc.aggro.is_none();
-                if !proj.uses_ar
-                    || check_hit_target(
-                        proj.player_ar,
-                        (npc.def + npc.status.curse_def_add(now)).max(0),
-                        proj.eval_dmg.ignore_def,
-                        proj.seed,
-                    )
-                {
+                if attack_connects(
+                    proj.uses_ar,
+                    proj.player_ar,
+                    (npc.def + npc.status.curse_def_add(now)).max(0),
+                    proj.eval_dmg.ignore_def,
+                    proj.seed,
+                ) {
                     let dmg = compute_npc_hit_damage(
                         npc,
                         now,
@@ -798,7 +805,7 @@ pub(super) fn spawn_skill_missiles(
     target_npc_id: Option<u32>,
     skill_lv: i32,
     sdef: &crate::player::SkillDef,
-    player_ar: i32,
+    attack_rating: AttackRatingSnapshot,
     seed: u64,
     uses_ar: bool,
     phys_base: i32,
@@ -823,7 +830,7 @@ pub(super) fn spawn_skill_missiles(
         target_npc_id,
         skill_lv,
         sdef,
-        player_ar,
+        attack_rating,
         seed,
         uses_ar,
         phys_base,
@@ -852,7 +859,7 @@ pub(super) fn spawn_skill_missiles_delayed(
     target_npc_id: Option<u32>,
     skill_lv: i32,
     sdef: &crate::player::SkillDef,
-    player_ar: i32,
+    attack_rating: AttackRatingSnapshot,
     seed: u64,
     uses_ar: bool,
     phys_base: i32,
@@ -1081,7 +1088,8 @@ pub(super) fn spawn_skill_missiles_delayed(
             event_depth,
             hit_ids: Vec::new(),
             hit_players: Vec::new(),
-            player_ar,
+            player_ar: attack_rating.with_skill(eval_dmg.ar_pct),
+            attack_rating,
             seed: mseed,
             uses_ar,
             phys_base,
@@ -1131,7 +1139,7 @@ pub(super) fn spawn_skill_missiles_delayed(
                             eseed ^ 0x5A5A,
                         );
                         role.stats.snapshot_equip_elem_damage(&mut dmg);
-                        let ar = role.stats.attack_rating_with(dmg.ar_pct);
+                        let ar = role.stats.attack_rating_snapshot();
                         Some((dmg, ar))
                     })
                 };
@@ -1179,7 +1187,7 @@ pub(crate) struct PendingSkillCast {
     pub target_npc_id: u32,
     pub aim_x: i32,
     pub aim_y: i32,
-    pub player_ar: i32,
+    pub attack_rating: AttackRatingSnapshot,
     pub seed: u64,
     pub uses_ar: bool,
     pub phys_base: i32,
@@ -1243,7 +1251,7 @@ pub(super) fn tick_pending_casts(world: &World, now: u64) {
             Some(c.target_npc_id),
             c.skill_lv,
             &c.resolved,
-            c.player_ar,
+            c.attack_rating,
             c.seed,
             c.uses_ar,
             c.phys_base,
@@ -1336,7 +1344,7 @@ pub(super) fn tick_pending_melee(world: &World, now: u64) {
                 s.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut ev);
-            (role.x, role.y, role.stats.attack_rating(), prev_temps, ev)
+            (role.x, role.y, role.stats.attack_rating_snapshot(), prev_temps, ev)
         };
         let (tx, ty, target_opt) = {
             let npcs = world.npcs.lock().expect("npcs");
@@ -1387,7 +1395,7 @@ pub(super) fn spawn_ring_missiles(
     cy: i32,
     skill_lv: i32,
     sdef: &crate::player::SkillDef,
-    player_ar: i32,
+    attack_rating: AttackRatingSnapshot,
     seed: u64,
     uses_ar: bool,
     phys_base: i32,
@@ -1411,7 +1419,7 @@ pub(super) fn spawn_ring_missiles(
         None,
         skill_lv,
         sdef,
-        player_ar,
+        attack_rating,
         seed,
         uses_ar,
         phys_base,
@@ -1447,7 +1455,7 @@ pub(super) struct PendingMissleEvent {
     origin_x: i32,
     origin_y: i32,
     target_npc_id: Option<u32>,
-    player_ar: i32,
+    attack_rating: AttackRatingSnapshot,
     seed: u64,
     prev_temps: [i32; 3],
     event_depth: u8,
@@ -1507,7 +1515,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             origin_x: ox,
             origin_y: oy,
             target_npc_id: hit_npc.or(m.target_npc_id),
-            player_ar: m.player_ar,
+            attack_rating: m.attack_rating,
             seed: m.seed ^ ((esid as u64) << 8) ^ now,
             prev_temps: m.prev_temps,
             event_depth: m.event_depth + 1,
@@ -1520,6 +1528,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         u16,
         i32,
         crate::player::EvaluatedSkillDamage,
+        i32,
         bool,
         bool,
         u32,
@@ -1821,14 +1830,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         }
                     }
                     let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
-                    if !m.uses_ar
-                        || check_hit_target(
-                            m.player_ar,
-                            (npc.def + npc.status.curse_def_add(now)).max(0),
-                            m.eval_dmg.ignore_def,
-                            tseed,
-                        )
-                    {
+                    if attack_connects(
+                        m.uses_ar,
+                        m.player_ar,
+                        (npc.def + npc.status.curse_def_add(now)).max(0),
+                        m.eval_dmg.ignore_def,
+                        tseed,
+                    ) {
                         let dmg = compute_npc_hit_damage(
                             npc,
                             now,
@@ -1956,6 +1964,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             m.skill_id,
                             m.skill_lv,
                             m.eval_dmg.clone(),
+                            m.player_ar,
                             m.uses_ar,
                             m.col_vanish,
                             m.mid,
@@ -2058,14 +2067,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     }
                     m.hit_ids.push(npc.id);
                     let tseed = m.seed ^ 0xD1B5 ^ (npc.id as u64);
-                    if !m.uses_ar
-                        || check_hit_target(
-                            m.player_ar,
-                            (npc.def + npc.status.curse_def_add(now)).max(0),
-                            m.eval_dmg.ignore_def,
-                            tseed,
-                        )
-                    {
+                    if attack_connects(
+                        m.uses_ar,
+                        m.player_ar,
+                        (npc.def + npc.status.curse_def_add(now)).max(0),
+                        m.eval_dmg.ignore_def,
+                        tseed,
+                    ) {
                         let dmg = compute_npc_hit_damage(
                             npc,
                             now,
@@ -2178,6 +2186,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.skill_id,
                         m.skill_lv,
                         m.eval_dmg.clone(),
+                        m.player_ar,
                         m.uses_ar,
                         m.col_vanish,
                         m.mid,
@@ -2214,6 +2223,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             skill_id,
             skill_lv,
             eval_dmg,
+            attack_rating,
             uses_ar,
             col_vanish,
             mid,
@@ -2236,6 +2246,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
             let blow = crate::pk::Blow {
                 eval: &eval_dmg,
+                attack_rating,
                 is_melee: is_melee_mk
                     && world
                         .player_tables
@@ -2322,7 +2333,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             esdef.resolved_at_level(&root, ev.event_skill_lv)
         };
         let esdef = &resolved;
-        let (eval_dmg, player_ar) = {
+        let eval_dmg = {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
                 continue;
@@ -2350,8 +2361,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ev.seed ^ 0x5A5A,
             );
             role.stats.snapshot_equip_elem_damage(&mut dmg);
-            let player_ar = role.stats.attack_rating_with(dmg.ar_pct);
-            (dmg, player_ar)
+            dmg
         };
         spawn_skill_missiles(
             world,
@@ -2367,7 +2377,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             ev.target_npc_id,
             ev.event_skill_lv,
             esdef,
-            player_ar,
+            ev.attack_rating,
             ev.seed,
             esdef.is_use_ar,
             eval_dmg.phys_dmg,

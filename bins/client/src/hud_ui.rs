@@ -287,7 +287,7 @@ impl SkillMeta {
 
     /// Tang Men (Đường Môn) traps: laid in front of the caster, without a target.
     pub fn is_trap(&self) -> bool {
-        matches!(self.id, 303 | 345 | 347 | 349 | 351)
+        matches!(self.id, 303 | 343 | 345 | 347 | 349 | 351)
     }
 
     pub fn is_self_cast(&self) -> bool {
@@ -2028,13 +2028,20 @@ pub fn spawn_in_game_ui(
 
     // 3. Title strip at the top left corner of `Main.spr`
     let main_art = player_bar.get("Main").and_then(|m| m.str("Image")).unwrap_or_default().to_string();
+    let dt_cfg = player_bar.get("DateTime").map(DateTimeConfig::from_section);
+    if let Some(cfg) = dt_cfg.clone() {
+        commands.insert_resource(DateTimeState::new(cfg));
+    }
     let mut strip = commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
             top: Val::Px(0.0),
-            width: Val::Px(122.0),
+            min_width: Val::Px(122.0),
             height: Val::Px(17.0),
+            padding: UiRect::new(Val::Px(6.0), Val::Px(6.0), Val::Px(1.0), Val::Px(0.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
             ..default()
         },
         GlobalZIndex(UiLayer::HUD_BASE),
@@ -2043,16 +2050,24 @@ pub fn spawn_in_game_ui(
     if let Some(h) = crate::ui::load_spr_crop(files, images, &main_art, 0, 0, 0, 122, 17) {
         strip.insert(ImageNode::new(h));
     }
-    if let Some(sec) = player_bar.get("DateTime") {
+    if let (Some(_sec), Some(cfg)) = (player_bar.get("DateTime"), dt_cfg) {
+        let text = cfg.game_logo;
+        let color = cfg.default_color;
         strip.with_children(|strip| {
             strip.spawn((
-                abs_node(sec.rect(), Vec2::ZERO),
+                Node {
+                    height: Val::Px(13.0),
+                    align_items: AlignItems::Center,
+                    flex_shrink: 0.0,
+                    ..default()
+                },
                 BitmapText {
-                    text: "Võ Lâm Truyền Kỳ".into(),
-                    color: sec.color("Color").unwrap_or(TEXT_GOLD),
+                    text,
+                    color,
                     align: Align::Center,
                     ..default()
                 },
+                DateTimeLabel,
             ));
         });
     }
@@ -3209,5 +3224,292 @@ mod tests {
         assert!(!left.contains(&136) && right.contains(&136), "LRSkill=2 curse must be right only");
         assert!(!left.contains(&69) && right.contains(&69), "LRSkill=2 aura must be right only");
         assert!(!left.contains(&22) && !right.contains(&22), "LRSkill=3 must be in neither slot");
+    }
+
+    #[test]
+    fn datetime_network_thresholds_and_cycle() {
+        let cfg = DateTimeConfig::default();
+        assert_eq!(cfg.network_status(Some(0), false, None).0, "Hoạt động tốt");
+        assert_eq!(cfg.network_status(Some(499), false, None).0, "Hoạt động tốt");
+        assert_eq!(cfg.network_status(Some(500), false, None).0, "Quá đông người");
+        assert_eq!(cfg.network_status(Some(1999), false, None).0, "Quá đông người");
+        assert_eq!(cfg.network_status(Some(2000), false, None).0, "Bị gián đoạn");
+        assert_eq!(cfg.network_status(Some(50), false, Some(2000)).0, "Bị gián đoạn");
+        assert_eq!(cfg.network_status(Some(50), true, None).0, "Bị gián đoạn");
+
+        assert_eq!(DateTimeMode::Logo.next(), DateTimeMode::Clock);
+        assert_eq!(DateTimeMode::Clock.next(), DateTimeMode::Network);
+        assert_eq!(DateTimeMode::Network.next(), DateTimeMode::Logo);
+
+        let (h, m, s) = local_hms();
+        assert!(h < 24 && m < 60 && s < 60);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn datetime_config_reads_player_bar_ini() {
+        let files = Files::scan_with_pak(std::path::Path::new("../../data/client"), None);
+        let player_bar = load_layout(&files, "UiPlayerBar");
+        let Some(sec) = player_bar.get("DateTime") else { return };
+        let cfg = DateTimeConfig::from_section(sec);
+        assert_eq!(cfg.smooth_ping, 500);
+        assert_eq!(cfg.crowd_ping, 2000);
+        assert!(!cfg.smooth_msg.is_empty());
+        assert!(!cfg.crowd_msg.is_empty());
+        assert!(!cfg.block_msg.is_empty());
+        assert!(!cfg.game_logo.is_empty());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DateTimeMode {
+    #[default]
+    Logo,
+    Clock,
+    Network,
+}
+
+impl DateTimeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Logo => Self::Clock,
+            Self::Clock => Self::Network,
+            Self::Network => Self::Logo,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DateTimeConfig {
+    pub game_logo: String,
+    pub default_color: Color,
+    pub over_color: Color,
+    pub sel_color: Color,
+    pub smooth_color: Color,
+    pub smooth_msg: String,
+    pub smooth_ping: u32,
+    pub crowd_color: Color,
+    pub crowd_msg: String,
+    pub crowd_ping: u32,
+    pub block_color: Color,
+    pub block_msg: String,
+}
+
+impl Default for DateTimeConfig {
+    fn default() -> Self {
+        Self {
+            game_logo: "Võ Lâm Truyền Kỳ".into(),
+            default_color: Color::srgb_u8(255, 217, 78),
+            over_color: Color::srgb_u8(0, 255, 0),
+            sel_color: Color::srgb_u8(205, 167, 28),
+            smooth_color: Color::srgb_u8(60, 255, 160),
+            smooth_msg: "Hoạt động tốt".into(),
+            smooth_ping: 500,
+            crowd_color: Color::srgb_u8(255, 200, 0),
+            crowd_msg: "Quá đông người".into(),
+            crowd_ping: 2000,
+            block_color: Color::srgb_u8(255, 0, 0),
+            block_msg: "Bị gián đoạn".into(),
+        }
+    }
+}
+
+impl DateTimeConfig {
+    pub fn from_section(sec: &crate::ui::Section) -> Self {
+        let d = Self::default();
+        let str_opt = |k: &str| sec.str(k).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let ping_opt = |k: &str| sec.str(k).and_then(|s| s.trim().parse::<u32>().ok());
+        Self {
+            game_logo: str_opt("GameLogo").unwrap_or(d.game_logo),
+            default_color: sec.color("Color").unwrap_or(d.default_color),
+            over_color: sec.color("OverColor").unwrap_or(d.over_color),
+            sel_color: sec.color("SelColor").unwrap_or(d.sel_color),
+            smooth_color: sec.color("SmoothColor").unwrap_or(d.smooth_color),
+            smooth_msg: str_opt("SmoothMsg").unwrap_or(d.smooth_msg),
+            smooth_ping: ping_opt("SmoothPing").unwrap_or(d.smooth_ping),
+            crowd_color: sec.color("CrowdColor").unwrap_or(d.crowd_color),
+            crowd_msg: str_opt("CrowdMsg").unwrap_or(d.crowd_msg),
+            crowd_ping: ping_opt("CrowdPing").unwrap_or(d.crowd_ping),
+            block_color: sec.color("BlockColor").unwrap_or(d.block_color),
+            block_msg: str_opt("BlockMsg").unwrap_or(d.block_msg),
+        }
+    }
+
+    pub fn network_status(&self, ping_ms: Option<u32>, disconnected: bool, waiting_ms: Option<u32>) -> (&str, Color) {
+        if disconnected
+            || waiting_ms.is_some_and(|w| w >= self.crowd_ping)
+            || ping_ms.is_some_and(|p| p >= self.crowd_ping)
+        {
+            (&self.block_msg, self.block_color)
+        } else if ping_ms.is_some_and(|p| p >= self.smooth_ping) {
+            (&self.crowd_msg, self.crowd_color)
+        } else {
+            (&self.smooth_msg, self.smooth_color)
+        }
+    }
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct NetHealth {
+    pub pending_probe_at: Option<std::time::Instant>,
+    pub last_reply_at: Option<std::time::Instant>,
+    pub ping_ms: Option<u32>,
+    pub disconnected: bool,
+}
+
+impl NetHealth {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Resource, Default, Debug)]
+pub struct DateTimeState {
+    pub config: DateTimeConfig,
+    pub mode: DateTimeMode,
+    pub cycle_secs: f32,
+}
+
+impl DateTimeState {
+    pub fn new(config: DateTimeConfig) -> Self {
+        Self {
+            config,
+            mode: DateTimeMode::Logo,
+            cycle_secs: 0.0,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct DateTimeLabel;
+
+#[cfg(windows)]
+pub fn local_hms() -> (u8, u8, u8) {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(lp: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    (st.hour as u8, st.minute as u8, st.second as u8)
+}
+
+#[cfg(unix)]
+pub fn local_hms() -> (u8, u8, u8) {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: isize,
+        tm_zone: *const i8,
+    }
+    extern "C" {
+        fn time(t: *mut isize) -> isize;
+        fn localtime_r(timep: *const isize, result: *mut Tm) -> *mut Tm;
+    }
+    unsafe {
+        let now = time(std::ptr::null_mut());
+        let mut tm = std::mem::zeroed::<Tm>();
+        if localtime_r(&now, &mut tm).is_null() {
+            return (0, 0, 0);
+        }
+        (
+            tm.tm_hour.clamp(0, 23) as u8,
+            tm.tm_min.clamp(0, 59) as u8,
+            tm.tm_sec.clamp(0, 59) as u8,
+        )
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+pub fn local_hms() -> (u8, u8, u8) {
+    (0, 0, 0)
+}
+
+pub fn update_datetime_strip(
+    time: Res<Time>,
+    f: Res<Form>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut ui_pointer: ResMut<crate::ui_manager::UiPointerState>,
+    net_health: Res<NetHealth>,
+    mut dt: ResMut<DateTimeState>,
+    mut label_q: Query<(&mut BitmapText, &ComputedNode, &UiGlobalTransform), With<DateTimeLabel>>,
+) {
+    if !f.in_game {
+        return;
+    }
+    dt.cycle_secs += time.delta_secs();
+    if dt.cycle_secs >= 5.0 {
+        dt.cycle_secs = 0.0;
+        dt.mode = dt.mode.next();
+    }
+    let waiting_ms = net_health.pending_probe_at.map(|t| t.elapsed().as_millis() as u32);
+    let is_blocked = net_health.disconnected
+        || waiting_ms.is_some_and(|w| w >= dt.config.crowd_ping)
+        || net_health.ping_ms.is_some_and(|p| p >= dt.config.crowd_ping);
+
+    let mut hovered = false;
+    let cursor = ui_pointer.cursor_phys;
+    for (_, node, tf) in &label_q {
+        if let Some(pt) = cursor {
+            if node.size.x > 0.0 && node.contains_point(*tf, pt) {
+                hovered = true;
+            }
+        }
+    }
+    if hovered && mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::TopHud) {
+        dt.mode = dt.mode.next();
+        dt.cycle_secs = 0.0;
+        ui_pointer.consume_left();
+    }
+
+    let (text, base_color) = if is_blocked {
+        (dt.config.block_msg.clone(), dt.config.block_color)
+    } else {
+        match dt.mode {
+            DateTimeMode::Logo => (dt.config.game_logo.clone(), dt.config.default_color),
+            DateTimeMode::Clock => {
+                let (h, m, s) = local_hms();
+                (format!("{h:02}:{m:02}:{s:02}"), dt.config.default_color)
+            }
+            DateTimeMode::Network => {
+                let (msg, col) = dt.config.network_status(net_health.ping_ms, net_health.disconnected, waiting_ms);
+                (msg.to_string(), col)
+            }
+        }
+    };
+    let color = if hovered && !is_blocked { dt.config.over_color } else { base_color };
+
+    for (mut bt, _, _) in &mut label_q {
+        if bt.text != text {
+            bt.text = text.clone();
+        }
+        bt.color = color;
     }
 }
