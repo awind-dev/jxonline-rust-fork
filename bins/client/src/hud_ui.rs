@@ -287,7 +287,7 @@ impl SkillMeta {
 
     /// Tang Men (Đường Môn) traps: laid in front of the caster, without a target.
     pub fn is_trap(&self) -> bool {
-        matches!(self.id, 303 | 345 | 347 | 349 | 351)
+        matches!(self.id, 303 | 343 | 345 | 347 | 349 | 351)
     }
 
     pub fn is_self_cast(&self) -> bool {
