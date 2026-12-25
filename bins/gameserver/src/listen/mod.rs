@@ -16,7 +16,7 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    apply_deadly_strike, build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
+    apply_deadly_strike, build_npcs, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
     NpcGoldTemplateTable, NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{
@@ -44,6 +44,10 @@ pub(crate) enum ActiveDialog {
     Select {
         script: String,
         options: Vec<(String, String)>,
+    },
+    GiveItem {
+        script: String,
+        ok_cb: String,
     },
 }
 
@@ -76,6 +80,7 @@ pub(crate) struct Role {
     /// Anti-cheat timing for movement and attacks (server wall clock).
     pub last_move_at: Option<Instant>,
     pub last_attack_at: Option<Instant>,
+    pub last_chat_tick: Option<u64>,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -682,6 +687,7 @@ impl Role {
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -759,6 +765,8 @@ pub(crate) struct World {
     pub(crate) missiles: Mutex<Vec<ActiveMissile>>,
     /// Scheduled child-skill strikes for `SkillStyle == 1` melee skills (`CastMeleeSkill` `0x0809bfa0`).
     pub(crate) pending_melee: Mutex<Vec<PendingMeleeStrike>>,
+    /// Scheduled targeted skill casts awaiting `IsReachFrame(60)` (`KNpc::OnSkill` `0x0809bdb0`).
+    pub(crate) pending_casts: Mutex<Vec<PendingSkillCast>>,
     /// Traps on the ground by missile id, for players who come to the map later.
     pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// (world, cell gx, cell gy) -> trap script ID
@@ -910,6 +918,7 @@ pub fn serve(
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),
+        pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
     });
     #[cfg(unix)]
@@ -1119,6 +1128,7 @@ pub fn serve(
             }
             tick_projectiles(&world, now);
             tick_pending_melee(&world, now);
+            tick_pending_casts(&world, now);
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);

@@ -467,7 +467,27 @@ impl CombatStatus {
             all_res_p: curse.all_res_p,
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
+            cast_speed_v: curse.cast_speed_v,
+            range_return_p: curse.range_return_p,
+            life_replenish_v: curse.life_replenish_v,
+            mana_replenish_v: curse.mana_replenish_v,
         });
+    }
+
+    pub fn curse_cast_speed_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.cast_speed_v).sum()
+    }
+
+    pub fn curse_range_return_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.range_return_p).sum()
+    }
+
+    pub fn curse_life_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.life_replenish_v).sum()
+    }
+
+    pub fn curse_mana_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.mana_replenish_v).sum()
     }
 
     pub fn curse_def_add(&self, now: u64) -> i32 {
@@ -927,6 +947,10 @@ pub struct NpcCurseState {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub cast_speed_v: i32,
+    pub range_return_p: i32,
+    pub life_replenish_v: i32,
+    pub mana_replenish_v: i32,
 }
 
 impl NpcInstance {
@@ -1678,15 +1702,19 @@ pub fn check_hit_target(ar: i32, def: i32, ignore_def_pct: i32, seed: u64) -> bo
     let pct = if def < 0 {
         95
     } else {
-        let defense = def * (100 - ignore_def_pct.clamp(0, 100)) / 100;
-        let denom = ar + defense;
+        let defense = i64::from(def) * i64::from(100 - ignore_def_pct.clamp(0, 100)) / 100;
+        let denom = i64::from(ar) + defense;
         if denom == 0 {
             50
         } else {
-            (ar * 100 / denom).clamp(5, 95)
+            (i64::from(ar) * 100 / denom).clamp(5, 95) as i32
         }
     };
     rng_percent(seed) < pct
+}
+
+pub fn attack_connects(uses_ar: bool, rating: i32, defense: i32, ignore_def: i32, seed: u64) -> bool {
+    !uses_ar || check_hit_target(rating, defense, ignore_def, seed)
 }
 
 /// Deadly strike doubles the hit. The Minh Phụng dump stores `m_CurrentDeadlyStrike` and skill
@@ -2629,6 +2657,7 @@ mod tests {
             status: CombatStatus::default(),
             last_move_at: None,
             last_attack_at: None,
+            last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
@@ -3404,6 +3433,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             all_res_p: 0,
             def_add: 0,
             walk_speed_p: 0,
+            ..Default::default()
         };
         npc.apply_curse(100, &curse);
         role_status.apply_curse(100, &curse);

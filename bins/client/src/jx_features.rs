@@ -4133,6 +4133,13 @@ mod tests {
         assert_eq!(skills.0[&357].missles_form, 0);
         assert_eq!(skills.0[&357].child_skill_num, 3);
         assert_eq!(skills.0[&362].vanished_skill_id, 363);
+        assert_eq!(skills.0[&148].start_skill_id, 192);
+        assert_eq!(skills.0[&192].missles_form, 3);
+        assert_eq!(skills.0[&192].child_skill_num, 8);
+        assert_eq!(skills.0[&138].missles_form, 0);
+        assert_eq!(skills.0[&138].child_skill_num, 10);
+        assert_eq!(skills.0[&141].missles_form, 3);
+        assert_eq!(skills.0[&141].child_skill_num, 16);
 
         // Parabolic arc & sky-drop vertical physics + sub-missile SPR presence
         let m45 = missles.for_skill(&skills, 45).expect("M35");
@@ -4141,7 +4148,7 @@ mod tests {
         let m362 = missles.for_skill(&skills, 362).expect("M171");
         assert!(m362.height >= 300 && m362.z_speed < 0);
 
-        for sid in [301u16, 302, 329, 342, 357, 362, 363, 371] {
+        for sid in [138u16, 141, 192, 301, 302, 329, 342, 357, 362, 363, 371] {
             let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
             assert!(
                 files.spr(&m.fly_spr).is_some(),

@@ -73,13 +73,19 @@ impl NewMissile {
         ((done * frames as f32) as usize).min(frames.saturating_sub(1))
     }
 
-    /// Height in px. An arc rises with `arg` and falls with `z_acc` (1/1024 px per tick).
-    fn height(&self, ticks: f32, base: i32, z_acc: i32) -> i32 {
-        if self.move_kind != MOVE_PARABOLA {
+    /// Height in px. Mirrors `KMissle::OnFly` (`0x0808d8e0`): integrates `z_acc` (1/1024 px/tick²)
+    /// for any `move_kind` when `z_acc != 0` — arcs (`MOVE_PARABOLA`) use `arg` as initial Z speed,
+    /// while sky-drops (e.g. `362` M171, `105` M8, `108` M9) use `z_speed` from `missles.txt`.
+    fn height(&self, ticks: f32, base: i32, z_speed: i32, z_acc: i32) -> i32 {
+        let vz0 = if self.move_kind == MOVE_PARABOLA {
+            self.arg as f32
+        } else if z_acc != 0 {
+            z_speed as f32
+        } else {
             return base;
-        }
+        };
         let n = self.flown(ticks);
-        let rise = (self.arg as f32 * n - z_acc as f32 * n * (n - 1.0) / 2.0) / 1024.0;
+        let rise = (vz0 * n - z_acc as f32 * n * (n - 1.0) / 2.0) / 1024.0;
         (base as f32 + rise).max(0.0).round() as i32
     }
 }
@@ -220,15 +226,19 @@ pub(crate) fn tick_server_missiles(
             }
             MissileOp::End { mid, at, reason } => {
                 let Some((e, skill_id)) = live.remove(&mid) else { continue };
+                let end_state = missiles.get(e).ok().map(|(_, _, _, m)| (m.new, m.t));
                 commands.entity(e).despawn();
                 let Some(def) = missles.for_skill(&skills, skill_id) else { continue };
+                let end_height = end_state
+                    .map(|(nm, t)| nm.height(t * GAME_FPS, def.height, def.z_speed, def.z_acc))
+                    .unwrap_or(def.height);
                 let effect = match reason {
                     EndReason::Gone => None,
                     EndReason::Hit => collide_effect(def).or_else(|| vanish_effect(def)),
                     EndReason::Expire => vanish_effect(def),
                 };
                 if let Some((spr, info, snd)) = effect {
-                    spawn_impact_burst(&mut commands, &files, spr, info, at, def.height);
+                    spawn_impact_burst(&mut commands, &files, spr, info, at, end_height);
                     sounds.insert(snd);
                 }
             }
@@ -301,7 +311,7 @@ pub(crate) fn tick_server_missiles(
             &def.fly_spr,
             dir * per_dir + frame,
             at,
-            m.new.height(ticks, def.height, def.z_acc),
+            m.new.height(ticks, def.height, def.z_speed, def.z_acc),
             0.05,
             &mut tf,
             &mut sp,
@@ -388,12 +398,23 @@ mod tests {
     fn an_arc_starts_low_peaks_halfway_and_lands_at_the_target_e93c() {
         // 400 px at speed 16 is 25 ticks: (25 - 1) * 5120 / 2.
         let m = new("mnew 7 99 45 20 600 1040 16 0 7 0 60 61440");
-        assert_eq!(m.height(0.0, 10, 5120), 10);
-        let peak = m.height(12.5, 10, 5120);
-        assert!(peak > 300 && peak > m.height(6.0, 10, 5120) && peak > m.height(19.0, 10, 5120));
-        assert_eq!(m.height(25.0, 10, 5120), 10);
+        assert_eq!(m.height(0.0, 10, 10240, 5120), 10);
+        let peak = m.height(12.5, 10, 10240, 5120);
+        assert!(peak > 300 && peak > m.height(6.0, 10, 10240, 5120) && peak > m.height(19.0, 10, 10240, 5120));
+        assert_eq!(m.height(25.0, 10, 10240, 5120), 10);
         assert_eq!(m.position(25.0), Vec2::new(1000.0, 1040.0));
-        assert_eq!(m.height(30.0, 10, 5120), 0, "never below the ground");
+        assert_eq!(m.height(30.0, 10, 10240, 5120), 0, "never below the ground");
+    }
+
+    #[test]
+    fn a_sky_drop_falls_to_the_ground_using_z_speed_and_z_acc() {
+        // Thiên Ngoại Lưu Tinh (362, M171): MoveKind=0, Height=320, Zspeed=-40960, Zacc=1024, LifeTime=14.
+        let m = new("mnew 9 99 362 20 600 1040 0 0 0 0 14 0");
+        assert_eq!(m.height(0.0, 320, -40960, 1024), 320);
+        let mid = m.height(4.0, 320, -40960, 1024);
+        assert!(mid > 100 && mid < 200, "mid-fall height should be ~154, got {mid}");
+        assert_eq!(m.height(8.0, 320, -40960, 1024), 0, "hits the ground before end of life");
+        assert_eq!(m.height(14.0, 320, -40960, 1024), 0, "stays on ground at explode");
     }
 
     #[test]
