@@ -101,14 +101,26 @@ jobs:
           PAYLOAD=$(jq -n \
             --slurpfile cfg_arr "$CONFIG_FILE" \
             --argjson gql "$GQL_RESP" \
+            --arg repo_slug "$REPO" \
             --arg updated_at "$UPDATED_AT" \
             '
             ($cfg_arr[0]) as $cfg
             | ($gql.data.repository // {}) as $repo
+            | ("https://github.com/\($repo_slug)/issues") as $issue_base
             | def clip($s; $n):
                 if ($s == null) then ""
                 elif ($s | length) > $n then ($s[0:($n - 3)] + "...")
                 else $s end;
+              def chunk_lines($lines; $limit):
+                reduce $lines[] as $line (
+                  [];
+                  if length == 0 then [$line]
+                  elif ((last | length) + 1 + ($line | length)) <= $limit then
+                    (.[0:-1] + [last + "\n" + $line])
+                  else
+                    (. + [$line])
+                  end
+                );
               def resolve_item($item):
                 ([ ($item.epic // empty), ($item.epics[]? // empty) ]
                   | map(select(type == "number" and . > 0))
@@ -137,19 +149,31 @@ jobs:
                     else ""
                     end
                   ) as $progress
-                | { status: $status, line: "\($icon) \($item.name)\($progress)" };
+                | (
+                    if $status != "done" then
+                      ([ $issues[] | select(.state == "OPEN") | "[#\(.number)](\($issue_base)/\(.number))" ]) as $links
+                      | if ($links | length) > 0 then " " + ($links | join(" ")) else "" end
+                    else ""
+                    end
+                  ) as $open_links
+                | { status: $status, line: clip("\($icon) \($item.name)\($progress)\($open_links)"; 1024) };
 
             ([ $cfg.groups[]
               | .name as $gname
               | ([ .items[] | resolve_item(.) ]) as $rows
+              | { name: $gname, rows: $rows }
+            ]) as $groups
+            | ([ $groups[]
+              | .name as $gname
+              | (chunk_lines((.rows | map(.line)); 1024)) as $chunks
+              | range(0; ($chunks | length)) as $idx
               | {
-                  name: clip($gname; 256),
-                  value: clip(($rows | map(.line) | join("\n")); 1024),
-                  inline: false,
-                  rows: $rows
+                  name: clip((if $idx == 0 then $gname else "\($gname) (tiếp)" end); 256),
+                  value: $chunks[$idx],
+                  inline: false
                 }
-            ]) as $raw_fields
-            | ([ $raw_fields[].rows[] ]) as $all_rows
+            ]) as $fields
+            | ([ $groups[].rows[] ]) as $all_rows
             | ($all_rows | map(select(.status == "done")) | length) as $c_done
             | ($all_rows | map(select(.status == "in_progress")) | length) as $c_prog
             | ($all_rows | map(select(.status == "planned")) | length) as $c_plan
@@ -164,7 +188,7 @@ jobs:
                       4096
                     ),
                     color: 3447003,
-                    fields: ($raw_fields | map({ name, value, inline })),
+                    fields: $fields,
                     footer: {
                       text: "Tự động đồng bộ từ GitHub Issues • Cập nhật: \($updated_at) (GMT+7)"
                     }
