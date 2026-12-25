@@ -179,6 +179,50 @@ pub(crate) fn broadcast_all_online(world: &World, line: &str) {
     }
 }
 
+/// Broadcasts a plain global news message via the `#275` `LuaAddGlobalNews` (`0x081325c0`) path:
+/// capped at 300 UTF-8 bytes and delivered as `news 0 <msg>\n` to every online player.
+pub(crate) fn broadcast_global_news(world: &World, msg: &str) {
+    let cleaned = msg.replace(['\r', '\n'], " ");
+    if cleaned.trim().is_empty() {
+        return;
+    }
+    let capped = crate::lua_vm::truncate_utf8_bytes(&cleaned, 300);
+    broadcast_all_online(world, &format!("news 0 {capped}\n"));
+}
+
+/// Forwards every `BroadcastOp` emitted by a Lua script to all online players.
+pub(crate) fn broadcast_script_ops(world: &World, broadcasts: &[crate::lua_vm::BroadcastOp]) {
+    for op in broadcasts {
+        let line = match op {
+            crate::lua_vm::BroadcastOp::SystemInfo { msg } => {
+                format!("msg {}\n", msg.replace(['\r', '\n'], " "))
+            }
+            crate::lua_vm::BroadcastOp::GlobalNews { msg } => {
+                format!("news 0 {}\n", msg.replace(['\r', '\n'], " "))
+            }
+            crate::lua_vm::BroadcastOp::GlobalCountNews { msg, count } => {
+                format!("news 1 {count} {}\n", msg.replace(['\r', '\n'], " "))
+            }
+        };
+        broadcast_all_online(world, &line);
+    }
+}
+
+pub(crate) fn boss_spawn_news_msg(world: &World, world_id: i32, boss_name: &str) -> String {
+    let map_name = world.quest_guide.world_label(world_id);
+    format!("Boss {boss_name} đã xuất hiện tại {map_name}!")
+}
+
+pub(crate) fn boss_death_news_msg(
+    world: &World,
+    world_id: i32,
+    killer_name: &str,
+    boss_name: &str,
+) -> String {
+    let map_name = world.quest_guide.world_label(world_id);
+    format!("Đại hiệp {killer_name} tại {map_name} đã tiêu diệt thành công {boss_name}!")
+}
+
 /// Lua attributes of `def` at `level`.
 fn skill_attribs(world: &World, def: &SkillDef, level: i32) -> HashMap<String, (i32, i32, i32)> {
     let script = def.lvl_set_script.replace('/', "\\");

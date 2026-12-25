@@ -64,6 +64,8 @@ The user usually gives an issue URL ("implement this issue") or says "implement 
    ```rust
    #[cfg_attr(no_server_data, ignore = "cần data/server")] // or: no_client_data, "cần data/client"
    ```
+
+   - **Headless scenario harness (PvE & PvP/PK):** For gameplay rules that would otherwise require manual in-game testing (skills, weapon gates, safe zones, missile layouts, `IsUseAR`, level scaling, PK modes, PvP damage/death), add a scenario test in `bins/gameserver/src/listen/tests/scenario.rs` using `ScenarioWorld`, `PlayerCfg`, `DummyCfg`, `exec`, `tick`, and `ScenarioReport` (see `README.md`). Run it with `--nocapture` and paste the resulting Markdown table as proof in the PR. Reserve manual in-game checks for client rendering/VFX/UI.
 5. **Finish.** Do and verify every condition under "Hoàn thành khi" in the issue (see "Completion conditions" below). Then open the PR in Vietnamese with `gh pr create`. List every condition in the description with its proof, for example the command and its result. For UI tasks, post before/after in-game screenshots in the PR when possible. Write `Closes #<N>` only when all conditions are met. If not, write `Refs #<N>` and comment on the issue. The `test` check must be green. It does not run while the PR has merge conflicts: merge `main` first.
 6. **Stop.** If the work stops before a PR, first comment on the issue which conditions are not met, then comment `/unclaim`.
 

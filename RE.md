@@ -1285,6 +1285,19 @@ Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chi
 
 ---
 
+## Thông báo boss xuất hiện và bị hạ (`#276`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaAddNpcEx(lua_State*)` | `0x0812b900` | Không gọi `AddGlobalNews`, `BroadcastGlobal` hay `SendSystemInfo`. Chỉ gọi `KNpcSet::Add`, `KNpcGold::SetGoldTypeAndBackData`/`RandChangeGold`, `KNpc::AppendBossProp` (`0x0809f360`). Tin xuất hiện do script Lua tự phát (ví dụ `callboss_incity.lua`). | `listen/commands.rs` (`NpcOp::Add` với `is_boss != 0`): theo dõi số tin `GlobalNews`/`GlobalCountNews` script đã phát; chỉ bổ sung `news 0` khi thiếu. |
+| `LuaAddNpc(lua_State*)` | `0x0813cf70` | Tương tự `LuaAddNpcEx`, không tự phát tin toàn máy chủ. | Như trên. |
+| `KNpc::AppendBossProp()` | `0x0809f360` | Chỉ gắn kỹ năng boss qua `KSkillList::SetNpcSkill`, không phát tin. | Không phát tin. |
+| `KNpc::OnDeathProcess()` | `0x0809dad0` | Không phát tin toàn máy chủ; chỉ chạy script `OnDeath` qua `KPlayer::ExecuteScript` (`0x080c8d30`, `0x080c8590`, `0x080c7760`). (Hai lời gọi `SendSystemInfo` trong `KNpc::DoDeath` tại `0x0809e218`/`0x0809e3b0` là thông báo người chơi chết trước `KPlayer::Revive`.) | `listen/combat_tick.rs` (`run_ondeath_script`): chuyển tiếp `outcome.broadcasts` của script `OnDeath`; chỉ bổ sung `news 0` cho boss Hoàng Kim (`npc_elite >= 2`) khi script không tự phát `GlobalNews`/`GlobalCountNews`. |
+
+---
+
 ## `LuaGetPlayerName` / `GetName` (`#293`)
 
 Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
@@ -1431,6 +1444,24 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KNpcAttribModify::DynamicMagicShieldV` | `0x080acb80` | Slot `0xb5` (`181`): cộng `pMagic->nValue[0]` vào `m_CurrentDynamicMagicShield`. Trong dữ liệu SHXT 2006 (`kunlun.lua`, `Skills.txt`), skill `630` ghi tên `magicshield` (giá trị `50` / `230` / `370` / `550` ở cấp `1` / `10` / `15` / `20`, `v2 = -1`). | `aura.rs` (`extract_timed_bonus_from_attrs` đọc `dynamicmagicshield_v` và `magicshield`), `player.rs` (`dynamic_magic_shield`, attr `181`) |
 | `KNpc::ReceiveDamage` | `0x080a1dd0` | Tính `nTotalDamage` là tổng trung bình `(min + max) / 2` dương của 4 kênh không phải độc (`damage_physics`, `damage_cold`, `damage_fire`, `damage_light`; bỏ qua `7 = damage_poison`). Truyền `&local_1c` cho các kênh này và `NULL` cho độc sát và phản đòn. | `combat.rs` (`damage_channels`, `apply_npc_skill_hit_to_player_with_team`), `pk.rs` (`strike_detailed`) |
 | `KNpc::CalcDamage` | `0x0809e790` | Khi `m_CurrentDynamicMagicShield > 0` và `nTotalDamage > 0`, giảm từng phần **trước khi tính kháng**: `dmg = dmg - (shield * avg) / nTotalDamage`, nếu `<= 0` thì giữ `1` cho phần đó. Khiên **không** bị tiêu hao. Không áp `returnres_p` (ngoài phạm vi SHXT). | `combat.rs` (`apply_dynamic_magic_shield`), `client/src/skill_tooltip.rs` (fallback `dynamicmagicshield_v` ↔ `magicshield`) |
+
+---
+
+## Thiên Nhẫn ngoại công Chiến Nhẫn 135, 141, 142, 361 (`#238`)
+
+Đối chiếu `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng `data/client/settings/skills.txt`:
+
+| Kỹ năng | ID | `Child` | `Form` / `Num` | `Rad` | `EqtLimit` | `IsUseAR` | Hàm gốc liên quan |
+|---|---|---|---|---|---|---|---|
+| Tàn Dương Như Huyết | `135` | `54` | `1` / `1` | `270` | `3` (mâu) | `0` | `KSkill::Cast` (`0x08105b70`), `KSkill::CastMissles` (`0x081039e0`) |
+| Liệt Hỏa Tình Thiên | `141` | `56` | `3` / `16` | `300` | `3` (mâu) | `0` | `KSkill::CastCircle` (`0x08106490`) |
+| Thâu Thiên Hoán Nhật | `142` | `69` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+| Vân Long Kích | `361` | `169` | `1` / `1` | `60` | `3` (mâu) | `1` | `KSkill::Cast` (`0x08105b70`), `KNpc::CalcDamage` (`0x0809e790`) |
+
+- Cả 4 kỹ năng đều yêu cầu cầm mâu (`EqtLimit=3`, thiếu/sai vũ khí trả `fail wrong_weapon`).
+- Đạn vòng `141` tỏa đúng 16 viên theo `KSkill::CastCircle` (`0x08106490`) và bị chặn trong khu an toàn (`fight_state == 0` trả `fail safe_zone`).
+- `142` và `361` có `IsUseAR=1` (tung roll chính xác theo AR vs né tránh/def mục tiêu); `135` và `141` có `IsUseAR=0` (không trượt do AR).
+- Đã kiểm chứng đầy đủ qua scenario test headless `scenario_pve_tianren_238_full` trong `bins/gameserver/src/listen/tests/scenario.rs`.
 
 ---
 

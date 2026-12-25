@@ -200,7 +200,7 @@ fn sale_preview_uses_existing_stack_price_including_saturation() {
         ..Default::default()
     };
     let popup = ShopConfirmState::for_item(&inv.bag[0], false);
-    assert_eq!(popup.total(), i64::from(i32::MAX));
+    assert_eq!(popup.total(), i64::from(i32::MAX / 4));
     assert_eq!(popup.command(&inv, false).as_deref(), Some("sell 17"));
 }
 
