@@ -3087,3 +3087,189 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         "rejected TargetOnly ground cast must not deduct mana"
     );
 }
+
+#[test]
+fn rev_pos_and_temp_rev_pos_behave_like_original_305() {
+    let dir = std::env::temp_dir().join(format!("jx-revpos-305-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_revpos_305.lua";
+    std::fs::write(
+        dir.join("script/test_revpos_305.lua"),
+        r#"
+function set_a()
+    SetRevPos(53, 19)
+end
+function set_invalid_login()
+    SetRevPos(99, 999)
+end
+function set_both_c()
+    SetRevPos(1, 5)
+end
+function temp_noop_0_2()
+    SetTempRevPos()
+    SetTempRevPos(78, 999)
+end
+function temp_invalid_1()
+    SetTempRevPos(999)
+end
+function temp_valid_1()
+    SetTempRevPos(1)
+end
+function temp_b_3()
+    SetTempRevPos(78, 12345, 67890)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let mut revive_positions = HashMap::new();
+    revive_positions.insert((53, 19), (51_200, 102_400));
+    revive_positions.insert((53, 1), (50_000, 100_000));
+    revive_positions.insert((1, 5), (60_000, 110_000));
+    let mut obstacles = HashMap::new();
+    for rx in 99..=101 {
+        for ry in 99..=101 {
+            obstacles.insert((53, rx, ry), Box::new([0u8; 512]));
+        }
+    }
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (51_200, 102_400))]),
+        indoor_worlds: Default::default(),
+        revive_positions,
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles,
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let acct = "rev305";
+    assert!(enter_role(&world, acct, "RevTester", 1).starts_with("ok "));
+    let apply_lua = |func: &str| {
+        let (_out, snap) = run_role_script_arg(&world, acct, script, func, 0).expect(func);
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats = snap.stats;
+    };
+
+    // 1. Set login point A = (53, 19); updates both login and death rev pos.
+    apply_lua("set_a");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 2. 0 and 2 arg SetTempRevPos are no-ops.
+    apply_lua("temp_noop_0_2");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 3. 1-arg invalid ID falls back to map 57 (0xc720, 0x18f40), login stays A.
+    apply_lua("temp_invalid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((57, Some((0xc720, 0x18f40)))));
+    }
+
+    // 4. 1-arg valid ID resolves on current map 53, login stays A.
+    apply_lua("temp_valid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((50_000, 100_000)))));
+    }
+
+    // 5. 3-arg SetTempRevPos sets temp point B = (78, 12345, 67890), login stays A.
+    apply_lua("temp_b_3");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        role.stats.life = 0; // dead
+    }
+    let resp = command("revive", &mut Some(acct.into()), 1, &world);
+    assert!(resp.contains("ok revive "), "revive failed: {resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (78, 12345, 67890), "death must revive at temp point B");
+    }
+
+    // 6. Re-login via enter_role resets death_rev_pos to None so death revives at login point A.
+    assert!(enter_role(&world, acct, "RevTester", 2).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert!(role.stats.death_rev_pos.is_none());
+        role.stats.life = 0;
+    }
+    assert!(command("revive", &mut Some(acct.into()), 2, &world).contains("ok revive "));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (53, 51_200, 102_400), "after relogin death revives at A");
+    }
+
+    // 7. Valid SetRevPos(1, 5) updates both; invalid SetRevPos(99, 999) leaves both unchanged.
+    apply_lua("set_both_c");
+    apply_lua("set_invalid_login");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (1, 5));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((1, Some((60_000, 110_000)))));
+    }
+
+    // 8. Legacy RoleData with only rev_pos initializes death_rev_pos = None.
+    let saved = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts.get(acct).unwrap().role.as_ref().unwrap().to_role_data(acct)
+    };
+    let legacy: jx_role::RoleData = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.rev_pos, (1, 5));
+    assert!(loaded.stats.death_rev_pos.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

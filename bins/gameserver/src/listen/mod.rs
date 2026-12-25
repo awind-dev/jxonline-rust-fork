@@ -552,6 +552,7 @@ impl Role {
         stats.world_stat = data.world_stat.max(0);
         stats.cash = data.cash.max(0);
         stats.rev_pos = data.rev_pos;
+        stats.death_rev_pos = None;
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);

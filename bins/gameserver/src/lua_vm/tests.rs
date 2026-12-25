@@ -2096,6 +2096,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         missions: HashMap::from([((53, 10), ms)]),
         world_mission_values: HashMap::new(),
         world_mission_strings: HashMap::new(),
+        revive_positions: HashMap::new(),
     };
     let _guard = push_world_snapshot(snap);
 

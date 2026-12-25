@@ -998,3 +998,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Tách điểm hồi sinh đăng nhập và hồi sinh khi chết (`SetRevPos` / `SetTempRevPos`, `#305`)
+
+Đối chiếu trực tiếp bằng `objdump -d` trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaSetPlayerRevivalPos` (`SetRevPos`) | `0x0812b660` | `0` đối số: không đổi; `1` đối số: gọi `SetRevivalPos(-1, rev_id)` (bản đồ hiện tại); `>= 2` đối số: gọi `SetRevivalPos(world_id, rev_id)`. | `lua_vm/api/world.rs` (`cb_set_rev_pos`) |
+| `KPlayer::SetRevivalPos(int, int)` | `0x080c48c0` | Tra `GetRevivalPosFromId(world_id, rev_id, &pt)`. Thành công: cập nhật **cả** `m_sLoginRevivalPos` (`+0x10..0x1f`) và `m_sDeathRevivalPos` (`+0x20..0x2f`). Thất bại: khôi phục `m_sLoginRevivalPos.m_nSubWorldID` cũ, giữ nguyên cả hai điểm. | `lua_vm/api/world.rs` (`cb_set_rev_pos`), `player.rs` (`DeathRevPos`) |
+| `LuaSetDeathRevivalPos` (`SetTempRevPos`) | `0x08123ce0` | Chỉ sửa `m_sDeathRevivalPos` (`+0x20..0x2f`). `0` hoặc `2` đối số: không đổi. `1` đối số: tra `rev_id` trên bản đồ hiện tại; nếu lỗi fallback sang map `57`, tọa độ `(0xc720, 0x18f40)` = `(50976, 102208)`. `>= 3` đối số: ghi trực tiếp `(world, mps_x, mps_y)`. | `lua_vm/api/world.rs` (`cb_set_temp_rev_pos`), `listen/commands.rs` (hồi sinh khi chết dùng `death_rev_pos`, đăng nhập lại reset về `None` để dùng `rev_pos`) |
