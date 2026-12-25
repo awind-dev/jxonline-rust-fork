@@ -2836,6 +2836,7 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: role.world,
             x: role.x,
@@ -3014,6 +3015,7 @@ fn datau_give_items_guard_restores_and_remove_item_clears_stack() {
         role.stats.add_to_bag(item).unwrap();
         (
             crate::lua_vm::ScriptPlayerView {
+                name: String::new(),
                 team: Default::default(),
                 world: role.world,
                 x: role.x,
