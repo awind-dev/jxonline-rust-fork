@@ -868,6 +868,8 @@ pub enum LuaDialog {
 
 #[derive(Clone, Debug)]
 pub struct ScriptPlayerView {
+    /// Character name of the player running the script; empty when there is no player.
+    pub name: String,
     /// Party of the player (spec R9); default = no party.
     pub team: ScriptTeamView,
     pub world: i32,
