@@ -637,6 +637,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::LoadDataFromTemplate` | `0x0809ffe0` | Sao chép 10 cột sát thương cơ bản từ `NpcS.txt` (`PhysicalDamageBase`, `PhysicalMagicBase`, `PoisonDamageBase`, `PoisonMagicBase`, `ColdDamageBase`, `ColdMagicBase`, `FireDamageBase`, `FireMagicBase`, `LightingDamageBase`, `LightingMagicBase`, định dạng `min|max`) vào `KNpc` (+`0x156c..+0x1590`); 5 cột `*DamageBase` cộng vào đòn ngoại công (`is_outer`), 5 cột `*MagicBase` cộng vào đòn nội công (`!is_outer`). `AuraSkillId`/`AuraSkillLevel` và `PasstSkillId`/`PasstSkillLevel` được áp theo phe / chỉ số quái |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
