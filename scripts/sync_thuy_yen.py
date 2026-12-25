@@ -144,7 +144,7 @@ def add_worlds(server: Path, maps: list[int]) -> int:
     return len(missing)
 
 
-def edit_scripts(server: Path) -> int:
+def edit_scripts(server: Path, shxt: Path) -> int:
     """Sửa tay theo bản 6.0: nhập môn chỉ cho skill cấp 10, thưởng 90 cho 336 và 337 cấp 1."""
     changed = 0
 
@@ -170,42 +170,73 @@ def edit_scripts(server: Path) -> int:
         path.write_bytes(new)
         changed += 1
 
+    client_skills = need(shxt, "settings/skills.txt").read_bytes()
+    client_levels = skill_required_levels(client_skills, {b"336", b"337", b"338"})
+    if client_levels != {b"336": b"90", b"337": b"90", b"338": b"90"}:
+        raise SyncError(f"{shxt}/settings/skills.txt: ReqLevel của skill 336, 337, 338 phải là 90")
+
     path = need(server, "settings/skills.txt")
     old = path.read_bytes()
-    lines = old.splitlines(keepends=True)
+    new = set_skill_required_levels(old, {skill_id: b"80" for skill_id in client_levels})
+    if new != old:
+        path.write_bytes(new)
+        changed += 1
+    return changed
+
+
+def skill_required_levels(data: bytes, skill_ids: set[bytes]) -> dict[bytes, bytes]:
+    lines = data.splitlines()
     if not lines:
-        raise SyncError(f"{path} trống")
+        raise SyncError("bảng Skills.txt trống")
+    header = lines[0].lstrip(BOM).split(b"\t")
+    try:
+        skill_col = header.index(b"SkillId")
+        req_level_col = header.index(b"ReqLevel")
+    except ValueError as err:
+        raise SyncError("bảng Skills.txt thiếu cột SkillId hoặc ReqLevel") from err
+
+    levels = {}
+    for line in lines[1:]:
+        fields = line.split(b"\t")
+        if len(fields) <= max(skill_col, req_level_col) or fields[skill_col] not in skill_ids:
+            continue
+        skill_id = fields[skill_col]
+        if skill_id in levels:
+            raise SyncError(f"bảng Skills.txt có nhiều dòng cho skill {skill_id.decode()}")
+        levels[skill_id] = fields[req_level_col]
+    missing = skill_ids - levels.keys()
+    if missing:
+        raise SyncError("bảng Skills.txt thiếu skill " + ", ".join(v.decode() for v in sorted(missing)))
+    return levels
+
+
+def set_skill_required_levels(data: bytes, levels: dict[bytes, bytes]) -> bytes:
+    lines = data.splitlines(keepends=True)
+    if not lines:
+        raise SyncError("bảng Skills.txt trống")
     header = lines[0].lstrip(BOM).rstrip(b"\r\n").split(b"\t")
     try:
         skill_col = header.index(b"SkillId")
         req_level_col = header.index(b"ReqLevel")
     except ValueError as err:
-        raise SyncError(f"{path} thiếu cột SkillId hoặc ReqLevel") from err
-
-    found: set[bytes] = set()
+        raise SyncError("bảng Skills.txt thiếu cột SkillId hoặc ReqLevel") from err
+    found = set()
     for index in range(1, len(lines)):
         line = lines[index]
         ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
         fields = line.removesuffix(ending).split(b"\t")
-        if len(fields) <= max(skill_col, req_level_col) or fields[skill_col] not in {b"336", b"337", b"338"}:
+        if len(fields) <= max(skill_col, req_level_col) or fields[skill_col] not in levels:
             continue
         skill_id = fields[skill_col]
         if skill_id in found:
-            raise SyncError(f"{path} có nhiều dòng cho skill {skill_id.decode()}")
+            raise SyncError(f"bảng Skills.txt có nhiều dòng cho skill {skill_id.decode()}")
         found.add(skill_id)
-        if fields[req_level_col] == b"90":
-            fields[req_level_col] = b"80"
-            lines[index] = b"\t".join(fields) + ending
-        elif fields[req_level_col] != b"80":
-            raise SyncError(f"{path}: ReqLevel skill {skill_id.decode()} là {fields[req_level_col]!r}, cần 80 hoặc 90")
-    if found != {b"336", b"337", b"338"}:
-        missing = ", ".join(sorted((b"336", b"337", b"338") - found).decode() for _ in [0])
-        raise SyncError(f"{path} thiếu skill {missing}")
-    new = b"".join(lines)
-    if new != old:
-        path.write_bytes(new)
-        changed += 1
-    return changed
+        fields[req_level_col] = levels[skill_id]
+        lines[index] = b"\t".join(fields) + ending
+    missing = levels.keys() - found
+    if missing:
+        raise SyncError("bảng Skills.txt thiếu skill " + ", ".join(v.decode() for v in sorted(missing)))
+    return b"".join(lines)
 
 
 def main() -> int:
@@ -218,13 +249,13 @@ def main() -> int:
         # Kiểm tra mọi nguồn trước khi ghi bất cứ thứ gì.
         for base in (shxt, jx60):
             need(base, "package.ini")
-        for rel in ("maps/worldset.ini", "settings/maplist.ini", SKILLS_TABLE, RECRUITER):
+        for rel in ("maps/worldset.ini", "settings/maplist.ini", "settings/skills.txt", SKILLS_TABLE, RECRUITER):
             need(server, rel)
         for rel in SCRIPT_DIRS:
             need(jx60, f"{REGION}/{rel}")
         export_maps(shxt, jx60, MAPS)
         copied, kept = copy_scripts(server, jx60)
-        edited = edit_scripts(server)
+        edited = edit_scripts(server, shxt)
         # Bật map sau cùng: nếu có lỗi ở trên, server vẫn chạy với danh sách map cũ.
         added = add_worlds(server, MAPS)
     except SyncError as err:
