@@ -225,6 +225,7 @@ pub fn run_enchase(
     messages.extend(ctx.outcome.dialog.take().map(|d| match d {
         LuaDialog::Select { text, .. } => text,
         LuaDialog::Talk { pages, .. } => pages.join(" "),
+        LuaDialog::Prise { text, .. } => text,
     }));
     let bench = ctx.bench.take().ok_or("bench is gone")?;
     let result = usize::try_from(ret[0] as i64).ok().filter(|i| *i > n_all).and_then(|i| bench.items.get(i - 1).cloned());
@@ -366,6 +367,7 @@ fn bench_ctx<'a>(
         player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: Some(bench),
     })
 }
@@ -520,6 +522,7 @@ fn item_value(ctx: &mut ScriptCtx<'_>, q: ValueQuery) -> Result<f64, String> {
         player: &mut *ctx.player,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        rand_seed: 1,
         bench: None,
     };
     let value = call(&st, &mut inner, &script, "CalcItemValue", 1, |lib, l| unsafe {
