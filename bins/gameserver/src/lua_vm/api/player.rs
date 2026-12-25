@@ -22,6 +22,11 @@ lua_cb!(cb_get_faction, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_get_account, |_ctx, lib, l| {
+    push_str(lib, l, "player");
+    1
+});
+
 lua_cb!(cb_set_faction, |ctx, lib, l| {
     let name = read_str(lib, l, 1).unwrap_or_default();
     ctx.player.stats.faction = normalize_faction_id(&name).to_string();

@@ -33,11 +33,22 @@ pub struct Options {
     pub music: u8,
     /// Percent.
     pub sound: u8,
+    /// Toggle overhead player name tags (`N`).
+    pub show_player_name: bool,
+    /// Toggle overhead player life bars (`L`).
+    pub show_player_life: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { fullscreen: true, size: (1280, 720), music: MAX_VOLUME, sound: MAX_VOLUME }
+        Self {
+            fullscreen: true,
+            size: (1280, 720),
+            music: MAX_VOLUME,
+            sound: MAX_VOLUME,
+            show_player_name: true,
+            show_player_life: true,
+        }
     }
 }
 
@@ -55,6 +66,8 @@ impl Options {
             size: size.filter(|s| SIZES.contains(s)).unwrap_or(default.size),
             music: volume("Music").unwrap_or(default.music),
             sound: volume("Sound").unwrap_or(default.sound),
+            show_player_name: num("Interface", "ShowPlayerName").map_or(default.show_player_name, |v| v != 0),
+            show_player_life: num("Interface", "ShowPlayerLife").map_or(default.show_player_life, |v| v != 0),
         }
     }
 
@@ -65,8 +78,14 @@ impl Options {
 
     fn to_ini(&self) -> String {
         format!(
-            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n",
-            self.fullscreen as u8, self.size.0, self.size.1, self.music, self.sound
+            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n\n[Interface]\nShowPlayerName={}\nShowPlayerLife={}\n",
+            self.fullscreen as u8,
+            self.size.0,
+            self.size.1,
+            self.music,
+            self.sound,
+            self.show_player_name as u8,
+            self.show_player_life as u8,
         )
     }
 
@@ -183,11 +202,27 @@ mod tests {
     fn options_survive_a_save_and_a_load() {
         let dir = std::env::temp_dir().join(format!("jx-options-{}", std::process::id()));
         let path = dir.join("jxonline").join("options.ini");
-        let o = Options { fullscreen: false, size: (1600, 900), music: 0, sound: 35 };
+        let o = Options {
+            fullscreen: false,
+            size: (1600, 900),
+            music: 0,
+            sound: 35,
+            show_player_name: false,
+            show_player_life: true,
+        };
         o.write(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(Options::parse(&text), o);
+    }
+
+    #[test]
+    fn overhead_toggles_default_true_and_parse_independently() {
+        let d = Options::default();
+        assert!(d.show_player_name && d.show_player_life);
+        let parsed = Options::parse("[Interface]\nShowPlayerName=0\nShowPlayerLife=oops\n");
+        assert!(!parsed.show_player_name);
+        assert!(parsed.show_player_life);
     }
 
     #[test]
