@@ -13,7 +13,7 @@ pub const AURA_PULSE_INTERVAL_TICKS: u64 = 10;
 
 #[derive(Clone, Debug, Default)]
 #[allow(dead_code)]
-struct AuraEffectSpec {
+pub(crate) struct AuraEffectSpec {
     skill_id: u16,
     skill_level: i32,
     cells: i32,
@@ -39,6 +39,20 @@ struct AuraEffectSpec {
     def_buff_frames: i32,
     timed_bonus: crate::player::AuraStateBonus,
     timed_frames: i32,
+}
+
+/// Resolves an NPC's `AuraSkillId` / `AuraSkillLevel` without player equipment bonuses.
+pub(crate) fn resolve_npc_aura_spec(
+    tables: &PlayerTables,
+    root: &jx_data::DataRoot,
+    aura_id: u16,
+    level: i32,
+) -> Option<AuraEffectSpec> {
+    if aura_id == 0 || level <= 0 {
+        return None;
+    }
+    let dummy_stats = crate::player::CharacterStats::new_wood(tables);
+    resolve_aura_spec(tables, root, &dummy_stats, aura_id, level)
 }
 
 fn resolve_aura_spec(
@@ -495,6 +509,62 @@ pub fn tick_auras(
             }
         }
     }
+
+    // Tick NPC auras (`AuraSkillId` / `AuraSkillLevel`) on the same 10-frame cadence.
+    if now % AURA_PULSE_INTERVAL_TICKS == 0 {
+        let mut npc_jobs: Vec<(usize, i32, i32, i32, AuraEffectSpec)> = Vec::new();
+        for (idx, npc) in npcs.iter().enumerate() {
+            if npc.kind != 0 || npc.state.is_dead() || npc.aura_skill.0 == 0 || npc.aura_skill.1 <= 0 {
+                continue;
+            }
+            if let Some(spec) = resolve_npc_aura_spec(tables, root, npc.aura_skill.0, npc.aura_skill.1) {
+                npc_jobs.push((idx, npc.world, npc.x, npc.y, spec));
+            }
+        }
+        for (src_idx, world, sx, sy, spec) in npc_jobs {
+            if spec.target_enemy && spec.poison_dmg > 0 {
+                for (acct, acc) in accounts.iter_mut() {
+                    let Some(role) = acc.role.as_mut() else { continue };
+                    if role.world != world || role.stats.is_dead() || role.stats.fight_state == 0 {
+                        continue;
+                    }
+                    let in_safe = safe_zones
+                        .get(&role.world)
+                        .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
+                    if in_safe || !in_skill_cells((sx, sy), (role.x, role.y), spec.cells) {
+                        continue;
+                    }
+                    let rpois = role.stats.resistances(tables).4;
+                    let d = crate::combat::mitigate_channel(
+                        spec.poison_dmg,
+                        rpois,
+                        role.status.curse_res_delta(now, Some(SkillElement::Poison)),
+                        0,
+                        crate::combat::MIN_RESIST_FLOOR,
+                        crate::combat::MAX_RESIST_CAP,
+                    );
+                    let _ = acct;
+                    role.status.apply_poison_mix(now, "npc_aura", d, spec.poison_ticks.max(1) as u16, spec.poison_interval.max(1), 0);
+                }
+            }
+            if spec.target_self || spec.target_ally {
+                let heal = spec.heal_life.max(0);
+                if heal > 0 {
+                    for (t_idx, other) in npcs.iter_mut().enumerate() {
+                        if other.world != world || other.kind != 0 || other.state.is_dead() {
+                            continue;
+                        }
+                        let is_self = t_idx == src_idx;
+                        if (is_self && spec.target_self)
+                            || (!is_self && spec.target_ally && in_skill_cells((sx, sy), (other.x, other.y), spec.cells))
+                        {
+                            other.hp = (other.hp + heal).min(other.hp_max);
+                        }
+                    }
+                }
+            }
+        }
+    }
     deaths
 }
 
@@ -711,6 +781,7 @@ pub(crate) mod tests {
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,

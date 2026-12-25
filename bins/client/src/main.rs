@@ -83,6 +83,8 @@ struct Form {
     in_game: bool,
     started: bool,
     mouse_armed: bool,
+    /// True while a left-button hold started on open ground (not on HUD/entities).
+    hold_walking: bool,
     spawn: Option<(i32, i32, i32)>,
     role: String,
     auto: Option<(String, String)>,
@@ -638,6 +640,9 @@ fn main() {
     let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
     let (window_mode, window_size) = options.start_window(forced_size);
 
+    let (moved_windows, saved_chat) = window_drag::load_saved_layout();
+    let mut initial_chat = chat_ui::ChatState::default();
+    initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     App::new()
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
@@ -694,12 +699,12 @@ fn main() {
         .init_resource::<rank_ui::RankState>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
-        .insert_resource(chat_ui::ChatState::default())
+        .insert_resource(initial_chat)
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
-        .init_resource::<window_drag::MovedWindows>()
+        .insert_resource(moved_windows)
         .insert_resource(world::MapView::default())
         .init_resource::<bitmap_font::FontSet>()
         .insert_resource(Net { tx: cmd_tx, rx: Mutex::new(rep_rx) })
@@ -2451,6 +2456,7 @@ struct NavParams<'w, 's> {
     shop: Res<'w, jx_features::ShopState>,
     catalog: Res<'w, hud_ui::SkillCatalog>,
     inv: Res<'w, inv_ui::InventoryState>,
+    windows: Res<'w, window_drag::MovedWindows>,
     remote: Res<'w, RemotePlayers>,
     team: ResMut<'w, team_ui::TeamState>,
     cursor: ResMut<'w, cursor::GameCursor>,
@@ -2554,6 +2560,29 @@ fn scene_dir_from_dir8(dir8: usize) -> Vec2 {
     Vec2::new(-angle.sin(), angle.cos() * 2.0).normalize_or_zero()
 }
 
+/// Whether a held left-mouse walk that started on open ground should keep steering the player
+/// even if the cursor passes over non-modal HUD windows or the chat box.
+#[allow(clippy::too_many_arguments)]
+fn can_continue_hold_walk(
+    hold_walking: bool,
+    mouse_armed: bool,
+    left_pressed: bool,
+    has_modal: bool,
+    dialog_or_dead: bool,
+    dragging_ui: bool,
+    holding_item: bool,
+    jumping: bool,
+) -> bool {
+    hold_walking
+        && mouse_armed
+        && left_pressed
+        && !has_modal
+        && !dialog_or_dead
+        && !dragging_ui
+        && !holding_item
+        && !jumping
+}
+
 /// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
     keys: Res<ButtonInput<KeyCode>>,
@@ -2581,12 +2610,17 @@ fn walk(
 ) {
     nav.cursor.mode = cursor::CursorMode::Normal;
     if !f.in_game || nav.chat.typing {
+        f.hold_walking = false;
         return;
     }
     if ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
         f.mouse_armed = false;
+        f.hold_walking = false;
     } else if !f.mouse_armed && !mouse.pressed(MouseButton::Left) {
         f.mouse_armed = true;
+    }
+    if !mouse.pressed(MouseButton::Left) {
+        f.hold_walking = false;
     }
 
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
@@ -2595,6 +2629,7 @@ fn walk(
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
     if nav.dialog.dead || stats.hp <= 0 || nav.p0.box_open || nav.shop.open || nav.dialog.open {
+        f.hold_walking = false;
         p.moving = false;
         p.sitting = false;
         p.target = None;
@@ -3169,8 +3204,25 @@ fn walk(
         }
     }
 
-    if !ui_pointer.pointer_over_ui && f.mouse_armed && !nav.dialog.open && p.jump.is_none() {
-        if mouse.just_pressed(MouseButton::Left) {
+    let can_start_world_click = !ui_pointer.pointer_over_ui
+        && f.mouse_armed
+        && !nav.dialog.open
+        && ui_pointer.active_modal.is_none()
+        && p.jump.is_none()
+        && nav.inv.held.is_none();
+    let continuing_hold = can_continue_hold_walk(
+        f.hold_walking,
+        f.mouse_armed,
+        mouse.pressed(MouseButton::Left),
+        ui_pointer.active_modal.is_some(),
+        nav.dialog.open || nav.dialog.dead,
+        nav.windows.is_dragging() || nav.chat.is_dragging(),
+        nav.inv.held.is_some(),
+        p.jump.is_some(),
+    );
+
+    if can_start_world_click && mouse.just_pressed(MouseButton::Left) {
+            f.hold_walking = false;
             ui_state.skill_picker = None;
             let mut picked_npc = false;
             if let Some(nid) = p.hovered_npc {
@@ -3275,6 +3327,7 @@ fn walk(
             }
             if !picked_entity {
                 if let Some(sc) = cursor_screen {
+                    f.hold_walking = true;
                     p.pickup_target = None;
                     p.attack_target = None;
                     p.pvp_target = None;
@@ -3304,43 +3357,42 @@ fn walk(
                     }
                 }
             }
-        } else if mouse.pressed(MouseButton::Left) {
-            if let Some(sc) = cursor_screen {
-                let goal = Vec2::new(sc.x, sc.y * 2.0);
-                let goal_cell = pathfind::scene_to_cell(goal);
-                let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
-                if screen_delta.length() < 6.0 {
-                    p.pickup_target = None;
-                    p.attack_target = None;
-                    p.talk_target = None;
-                    p.obj_target = None;
-                    p.target = None;
-                    p.path.clear();
-                    p.path_goal = None;
-                    p.last_click_cell = None;
-                } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
-                    p.pickup_target = None;
-                    p.attack_target = None;
-                    p.talk_target = None;
-                    p.obj_target = None;
-                    p.sitting = false;
-                    p.path.clear();
-                    p.path_goal = Some(goal);
-                    p.target = Some(goal);
-                    p.last_click_cell = Some(goal_cell);
-                } else if (p.last_click_cell != Some(goal_cell) || (p.target.is_none() && p.path.is_empty()))
-                    && p.hold_replan_cd <= 0.0
-                {
-                    p.pickup_target = None;
-                    p.attack_target = None;
-                    p.talk_target = None;
-                    p.obj_target = None;
-                    p.sitting = false;
-                    p.hold_replan_cd = 0.15;
-                    p.last_click_cell = Some(goal_cell);
-                    p.path_retries = 0;
-                    plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
-                }
+    } else if continuing_hold {
+        if let Some(sc) = cursor_screen {
+            let goal = Vec2::new(sc.x, sc.y * 2.0);
+            let goal_cell = pathfind::scene_to_cell(goal);
+            let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
+            if screen_delta.length() < 6.0 {
+                p.pickup_target = None;
+                p.attack_target = None;
+                p.talk_target = None;
+                p.obj_target = None;
+                p.target = None;
+                p.path.clear();
+                p.path_goal = None;
+                p.last_click_cell = None;
+            } else if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                p.pickup_target = None;
+                p.attack_target = None;
+                p.talk_target = None;
+                p.obj_target = None;
+                p.sitting = false;
+                p.path.clear();
+                p.path_goal = Some(goal);
+                p.target = Some(goal);
+                p.last_click_cell = Some(goal_cell);
+            } else if (p.last_click_cell != Some(goal_cell) || (p.target.is_none() && p.path.is_empty()))
+                && p.hold_replan_cd <= 0.0
+            {
+                p.pickup_target = None;
+                p.attack_target = None;
+                p.talk_target = None;
+                p.obj_target = None;
+                p.sitting = false;
+                p.hold_replan_cd = 0.15;
+                p.last_click_cell = Some(goal_cell);
+                p.path_retries = 0;
+                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, false);
             }
         }
     }
@@ -5856,6 +5908,21 @@ mod tests {
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
         assert_eq!(px_fatal, 17);
+    }
+
+    #[test]
+    fn hold_walk_continues_over_non_modal_hud_only_when_started_on_ground() {
+        assert!(can_continue_hold_walk(true, true, true, false, false, false, false, false));
+        // Started on HUD (`hold_walking == false` or `mouse_armed == false`) -> blocked.
+        assert!(!can_continue_hold_walk(false, true, true, false, false, false, false, false));
+        assert!(!can_continue_hold_walk(true, false, true, false, false, false, false, false));
+        // Released, modal open, dead/dialog, dragging UI, holding item, or jumping -> stops.
+        assert!(!can_continue_hold_walk(true, true, false, false, false, false, false, false));
+        assert!(!can_continue_hold_walk(true, true, true, true, false, false, false, false));
+        assert!(!can_continue_hold_walk(true, true, true, false, true, false, false, false));
+        assert!(!can_continue_hold_walk(true, true, true, false, false, true, false, false));
+        assert!(!can_continue_hold_walk(true, true, true, false, false, false, true, false));
+        assert!(!can_continue_hold_walk(true, true, true, false, false, false, false, true));
     }
 
     #[test]

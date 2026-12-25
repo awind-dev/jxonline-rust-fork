@@ -386,6 +386,13 @@ pub(super) fn emit_script_outcome(
             role.stats.apply_skill_state(skill_id as u16, level, frames);
         }
     }
+    if outcome.killed_player {
+        crate::listen::clear_role_effects_on_death(role);
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+    }
     if inv_changed {
         out.push_str(&role.stats.inv_lines());
     }
@@ -1006,6 +1013,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         skills: [(0, 0); 4],
                         aura_skill: (0, 0),
                         passive_skill: (0, 0),
+                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
                         phys_res: 0,
                         fire_res: 0,
                         cold_res: 0,

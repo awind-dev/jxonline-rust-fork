@@ -5834,6 +5834,7 @@ mod tests {
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
             phys_res: 80,
             fire_res: 0,
             cold_res: 0,

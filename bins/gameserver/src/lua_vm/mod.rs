@@ -177,7 +177,6 @@ liqiushui = function()
     Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
 end
 PlayMusic = function() end
-KillPlayer = function() end
 wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
 OnCancel = function() end
 PrePay = function(n)
@@ -930,6 +929,8 @@ pub struct ScriptOutcome {
     /// `FoundryItem()`: the client opens the khảm nạm window.
     pub open_enchase: bool,
     pub open_datau: bool,
+    /// `KillPlayer()` killed the player while in fight mode.
+    pub killed_player: bool,
     /// 1-based `goldequip.txt` IDs granted via `AddGoldItem(0, gold_id)`.
     pub gold_items: Vec<i32>,
     /// Items granted via `AddItem(genre, detail, particular, level, series, luck)`.
@@ -1278,6 +1279,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetRestTime", cb_get_rest_time),
         ("GetTimerId", cb_get_timer_id),
         ("RestoreLife", cb_restore_life),
+        ("KillPlayer", cb_kill_player),
         ("RestoreMana", cb_restore_mana),
         ("RestoreStamina", cb_restore_stamina),
         ("AddProp", cb_add_prop),

@@ -866,7 +866,10 @@ pub fn serve(
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
-    let npc_instances = build_npcs(&root, maps, &templates);
+    let mut npc_instances = build_npcs(&root, maps, &templates);
+    for npc in &mut npc_instances {
+        crate::combat::apply_npc_passive_skill(npc, &root, &player_tables);
+    }
     let map_objs = build_map_objs(&root, maps);
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);

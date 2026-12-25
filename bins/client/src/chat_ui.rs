@@ -149,6 +149,27 @@ const SYSTEM_COLOR: Color = Color::srgb(1.0, 249.0 / 255.0, 148.0 / 255.0);
 const LIST_COLUMNS: usize = (280.0 / CHAR_W) as usize;
 
 impl ChatState {
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn moved(&self) -> Vec2 {
+        self.moved
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub fn apply_saved(&mut self, moved: Option<Vec2>, height: Option<f32>) {
+        if let Some(m) = moved {
+            self.moved = m;
+        }
+        if let Some(h) = height {
+            self.height = h.clamp(HEIGHT_MIN, HEIGHT_MAX);
+        }
+    }
+
     /// What a player said. Their text is shown as it is: tags in it do nothing.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
@@ -529,6 +550,13 @@ fn select_menu(chat: &mut ChatState, team: &mut crate::team_ui::TeamState, i: us
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ChatUiRes<'w> {
+    layout: Res<'w, ChatLayout>,
+    metrics: Res<'w, UiLayoutMetrics>,
+    windows: Res<'w, crate::window_drag::MovedWindows>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_chat_ui(
     f: Res<Form>,
@@ -540,14 +568,14 @@ pub fn update_chat_ui(
     p0: Res<crate::p0_ui::P0State>,
     net: Res<Net>,
     audio: Res<Audio>,
-    layout: Res<ChatLayout>,
-    metrics: Res<UiLayoutMetrics>,
+    res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     remote: Res<crate::RemotePlayers>,
     inv: Res<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
+    let ChatUiRes { layout, metrics, windows } = res;
     let notches: f32 =
         wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
     if !f.in_game {
@@ -576,6 +604,9 @@ pub fn update_chat_ui(
 
     let pressed = mouse.just_pressed(MouseButton::Left);
     if !mouse.pressed(MouseButton::Left) {
+        if matches!(chat.drag, Some(Drag::Move(_) | Drag::Size(_))) {
+            windows.save_layout(chat.moved, chat.height);
+        }
         chat.drag = None;
     }
     if let Some(p) = cursor.filter(|_| pressed && ui_pointer.allows_left(UiSurfaceKind::Chat)) {
