@@ -1019,6 +1019,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Khi nhân vật mặc đủ các món khác nhau của bất kỳ bộ Hoàng Kim nào (`m_nActiveAllEquip != -1` tại `0x08078f60`), `GetEquipEnhance(slot, 0)` trả `3` cho **mọi ô đang mặc không hỏng**, kể cả món không thuộc bộ.
 - Khi thiếu 1 món (hoặc trùng `gold_id` như 2 nhẫn giống hệt), mọi ô quay lại đếm theo ngũ hành.
 - Cài đặt: `player.rs` (`has_full_gold_set`, `equip_active_count`).
+
+---
+
+## Phần 20 - Hồi phục tự nhiên và thể lực theo trạng thái (`#309`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::ProcessState()` | `0x0809f6f0` | Chu kỳ 10 frame (`m_LoopFrames % 10 == 0`, `0x0809f717..0x0809f731`). Khi `m_Doing == 8` (`do_sit`, `0x0809fd29`): hồi 0.3% max HP/MP (tối thiểu 1). Không có hồi nền `+1` HP/MP và không có chốt 54 frame chiến đấu; chỉ cộng `m_CurrentLifeReplenish` (`+0x1180` * `+0x1184` / 100) và `m_CurrentManaReplenish` (`+0x1190`). | `player.rs` (`tick_update`, `tick_regen`), `listen/mod.rs` (gộp thành 1 vòng mỗi 10 frame, chỉ bật `stat_dirty` khi thay đổi) |
+| `KNpc::DoSit()` | `0x08096cc0` | Đặt `m_Doing = 8` và đồng bộ vùng lân cận. | `player.rs` (`MoveState::Sit`) |
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
 

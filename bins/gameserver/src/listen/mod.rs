@@ -1056,16 +1056,10 @@ pub fn serve(
             if now % 10 == 0 {
                 for acc in accounts.values_mut() {
                     if let Some(role) = acc.role.as_mut() {
+                        let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
                         role.stats.tick_update();
-                        role.stat_dirty = true;
-                    }
-                }
-            }
-            if now % 10 == 0 {
-                for acc in accounts.values_mut() {
-                    if let Some(role) = acc.role.as_mut() {
-                        let in_combat = now < role.last_combat_tick.saturating_add(54);
-                        if role.stats.tick_regen(in_combat) {
+                        let changed = role.stats.tick_regen(false);
+                        if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
                             role.stat_dirty = true;
                         }
                     }

@@ -4002,21 +4002,29 @@ impl CharacterStats {
         }
     }
 
-    /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s): recovers mana naturally, HP when out of combat,
-    /// and equipment stamina regen (`sp_regen / 4` while running, `STAMINA_RECOVER_SCALE = 4` in `KNpc.cpp:651-654`).
-    pub fn tick_regen(&mut self, in_combat: bool) -> bool {
+    /// Runs every `GAME_UPDATE_TIME = 10` ticks (10/18s = 0.556s), matching `KNpc::ProcessState` (`0x0809f6f0`):
+    /// - No base +1 HP/MP regen and no 54-frame combat gate in the original binary.
+    /// - Only applies equipment `hp_regen` / `mp_regen` and equipment `sp_regen` (`sp_regen / 4` while running).
+    /// - Never revives a dead player.
+    pub fn tick_regen(&mut self, _in_combat: bool) -> bool {
         if self.is_dead() {
             return false;
         }
         let eb = self.compute_equip_bonuses();
         let mut changed = false;
-        if !in_combat && self.life > 0 && self.life < self.life_max {
-            self.life = (self.life + 1 + eb.hp_regen.max(0)).min(self.life_max);
-            changed = true;
+        if eb.hp_regen != 0 && self.life > 0 {
+            let next = (self.life + eb.hp_regen).clamp(0, self.life_max);
+            if next != self.life {
+                self.life = next;
+                changed = true;
+            }
         }
-        if self.mana < self.mana_max {
-            self.mana = (self.mana + 1 + eb.mp_regen.max(0)).min(self.mana_max);
-            changed = true;
+        if eb.mp_regen != 0 {
+            let next = (self.mana + eb.mp_regen).clamp(0, self.mana_max);
+            if next != self.mana {
+                self.mana = next;
+                changed = true;
+            }
         }
         if eb.sp_regen > 0 && self.stamina < self.stamina_max {
             let gain = if self.move_state == MoveState::Run {
@@ -6895,6 +6903,98 @@ mod tests {
         assert_eq!(broken.speed_pct, 0);
         assert_eq!(broken.hp, 0);
     }
+
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn regen_and_tick_update_match_process_state_309() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        s.life_max = 1000;
+        s.mana_max = 1000;
+        s.stamina_max = 100;
+
+        // 1) No base +1 HP/MP regen when standing with no regen gear (even out of combat).
+        s.life = 500;
+        s.mana = 500;
+        s.stamina = 50;
+        s.move_state = MoveState::Stand;
+        s.tick_update();
+        assert!(!s.tick_regen(false));
+        assert_eq!((s.life, s.mana, s.stamina), (500, 500, 52));
+
+        // 2) Sitting recovers 0.3% max HP/MP (min 1) and +2 stamina, without extra base +1.
+        s.move_state = MoveState::Sit;
+        s.tick_update();
+        assert!(!s.tick_regen(true));
+        assert_eq!((s.life, s.mana, s.stamina), (503, 503, 54));
+
+        // 3) Walk/Run stamina recovery +1.
+        s.move_state = MoveState::Walk;
+        s.tick_update();
+        assert_eq!(s.stamina, 55);
+        s.move_state = MoveState::Run;
+        s.tick_update();
+        assert_eq!(s.stamina, 56);
+
+        // 4) Equipment hp_regen/mp_regen applies even when in_combat == true (no 54-frame gate).
+        s.equipped[0] = Some(crate::item::ItemInstance {
+            uid: 1,
+            name: "Regen Ring".into(),
+            genre: 0,
+            count: 1,
+            detail: 3,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            price: 100,
+            base_price: 100,
+            icon: String::new(),
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 100,
+            max_durability: 100,
+            width: 1,
+            height: 1,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            magic_times: Vec::new(),
+            obj_idx: 0,
+            magic: vec![
+                crate::item::MagicLine { attr_id: 88, val: 7, param3: 0 }, // lifereplenish_v
+                crate::item::MagicLine { attr_id: 0, val: 0, param3: 0 },
+                crate::item::MagicLine { attr_id: 92, val: 5, param3: 0 }, // manareplenish_v
+            ],
+        });
+        s.move_state = MoveState::Stand;
+        s.life = 500;
+        s.mana = 500;
+        assert!(s.tick_regen(true));
+        assert_eq!((s.life, s.mana), (507, 505));
+
+        // 5) Dead player never regenerates or revives.
+        s.life = 0;
+        s.mana = 0;
+        s.stamina = 0;
+        s.tick_update();
+        assert!(!s.tick_regen(false));
+        assert_eq!((s.life, s.mana, s.stamina), (0, 0, 0));
+    }
+
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
