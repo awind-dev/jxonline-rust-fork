@@ -1003,6 +1003,17 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 ---
 
+## Kênh chat gần, thời gian chờ và giới hạn độ dài (`#378`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayerChat::ServerSendChat(int, unsigned char*)` | `0x081df800` | Tin > `255` byte bị từ chối (`0x081df83a`); kênh `near`/`team`/`faction` dùng chung bộ đếm chờ `>= 20` tick (`0x081df888`). | `listen/commands.rs` (`say`), `listen/mod.rs` (`Role::last_chat_tick`) |
+| `KNpc::SendDataToNearRegion` | `0x08091490` | Kênh gần chỉ gửi tới người chơi cùng bản đồ trong lưới 3x3 region (`in_sync_region`). | `listen/commands.rs` (`say` nhánh `"near"`) |
+
+---
+
 ## Phần 20 - Chuỗi nhiệm vụ Dã Tẩu & Lua API bổ sung (`#369`)
 
 Đối chiếu trực tiếp từ `re/dump/lua_functions.txt`, `re/dump/core_functions.txt` và mã máy `re/dump/jx_linux_y`:
