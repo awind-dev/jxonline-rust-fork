@@ -467,11 +467,32 @@ impl CombatStatus {
             all_res_p: curse.all_res_p,
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
+            melee_return_p: curse.melee_return_p,
+            ar_pct: curse.ar_pct,
+            phys_dmg_p: curse.phys_dmg_p,
+            hit_recover_v: curse.hit_recover_v,
+            life_replenish_v: curse.life_replenish_v,
+            deadly_strike_p: curse.deadly_strike_p,
             cast_speed_v: curse.cast_speed_v,
             range_return_p: curse.range_return_p,
-            life_replenish_v: curse.life_replenish_v,
             mana_replenish_v: curse.mana_replenish_v,
         });
+    }
+
+    pub fn curse_melee_return_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.melee_return_p).sum()
+    }
+
+    pub fn curse_ar_pct(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.ar_pct).sum()
+    }
+
+    pub fn curse_phys_dmg_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.phys_dmg_p).sum()
+    }
+
+    pub fn curse_hit_recover_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.hit_recover_v).sum()
     }
 
     pub fn curse_cast_speed_v(&self, now: u64) -> i32 {
@@ -484,6 +505,10 @@ impl CombatStatus {
 
     pub fn curse_life_replenish_v(&self, now: u64) -> i32 {
         self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.life_replenish_v).sum()
+    }
+
+    pub fn curse_deadly_strike_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.deadly_strike_p).sum()
     }
 
     pub fn curse_mana_replenish_v(&self, now: u64) -> i32 {
@@ -958,9 +983,14 @@ pub struct NpcCurseState {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub melee_return_p: i32,
+    pub ar_pct: i32,
+    pub phys_dmg_p: i32,
+    pub hit_recover_v: i32,
+    pub life_replenish_v: i32,
+    pub deadly_strike_p: i32,
     pub cast_speed_v: i32,
     pub range_return_p: i32,
-    pub life_replenish_v: i32,
     pub mana_replenish_v: i32,
 }
 

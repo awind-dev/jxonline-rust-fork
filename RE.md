@@ -1110,6 +1110,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - `KMissle::ProcessDamage` (`0x0808c720`) / `KMissle::ProcessCollision` (`0x0808c950`): mọi mục tiêu trong vùng ảnh hưởng đều nhận **100%** sát thương và **không** giới hạn số mục tiêu.
 - Đã bỏ hằng số `SPLASH_MAX = 6` và `SPLASH_PCT = 75` khỏi `pk::splash` (`bins/gameserver/src/pk.rs`), giữ nguyên hệ số PK 20%.
 
+---
+
+## Thiên Nhẫn buff 150 và 6 bùa chú (`#284`)
+
+- `150` Thiên Ma Giải Thể (`SkillStyle=2`, `tianmo_jieti`): toàn bộ các thuộc tính (`adddefense_v`, `attackratingenhance_p`, `addfiremagic_v`, `addfiredamage_v`, `fireenhance_p`, `attackspeed_v`, `castspeed_v`, `fasthitrecover_v`) được nạp qua `extract_timed_bonus_from_attrs` trong `bins/gameserver/src/aura.rs`.
+- 6 bùa chú Thiên Nhẫn (`MisslesForm=6`, `is_curse() == true`): `136` Hỏa Liên Phần Hoa (`meleedamagereturn_p`), `137` Ảo Ảnh Phi Hồ (`attackratingenhance_p`), `140` Phi Hồng Vô Tích (`adddefense_v`), `143` Lịch Ma Đoạt Hồn (`addphysicsdamage_p`), `364` Bi Tô Thanh Phong (`fasthitrecover_v`), `391` Nhiếp Hồn Loạn Tâm (6 thuộc tính gồm cả `lifereplenish_v`, `deadlystrikeenhance_p`).
+- Đã bổ sung đủ 6 trường vào `EvaluatedCurse` (`player.rs`), `NpcCurseState` và các hàm truy vấn trên `CombatStatus` (`combat.rs`).
+
 
 ---
 
