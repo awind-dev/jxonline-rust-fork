@@ -637,6 +637,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KProtocolProcess::StoreMoneyCommand` | `0x080f1ee0` | Gọi `KPlayer::CheckTrading` (`0x080bf4b0`) trước khi gọi `KItemList::ExchangeMoney` (`0x08076f50`) |
+| `KItemList::ExchangeMoney` | `0x08076f50` | Từ chối chuyển tiền giữa hành trang và rương khi `m_FightMode != 0` |
+| `LuaOpenBox` | `0x0813ee70` | Chỉ mở rương khi `m_FightMode == 0` (offset `0x15a0`) |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
@@ -1113,6 +1116,19 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Hao mòn trang bị theo `abraderate.ini` (`#296`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` và dữ liệu `data/client/settings/item/abraderate.ini`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemSet::GetAbradeRange` | `0x08081de0` | Tra bảng `abraderate.ini` theo loại `Attack=0`/`Defend=1`/`Move=2` và ô trang bị (`0` = không roll). | `player.rs` (`AbradeKind`, `abrade_equipped`) |
+| `KItem::Abrade(int nRange)` | `0x08070380` | `nRange == 0` hoặc `durability == -1` (bất hoại) hoặc `<= 0` thì bỏ qua; còn lại `g_Random(nRange) == 0` trừ `1` độ bền. | `player.rs` (`abrade_equipped`) |
+
+- Giá trị client SHXT 2006 (`data/client/settings/item/abraderate.ini`): `[Attack]` `Weapon=256`; `[Defend]` `Head/Body/Belt/Cuff=320`, `Foot=0`; `[Move]` `Foot=2560`, `Horse=5120` (khi đang cưỡi); `[Repair]` `WarningBaseline=5`.
+
+---
+
 ## Kênh chat gần, thời gian chờ và giới hạn độ dài (`#378`)
 
 Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
@@ -1403,3 +1419,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
 | `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
 | `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |
+
+---
+
+## Phần 21 - Huyền Thiên Vô Cực (630) / `DynamicMagicShieldV` (`#350`)
+
+Đối chiếu `re/dump/src/KNpcAttribModify.c` và `re/dump/src/KNpc_combat.c` (`re/dump/jx_linux_y`, 6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAttribModify::DynamicMagicShieldV` | `0x080acb80` | Slot `0xb5` (`181`): cộng `pMagic->nValue[0]` vào `m_CurrentDynamicMagicShield`. Trong dữ liệu SHXT 2006 (`kunlun.lua`, `Skills.txt`), skill `630` ghi tên `magicshield` (giá trị `50` / `230` / `370` / `550` ở cấp `1` / `10` / `15` / `20`, `v2 = -1`). | `aura.rs` (`extract_timed_bonus_from_attrs` đọc `dynamicmagicshield_v` và `magicshield`), `player.rs` (`dynamic_magic_shield`, attr `181`) |
+| `KNpc::ReceiveDamage` | `0x080a1dd0` | Tính `nTotalDamage` là tổng trung bình `(min + max) / 2` dương của 4 kênh không phải độc (`damage_physics`, `damage_cold`, `damage_fire`, `damage_light`; bỏ qua `7 = damage_poison`). Truyền `&local_1c` cho các kênh này và `NULL` cho độc sát và phản đòn. | `combat.rs` (`damage_channels`, `apply_npc_skill_hit_to_player_with_team`), `pk.rs` (`strike_detailed`) |
+| `KNpc::CalcDamage` | `0x0809e790` | Khi `m_CurrentDynamicMagicShield > 0` và `nTotalDamage > 0`, giảm từng phần **trước khi tính kháng**: `dmg = dmg - (shield * avg) / nTotalDamage`, nếu `<= 0` thì giữ `1` cho phần đó. Khiên **không** bị tiêu hao. Không áp `returnres_p` (ngoài phạm vi SHXT). | `combat.rs` (`apply_dynamic_magic_shield`), `client/src/skill_tooltip.rs` (fallback `dynamicmagicshield_v` ↔ `magicshield`) |

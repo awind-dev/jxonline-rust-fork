@@ -2562,3 +2562,32 @@ end
     assert_eq!(pv.stats.tasks.get(&256).copied(), Some(888));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_box_refused_in_fight_mode_377() {
+    let dir = std::env::temp_dir().join("jx_test_open_box_377");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings")).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+    let script = "function main() OpenBox() end";
+    pv.stats.fight_state = 1;
+    let out = run_loaded_script(&st, &root, &tables, &HashMap::new(), "test_open_box", script, "main", 0, &mut pv, true)
+        .expect("OpenBox lua");
+    assert!(!out.open_box, "OpenBox must not open in fight mode");
+    pv.stats.fight_state = 0;
+    let out2 = run_loaded_script(&st, &root, &tables, &HashMap::new(), "test_open_box", script, "main", 0, &mut pv, true)
+        .expect("OpenBox lua");
+    assert!(out2.open_box, "OpenBox must open in non-fight mode");
+    let _ = std::fs::remove_dir_all(&dir);
+}
