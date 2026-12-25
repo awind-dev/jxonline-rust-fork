@@ -895,6 +895,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         cold_res_max: 0,
                         light_res_max: 0,
                         poison_res_max: 0,
+                        fatally_strike_res: 0,
                         life_replenish: 0,
                         hit_recover: 0,
                         hurt_frame: 10,
@@ -4358,11 +4359,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 npc.try_do_hurt_with_chance(now, eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
                             if crate::combat::roll_knockback(eval_dmg.knockback_pct, seed ^ 0x4B42) {
-                                let dx = npc.x - ax;
-                                let dy = npc.y - ay;
-                                let len = ((dx as f64).hypot(dy as f64)).max(1.0);
-                                npc.x += (dx as f64 / len * 64.0) as i32;
-                                npc.y += (dy as f64 / len * 64.0) as i32;
+                                let (nx, ny) = crate::combat::knockback_pos(
+                                    npc.x,
+                                    npc.y,
+                                    ax,
+                                    ay,
+                                    64,
+                                    npc.world,
+                                    &world.obstacles,
+                                );
+                                npc.x = nx;
+                                npc.y = ny;
                             }
                             if was_unaggroed {
                                 npc.next_attack_tick = now + 8;

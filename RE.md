@@ -637,6 +637,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KNpc::DoKnockBack` | `0x08099b80` | Đẩy lùi theo hướng ngược từ kẻ đánh, dùng `TestMovePos` (`0x08099900`) để dừng ở vật cản, đặt trạng thái `do_knockback` (`0x18`) và thời lượng `nTime` (tối thiểu 1 frame), broadcast lệnh `0x18` |
+| `KNpcAttribModify::ReturnresP` | `0x080acfc0` | `0xcd` (205): cộng vào `m_CurrentReturnResist`; trong `KNpc::CalcDamage` (`0x0809e790`), `damage_return` bị chặn kháng tối đa `0x5f` (95%) rồi áp tỷ lệ PK và `m_CurrentManaShield` |
+| `KNpcAttribModify::FatallyStrikeResP` | `0x080ad840` | `0xad` (173): cộng vào `m_CurrentFatallyStrikeRes`, dùng ở `KNpc::ReceiveDamage` (`0x080a1dd0`, `0xe4`) cho cả quái và người chơi |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 

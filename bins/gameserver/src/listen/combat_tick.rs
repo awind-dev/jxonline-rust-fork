@@ -534,7 +534,7 @@ pub(super) fn compute_npc_hit_damage_split(
     let fatal_extra = crate::combat::apply_fatally_strike(
         npc.hp,
         eval_dmg.fatally_strike_pct,
-        npc.phys_res,
+        npc.fatally_strike_res,
         seed ^ 0xFA7A,
     );
     let fatal = fatal_extra > 0;
@@ -1954,6 +1954,19 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.try_do_hurt_with_chance(now, m.eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                             }
+                            if crate::combat::roll_knockback(m.eval_dmg.knockback_pct, tseed ^ 0x4B42) {
+                                let (nx, ny) = crate::combat::knockback_pos(
+                                    npc.x,
+                                    npc.y,
+                                    m.x as i32,
+                                    m.y as i32,
+                                    64,
+                                    npc.world,
+                                    &world.obstacles,
+                                );
+                                npc.x = nx;
+                                npc.y = ny;
+                            }
                             if npc.aggro.is_none() {
                                 npc.next_attack_tick = now + 10;
                             }
@@ -2190,6 +2203,19 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         } else {
                             if !matches!(npc.state, NpcState::Attack { .. }) {
                                 npc.try_do_hurt_with_chance(now, m.eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+                            }
+                            if crate::combat::roll_knockback(m.eval_dmg.knockback_pct, tseed ^ 0x4B42) {
+                                let (nx, ny) = crate::combat::knockback_pos(
+                                    npc.x,
+                                    npc.y,
+                                    m.x as i32,
+                                    m.y as i32,
+                                    64,
+                                    npc.world,
+                                    &world.obstacles,
+                                );
+                                npc.x = nx;
+                                npc.y = ny;
                             }
                             if npc.aggro.is_none() {
                                 npc.next_attack_tick = now + 10;

@@ -662,6 +662,86 @@ pub fn calc_damage_return(flat: i32, pct: i32, dmg: i32) -> i32 {
     flat.max(0) + dmg.max(0) * pct.max(0) / 100
 }
 
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`) for `damage_return`:
+/// flat + percent return is computed once **per non-zero damage channel** before PK `rate`,
+/// then each channel's return passes through `returnres_p` (capped at `MAX_RESIST_CAP` = 95%)
+/// and PK `rate`.
+pub fn calc_return_damage_mitigated(
+    flat: i32,
+    pct: i32,
+    channels: &[i32],
+    return_res_p: i32,
+    pk_rate: i32,
+) -> i32 {
+    let res = return_res_p.min(MAX_RESIST_CAP);
+    let mut sum = 0i64;
+    for &ch in channels {
+        if ch <= 0 {
+            continue;
+        }
+        let raw = calc_damage_return(flat, pct, ch);
+        if raw <= 0 {
+            continue;
+        }
+        let after_res = (raw as i64 * (100 - res) as i64) / 100;
+        let after_pk = (after_res * pk_rate as i64) / 100;
+        sum += after_pk.max(0);
+    }
+    sum.min(i32::MAX as i64) as i32
+}
+
+/// Mirrors `KNpc::DoKnockBack` (`0x08099b80`) + `KNpc::TestMovePos` (`0x08099900`):
+/// moves `(src_x, src_y)` away from `(atk_x, atk_y)` up to `dist` mps units (default `64` if `<= 0`),
+/// stopping at the last walkable point before an obstacle.
+pub fn knockback_pos(
+    src_x: i32,
+    src_y: i32,
+    atk_x: i32,
+    atk_y: i32,
+    dist: i32,
+    world: i32,
+    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
+) -> (i32, i32) {
+    let dx = (src_x - atk_x) as f64;
+    let dy = (src_y - atk_y) as f64;
+    let len = dx.hypot(dy);
+    if len < 1.0 {
+        return (src_x, src_y);
+    }
+    let d = if dist > 0 { dist } else { 64 };
+    let ux = dx / len;
+    let uy = dy / len;
+    if obstacles.is_empty() {
+        return (
+            src_x + (ux * d as f64) as i32,
+            src_y + (uy * d as f64) as i32,
+        );
+    }
+    let step = 8;
+    let mut last_x = src_x;
+    let mut last_y = src_y;
+    let mut s = step;
+    while s <= d {
+        let nx = src_x + (ux * s as f64) as i32;
+        let ny = src_y + (uy * s as f64) as i32;
+        if !walkable(obstacles, world, nx, ny) {
+            break;
+        }
+        last_x = nx;
+        last_y = ny;
+        s += step;
+    }
+    if s > d {
+        let nx = src_x + (ux * d as f64) as i32;
+        let ny = src_y + (uy * d as f64) as i32;
+        if walkable(obstacles, world, nx, ny) {
+            last_x = nx;
+            last_y = ny;
+        }
+    }
+    (last_x, last_y)
+}
+
 /// Shared resistance cap (`0x5f = 95`) verified in `KNpc::CalcDamage` (`0x0809e790`)
 /// and `KNpc::CalcCurRes` (`0x08090320`). Shared by both PvE and PvP (`5ufx`).
 pub const MAX_RESIST_CAP: i32 = 95;
@@ -927,6 +1007,8 @@ pub struct NpcInstance {
     pub cold_res_max: i32,
     pub light_res_max: i32,
     pub poison_res_max: i32,
+    /// `m_CurrentFatallyStrikeRes` (`fatallystrikeres_p`, attrib 173).
+    pub fatally_strike_res: i32,
     pub life_replenish: i32,
     pub hit_recover: i32,
     pub hurt_frame: i32,
@@ -1728,6 +1810,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 cold_res_max,
                 light_res_max,
                 poison_res_max,
+                fatally_strike_res: 0,
                 life_replenish: stats.life_replenish,
                 hit_recover,
                 hurt_frame,
@@ -2271,14 +2354,16 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         );
         apply_elemental_armor(after_res, armor).0
     };
-    let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), eval.deadly_pct, seed ^ 0xC817);
-    let total = (phys
-        + mitigate(eval.elem_dmg, eval.elem)
-        + mitigate(eval.eq_fire, Some(crate::player::SkillElement::Fire))
-        + mitigate(eval.eq_cold, Some(crate::player::SkillElement::Cold))
-        + mitigate(eval.eq_light, Some(crate::player::SkillElement::Light))
-        + mitigate(eval.eq_poison, Some(crate::player::SkillElement::Poison)))
-    .max(if eval.phys_dmg > 0 || eval.elem_dmg > 0 { 1 } else { 0 });
+    let m_phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), eval.deadly_pct, seed ^ 0xC817);
+    let m_elem = mitigate(eval.elem_dmg, eval.elem);
+    let m_eq_fire = mitigate(eval.eq_fire, Some(crate::player::SkillElement::Fire));
+    let m_eq_cold = mitigate(eval.eq_cold, Some(crate::player::SkillElement::Cold));
+    let m_eq_light = mitigate(eval.eq_light, Some(crate::player::SkillElement::Light));
+    let m_eq_poison = mitigate(eval.eq_poison, Some(crate::player::SkillElement::Poison));
+    let phys = m_phys;
+    let channels = [m_phys, m_elem, m_eq_fire, m_eq_cold, m_eq_light, m_eq_poison];
+    let total = (phys + m_elem + m_eq_fire + m_eq_cold + m_eq_light + m_eq_poison)
+        .max(if eval.phys_dmg > 0 || eval.elem_dmg > 0 { 1 } else { 0 });
 
     apply_hit_element_effects(
         &mut role.status,
@@ -2321,7 +2406,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         } else {
             (eb.range_ret, eb.range_ret_pct)
         };
-        let reflect = calc_damage_return(ret_flat, ret_pct, total);
+        let reflect = calc_return_damage_mitigated(ret_flat, ret_pct, &channels, 0, 100);
         if reflect > 0 {
             if let Some(npc) = npc_opt {
                 if npc.hp > 0 {
@@ -3259,6 +3344,7 @@ mod tests {
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,
@@ -3455,6 +3541,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,
@@ -3608,6 +3695,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,
@@ -3817,6 +3905,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             cold_res_max: 0,
             light_res_max: 0,
             poison_res_max: 0,
+            fatally_strike_res: 0,
             life_replenish: 0,
             hit_recover: 0,
             hurt_frame: 10,
@@ -4939,5 +5028,51 @@ pc\战斗_wul20_罗宵七鬼.lua"
         for seed in 0..500u64 {
             assert!(!npc.try_do_hurt_with_chance(100, 0, seed), "DoHurt=0 must never stagger");
         }
+    }
+
+    #[test]
+    fn return_damage_per_channel_and_res_cap_346() {
+        // 1-element hit: flat 20 once.
+        assert_eq!(calc_return_damage_mitigated(20, 0, &[100], 0, 100), 20);
+        // 2-element hit: flat 20 once per non-zero channel => 40.
+        assert_eq!(calc_return_damage_mitigated(20, 0, &[100, 50], 0, 100), 40);
+        // Zero channels do not trigger return.
+        assert_eq!(calc_return_damage_mitigated(20, 0, &[100, 0, 50, 0], 0, 100), 40);
+        // Percent + flat per channel, with returnres_p capped at 95%.
+        assert_eq!(calc_return_damage_mitigated(20, 10, &[100], 50, 100), 15);
+        assert_eq!(calc_return_damage_mitigated(20, 10, &[100], 120, 100), 1); // (30 * 5) / 100 = 1
+        assert_eq!(calc_return_damage_mitigated(100, 0, &[100], 120, 100), 5); // capped at 95%
+        // PK rate applies per channel after returnres_p.
+        assert_eq!(calc_return_damage_mitigated(100, 0, &[50, 50], 0, 30), 60);
+    }
+
+    #[test]
+    fn fatally_strike_uses_res_346() {
+        assert_eq!(apply_fatally_strike(400, 100, 0, 1), 100);
+        assert_eq!(apply_fatally_strike(400, 100, 40, 1), 60);
+        assert_eq!(apply_fatally_strike(400, 100, 100, 1), 0);
+        assert_eq!(apply_fatally_strike(400, 100, 120, 1), 0);
+    }
+
+    #[test]
+    fn knockback_stops_before_obstacle_346() {
+        // Obstacle grid for region (0, 0) in world 53.
+        let mut obs: Obstacles = Box::new([0u8; 512]);
+        let start_x = 100;
+        let start_y = 100;
+        let atk_x = 60;
+        let atk_y = 100;
+        // Block the cell around x = 132 (32 px ahead of start_x).
+        let (_, block_cell, _, _) = jx_data::locate_with_offset(132, start_y);
+        obs[block_cell] = 1;
+        let mut map = HashMap::new();
+        map.insert((53, 0, 0), obs);
+        let (nx, ny) = knockback_pos(start_x, start_y, atk_x, atk_y, 64, 53, &map);
+        assert_eq!(ny, start_y);
+        assert!(nx >= start_x && nx < 132, "knockback must stop before obstacle: nx={nx}");
+        // Without obstacles, full distance 64.
+        let empty = HashMap::new();
+        let (fx, fy) = knockback_pos(start_x, start_y, atk_x, atk_y, 64, 53, &empty);
+        assert_eq!((fx, fy), (164, 100));
     }
 }

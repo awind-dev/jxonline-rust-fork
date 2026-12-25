@@ -394,21 +394,23 @@ pub fn strike_detailed(
     let m_phys = mitigate(eval.phys_dmg, None);
     let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
     let crit = phys > m_phys;
-    let m_skill_elem = if eval.elem_channels.iter().any(|&v| v > 0) {
-        mitigate(eval.elem_channels[0], None)
-            + mitigate(eval.elem_channels[1], Some(SkillElement::Cold))
-            + mitigate(eval.elem_channels[2], Some(SkillElement::Fire))
-            + mitigate(eval.elem_channels[3], Some(SkillElement::Light))
-            + mitigate(eval.elem_channels[4], Some(SkillElement::Poison))
+    let m_skill_elem_channels = if eval.elem_channels.iter().any(|&v| v > 0) {
+        [
+            mitigate(eval.elem_channels[0], None),
+            mitigate(eval.elem_channels[1], Some(SkillElement::Cold)),
+            mitigate(eval.elem_channels[2], Some(SkillElement::Fire)),
+            mitigate(eval.elem_channels[3], Some(SkillElement::Light)),
+            mitigate(eval.elem_channels[4], Some(SkillElement::Poison)),
+        ]
     } else {
-        mitigate(eval.elem_dmg, eval.elem)
+        [mitigate(eval.elem_dmg, eval.elem), 0, 0, 0, 0]
     };
-    let sum = phys
-        + m_skill_elem
-        + mitigate(eval.eq_fire, Some(SkillElement::Fire))
-        + mitigate(eval.eq_cold, Some(SkillElement::Cold))
-        + mitigate(eval.eq_light, Some(SkillElement::Light))
-        + mitigate(eval.eq_poison, Some(SkillElement::Poison));
+    let m_skill_elem: i32 = m_skill_elem_channels.iter().sum();
+    let m_eq_fire = mitigate(eval.eq_fire, Some(SkillElement::Fire));
+    let m_eq_cold = mitigate(eval.eq_cold, Some(SkillElement::Cold));
+    let m_eq_light = mitigate(eval.eq_light, Some(SkillElement::Light));
+    let m_eq_poison = mitigate(eval.eq_poison, Some(SkillElement::Poison));
+    let sum = phys + m_skill_elem + m_eq_fire + m_eq_cold + m_eq_light + m_eq_poison;
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
@@ -437,7 +439,12 @@ pub fn strike_detailed(
     let phys_hp_lost = phys_after_shield.clamp(0, hp_before);
     target.stats.mana = new_mana;
     target.stats.life = (target.stats.life - dmg).max(0);
-    let fatal_extra = apply_fatally_strike(target.stats.life, eval.fatally_strike_pct, 0, seed ^ 0xFA7A);
+    let fatal_extra = apply_fatally_strike(
+        target.stats.life,
+        eval.fatally_strike_pct,
+        tb.fatally_strike_res,
+        seed ^ 0xFA7A,
+    );
     if fatal_extra > 0 {
         target.stats.life = (target.stats.life - fatal_extra).max(0);
     }
@@ -460,12 +467,37 @@ pub fn strike_detailed(
     if tb.dmg_to_mana > 0 {
         target.stats.mana = (target.stats.mana + tb.dmg_to_mana * dmg / 100).min(target.stats.mana_max);
     }
-    // The returned part comes from the damage before `rate`, and then `rate` applies to it too.
+    // The returned part comes from each non-zero damage channel before `rate`, then passes
+    // through the attacker's `returnres_p` (max 95%), PK `rate`, and `manashield_p`.
     let (flat, pct) = if blow.is_melee { (tb.melee_ret, tb.melee_ret_pct) } else { (tb.range_ret, tb.range_ret_pct) };
-    let returned = crate::combat::calc_damage_return(flat, pct, full) as i64 * tables.pk.rate as i64 / 100;
-    if returned > 0 {
-        attacker.stats.life = (attacker.stats.life - returned as i32).max(0);
-        attacker.pending_events.push(format!("phit {} {returned}", fnv1a(t_acct)));
+    let mut ret_channels = [0i32; 10];
+    ret_channels[0] = phys;
+    ret_channels[1] = m_skill_elem_channels[0];
+    ret_channels[2] = m_skill_elem_channels[1];
+    ret_channels[3] = m_skill_elem_channels[2];
+    ret_channels[4] = m_skill_elem_channels[3];
+    ret_channels[5] = m_skill_elem_channels[4];
+    ret_channels[6] = m_eq_fire;
+    ret_channels[7] = m_eq_cold;
+    ret_channels[8] = m_eq_light;
+    ret_channels[9] = m_eq_poison;
+    let ab = attacker.stats.compute_equip_bonuses();
+    let returned_raw = crate::combat::calc_return_damage_mitigated(
+        flat,
+        pct,
+        &ret_channels,
+        ab.return_res_p,
+        tables.pk.rate,
+    );
+    if returned_raw > 0 {
+        let (returned, new_atk_mana) =
+            apply_mana_shield(returned_raw, attacker.stats.mana, ab.mana_shield_pct);
+        attacker.stats.mana = new_atk_mana;
+        if returned > 0 {
+            attacker.stats.life = (attacker.stats.life - returned).max(0);
+            attacker.pending_events.push(format!("phit {} {returned}", fnv1a(t_acct)));
+        }
+        attacker.stat_dirty = true;
     }
     let (worn, notices) = target.stats.abrade_equipped(AbradeKind::Defend, seed ^ 0x4445_4641);
     if worn {
