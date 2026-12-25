@@ -1098,6 +1098,7 @@ pub fn serve(
                     }
                 }
             }
+            crate::trade::close_for_dead_players_locked(&world, &mut accounts, "dead");
             crate::pk::tick(&mut accounts, now);
             let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
             for (acct_name, acc) in accounts.iter_mut() {

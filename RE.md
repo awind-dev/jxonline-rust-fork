@@ -998,3 +998,16 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - **Cast tự do ra đất (`F2`–`F8`) & xác suất `SkillExp` (`#358`):**
   - `KSkillList::AddSkillExp` (`0x080fdd60`), gọi từ `KNpc::ReceiveDamage` (`0x080a2308`): chỉ cộng điểm luyện kỹ năng khi đòn **trúng mục tiêu** kèm xác suất **60%** (`g_Random(100) < 0x3c`). Đánh ra không khí không bao giờ cộng `SkillExp`.
   - Lệnh `cast <skill_id> <x> <y>` đi qua `check_target(SkillTarget::Coord)`, `checks_cast_range(false)`, `fight_state != 0`, trừ mana 1 lần rồi sinh đạn qua `spawn_skill_missiles`. Client gửi `cast <skill_id> <x> <y>` khi bấm `F2`–`F8` không có mục tiêu đối với skill `TargetOnly == 0` (`bins/client/src/main.rs`, `hud_ui.rs`).
+
+---
+
+## Phần 20 - Kiểm tra cùng bản đồ, đứng dậy và hủy giao dịch (`#354`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phiên này chưa cấu hình REA MCP / Ghidra 12.2):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::c2sTradeReplyStart(unsigned char*)` | `0x080cbbb0` | Kiểm tra `SubWorld[target].m_SubWorldID == SubWorld[self].m_SubWorldID` (`0x080cbc9c..0x080cbcc9`); nếu `m_Doing == 8` (`do_sit`) thì gọi `KNpc::SendCommand(do_stand=1, 0, 0, 0)` cho cả hai người chơi (`0x080cbe02..0x080cbe8d`). Không có thời hạn cho giao dịch đã mở. | `trade.rs` (`trade_accept`) |
+| `KPlayer::TradeDecision(unsigned char*)` | `0x080cdcc0` | Kiểm tra `SubWorld[other].m_SubWorldID == SubWorld[self].m_SubWorldID` (`0x080cdd55..0x080cdd89`); khác bản đồ thì return ngay không đổi trạng thái khóa/xác nhận. Không có thời hạn cho giao dịch đã mở. | `trade.rs` (`trade_lock`, `trade_confirm`, `expire_sessions`) |
+| `KNpc::ChangeWorld(unsigned long, int, int)` | `0x0809a510` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809abb9` và `0x0809aef0`. | `trade.rs` (`close_for_player_locked`), `listen/commands.rs` |
+| `KNpc::DoDeath(int, int)` | `0x0809def0` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809e30d`. | `pk.rs` (`settle_death`), `listen/mod.rs` (`close_for_dead_players_locked`) |
