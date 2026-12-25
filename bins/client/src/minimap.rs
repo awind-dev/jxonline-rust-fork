@@ -29,6 +29,8 @@ const REGION_SCENE_H: f32 = 1024.0;
 const COMPACT_VP_W: f32 = 128.0;
 const COMPACT_VP_H: f32 = 128.0;
 const COMPACT_PANEL_W: f32 = 130.0;
+const COMPACT_PANEL_H: f32 = 144.0;
+const COMPACT_BAR_H: f32 = 14.0;
 const BIG_VP_W: f32 = 368.0;
 const BIG_VP_H: f32 = 298.0;
 const BIG_PANEL_W: f32 = 370.0;
@@ -129,6 +131,9 @@ impl MinimapState {
         let scale = 1.0;
         let p_px = self.scene_to_map_px(player_pos.x, player_pos.y);
         let pan = if self.expanded { self.pan_offset } else { Vec2::ZERO };
+        // Keep `(ox, oy)` unrounded so Bevy/Taffy scrolls smoothly in physical screen pixels
+        // under fractional `UiScale` (e.g. 1.5x at 1920x1080). All dots are children of
+        // `MinimapImage`, so they stay rigidly locked to the map texture.
         let ox = if img_w <= vp_w {
             (vp_w - img_w) * 0.5
         } else {
@@ -148,6 +153,9 @@ pub struct MinimapWrap;
 
 #[derive(Component)]
 pub struct MinimapRoot;
+
+#[derive(Component)]
+pub struct MinimapHeader;
 
 #[derive(Component)]
 pub struct MinimapTitle;
@@ -186,6 +194,9 @@ pub struct MinimapFooter;
 pub struct MinimapPosRow;
 
 #[derive(Component)]
+pub struct MinimapPosBtn;
+
+#[derive(Component)]
 pub struct MinimapPosText;
 
 /// Format scene coordinates in the same units as the expanded map title (`x / 256`, `y / 512`).
@@ -204,6 +215,9 @@ pub struct MinimapCoordText;
 
 #[derive(Component)]
 pub struct MinimapGoBtn;
+
+#[derive(Component)]
+pub struct MinimapGoText;
 
 pub fn parse_coord_input(s: &str) -> Option<(i32, i32)> {
     let nums: Vec<i32> = s
@@ -425,6 +439,7 @@ pub fn spawn_minimap_ui(
     let map_rect = ini_sec("MapRect");
     let small_vp_w = map_rect.and_then(|s| s.num("Width")).unwrap_or(COMPACT_VP_W);
     let small_vp_h = map_rect.and_then(|s| s.num("Height")).unwrap_or(COMPACT_VP_H);
+    let bar_h = ini_sec("NameShadow").and_then(|s| s.num("Height")).unwrap_or(COMPACT_BAR_H);
     let shadow_color = Color::srgba_u8(38, 25, 13, 120);
     let shxt_green = Color::srgb_u8(0, 255, 0);
     let pos_color = ini_sec("ScenePos").and_then(|s| s.color("Color")).unwrap_or(shxt_green);
@@ -446,8 +461,8 @@ pub fn spawn_minimap_ui(
                 Node {
                     width: Val::Px(small_w),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(1.0),
-                    padding: UiRect::all(Val::Px(1.0)),
+                    row_gap: Val::Px(0.0),
+                    padding: UiRect::all(Val::Px(0.0)),
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
@@ -457,34 +472,234 @@ pub fn spawn_minimap_ui(
                 MinimapRoot,
             ))
             .with_children(|root| {
-                // Header: Title + Expand/Collapse [Tab] + WorldMap button
+                // SHXT 2006 `[NameShadow]` + `[SceneName]`: overlaid inside top of viewport in compact mode
                 root.spawn((
                     Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(3.0), Val::Px(1.0)),
-                        justify_content: JustifyContent::SpaceBetween,
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        height: Val::Px(bar_h),
+                        padding: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
+                        justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(2.0),
                         ..default()
                     },
+                    ZIndex(10),
                     BackgroundColor(shadow_color),
+                    MinimapHeader,
                 ))
                 .with_children(|hdr| {
                     hdr.spawn((
                         BitmapText::label("Bản đồ", 12.0, shxt_green),
                         MinimapTitle,
                     ));
-                    hdr.spawn((
+                });
+
+                // Map viewport (clipped, 128x128 in SHXT 2006 compact mode)
+                root.spawn((
+                    Node {
+                        width: Val::Px(small_vp_w),
+                        height: Val::Px(small_vp_h),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    BackgroundColor(BG_VP),
+                    MinimapViewport,
+                ))
+                .with_children(|vp| {
+                    // Parent all map markers under `MinimapImage` so Bevy transforms them rigidly
+                    // with the map texture even under fractional `UiScale` (no subpixel shimmer).
+                    vp.spawn((
+                        ImageNode::default(),
                         Node {
-                            flex_direction: FlexDirection::Row,
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Px(small_vp_w),
+                            height: Val::Px(small_vp_h),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                        MinimapImage,
+                    ))
+                    .with_children(|img| {
+                        for i in 0..MAX_NPC_DOTS {
+                            img.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(5.0),
+                                    height: Val::Px(5.0),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(DOT_NPC),
+                                Visibility::Hidden,
+                                MinimapNpcDot(i),
+                            ));
+                        }
+
+                        for i in 0..MAX_PATH_DOTS {
+                            img.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Px(4.0),
+                                    height: Val::Px(4.0),
+                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(DOT_TARGET),
+                                Visibility::Hidden,
+                                MinimapPathDot(i),
+                            ));
+                        }
+
+                        img.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(7.0),
+                                height: Val::Px(7.0),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(DOT_TARGET),
+                            BorderColor::all(Color::BLACK),
+                            Visibility::Hidden,
+                            MinimapTargetDot,
+                        ));
+
+                        img.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(8.0),
+                                height: Val::Px(8.0),
+                                border: UiRect::all(Val::Px(1.5)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(DOT_PLAYER),
+                            BorderColor::all(Color::BLACK),
+                            Visibility::Inherited,
+                            MinimapPlayerDot,
+                        ));
+                    });
+                });
+
+                // SHXT 2006 bottom bar (`Top=129, Height=14`): `[ScenePos]` / inline `[MapPosInput]` + `[SwitchBtn]` + `[WorldMapBtn]`
+                root.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(bar_h),
+                        padding: UiRect::axes(Val::Px(2.0), Val::Px(0.0)),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(2.0),
+                        ..default()
+                    },
+                    BackgroundColor(shadow_color),
+                    MinimapPosRow,
+                ))
+                .with_children(|r| {
+                    // Left: live coordinates (`203/198`), click to enter target coordinates in-place
+                    r.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            height: Val::Percent(100.0),
+                            justify_content: JustifyContent::FlexStart,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        MinimapPosBtn,
+                    ))
+                    .with_children(|pb| {
+                        pb.spawn((
+                            BitmapText::label("0/0", 12.0, pos_color),
+                            MinimapPosText,
+                        ));
+                    });
+
+                    // Inline coordinate go-to input row (replaces `[ScenePos]` when focused in compact mode; always visible when expanded)
+                    r.spawn((
+                        Node {
+                            flex_grow: 1.0,
                             column_gap: Val::Px(2.0),
                             align_items: AlignItems::Center,
+                            display: Display::None,
+                            ..default()
+                        },
+                        MinimapCoordRow,
+                    ))
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                height: Val::Px(bar_h - 1.0),
+                                padding: UiRect::axes(Val::Px(3.0), Val::Px(0.0)),
+                                align_items: AlignItems::Center,
+                                overflow: Overflow::clip(),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_VP),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapCoordBox,
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                BitmapText::label("x, y", 10.5, TEXT_MUTED),
+                                MinimapCoordText,
+                            ));
+                        });
+                        row.spawn((
+                            Node {
+                                width: Val::Px(22.0),
+                                height: Val::Px(bar_h - 1.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BG_BTN),
+                            BorderColor::all(BORDER_DIM),
+                            MinimapGoBtn,
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                BitmapText::label("Đi", 10.5, TEXT_MAIN),
+                                MinimapGoText,
+                            ));
+                        });
+                    });
+
+                    // Right: `[SwitchBtn]` (14x14) + `[WorldMapBtn]` (14x14)
+                    r.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(1.0),
+                            align_items: AlignItems::Center,
+                            flex_shrink: 0.0,
                             ..default()
                         },
                     ))
                     .with_children(|btns| {
                         btns.spawn((
                             Node {
+                                min_width: Val::Px(14.0),
+                                height: Val::Px(14.0),
                                 padding: UiRect::all(Val::Px(0.0)),
                                 flex_direction: FlexDirection::Row,
                                 column_gap: Val::Px(2.0),
@@ -502,8 +717,8 @@ pub fn spawn_minimap_ui(
                                 btn.spawn((
                                     ImageNode::new(h),
                                     Node {
-                                        width: Val::Px(14.0),
-                                        height: Val::Px(14.0),
+                                        width: Val::Px(12.0),
+                                        height: Val::Px(12.0),
                                         ..default()
                                     },
                                 ));
@@ -531,183 +746,13 @@ pub fn spawn_minimap_ui(
                                 wb.spawn((
                                     ImageNode::new(wh),
                                     Node {
-                                        width: Val::Px(14.0),
-                                        height: Val::Px(14.0),
+                                        width: Val::Px(12.0),
+                                        height: Val::Px(12.0),
                                         ..default()
                                     },
                                 ));
                             });
                         }
-                    });
-                });
-
-                // Map viewport (clipped, 128x128 in SHXT 2006 compact mode)
-                root.spawn((
-                    Node {
-                        width: Val::Px(small_vp_w),
-                        height: Val::Px(small_vp_h),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                    BackgroundColor(BG_VP),
-                    MinimapViewport,
-                ))
-                .with_children(|vp| {
-                    vp.spawn((
-                        ImageNode::default(),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(small_vp_w),
-                            height: Val::Px(small_vp_h),
-                            ..default()
-                        },
-                        Visibility::Hidden,
-                        MinimapImage,
-                    ));
-
-                    for i in 0..MAX_NPC_DOTS {
-                        vp.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(0.0),
-                                width: Val::Px(5.0),
-                                height: Val::Px(5.0),
-                                border_radius: BorderRadius::all(Val::Px(3.0)),
-                                ..default()
-                            },
-                            BackgroundColor(DOT_NPC),
-                            Visibility::Hidden,
-                            MinimapNpcDot(i),
-                        ));
-                    }
-
-                    for i in 0..MAX_PATH_DOTS {
-                        vp.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(0.0),
-                                top: Val::Px(0.0),
-                                width: Val::Px(4.0),
-                                height: Val::Px(4.0),
-                                border_radius: BorderRadius::all(Val::Px(2.0)),
-                                ..default()
-                            },
-                            BackgroundColor(DOT_TARGET),
-                            Visibility::Hidden,
-                            MinimapPathDot(i),
-                        ));
-                    }
-
-                    vp.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(7.0),
-                            height: Val::Px(7.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(DOT_TARGET),
-                        BorderColor::all(Color::BLACK),
-                        Visibility::Hidden,
-                        MinimapTargetDot,
-                    ));
-
-                    vp.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Px(8.0),
-                            height: Val::Px(8.0),
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(DOT_PLAYER),
-                        BorderColor::all(Color::BLACK),
-                        Visibility::Inherited,
-                        MinimapPlayerDot,
-                    ));
-                });
-
-                // SHXT 2006 `[ScenePos]` readout (compact mode only; expanded title already shows coords)
-                root.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(15.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(shadow_color),
-                    MinimapPosRow,
-                ))
-                .with_children(|r| {
-                    r.spawn((
-                        BitmapText {
-                            align: crate::bitmap_font::Align::Center,
-                            ..BitmapText::label("0/0", 12.0, pos_color)
-                        },
-                        MinimapPosText,
-                    ));
-                });
-
-                // Coordinate go-to input row (visible in both compact & expanded modes)
-                root.spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        column_gap: Val::Px(4.0),
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    MinimapCoordRow,
-                ))
-                .with_children(|row| {
-                    row.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            height: Val::Px(22.0),
-                            padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
-                            align_items: AlignItems::Center,
-                            overflow: Overflow::clip(),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_VP),
-                        BorderColor::all(BORDER_DIM),
-                        MinimapCoordBox,
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            BitmapText::label("Tọa độ x, y", 11.5, TEXT_MUTED),
-                            MinimapCoordText,
-                        ));
-                    });
-                    row.spawn((
-                        Node {
-                            width: Val::Px(34.0),
-                            height: Val::Px(22.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(5.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BG_BTN),
-                        BorderColor::all(BORDER_DIM),
-                        MinimapGoBtn,
-                    ))
-                    .with_children(|btn| {
-                        btn.spawn((
-                            BitmapText::label("Đi", 11.5, TEXT_MAIN),
-                        ));
                     });
                 });
 
@@ -803,18 +848,24 @@ fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::chat_ui::ChatSta
     chat.push_sys(format!("Đang tự động tìm đường tới ({hx}, {hy})..."));
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct MinimapInputCtx<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    key_ev: MessageReader<'w, 's, KeyboardInput>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    f: Res<'w, Form>,
+    layout: Res<'w, UiLayoutMetrics>,
+    dialog: Res<'w, DialogState>,
+    chat: ResMut<'w, crate::chat_ui::ChatState>,
+    audio: Res<'w, Audio>,
+    state: ResMut<'w, MinimapState>,
+    wm: ResMut<'w, crate::jx_features::WorldMapState>,
+    ui_pointer: ResMut<'w, UiPointerState>,
+}
+
 /// Handles coordinate input focus/typing, `Tab` toggle, `Esc` collapse, toggle button click, and click-to-move on the minimap.
 pub fn update_minimap_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut key_ev: MessageReader<KeyboardInput>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    f: Res<Form>,
-    dialog: Res<DialogState>,
-    mut chat: ResMut<crate::chat_ui::ChatState>,
-    audio: Res<Audio>,
-    mut state: ResMut<MinimapState>,
-    mut wm: ResMut<crate::jx_features::WorldMapState>,
-    mut ui_pointer: ResMut<UiPointerState>,
+    ctx: MinimapInputCtx,
     mut toggle_q: Query<
         (&ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor),
         (
@@ -865,7 +916,31 @@ pub fn update_minimap_input(
             Without<MinimapCoordBox>,
         ),
     >,
+    pos_btn_q: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        (
+            With<MinimapPosBtn>,
+            Without<MinimapToggleBtn>,
+            Without<MinimapWorldBtn>,
+            Without<MinimapViewport>,
+            Without<MinimapCoordBox>,
+            Without<MinimapGoBtn>,
+        ),
+    >,
 ) {
+    let MinimapInputCtx {
+        keys,
+        mut key_ev,
+        mouse,
+        f,
+        layout,
+        dialog,
+        mut chat,
+        audio,
+        mut state,
+        mut wm,
+        mut ui_pointer,
+    } = ctx;
     state.coord_consumed_key = false;
     if !f.in_game || dialog.open || dialog.dead {
         state.hover_coords = None;
@@ -889,6 +964,16 @@ pub fn update_minimap_input(
         .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
     state.coord_box_hot = box_hot;
 
+    let collapsed = !state.expanded && layout.minimap_auto_collapsed;
+    if collapsed {
+        state.coord_focused = false;
+    }
+    let pos_hot = !collapsed
+        && pos_btn_q
+            .single()
+            .ok()
+            .is_some_and(|(cn, tf)| cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt)));
+
     let go_hot = go_btn_q
         .single()
         .ok()
@@ -899,9 +984,12 @@ pub fn update_minimap_input(
     state.go_was_hot = go_hot;
 
     if pressed {
-        if box_hot {
+        if box_hot || pos_hot {
             chat.typing = false;
             state.coord_focused = true;
+            if pos_hot {
+                ui_pointer.consume_left();
+            }
         } else if !go_hot {
             state.coord_focused = false;
         }
@@ -1041,12 +1129,14 @@ pub fn sync_minimap_coord_ui(
     f: Res<Form>,
     state: Res<MinimapState>,
     mut box_q: Query<&mut BorderColor, (With<MinimapCoordBox>, Without<MinimapGoBtn>)>,
-    mut txt_q: Query<&mut BitmapText, With<MinimapCoordText>>,
+    mut txt_q: Query<&mut BitmapText, (With<MinimapCoordText>, Without<MinimapGoText>)>,
+    mut go_txt_q: Query<&mut BitmapText, (With<MinimapGoText>, Without<MinimapCoordText>)>,
     mut go_q: Query<(&mut BackgroundColor, &mut BorderColor), (With<MinimapGoBtn>, Without<MinimapCoordBox>)>,
 ) {
     if !f.in_game {
         return;
     }
+    let font_size: u32 = if state.expanded { 12 } else { 11 };
     let box_border = if state.coord_focused || state.coord_box_hot {
         BORDER_GOLD_HI
     } else {
@@ -1055,16 +1145,21 @@ pub fn sync_minimap_coord_ui(
     for mut border in &mut box_q {
         *border = BorderColor::all(box_border);
     }
+    let placeholder = if state.expanded { "Tọa độ x, y" } else { "x, y" };
     let (display_txt, txt_col) = if state.coord_focused {
         (format!("{}_", state.coord_input), TEXT_MAIN)
     } else if !state.coord_input.is_empty() {
         (state.coord_input.clone(), TEXT_MAIN)
     } else {
-        ("Tọa độ x, y".into(), TEXT_MUTED)
+        (placeholder.into(), TEXT_MUTED)
     };
     for mut txt in &mut txt_q {
         txt.text = display_txt.clone();
         txt.color = txt_col;
+        txt.size = font_size;
+    }
+    for mut txt in &mut go_txt_q {
+        txt.size = font_size;
     }
     for (mut bg, mut border) in &mut go_q {
         bg.0 = if state.go_was_hot { BG_BTN_HOVER } else { BG_BTN };
@@ -1076,6 +1171,7 @@ pub fn sync_minimap_coord_ui(
 pub fn sync_minimap_ui(
     f: Res<Form>,
     layout: Res<UiLayoutMetrics>,
+    ui_scale: Res<bevy::ui::UiScale>,
     view: Res<MapView>,
     mut state: ResMut<MinimapState>,
     player_q: Query<&Player>,
@@ -1184,9 +1280,28 @@ pub fn sync_minimap_ui(
         Or<(With<MinimapTitle>, With<MinimapToggleLabel>, With<MinimapPosText>)>,
     >,
     mut aux_q: Query<
-        (&mut Node, Option<&MinimapFooter>, Option<&MinimapCoordRow>, Option<&MinimapPosRow>),
         (
-            Or<(With<MinimapFooter>, With<MinimapCoordRow>, With<MinimapPosRow>)>,
+            &mut Node,
+            Option<&MinimapFooter>,
+            Option<&MinimapCoordRow>,
+            Option<&MinimapPosRow>,
+            Option<&MinimapHeader>,
+            Option<&MinimapPosBtn>,
+            Option<&MinimapCoordBox>,
+            Option<&MinimapGoBtn>,
+            Option<&MinimapToggleBtn>,
+        ),
+        (
+            Or<(
+                With<MinimapFooter>,
+                With<MinimapCoordRow>,
+                With<MinimapPosRow>,
+                With<MinimapHeader>,
+                With<MinimapPosBtn>,
+                With<MinimapCoordBox>,
+                With<MinimapGoBtn>,
+                With<MinimapToggleBtn>,
+            )>,
             Without<MinimapWrap>,
             Without<MinimapRoot>,
             Without<MinimapViewport>,
@@ -1204,6 +1319,9 @@ pub fn sync_minimap_ui(
     let Ok(player) = player_q.single() else { return };
     let (win_w, win_h) = (layout.win_w, layout.win_h);
     let collapsed = !state.expanded && layout.minimap_auto_collapsed;
+    if collapsed && state.coord_focused {
+        state.coord_focused = false;
+    }
 
     let (vp_w, vp_h, scale, ox, oy) = state.compute_layout(win_w, win_h, player.pos);
     state.vp_w = vp_w;
@@ -1249,29 +1367,47 @@ pub fn sync_minimap_ui(
         node.display = if collapsed { Display::None } else { Display::Flex };
     }
 
+    let s = ui_scale.0.max(0.01);
+    let snap_px = |v: f32| (v * s).round() / s;
+    let ox_snapped = snap_px(ox);
+    let oy_snapped = snap_px(oy);
     for (mut img, mut node, mut vis) in &mut img_q {
         if state.has_image {
             if img.image != state.image_handle {
                 img.image = state.image_handle.clone();
             }
-            node.left = Val::Px(ox);
-            node.top = Val::Px(oy);
-            node.width = Val::Px(state.img_w * scale);
-            node.height = Val::Px(state.img_h * scale);
+            let target_left = Val::Px(ox_snapped);
+            let target_top = Val::Px(oy_snapped);
+            let target_w = Val::Px(state.img_w * scale);
+            let target_h = Val::Px(state.img_h * scale);
+            if node.left != target_left {
+                node.left = target_left;
+            }
+            if node.top != target_top {
+                node.top = target_top;
+            }
+            if node.width != target_w {
+                node.width = target_w;
+            }
+            if node.height != target_h {
+                node.height = target_h;
+            }
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
         }
     }
 
-    let to_vp = |sx: f32, sy: f32| -> Vec2 {
+    // Markers are children of `MinimapImage`, so place them in map-image local coordinates
+    // while culling against viewport bounds `[0..vp_w, 0..vp_h]`.
+    let to_local = |sx: f32, sy: f32| -> Vec2 {
         let p = state.scene_to_map_px(sx, sy);
-        Vec2::new(ox + p.x * scale, oy + p.y * scale)
+        Vec2::new((p.x * scale).round(), (p.y * scale).round())
     };
 
     if let Ok((mut node, mut vis)) = player_dot_q.single_mut() {
         if state.has_image {
-            let p = to_vp(player.pos.x, player.pos.y);
+            let p = to_local(player.pos.x, player.pos.y);
             node.left = Val::Px(p.x - 4.0);
             node.top = Val::Px(p.y - 4.0);
             *vis = Visibility::Inherited;
@@ -1282,10 +1418,12 @@ pub fn sync_minimap_ui(
 
     if let Ok((mut node, mut vis)) = target_dot_q.single_mut() {
         if let (true, Some(t)) = (state.has_image, player.path_goal.or(player.target)) {
-            let p = to_vp(t.x, t.y);
-            if p.x >= -4.0 && p.x <= vp_w + 4.0 && p.y >= -4.0 && p.y <= vp_h + 4.0 {
-                node.left = Val::Px(p.x - 3.5);
-                node.top = Val::Px(p.y - 3.5);
+            let p = to_local(t.x, t.y);
+            let vx = ox + p.x;
+            let vy = oy + p.y;
+            if vx >= -4.0 && vx <= vp_w + 4.0 && vy >= -4.0 && vy <= vp_h + 4.0 {
+                node.left = Val::Px(p.x - 3.0);
+                node.top = Val::Px(p.y - 3.0);
                 *vis = Visibility::Inherited;
             } else {
                 *vis = Visibility::Hidden;
@@ -1301,8 +1439,10 @@ pub fn sync_minimap_ui(
             if n.action == NpcAction::Dead {
                 continue;
             }
-            let p = to_vp(n.x as f32, n.y as f32);
-            if p.x >= -3.0 && p.x <= vp_w + 3.0 && p.y >= -3.0 && p.y <= vp_h + 3.0 {
+            let p = to_local(n.x as f32, n.y as f32);
+            let vx = ox + p.x;
+            let vy = oy + p.y;
+            if vx >= -3.0 && vx <= vp_w + 3.0 && vy >= -3.0 && vy <= vp_h + 3.0 {
                 let col = if n.kind == 0 { DOT_MONSTER } else { DOT_NPC };
                 visible_npcs.push((p, col));
                 if visible_npcs.len() >= MAX_NPC_DOTS {
@@ -1313,8 +1453,8 @@ pub fn sync_minimap_ui(
     }
     for (dot, mut node, mut bg, mut vis) in &mut npc_dots_q {
         if let Some(&(p, col)) = visible_npcs.get(dot.0) {
-            node.left = Val::Px(p.x - 2.5);
-            node.top = Val::Px(p.y - 2.5);
+            node.left = Val::Px(p.x - 2.0);
+            node.top = Val::Px(p.y - 2.0);
             bg.0 = col;
             *vis = Visibility::Inherited;
         } else {
@@ -1347,13 +1487,45 @@ pub fn sync_minimap_ui(
             t.text = pos_str.clone();
         }
     }
-    for (mut node, is_footer, is_coord, is_pos) in &mut aux_q {
+    for (mut node, is_footer, is_coord, is_pos_row, is_hdr, is_pos_btn, is_coord_box, is_go_btn, is_toggle) in &mut aux_q {
         if is_footer.is_some() {
             node.display = if state.expanded { Display::Flex } else { Display::None };
+        } else if is_hdr.is_some() {
+            if !state.expanded && !collapsed {
+                // SHXT 2006 compact mode: float `[NameShadow]` over top edge of the 128x128 viewport
+                node.position_type = PositionType::Absolute;
+                node.left = Val::Px(0.0);
+                node.right = Val::Px(0.0);
+                node.top = Val::Px(0.0);
+                node.height = Val::Px(COMPACT_BAR_H);
+                node.padding = UiRect::axes(Val::Px(3.0), Val::Px(0.0));
+                node.justify_content = JustifyContent::Center;
+            } else {
+                node.position_type = PositionType::Relative;
+                node.left = Val::Auto;
+                node.right = Val::Auto;
+                node.top = Val::Auto;
+                node.height = Val::Px(if state.expanded { 20.0 } else { 15.0 });
+                node.padding = UiRect::axes(Val::Px(4.0), Val::Px(1.0));
+                node.justify_content = if state.expanded { JustifyContent::FlexStart } else { JustifyContent::Center };
+            }
+        } else if is_pos_row.is_some() {
+            node.display = Display::Flex;
+            node.height = Val::Px(if state.expanded { 24.0 } else { COMPACT_BAR_H });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 4.0 } else { 2.0 }), Val::Px(0.0));
+        } else if is_pos_btn.is_some() {
+            node.display = if !state.expanded && (collapsed || !state.coord_focused) { Display::Flex } else { Display::None };
         } else if is_coord.is_some() {
-            node.display = if collapsed { Display::None } else { Display::Flex };
-        } else if is_pos.is_some() {
-            node.display = if !state.expanded && !collapsed { Display::Flex } else { Display::None };
+            node.display = if state.expanded || (!collapsed && state.coord_focused) { Display::Flex } else { Display::None };
+        } else if is_coord_box.is_some() {
+            node.height = Val::Px(if state.expanded { 22.0 } else { COMPACT_BAR_H - 1.0 });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 6.0 } else { 3.0 }), Val::Px(0.0));
+        } else if is_go_btn.is_some() {
+            node.width = Val::Px(if state.expanded { 34.0 } else { 22.0 });
+            node.height = Val::Px(if state.expanded { 22.0 } else { COMPACT_BAR_H - 1.0 });
+        } else if is_toggle.is_some() {
+            node.height = Val::Px(if state.expanded { 20.0 } else { COMPACT_BAR_H });
+            node.padding = UiRect::axes(Val::Px(if state.expanded { 4.0 } else { 0.0 }), Val::Px(0.0));
         }
     }
 }
@@ -1379,17 +1551,17 @@ pub fn sync_minimap_path_dots(
         }
         poly.extend(player.path.iter().copied());
 
-        let to_vp = |sx: f32, sy: f32| -> Vec2 {
+        let to_local = |sx: f32, sy: f32| -> Vec2 {
             let p = state.scene_to_map_px(sx, sy);
-            Vec2::new(state.offset_x + p.x * state.scale, state.offset_y + p.y * state.scale)
+            Vec2::new((p.x * state.scale).round(), (p.y * state.scale).round())
         };
-        let vp_pts: Vec<Vec2> = poly.into_iter().map(|pt| to_vp(pt.x, pt.y)).collect();
-        let total_vp_len: f32 = vp_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let local_pts: Vec<Vec2> = poly.into_iter().map(|pt| to_local(pt.x, pt.y)).collect();
+        let total_vp_len: f32 = local_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
         if total_vp_len > 6.0 {
             let step = (total_vp_len / (MAX_PATH_DOTS as f32 + 1.0)).max(6.0);
             let mut next_d = step;
             let mut acc = 0.0f32;
-            for seg in vp_pts.windows(2) {
+            for seg in local_pts.windows(2) {
                 let len = seg[0].distance(seg[1]);
                 if len <= f32::EPSILON {
                     continue;
@@ -1397,10 +1569,12 @@ pub fn sync_minimap_path_dots(
                 while acc + len >= next_d && samples.len() < MAX_PATH_DOTS {
                     let frac = (next_d - acc) / len;
                     let pt = seg[0].lerp(seg[1], frac);
-                    if pt.x >= -2.0
-                        && pt.x <= state.vp_w + 2.0
-                        && pt.y >= -2.0
-                        && pt.y <= state.vp_h + 2.0
+                    let vx = state.offset_x + pt.x;
+                    let vy = state.offset_y + pt.y;
+                    if vx >= -2.0
+                        && vx <= state.vp_w + 2.0
+                        && vy >= -2.0
+                        && vy <= state.vp_h + 2.0
                     {
                         samples.push(pt);
                     }
@@ -1413,8 +1587,8 @@ pub fn sync_minimap_path_dots(
 
     for (dot, mut node, mut vis) in &mut dots_q {
         if let Some(&p) = samples.get(dot.0) {
-            node.left = Val::Px(p.x - 2.0);
-            node.top = Val::Px(p.y - 2.0);
+            node.left = Val::Px(p.x.round() - 2.0);
+            node.top = Val::Px(p.y.round() - 2.0);
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -1520,5 +1694,20 @@ mod tests {
         let secs = crate::ui::parse_ini(&txt);
         let sp = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ScenePos")).expect("ScenePos section");
         assert_eq!(sp.color("Color"), Some(Color::srgb_u8(0, 255, 0)));
+        let mm = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MiniMap")).expect("MiniMap section");
+        assert_eq!(mm.num("Width"), Some(COMPACT_PANEL_W));
+        // SHXT 2006 client builds ship either `Height=130` (buttons overlaid on bottom edge of map)
+        // or `Height=144` (buttons + coords in a 14px bar below the 128x128 map).
+        assert!(
+            matches!(mm.num("Height"), Some(130.0 | COMPACT_PANEL_H)),
+            "unexpected MiniMap Height: {:?}",
+            mm.num("Height")
+        );
+        let mr = secs.iter().find(|s| s.name.eq_ignore_ascii_case("MapRect")).expect("MapRect section");
+        assert_eq!(mr.num("Width"), Some(COMPACT_VP_W));
+        assert_eq!(mr.num("Height"), Some(COMPACT_VP_H));
+        let ns = secs.iter().find(|s| s.name.eq_ignore_ascii_case("NameShadow")).expect("NameShadow section");
+        assert_eq!(ns.num("Height"), Some(COMPACT_BAR_H));
+        assert_eq!(COMPACT_VP_H + COMPACT_BAR_H + 2.0, COMPACT_PANEL_H);
     }
 }
