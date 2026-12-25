@@ -375,3 +375,4 @@ impl ScenarioWorld {
 mod cuiyan;
 mod pvp;
 mod tianren;
+mod wudang;
