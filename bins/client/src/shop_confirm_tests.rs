@@ -129,6 +129,7 @@ fn sale_quantity_requires_server_capability_and_unchanged_stack() {
     assert_eq!(popup.total(), 250);
     assert_eq!(popup.command(&inv, false).as_deref(), Some("sell 17"));
     popup.qty = 3;
+    popup.input = "3".into();
     assert_eq!(popup.total(), 75);
     assert_eq!(
         popup.command(&inv, false),
@@ -160,9 +161,46 @@ fn repair_checks_both_bag_and_equipment_and_buy_is_unchanged() {
         qty: 3,
         input: "3".into(),
         max_qty: 99,
+        sale_quote: None,
     };
     assert_eq!(buy.command(&inv, false).as_deref(), Some("buy 1:2:3 3"));
     assert_eq!(buy.total(), 21);
+}
+
+#[test]
+fn invalid_or_out_of_sync_quantity_never_becomes_a_different_sale_or_purchase() {
+    let inv = InventoryState {
+        bag: vec![item(false)],
+        ..Default::default()
+    };
+    for buy in [false, true] {
+        for (input, cached) in [("", 1), ("0", 1), ("11", 10), ("abc", 10), ("3", 10)] {
+            let mut popup = ShopConfirmState::for_item(&inv.bag[0], false);
+            if buy {
+                popup.action = ShopConfirmAction::Buy("x".into());
+            }
+            popup.input = input.into();
+            popup.qty = cached;
+            assert_eq!(
+                popup.command(&inv, true),
+                None,
+                "buy={buy}, input={input:?}, qty={cached}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sale_preview_uses_existing_stack_price_including_saturation() {
+    let mut expensive = item(false);
+    expensive.price = i32::MAX;
+    let inv = InventoryState {
+        bag: vec![expensive],
+        ..Default::default()
+    };
+    let popup = ShopConfirmState::for_item(&inv.bag[0], false);
+    assert_eq!(popup.total(), i64::from(i32::MAX));
+    assert_eq!(popup.command(&inv, false).as_deref(), Some("sell 17"));
 }
 
 #[test]
@@ -177,9 +215,7 @@ fn original_sale_repair_heading_art_exists() {
     }
 }
 
-#[test]
-#[cfg_attr(no_client_data, ignore = "cần data/client")]
-fn confirmation_ui_never_sends_partial_sale_to_an_old_server() {
+fn confirmation_world() -> (World, std::sync::mpsc::Receiver<String>) {
     let mut world = world(false);
     let (tx, sent) = std::sync::mpsc::channel();
     let (_, rx) = std::sync::mpsc::channel();
@@ -202,6 +238,14 @@ fn confirmation_ui_never_sends_partial_sale_to_an_old_server() {
             },
         )
         .unwrap();
+    world.resource_mut::<UiPointerState>().active_modal = Some(UiSurfaceKind::ShopConfirm);
+    (world, sent)
+}
+
+#[test]
+#[cfg_attr(no_client_data, ignore = "cần data/client")]
+fn confirmation_ui_never_sends_partial_sale_to_an_old_server() {
+    let (mut world, sent) = confirmation_world();
     let mut popup = ShopConfirmState::for_item(&item(false), false);
     popup.qty = 3;
     popup.input = "3".into();
@@ -227,4 +271,28 @@ fn confirmation_ui_never_sends_partial_sale_to_an_old_server() {
         10,
         "chờ server xác nhận, không tự trừ vật phẩm"
     );
+}
+
+#[test]
+#[cfg_attr(no_client_data, ignore = "cần data/client")]
+fn confirmation_does_not_take_enter_from_another_modal() {
+    for modal in [
+        None,
+        Some(UiSurfaceKind::DialogModal),
+        Some(UiSurfaceKind::DeathModal),
+        Some(UiSurfaceKind::EscMenu),
+    ] {
+        let (mut world, sent) = confirmation_world();
+        world.resource_mut::<ShopState>().confirm =
+            Some(ShopConfirmState::for_item(&item(false), false));
+        world.resource_mut::<UiPointerState>().active_modal = modal;
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        world
+            .run_system_once(crate::jx_features::update_shop_confirm_ui)
+            .unwrap();
+        assert!(sent.try_recv().is_err(), "modal={modal:?}");
+        assert!(world.resource::<ShopState>().confirm.is_some());
+    }
 }

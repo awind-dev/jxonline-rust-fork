@@ -1304,37 +1304,55 @@ pub struct ShopConfirmState {
     pub qty: u16,
     pub input: String,
     pub max_qty: u16,
+    pub sale_quote: Option<crate::inv_ui::ClientItem>,
 }
 
 impl ShopConfirmState {
     pub fn for_item(item: &crate::inv_ui::ClientItem, repair: bool) -> Self {
         let qty = if repair { 1 } else { item.count.max(1) };
-        let mut single = item.clone();
-        single.count = 1;
         Self {
             action: if repair { ShopConfirmAction::Repair(item.uid) } else { ShopConfirmAction::Sell(item.uid) },
-            name: item.name.clone(), unit_price: if repair { item.repair_price() } else { single.sell_price() },
+            name: item.name.clone(),
+            unit_price: if repair { item.repair_price() } else { item.sell_price() },
             stackable: !repair && qty > 1, qty, input: qty.to_string(), max_qty: qty,
+            sale_quote: (!repair).then(|| item.clone()),
         }
     }
 
+    pub(crate) fn selected_qty(&self) -> Option<u16> {
+        if self.input.is_empty() || !self.input.bytes().all(|c| c.is_ascii_digit()) { return None; }
+        let qty = self.input.parse::<u16>().ok()?;
+        (qty > 0 && qty <= self.max_qty && qty == self.qty && (self.stackable || qty == 1)).then_some(qty)
+    }
+
     pub(crate) fn total(&self) -> i64 {
+        let Some(qty) = self.selected_qty() else { return 0; };
         match self.action {
-            ShopConfirmAction::Buy(_) | ShopConfirmAction::Sell(_) => i64::from(self.unit_price.max(1)) * i64::from(self.qty.clamp(1, self.max_qty.max(1))),
-            _ => i64::from(self.unit_price.max(0)),
+            ShopConfirmAction::Buy(_) => i64::from(self.unit_price.max(1)) * i64::from(qty),
+            ShopConfirmAction::Sell(_) => self.sale_quote.as_ref().map_or(0, |original| {
+                let mut selected = original.clone();
+                selected.count = qty;
+                i64::from(selected.sell_price())
+            }),
+            ShopConfirmAction::Repair(_) => i64::from(self.unit_price.max(0)),
         }
     }
 
     pub(crate) fn command(&self, inv: &crate::inv_ui::InventoryState, sell_quantity_supported: bool) -> Option<String> {
+        let qty = self.selected_qty()?;
         match &self.action {
-            ShopConfirmAction::Buy(key) => Some(if self.stackable && self.qty > 1 {
-                format!("buy {key} {}", self.qty.clamp(1, 99))
-            } else { format!("buy {key}") }),
-            ShopConfirmAction::Sell(uid) => inv.bag.iter().find(|i| i.uid == *uid)
-                .filter(|i| i.is_sellable() && i.quality < 2 && i.count.max(1) == self.max_qty
-                    && self.qty > 0 && self.qty <= i.count && i64::from(i.sell_price()) == i64::from(self.unit_price) * i64::from(self.max_qty)
-                    && (self.qty == self.max_qty || sell_quantity_supported))
-                .map(|_| if self.qty == self.max_qty { format!("sell {uid}") } else { format!("sell {uid} {}", self.qty) }),
+            ShopConfirmAction::Buy(key) => {
+                if qty > 99 { return None; }
+                Some(if self.stackable && qty > 1 { format!("buy {key} {qty}") } else { format!("buy {key}") })
+            }
+            ShopConfirmAction::Sell(uid) => {
+                let quote = self.sale_quote.as_ref()?;
+                let current = inv.bag.iter().find(|i| i.uid == *uid)?;
+                if !current.is_sellable() || current.quality >= 2 || current.count.max(1) != self.max_qty
+                    || current.name != self.name || current.sell_price() != quote.sell_price()
+                    || qty > current.count || (qty != self.max_qty && !sell_quantity_supported) { return None; }
+                Some(if qty == self.max_qty { format!("sell {uid}") } else { format!("sell {uid} {qty}") })
+            }
             ShopConfirmAction::Repair(uid) => inv.bag.iter().chain(inv.equipped.iter().flatten())
                 .find(|i| i.uid == *uid).filter(|i| i.can_be_repaired() && i.repair_price() == self.unit_price)
                 .map(|_| format!("repair {uid}")),
@@ -2088,6 +2106,7 @@ pub fn update_shop_ui(
                             qty: init_qty,
                             input: init_qty.to_string(),
                             max_qty: 99,
+                            sale_quote: None,
                         });
                         audio.play_ui(UiSound::WndOpenClose);
                     }
@@ -2178,7 +2197,7 @@ pub fn update_shop_confirm_ui(
         node.left = Val::Px(shop_at.x + inset.x);
         node.top = Val::Px(shop_at.y + inset.y);
     }
-    if !is_open {
+    if !is_open || ui_pointer.active_modal != Some(UiSurfaceKind::ShopConfirm) {
         return;
     }
 
@@ -2236,7 +2255,7 @@ pub fn update_shop_confirm_ui(
 
     if let Some(cfg) = shop.confirm.as_mut() {
         if cfg.stackable {
-            // Direct numeric typing (`MaxLen=2`: 1..=99)
+            // Giữ bản nháp khi nhập; chỉ xác nhận số lượng hợp lệ, khớp phần hiển thị.
             let digits = [
                 (KeyCode::Digit0, '0'), (KeyCode::Numpad0, '0'),
                 (KeyCode::Digit1, '1'), (KeyCode::Numpad1, '1'),
@@ -2285,7 +2304,10 @@ pub fn update_shop_confirm_ui(
     }
 
     if let Some(cfg) = shop.confirm.as_ref() {
-        let hint = if cfg.command(&inv, shop.sell_quantity_supported).is_some() { "" }
+        let quantity_valid = cfg.selected_qty().is_some();
+        let range_hint = format!("Số lượng: 1–{}", cfg.max_qty);
+        let hint = if !quantity_valid { range_hint.as_str() }
+            else if cfg.command(&inv, shop.sell_quantity_supported).is_some() { "" }
             else if matches!(cfg.action, ShopConfirmAction::Sell(_)) && cfg.qty != cfg.max_qty && !shop.sell_quantity_supported {
                 "Chưa hỗ trợ bán lẻ"
             } else { "Vật phẩm đã thay đổi" };
@@ -2317,7 +2339,7 @@ pub fn update_shop_confirm_ui(
             }
         }
         for mut t in &mut q.price_q {
-            let s = total.to_string();
+            let s = if quantity_valid { total.to_string() } else { "—".into() };
             if t.text != s {
                 t.text = s;
             }

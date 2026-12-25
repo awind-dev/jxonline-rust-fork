@@ -1015,7 +1015,7 @@ mod tests {
             shop.open = true;
             shop.confirm = Some(crate::jx_features::ShopConfirmState {
                 action: crate::jx_features::ShopConfirmAction::Buy("x".into()), name: "x".into(), unit_price: 1,
-                stackable: false, qty: 1, input: "1".into(), max_qty: 99,
+                stackable: false, qty: 1, input: "1".into(), max_qty: 99, sale_quote: None,
             });
         }
         press_esc(&mut world, &mut schedule);
