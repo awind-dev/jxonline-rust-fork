@@ -1474,6 +1474,7 @@ fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
 
     // Verify shenxingfu.lua loads and opens main dialog in Lua VM for a level 10 player.
     let mut pv = crate::lua_vm::ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -2835,6 +2836,7 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: role.world,
             x: role.x,
@@ -3013,6 +3015,7 @@ fn datau_give_items_guard_restores_and_remove_item_clears_stack() {
         role.stats.add_to_bag(item).unwrap();
         (
             crate::lua_vm::ScriptPlayerView {
+                name: String::new(),
                 team: Default::default(),
                 world: role.world,
                 x: role.x,
@@ -4118,6 +4121,365 @@ end
     assert_eq!(long_sys.len(), 256, "SendSystemInfo caps at 256 bytes");
     let long_news = caller_lines[5].strip_prefix("news 0 ").unwrap().trim_end_matches('\n');
     assert_eq!(long_news.len(), 300, "AddGlobalNews caps at 300 bytes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_compute_run_attack_pos_stops_on_jump_obstacle() {
+    let mut obs = HashMap::new();
+    let mut grid = Box::new([0u8; 16 * 32]);
+    // Place an OBSTACLE_JUMP cell at gx=6, gy=5 in region (0, 0).
+    // Jump (210) leaps over OBSTACLE_JUMP, while run-attack (40) must stop before it.
+    grid[6 * 32 + 5] = jx_data::OBSTACLE_JUMP;
+    obs.insert((53, 0, 0), grid);
+    let traps = HashMap::new();
+    let toggle = HashSet::new();
+
+    let (x0, y0) = (3 * 32 + 16, 5 * 32 + 16);
+    let (tx, ty) = (10 * 32, 5 * 32 + 16);
+
+    // Jump leaps over OBSTACLE_JUMP and lands past x=7*32.
+    let jump_land = compute_jump_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty).unwrap();
+    assert!(jump_land.0 > 7 * 32, "jump should leap over OBSTACLE_JUMP: {jump_land:?}");
+
+    // Run-attack stops before cell x=6*32.
+    let ((rx, ry), frames) = compute_run_attack_pos(&obs, &traps, &toggle, 53, x0, y0, tx, ty, 352.0, 14);
+    assert!(rx < 6 * 32, "run-attack must stop before OBSTACLE_JUMP, got x={rx}");
+    assert_eq!(ry, y0);
+    assert!(frames > 0);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn task_temps_stay_in_session_and_clear_on_reenter() {
+    let dir = std::env::temp_dir().join(format!("jx-task-temps-listen-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let role_name = "TempTaskTester";
+    let acct = "temptask";
+    assert!(enter_role(&world, acct, role_name, 1).starts_with("ok "));
+
+    // Set same ID (255) in both persistent tasks and session-only task_temps.
+    let saved = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(255, 111);
+        role.stats.task_temps.insert(255, 222);
+        role.stats.task_temps.insert(30, 50);
+        role.to_role_data(acct)
+    };
+
+    // Mid-session save must omit task_temps from serialized data while keeping in-memory values intact.
+    let mut json = serde_json::to_value(&saved).unwrap();
+    assert!(json.as_object().unwrap().get("task_temps").is_none());
+    assert_eq!(saved.tasks.get(&255).copied(), Some(111));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+        assert_eq!(role.stats.task_temps.get(&255).copied(), Some(222));
+    }
+
+    // Legacy JSON carrying non-zero task_temps loads without restoring them.
+    json.as_object_mut()
+        .unwrap()
+        .insert("task_temps".into(), serde_json::json!({ "30": 50, "255": 999 }));
+    let legacy: jx_role::RoleData = serde_json::from_value(json).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.tasks.get(&255).copied(), Some(111));
+    assert!(loaded.stats.task_temps.is_empty());
+
+    // Re-entering the same cached role in memory starts a fresh session and clears task_temps.
+    assert!(enter_role(&world, acct, role_name, 2).starts_with("ok "));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+    assert!(role.stats.task_temps.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
+    let Some(world) = world_for_missiles() else { return };
+    let root = world.root.lock().unwrap();
+    let s40 = world.player_tables.skill_def(40).expect("skill 40");
+    assert_eq!(s40.missles_form, 11);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 1), 4);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 5), 12);
+    assert_eq!(s40.run_attack_speed_bonus(&root, 20), 24);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 1), 352);
+    assert_eq!(world.player_tables.skill_range_at_level(&root, 40, 20), 480);
+    assert_eq!(s40.mana_cost_at_level(&root, 1), 10);
+    assert_eq!(s40.mana_cost_at_level(&root, 20), 20);
+    drop(root);
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = FLY_ORIGIN.0;
+        role.y = FLY_ORIGIN.1;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.push(test_npc(53, 9040, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, "Target40"));
+    }
+
+    // `jump ... 40` must be rejected and must NOT move the player or spend mana.
+    let jump_resp = run_cmd(&world, &format!("jump {} {} 40", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
+    assert!(jump_resp.contains("fail invalid_skill"), "jump_resp={jump_resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!((role.x, role.y), FLY_ORIGIN);
+        assert_eq!(role.stats.mana, 500);
+    }
+
+    // Single `attack` with skill 40 moves toward the target and deducts mana ONCE (10 at lv 1).
+    let atk_resp = run_cmd(&world, "attack 9040 40");
+    assert!(atk_resp.contains("ok attack 9040"), "atk_resp={atk_resp}");
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.mana, 490, "skill 40 must deduct mana only once (10 at lv 1)");
+    assert!(role.x > FLY_ORIGIN.0, "skill 40 must rush player toward target, x={}", role.x);
+    assert!(role.x <= FLY_ORIGIN.0 + 200, "skill 40 must not overshoot target");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn rev_pos_and_temp_rev_pos_behave_like_original_305() {
+    let dir = std::env::temp_dir().join(format!("jx-revpos-305-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_revpos_305.lua";
+    std::fs::write(
+        dir.join("script/test_revpos_305.lua"),
+        r#"
+function set_a()
+    SetRevPos(53, 19)
+end
+function set_invalid_login()
+    SetRevPos(99, 999)
+end
+function set_both_c()
+    SetRevPos(1, 5)
+end
+function temp_noop_0_2()
+    SetTempRevPos()
+    SetTempRevPos(78, 999)
+end
+function temp_invalid_1()
+    SetTempRevPos(999)
+end
+function temp_valid_1()
+    SetTempRevPos(1)
+end
+function temp_b_3()
+    SetTempRevPos(78, 12345, 67890)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let mut revive_positions = HashMap::new();
+    revive_positions.insert((53, 19), (51_200, 102_400));
+    revive_positions.insert((53, 1), (50_000, 100_000));
+    revive_positions.insert((1, 5), (60_000, 110_000));
+    let mut obstacles = HashMap::new();
+    for rx in 99..=101 {
+        for ry in 99..=101 {
+            obstacles.insert((53, rx, ry), Box::new([0u8; 512]));
+        }
+    }
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (51_200, 102_400))]),
+        indoor_worlds: Default::default(),
+        revive_positions,
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles,
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let acct = "rev305";
+    assert!(enter_role(&world, acct, "RevTester", 1).starts_with("ok "));
+    let apply_lua = |func: &str| {
+        let (_out, snap) = run_role_script_arg(&world, acct, script, func, 0).expect(func);
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats = snap.stats;
+    };
+
+    // 1. Set login point A = (53, 19); updates both login and death rev pos.
+    apply_lua("set_a");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 2. 0 and 2 arg SetTempRevPos are no-ops.
+    apply_lua("temp_noop_0_2");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((51_200, 102_400)))));
+    }
+
+    // 3. 1-arg invalid ID falls back to map 57 (0xc720, 0x18f40), login stays A.
+    apply_lua("temp_invalid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((57, Some((0xc720, 0x18f40)))));
+    }
+
+    // 4. 1-arg valid ID resolves on current map 53, login stays A.
+    apply_lua("temp_valid_1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((53, Some((50_000, 100_000)))));
+    }
+
+    // 5. 3-arg SetTempRevPos sets temp point B = (78, 12345, 67890), login stays A.
+    apply_lua("temp_b_3");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert_eq!(role.stats.rev_pos, (53, 19));
+        role.stats.life = 0; // dead
+    }
+    let resp = command("revive", &mut Some(acct.into()), 1, &world);
+    assert!(resp.contains("ok revive "), "revive failed: {resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (78, 12345, 67890), "death must revive at temp point B");
+    }
+
+    // 6. Re-login via enter_role resets death_rev_pos to None so death revives at login point A.
+    assert!(enter_role(&world, acct, "RevTester", 2).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        assert!(role.stats.death_rev_pos.is_none());
+        role.stats.life = 0;
+    }
+    assert!(command("revive", &mut Some(acct.into()), 2, &world).contains("ok revive "));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!((role.world, role.x, role.y), (53, 51_200, 102_400), "after relogin death revives at A");
+    }
+
+    // 7. Valid SetRevPos(1, 5) updates both; invalid SetRevPos(99, 999) leaves both unchanged.
+    apply_lua("set_both_c");
+    apply_lua("set_invalid_login");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.rev_pos, (1, 5));
+        assert_eq!(role.stats.death_rev_pos.map(|d| (d.world, d.mps)), Some((1, Some((60_000, 110_000)))));
+    }
+
+    // 8. Legacy RoleData with only rev_pos initializes death_rev_pos = None.
+    let saved = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts.get(acct).unwrap().role.as_ref().unwrap().to_role_data(acct)
+    };
+    let legacy: jx_role::RoleData = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.rev_pos, (1, 5));
+    assert!(loaded.stats.death_rev_pos.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
