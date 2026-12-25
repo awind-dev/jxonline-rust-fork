@@ -386,6 +386,13 @@ pub(super) fn emit_script_outcome(
             role.stats.apply_skill_state(skill_id as u16, level, frames);
         }
     }
+    if outcome.killed_player {
+        crate::listen::clear_role_effects_on_death(role);
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+    }
     if inv_changed {
         out.push_str(&role.stats.inv_lines());
     }
