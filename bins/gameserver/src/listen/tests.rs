@@ -2862,11 +2862,25 @@ fn cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat() {
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r() {
-    // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles.
+    // 105 (Vũ Đả Lê Hoa): CastZone 4x4 grid = 16 missiles spaced 32 px apart, announced via `mnew`.
     let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
     let at = (FLY_ORIGIN.0 + 180, FLY_ORIGIN.1);
     cast_at(&world, 105, 10, at);
     assert_eq!(world.missiles.lock().unwrap().len(), 16, "105 spawns a 4x4 grid");
+    let m105 = new_lines(&rx, 105);
+    assert_eq!(m105.len(), 16, "105 emits 16 mnew lines for client");
+    let mut xs: Vec<i32> = m105.iter().map(|f| f[4].round() as i32).collect();
+    let mut ys: Vec<i32> = m105.iter().map(|f| f[5].round() as i32).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    assert_eq!(xs.len(), 4, "105 grid has 4 columns: {xs:?}");
+    assert_eq!(ys.len(), 4, "105 grid has 4 rows: {ys:?}");
+    for pair in xs.windows(2).chain(ys.windows(2)) {
+        assert_eq!(pair[1] - pair[0], 32, "105 grid cells must be 32 px apart");
+    }
 
     // 336 (Băng Tung Vô Ảnh): exact 1/64 turn spread (Param1 = 2 -> 11.25 deg) + mnew/mend.
     let Some(world) = world_for_missiles() else { return };
