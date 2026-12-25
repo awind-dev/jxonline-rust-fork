@@ -303,3 +303,59 @@ lua_cb!(cb_msg2ms_player, |ctx, lib, l| {
     0
 });
 
+// `GetMSIdxGroup(mission_id, msd_idx)` (`0x08145f10`).
+lua_cb!(cb_get_ms_idx_group, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msd_idx = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as usize;
+    let world_id = ctx.player.world;
+    let group = LUA_WORLD_SNAPSHOT.with(|cell| {
+        cell.borrow()
+            .missions
+            .get(&(world_id, mission_id))
+            .and_then(|m| m.members.iter().find(|(i, _, _)| *i == msd_idx).map(|(_, _, g)| *g))
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, group as i64);
+    1
+});
+
+// `GetPMParam(mission_id, msd_idx, param_idx)` (`0x08148380`).
+lua_cb!(cb_get_pm_param, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msd_idx = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as usize;
+    let param_idx = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let world_id = ctx.player.world;
+    let val = LUA_WORLD_SNAPSHOT.with(|cell| {
+        cell.borrow()
+            .missions
+            .get(&(world_id, mission_id))
+            .and_then(|m| m.member_params.get(&msd_idx).copied())
+            .map(|(p1, p2)| match param_idx {
+                1 => p1,
+                2 => p2,
+                _ => 0,
+            })
+            .unwrap_or(0)
+    });
+    (lib.pushinteger)(l, val as i64);
+    1
+});
+
+// `SetPMParam(mission_id, msd_idx, param_idx, value)` (`0x081486b0`).
+lua_cb!(cb_set_pm_param, |ctx, lib, l| {
+    let mission_id = (lib.tointegerx)(l, 1, ptr::null_mut()).max(0) as u32;
+    let msd_idx = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as usize;
+    let param_idx = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    let val = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    if mission_id > 0 && msd_idx > 0 && (param_idx == 1 || param_idx == 2) {
+        ctx.outcome.mission_ops.push(MissionOp::SetParam {
+            world_id: ctx.player.world,
+            mission_id,
+            msd_idx,
+            param_idx,
+            val,
+        });
+    }
+    0
+});
+

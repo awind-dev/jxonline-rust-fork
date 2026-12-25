@@ -666,6 +666,12 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         Some((i + 1, pid, mem.group))
                     })
                     .collect();
+                let member_params: HashMap<usize, (i32, i32)> = m
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| slot.as_ref().map(|mem| (i + 1, (mem.param1, mem.param2))))
+                    .collect();
                 let timers = m
                     .timers
                     .iter()
@@ -679,6 +685,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         values: m.values.to_vec(),
                         strings: m.strings.clone(),
                         members,
+                        member_params,
                         timers,
                     },
                 )
@@ -911,6 +918,17 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                             msgs.push((acct_name.to_string(), format!("msg {msg}\n")));
                         }
                     }
+                    crate::lua_vm::MissionOp::SetParam {
+                        world_id,
+                        mission_id,
+                        msd_idx,
+                        param_idx,
+                        val,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.set_param(*msd_idx, *param_idx, *val);
+                        }
+                    }
                 }
             }
             for (wid, mid) in close_after_hook {
@@ -956,6 +974,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                 crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
                     if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
                         n.script = script.clone();
+                    }
+                }
+                crate::lua_vm::NpcOp::Hide { world_id, name, frames } => {
+                    for n in npcs.iter_mut() {
+                        if n.world == *world_id && n.name == *name {
+                            if *frames == 0 {
+                                n.state = NpcState::Stand;
+                            } else {
+                                n.state = NpcState::Dead {
+                                    death_tick: now.saturating_sub(46),
+                                    revive_at: now.saturating_add(*frames),
+                                };
+                                n.aggro = None;
+                            }
+                        }
                     }
                 }
                 crate::lua_vm::NpcOp::Add {

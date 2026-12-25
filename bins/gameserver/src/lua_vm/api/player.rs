@@ -521,3 +521,12 @@ lua_cb!(cb_get_player_rev, |ctx, lib, l| {
     2
 });
 
+// `AddLeadExp(amount)` (`0x08123270`): adds leadership experience to the player.
+lua_cb!(cb_add_lead_exp, |ctx, lib, l| {
+    let amount = (lib.tointegerx)(l, 1, ptr::null_mut()) as i64;
+    if amount > 0 {
+        let _ = ctx.player.stats.add_lead_exp(amount, ctx.tables);
+    }
+    0
+});
+

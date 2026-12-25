@@ -2106,6 +2106,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         values: vec![0; 10],
         strings: HashMap::new(),
         members: vec![(1, 111, 1), (2, 222, 2), (3, 333, 1)],
+        member_params: HashMap::from([(2, (42, 7))]),
         timers: vec![(20, 180)],
     };
     ms.values[2] = 77;
@@ -2166,6 +2167,14 @@ local idx2, pid2 = GetNextPlayer(10, idx, 1)
 assert(idx2 == 3 and pid2 == 333)
 assert(PIdx2MSDIdx(10, 222) == 2)
 assert(MSDIdx2PIdx(10, 2) == 222)
+assert(GetMSIdxGroup(10, 2) == 2)
+assert(GetPMParam(10, 2, 1) == 42)
+assert(GetPMParam(10, 2, 2) == 7)
+SetPMParam(10, 2, 1, 99)
+HideNpc("Tướng Quân Nam Tống", 1000)
+assert(NpcIdx2PIdx(55) == 55)
+assert(NpcIdx2PIdx(0) == 0)
+AddLeadExp(500)
 Msg2MSAll(10, "all")
 Msg2MSGroup(10, "grp", 1)
 CloseMission(10)
@@ -2207,8 +2216,9 @@ end
     assert_eq!(ctx.player.stats.death_script, r"\script\death.lua");
     assert!(ctx.outcome.timer_changed);
     assert_eq!(ctx.outcome.put_messages, vec!["hello_banner".to_string()]);
-    assert_eq!(ctx.outcome.npc_ops.len(), 5);
-    assert_eq!(ctx.outcome.mission_ops.len(), 8);
+    assert_eq!(ctx.outcome.npc_ops.len(), 6);
+    assert_eq!(ctx.outcome.mission_ops.len(), 9);
+    assert!(ctx.player.stats.lead_exp >= 500);
 }
 
 #[test]
