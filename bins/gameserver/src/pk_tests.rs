@@ -666,6 +666,63 @@ fn kunlun_630_real_data_pve_and_pvp_350() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn player_stagger_uses_hurt_frame_of_base_value_ini_297() {
+    let t = tables();
+    assert_eq!(t.hurt_frame, 12);
+    let eval = EvaluatedSkillDamage { phys_dmg: 100, do_hurt: 100, ..Default::default() };
+    // HurtFrame * (100 - HitRecover) / 100; the base HitRecover of a player is 0.
+    for (recover, frames) in [(0, 12), (40, 7), (99, 1), (100, 0)] {
+        let target = || {
+            let mut b = person(&t, "B", 2, 1);
+            let mut worn = item(9299, 0);
+            worn.magic = vec![crate::item::MagicLine { attr_id: 113, val: recover, param3: 0 }];
+            b.stats.equipped[2] = Some(worn);
+            b
+        };
+        let (mut pvp, mut pve) = (Vec::new(), Vec::new());
+        for seed in 0..64 {
+            let (mut a, mut b) = (person(&t, "A", 1, 1), target());
+            strike(&t, &mut a, "a", &mut b, "b", &Blow { seed, ..blow(&eval) });
+            pvp.push(b.status.hurt_until.saturating_sub(100));
+            let mut b = target();
+            crate::combat::apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "b", &mut b, &t, &mut Vec::new(), &std::sync::atomic::AtomicU32::new(1),
+                &HashMap::new(), &eval, false, false, seed,
+            );
+            pve.push(b.status.hurt_until.saturating_sub(100));
+        }
+        for (name, mut got) in [("pvp", pvp), ("pve", pve)] {
+            got.sort_unstable();
+            got.dedup();
+            let want = if frames == 0 { vec![0] } else { vec![0, frames] };
+            assert_eq!(got, want, "{name} HitRecover {recover}");
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn level_resistances_and_speeds_survive_a_save_and_reload_297() {
+    let t = tables();
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).expect("server data");
+    let catalog = crate::item::ItemCatalog::load(&root);
+    let mut a = person(&t, "A", 1, 1);
+    for level in [77, 33] {
+        a.stats.set_level(level, &t);
+        let json = serde_json::to_string(&a.to_role_data("a")).unwrap();
+        let data = serde_json::from_str(&json).unwrap();
+        let b = Role::from_role_data(&data, &t, &catalog, &HashMap::new(), (20, 50_000, 100_000));
+        assert_eq!(b.stats.level, level);
+        assert_eq!(b.stats.resistances(&t), a.stats.resistances(&t));
+        assert_eq!(b.stats.resistances(&t).2, 25 * level / 100);
+        for skill in [53, 912] {
+            assert_eq!(b.stats.attack_interval_ms(&t, skill), 1000);
+        }
+    }
+}
+
+#[test]
 fn tianren_six_curse_helpers_wired_into_pvp_and_combat_284() {
     use crate::player::{AttackRatingSnapshot, EvaluatedCurse};
 
@@ -708,7 +765,7 @@ fn tianren_six_curse_helpers_wired_into_pvp_and_combat_284() {
     b6.status.apply_curse(100, &EvaluatedCurse { skill_id: 364, duration_frames: 200, hit_recover_v: -50, ..Default::default() });
     let hurt_eval = EvaluatedSkillDamage { phys_dmg: 500, do_hurt: 100, is_outer: true, ..Default::default() };
     let _ = strike_detailed(&t, &mut a6, "a6", &mut b6, "b6", &blow(&hurt_eval)).unwrap();
-    assert_eq!(b6.status.hurt_until, 100 + 15, "10 * (100 - (-50)) / 100 = 15 frames");
+    assert_eq!(b6.status.hurt_until, 100 + 18, "12 * (100 - (-50)) / 100 = 18 frames");
 
     // 5. `curse_ar_pct` lowers AttackRatingSnapshot (`137` Ảo Ảnh Phi Hồ).
     let mut st = crate::combat::CombatStatus::default();

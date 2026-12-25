@@ -455,7 +455,7 @@ pub fn strike_detailed(
     {
         target
             .status
-            .try_do_hurt(now, 10, tb.hit_recover + target.status.curse_hit_recover_v(now), false, seed ^ 0x4855_5254);
+            .try_do_hurt(now, tables.hurt_frame, tb.hit_recover + target.status.curse_hit_recover_v(now), false, seed ^ 0x4855_5254);
     }
     if roll_knockback(eval.knockback_pct, seed ^ 0x4B42) {
         let dx = target.x - attacker.x;

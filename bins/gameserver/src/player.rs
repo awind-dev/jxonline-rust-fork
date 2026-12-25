@@ -49,6 +49,24 @@ impl Default for SeriesGrowth {
     }
 }
 
+impl SeriesGrowth {
+    /// Base resistance `[phys, cold, light, fire, poison]` at `level` (`KPlayer::SetBaseResistData` `0x080c5210`).
+    pub fn base_resistances(&self, level: i32) -> [i32; 5] {
+        [self.physics_res, self.cold_res, self.light_res, self.fire_res, self.poison_res]
+            .map(|per_100_levels| resist_at_level(per_100_levels, level))
+    }
+}
+
+/// `KLevelAdd::GetFireResist` (`0x080db5a0`) and its four siblings: `table * level / 100`, rounded toward zero.
+/// A negative value stops falling at level 120, and a level outside `1..=200` gives 0.
+fn resist_at_level(per_100_levels: i32, level: i32) -> i32 {
+    if !(1..=MAX_LEVEL).contains(&level) {
+        return 0;
+    }
+    let level = if per_100_levels < 0 { level.min(120) } else { level };
+    per_100_levels * level / 100
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttackRatingSnapshot {
     pub base: i64,
@@ -1361,6 +1379,8 @@ pub struct PlayerTables {
     pub run_speed: i32,
     pub attack_frame: i32,
     pub cast_frame: i32,
+    /// `BaseValue.ini` `HurtFrame`: base stagger length of a player (`KNpc::Load` `0x080a0d40`).
+    pub hurt_frame: i32,
     pub level_exp: Vec<i32>,
     pub series: [SeriesGrowth; 5],
     pub skills: HashMap<u16, SkillDef>,
@@ -1397,7 +1417,7 @@ pub fn action_total_frames(base_frame: i32, speed: i32) -> i32 {
 
 impl PlayerTables {
     pub fn load(root: &DataRoot) -> Self {
-        let (walk_speed, run_speed, attack_frame, cast_frame) =
+        let (walk_speed, run_speed, attack_frame, cast_frame, hurt_frame) =
             match root.read_text(r"\settings\npc\player\BaseValue.ini") {
                 Ok(txt) => {
                     let ini = IniFile::parse(&txt);
@@ -1406,9 +1426,10 @@ impl PlayerTables {
                         ini.get_int("Common", "RunSpeed", 10).max(1),
                         ini.get_int("Common", "AttackFrame", 18).max(1),
                         ini.get_int("Common", "CastFrame", 18).max(1),
+                        ini.get_int("Common", "HurtFrame", 12).max(1),
                     )
                 }
-                Err(_) => (5, 10, 18, 18),
+                Err(_) => (5, 10, 18, 18, 12),
             };
 
         let mut level_exp = Vec::new();
@@ -1724,6 +1745,7 @@ impl PlayerTables {
             run_speed,
             attack_frame,
             cast_frame,
+            hurt_frame,
             level_exp,
             series,
             skills,
@@ -3000,19 +3022,6 @@ impl CharacterStats {
         crate::combat::apply_poison_or_stun_time_reduce(frames, self.compute_equip_bonuses().stun_reduce)
     }
 
-    /// `KNpc::DoHurt`: at `m_CurrentHitRecover >= 100` the hit never staggers; otherwise
-    /// `50 + recover * 50 / 100` is the percent chance to *skip* stagger (`return;` in C++),
-    /// and if staggered it lasts `hurt_frame * (100 - recover) / 100`.
-    pub fn no_hurt_chance_pct(&self) -> i32 {
-        let r = self.compute_equip_bonuses().hit_recover;
-        if r >= 100 { 100 } else { 50 + r.max(0) * 50 / 100 }
-    }
-
-    pub fn hurt_frames(&self, base_hurt_frame: i32) -> i32 {
-        let r = self.compute_equip_bonuses().hit_recover.clamp(0, 100);
-        base_hurt_frame * (100 - r) / 100
-    }
-
     pub fn attack_rating(&self) -> i32 {
         self.attack_rating_with(0)
     }
@@ -3211,26 +3220,28 @@ impl CharacterStats {
     /// Uncapped `(base_res, max_res)` per channel `[phys, cold, light, fire, poison]`
     /// so `mitigate_channel` can apply `seriesdamage_p` BEFORE capping (matching `KNpc::ReceiveDamage`).
     pub fn resistances_raw_and_max(&self, tables: &PlayerTables) -> [(i32, i32); 5] {
-        let g = &tables.series[(self.series as usize).min(4)];
+        let [phys, cold, light, fire, poison] =
+            tables.series[(self.series as usize).min(4)].base_resistances(self.level);
         let eb = self.compute_equip_bonuses();
         [
-            (g.physics_res + eb.rphy, (75 + eb.rphy_max).clamp(0, 95)),
-            (g.cold_res + eb.rcold, (75 + eb.rcold_max).clamp(0, 95)),
-            (g.light_res + eb.rlight, (75 + eb.rlight_max).clamp(0, 95)),
-            (g.fire_res + eb.rfire, (75 + eb.rfire_max).clamp(0, 95)),
-            (g.poison_res + eb.rpois, (75 + eb.rpois_max).clamp(0, 95)),
+            (phys + eb.rphy, (75 + eb.rphy_max).clamp(0, 95)),
+            (cold + eb.rcold, (75 + eb.rcold_max).clamp(0, 95)),
+            (light + eb.rlight, (75 + eb.rlight_max).clamp(0, 95)),
+            (fire + eb.rfire, (75 + eb.rfire_max).clamp(0, 95)),
+            (poison + eb.rpois, (75 + eb.rpois_max).clamp(0, 95)),
         ]
     }
 
     pub fn resistances(&self, tables: &PlayerTables) -> (i32, i32, i32, i32, i32) {
-        let g = &tables.series[(self.series as usize).min(4)];
+        let [phys, cold, light, fire, poison] =
+            tables.series[(self.series as usize).min(4)].base_resistances(self.level);
         let eb = self.compute_equip_bonuses();
         (
-            (g.physics_res + eb.rphy).clamp(-100, (75 + eb.rphy_max).clamp(0, 100)),
-            (g.cold_res + eb.rcold).clamp(-100, (75 + eb.rcold_max).clamp(0, 100)),
-            (g.light_res + eb.rlight).clamp(-100, (75 + eb.rlight_max).clamp(0, 100)),
-            (g.fire_res + eb.rfire).clamp(-100, (75 + eb.rfire_max).clamp(0, 100)),
-            (g.poison_res + eb.rpois).clamp(-100, (75 + eb.rpois_max).clamp(0, 100)),
+            (phys + eb.rphy).clamp(-100, (75 + eb.rphy_max).clamp(0, 100)),
+            (cold + eb.rcold).clamp(-100, (75 + eb.rcold_max).clamp(0, 100)),
+            (light + eb.rlight).clamp(-100, (75 + eb.rlight_max).clamp(0, 100)),
+            (fire + eb.rfire).clamp(-100, (75 + eb.rfire_max).clamp(0, 100)),
+            (poison + eb.rpois).clamp(-100, (75 + eb.rpois_max).clamp(0, 100)),
         )
     }
 
@@ -6361,13 +6372,76 @@ mod tests {
     }
 
     #[test]
+    fn resist_at_level_scales_and_rounds_toward_zero_297() {
+        // KLevelAdd::GetFireResist 0x080db5a0: table * level / 100.
+        for (per_100, level, want) in [
+            (25, 1, 0), (25, 3, 0), (25, 4, 1), (25, 7, 1), (25, 8, 2), (25, 50, 12), (25, 99, 24), (25, 100, 25),
+            (25, 120, 30), (25, 121, 30), (25, 124, 31), (25, 200, 50),
+            (-25, 3, 0), (-25, 4, -1), (-25, 7, -1), (-25, 99, -24), (-25, 120, -30), (-25, 124, -30), (-25, 200, -30),
+            (15, 6, 0), (15, 7, 1), (-15, 6, 0), (-15, 7, -1), (-15, 90, -13),
+            (0, 100, 0), (25, 0, 0), (25, -1, 0), (25, 201, 0), (-25, 201, 0),
+        ] {
+            assert_eq!(resist_at_level(per_100, level), want, "{per_100} at level {level}");
+        }
+    }
+
+    fn check_series_resistances(data: &str) {
+        let tables = PlayerTables::load(&DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(data)).unwrap());
+        assert_eq!((tables.attack_frame, tables.cast_frame, tables.hurt_frame), (18, 18, 12));
+        // [phys, cold, light, fire, poison] of Kim, Mộc, Thủy, Hỏa, Thổ.
+        let want = [
+            (1, [[0; 5]; 5]),
+            (10, [[0, 0, 0, -2, 2], [-1, 0, 2, 0, 0], [0, 0, -2, 2, 0], [1, -2, 0, 0, 0], [0, 2, 0, 0, -2]]),
+            (90, [[0, 0, 0, -22, 22], [-13, 0, 22, 0, 0], [0, 0, -22, 22, 0], [13, -22, 0, 0, 0], [0, 22, 0, 0, -22]]),
+            (100, [[0, 0, 0, -25, 25], [-15, 0, 25, 0, 0], [0, 0, -25, 25, 0], [15, -25, 0, 0, 0], [0, 25, 0, 0, -25]]),
+        ];
+        let mut stats = CharacterStats::new_wood(&tables);
+        for (level, rows) in want {
+            for (series, row) in rows.into_iter().enumerate() {
+                (stats.series, stats.level) = (series as u8, level);
+                let r = stats.resistances(&tables);
+                assert_eq!([r.0, r.1, r.2, r.3, r.4], row, "series {series} level {level}");
+                assert_eq!(stats.resistances_raw_and_max(&tables), row.map(|v| (v, 75)), "series {series} level {level}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn base_resistances_follow_the_client_table_297() {
+        check_series_resistances("../../data/client");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn base_resistances_follow_the_level_and_add_bonuses_before_the_cap_297() {
+        check_series_resistances("../../data/server");
+        let tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let mut stats = CharacterStats::new_wood(&tables);
+        let light = |s: &CharacterStats| s.resistances(&tables).2;
+        stats.set_level(100, &tables);
+        assert_eq!(light(&stats), 25);
+        // Magic attribute 103 is light resistance: 25 + 60 goes over the cap of 75, and level 40 brings it under it.
+        let mut worn = crate::pk::tests::item(9297, 0);
+        worn.magic = vec![crate::item::MagicLine { attr_id: 103, val: 60, param3: 0 }];
+        stats.equipped[2] = Some(worn);
+        assert_eq!(light(&stats), 75);
+        assert_eq!(stats.resistances_raw_and_max(&tables)[2], (85, 75));
+        stats.set_level(40, &tables);
+        assert_eq!(light(&stats), 70);
+        stats.set_level(41, &tables);
+        assert_eq!(light(&stats), 70);
+        stats.set_level(44, &tables);
+        assert_eq!(light(&stats), 71);
+    }
+
+    #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn status_time_reduction_and_hit_recover_follow_knpc_formulas() {
         let root = DataRoot::open("../../data/server").unwrap();
         let tables = PlayerTables::load(&root);
         let mut stats = CharacterStats::new_wood(&tables);
         assert_eq!(stats.freeze_frames_after_reduce(60), 60);
-        assert_eq!(stats.no_hurt_chance_pct(), 50);
         let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
         stats.equipped[2] = Some(ItemInstance {
@@ -6414,8 +6488,7 @@ mod tests {
         assert_eq!(stats.freeze_frames_after_reduce(60), 45);
         assert_eq!(stats.poison_frames_after_reduce(60), 30);
         assert_eq!(stats.stun_frames_after_reduce(60), 54);
-        assert_eq!(stats.no_hurt_chance_pct(), 70);
-        assert_eq!(stats.hurt_frames(10), 6);
+        assert_eq!(stats.compute_equip_bonuses().hit_recover, 40);
     }
 
     #[test]
