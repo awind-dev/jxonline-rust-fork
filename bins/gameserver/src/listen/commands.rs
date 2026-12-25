@@ -1775,6 +1775,14 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                     "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                 );
             }
+            let tgt = crate::player::SkillTarget::Entity {
+                is_player: true,
+                is_dialoger: false,
+                relation: crate::player::SkillRelation::Enemy,
+            };
+            if let Err(code) = d.check_target(tgt) {
+                return format!("fail {code}\n");
+            }
         }
     }
     let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
@@ -1839,6 +1847,80 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     let is_pure_curse =
         is_curse_skill && eval.phys_dmg <= 0 && eval.elem_dmg <= 0 && eval.poison_dmg <= 0;
     let is_basic = CharacterStats::is_basic_attack(skill_id);
+
+    // Unified PvP missile path (`#253`): configured missile skills fly through `combat_tick.rs`
+    // and emit `mnew`/`mend` identically to PvE, colliding via `pk::can_attack` + `pk::strike`.
+    if !is_basic && !is_pure_curse && !is_curse_skill {
+        let resolved_missile = sdef
+            .filter(|d| d.uses_server_missiles())
+            .map(|d| {
+                let root = world.root.lock().expect("root");
+                d.resolved_at_level(&root, skill_lv)
+            })
+            .filter(|d| d.uses_server_missiles());
+        if let Some(resolved) = resolved_missile {
+            let (worn, notices) =
+                attacker.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
+            if worn {
+                attacker.inv_dirty = true;
+                attacker.pending_msgs.extend(notices);
+            }
+            let (a_x, a_y, t_x, t_y) = (attacker.x, attacker.y, target.x, target.y);
+            let a_world = attacker.world;
+            let a_dir = if t_x != a_x || t_y != a_y {
+                dir8_from_delta((t_x - a_x) as f32, (t_y - a_y) as f32 * 0.5)
+            } else {
+                attacker.dir
+            };
+            attacker.dir = a_dir;
+            let a_dur_ms = attacker
+                .stats
+                .attack_interval_ms(&world.player_tables, skill_id)
+                .clamp(180, 1200) as u32;
+            let a_act = action_kind_for_skill(&world.player_tables, skill_id);
+            let attacker_hash = crate::team::fnv1a(attacker_name);
+            let player_ar = attacker.stats.attack_rating();
+            let prev_temps =
+                [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
+            let uses_ar = resolved.is_use_ar;
+            attacker.stat_dirty = true;
+            let mut out = String::new();
+            flush_pending(attacker, &world.player_tables, &mut out);
+            out.push_str(&format!("ok attack {target_hash}\n"));
+            let cast_line = format!(
+                "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y} srv\n"
+            );
+            push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
+            drop(accounts);
+            spawn_skill_missiles(
+                world,
+                attacker_name,
+                a_world,
+                skill_id,
+                a_x,
+                a_y,
+                a_x,
+                a_y,
+                t_x,
+                t_y,
+                None,
+                skill_lv,
+                &resolved,
+                player_ar,
+                seed,
+                uses_ar,
+                eval.phys_dmg,
+                eval.elem_dmg,
+                eval.elem,
+                &eval,
+                prev_temps,
+                0,
+                now,
+            );
+            return out;
+        }
+    }
+
     let blow = crate::pk::Blow {
         eval: &eval,
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },
@@ -1854,7 +1936,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
         crate::pk::strike(&world.player_tables, attacker, attacker_name, target, &target_key, &blow)
     };
     let dmg = struck.unwrap_or(0);
-    if struck.is_some() && !is_pure_curse {
+    if struck.is_some() && !is_pure_curse && crate::player::roll_skill_exp_gain(seed) {
         let leveled = sdef.and_then(|d| {
             let root = world.root.lock().expect("root");
             let gain = d.skill_exp_gain_at_level(&root, skill_lv);
@@ -2992,6 +3074,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail cast <skill_id>\n".to_string();
             };
+            let ground_xy = match (parts.next(), parts.next()) {
+                (Some(xs), Some(ys)) => match (xs.parse::<i32>(), ys.parse::<i32>()) {
+                    (Ok(x), Ok(y)) => Some((x, y)),
+                    _ => return "fail bad_coords\n".to_string(),
+                },
+                _ => None,
+            };
             if crate::player::is_trap_skill(skill_id) {
                 return lay_trap(world, &name, skill_id);
             }
@@ -3019,6 +3108,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                     );
                 }
+                if ground_xy.is_some() {
+                    if let Err(code) = d.check_target(crate::player::SkillTarget::Coord) {
+                        return format!("fail {code}\n");
+                    }
+                }
             }
             let attribs = sdef.map(|d| skill_attribs(world, d, lv)).unwrap_or_default();
             // `skill_cost_v` in the skill's Lua is the mana cost of the original.
@@ -3028,6 +3122,124 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             if role.stats.mana < mana_cost {
                 return "fail no_mana\n".to_string();
+            }
+            if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
+                if role.stats.fight_state == 0 {
+                    return "fail safe_zone\n".to_string();
+                }
+                let resolved = {
+                    let root = world.root.lock().expect("root");
+                    d.resolved_at_level(&root, lv)
+                };
+                if resolved.checks_cast_range(false) {
+                    let max_range = {
+                        let root = world.root.lock().expect("root");
+                        world.player_tables.skill_range_at_level(&root, skill_id, lv) as f64 + 64.0
+                    };
+                    if scene_dist(tx, ty, role.x, role.y) > max_range {
+                        return "fail too_far\n".to_string();
+                    }
+                }
+                let now_instant = Instant::now();
+                let min_interval_ms = (role
+                    .stats
+                    .attack_interval_ms(&world.player_tables, skill_id)
+                    * 85
+                    / 100)
+                    .max(150);
+                if let Some(last) = role.last_attack_at {
+                    if now_instant.duration_since(last).as_millis() < min_interval_ms {
+                        return "fail too_fast\n".to_string();
+                    }
+                }
+                role.last_attack_at = Some(now_instant);
+                let now = world.frames.load(Ordering::Relaxed);
+                let prev_temps =
+                    [28, 29, 30].map(|k| role.stats.task_temps.get(&k).copied().unwrap_or(0));
+                let (cx, cy, cworld) = (role.x, role.y, role.world);
+                let cdir = if tx != cx || ty != cy {
+                    dir8_from_delta((tx - cx) as f32, (ty - cy) as f32 * 0.5)
+                } else {
+                    role.dir
+                };
+                role.dir = cdir;
+                let cdur = role
+                    .stats
+                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .clamp(180, 1200) as u32;
+                let player_ar = role.stats.attack_rating();
+                let seed = now ^ ((skill_id as u64) << 12) ^ (tx as u64);
+                let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
+                let eval_dmg = {
+                    let root = world.root.lock().expect("root");
+                    let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                        &root,
+                        Some(&world.player_tables),
+                        &boosted,
+                        Some(&resolved),
+                        skill_id,
+                        base_dmg,
+                        lv,
+                        role.stats.energy,
+                        Some(role.stats.equipped_weapon_code()),
+                        seed ^ 0x5A5A,
+                    );
+                    role.stats.snapshot_equip_elem_damage(&mut ev);
+                    ev
+                };
+                let (worn, notices) =
+                    role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
+                if worn {
+                    role.inv_dirty = true;
+                    role.pending_msgs.extend(notices);
+                }
+                role.stats.mana -= mana_cost;
+                if role.stats.move_state == MoveState::Sit {
+                    role.stats.move_state = MoveState::Stand;
+                }
+                role.last_combat_tick = now;
+                role.stat_dirty = true;
+                let mut out = String::new();
+                flush_pending(role, &world.player_tables, &mut out);
+                out.push_str(&format!(
+                    "{}ok cast {skill_id}\n",
+                    role.stats.stat_line(&world.player_tables)
+                ));
+                let caster_hash = crate::team::fnv1a(&name);
+                let aact = action_kind_for_skill(&world.player_tables, skill_id);
+                let cast_line = format!(
+                    "pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {tx} {ty} srv\n"
+                );
+                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+                drop(accounts);
+                // No `add_skill_exp_with_root` on ground cast: EXP is only awarded on actual hit (60% roll).
+                spawn_skill_missiles(
+                    world,
+                    &name,
+                    cworld,
+                    skill_id,
+                    cx,
+                    cy,
+                    cx,
+                    cy,
+                    tx,
+                    ty,
+                    None,
+                    lv,
+                    &resolved,
+                    player_ar,
+                    seed,
+                    resolved.is_use_ar,
+                    eval_dmg.phys_dmg,
+                    eval_dmg.elem_dmg,
+                    eval_dmg.elem,
+                    &eval_dmg,
+                    prev_temps,
+                    0,
+                    now,
+                );
+                return out;
             }
             let is_aura = sdef.is_some_and(|d| d.is_aura);
             let resolved_ring = sdef.filter(|d| !is_aura && d.target_enemy).and_then(|d| {
@@ -3096,6 +3308,21 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.last_combat_tick = now;
                 role.stat_dirty = true;
 
+                let resolved = d.clone();
+                let mut out = String::new();
+                flush_pending(role, &world.player_tables, &mut out);
+                out.push_str(&format!(
+                    "{}ok cast {skill_id}\n",
+                    role.stats.stat_line(&world.player_tables)
+                ));
+                let caster_hash = crate::team::fnv1a(&name);
+                let aact = action_kind_for_skill(&world.player_tables, skill_id);
+                let srv = if resolved.uses_server_missiles() { " srv" } else { "" };
+                let cast_line =
+                    format!("pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}{srv}\n");
+                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+                // Release `accounts` before spawning: `spawn_skill_missiles` locks it to push `mnew`.
+                drop(accounts);
                 spawn_ring_missiles(
                     world,
                     &name,
@@ -3104,7 +3331,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     cx,
                     cy,
                     lv,
-                    d,
+                    &resolved,
                     player_ar,
                     seed,
                     uses_ar,
@@ -3115,19 +3342,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     prev_temps,
                     now,
                 );
-
-                let mut out = String::new();
-                flush_pending(role, &world.player_tables, &mut out);
-                out.push_str(&format!(
-                    "{}ok cast {skill_id}\n",
-                    role.stats.stat_line(&world.player_tables)
-                ));
-                let caster_hash = crate::team::fnv1a(&name);
-                let aact = action_kind_for_skill(&world.player_tables, skill_id);
-                let cast_line =
-                    format!("pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
-                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
-                drop(accounts);
                 return out;
             }
             let msg = if is_aura {
@@ -3252,6 +3466,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         role.active_aura = None;
                         let ids = active_visual_state_ids(role, &world.player_tables, now);
                         ("ok aura 0\n".to_string(), role.world, format!("pcurse {self_hash} {}\n", format_curses_field(&ids)))
+                    } else if let Some(err_msg) = sdef.and_then(|d| d.check_horse(role.stats.horse).err()) {
+                        return format!("msg {err_msg}\nfail horse_limit\n");
+                    } else if let Some(req_wp) = sdef.and_then(|d| d.check_weapon(role.stats.equipped_weapon_code()).err()) {
+                        return format!(
+                            "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                        );
                     } else {
                         let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
                         role.active_aura = Some((skill_id, lv));
@@ -3385,6 +3605,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                             );
                         }
+                        let tgt = crate::player::SkillTarget::Entity {
+                            is_player: false,
+                            is_dialoger: false,
+                            relation: crate::player::SkillRelation::Enemy,
+                        };
+                        if let Err(code) = d.check_target(tgt) {
+                            return format!("fail {code}\n");
+                        }
                     }
                 }
                 let mana_cost = if CharacterStats::is_basic_attack(skill_id) {
@@ -3462,8 +3690,15 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .clamp(180, 1200) as u32;
                 let aact = action_kind_for_skill(&world.player_tables, skill_id);
                 let caster_hash = crate::team::fnv1a(&name);
-                // `srv`: this cast has real missiles, which the client draws from `mnew`.
-                let srv = if crate::player::is_server_drawn_skill(skill_id) { " srv" } else { "" };
+                let missile = sdef
+                    .filter(|d| !CharacterStats::is_basic_attack(skill_id) && d.uses_server_missiles())
+                    .map(|d| {
+                        let root = world.root.lock().expect("root");
+                        d.resolved_at_level(&root, skill_lv)
+                    })
+                    .filter(|d| d.uses_server_missiles());
+                // `srv`: send the same decision to the client that the server uses to spawn missiles.
+                let srv = if missile.is_some() { " srv" } else { "" };
                 pending_cast_push = Some((
                     tworld,
                     format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
@@ -3525,19 +3760,103 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let uses_ar = CharacterStats::is_basic_attack(skill_id)
                     || sdef.is_some_and(|d| d.is_use_ar);
 
+                // `SkillStyle == 1` melee skills (`KNpc::CastMeleeSkill` `0x0809bfa0`):
+                // `ChildSkillId` points to a child skill in `Skills.txt`. Deduct mana once and
+                // schedule independent child-skill strikes at the parent skill's level.
+                if let Some(d) = sdef.filter(|d| !CharacterStats::is_basic_attack(skill_id) && d.skill_style == 1) {
+                    if let Some(child) = d.melee_child_skill(&world.player_tables) {
+                        drop(npcs);
+                        let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
+                        let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                        if abraded {
+                            role.inv_dirty = true;
+                            role.pending_msgs.extend(notices);
+                        }
+                        let mut strikes = Vec::new();
+                        let base_seed = now ^ ((npc_id as u64) << 12) ^ ((skill_id as u64) << 4) ^ (ax as u64);
+                        match d.missles_form {
+                            // `DoManyAttack` (`0x0809bb10`) / `OnManyAttack` (`0x0809c680`).
+                            12 => {
+                                let count = d.child_skill_num.max(1) as usize;
+                                let mut fire_tick = now;
+                                for step in 0..count {
+                                    let wait = d.melee_step_frames(step, base_seed ^ step as u64) as u64;
+                                    fire_tick += wait;
+                                    strikes.push(PendingMeleeStrike {
+                                        acct: name.clone(),
+                                        world_id: tworld,
+                                        child_skill_id: child.id,
+                                        skill_lv,
+                                        target_npc_id: npc_id,
+                                        aim_x: tx,
+                                        aim_y: ty,
+                                        fire_tick,
+                                        seed: base_seed ^ ((step as u64).wrapping_mul(0x9E37_79B9)),
+                                    });
+                                }
+                            }
+                            // `DoBlurAttack` (`0x0809bed0`) / `OnSpecial1` (`0x0809cae0`): fires at 60% frame.
+                            8 => {
+                                let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
+                                let total = ((interval_ms * 18) / 1000).max(1);
+                                let delay = ((total * 60 + 99) / 100).max(1) as u64;
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + delay,
+                                    seed: base_seed,
+                                });
+                            }
+                            // `OnRunAttack` (`0x0809b880`): waits `GetMissleGenerateTime(0) + 2` frames.
+                            11 => {
+                                let delay = d.missle_generate_time(0, base_seed) as u64 + 2;
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + delay,
+                                    seed: base_seed,
+                                });
+                            }
+                            _ => {
+                                strikes.push(PendingMeleeStrike {
+                                    acct: name.clone(),
+                                    world_id: tworld,
+                                    child_skill_id: child.id,
+                                    skill_lv,
+                                    target_npc_id: npc_id,
+                                    aim_x: tx,
+                                    aim_y: ty,
+                                    fire_tick: now + 1,
+                                    seed: base_seed,
+                                });
+                            }
+                        }
+                        role.stat_dirty = true;
+                        let mut out = String::new();
+                        flush_pending(role, &world.player_tables, &mut out);
+                        out.push_str(&format!("ok attack {npc_id}\n"));
+                        drop(accounts);
+                        if let Some((pw, pline)) = pending_cast_push {
+                            push_to_world_others(world, "", pw, &pline);
+                        }
+                        world.pending_melee.lock().expect("pending_melee").extend(strikes);
+                        return out;
+                    }
+                }
+
                 // Persistent areas and moving missiles share the server tick path.
-                if let Some(d) = sdef.filter(|d| {
-                    !CharacterStats::is_basic_attack(skill_id)
-                        && (d.uses_server_missiles()
-                            || (d.child_skill_id > 0
-                                && crate::player::is_target_zone_skill(skill_id)
-                                && !d.client_send))
-                }) {
+                if let Some(resolved) = missile {
                     drop(npcs);
-                    let resolved = {
-                        let root = world.root.lock().expect("root");
-                        d.resolved_at_level(&root, skill_lv)
-                    };
                     let abrade_seed = now ^ ((npc_id as u64) << 12) ^ (role.x as u64) ^ 0x4142_5241;
                     let (abraded, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
                     if abraded {
@@ -3650,21 +3969,23 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             elem,
                             seed ^ 0xC817,
                         );
-                        if let Some(dsdef) = sdef {
-                            let leveled = {
-                                let root = world.root.lock().expect("root");
-                                let gain = dsdef.skill_exp_gain_at_level(&root, skill_lv);
-                                role.stats.add_skill_exp_with_root(
-                                    skill_id,
-                                    gain,
-                                    &world.player_tables,
-                                    &root,
-                                )
-                            };
-                            if let Some((new_lv, true)) = leveled {
-                                role.pending_msgs
-                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                                role.stat_dirty = true;
+                        if crate::player::roll_skill_exp_gain(seed ^ 0xC817) {
+                            if let Some(dsdef) = sdef {
+                                let leveled = {
+                                    let root = world.root.lock().expect("root");
+                                    let gain = dsdef.skill_exp_gain_at_level(&root, skill_lv);
+                                    role.stats.add_skill_exp_with_root(
+                                        skill_id,
+                                        gain,
+                                        &world.player_tables,
+                                        &root,
+                                    )
+                                };
+                                if let Some((new_lv, true)) = leveled {
+                                    role.pending_msgs
+                                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                    role.stat_dirty = true;
+                                }
                             }
                         }
                         npc.record_damage(&atk_key, dmg);

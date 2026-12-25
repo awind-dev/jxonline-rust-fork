@@ -757,6 +757,8 @@ pub(crate) struct World {
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
     pub(crate) missiles: Mutex<Vec<ActiveMissile>>,
+    /// Scheduled child-skill strikes for `SkillStyle == 1` melee skills (`CastMeleeSkill` `0x0809bfa0`).
+    pub(crate) pending_melee: Mutex<Vec<PendingMeleeStrike>>,
     /// Traps on the ground by missile id, for players who come to the map later.
     pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// (world, cell gx, cell gy) -> trap script ID
@@ -907,6 +909,7 @@ pub fn serve(
         missions: Mutex::new(mission_mgr),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
+        pending_melee: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
     });
     #[cfg(unix)]
@@ -1114,6 +1117,7 @@ pub fn serve(
                 finalize_background_npc_death(&world, now, ev);
             }
             tick_projectiles(&world, now);
+            tick_pending_melee(&world, now);
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
