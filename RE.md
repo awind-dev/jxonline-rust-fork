@@ -1395,6 +1395,7 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KBuySell::Buy(int, int, int, int, int, int)` | `0x081fe950` | Chỉ bán món nằm trong cửa hàng đang mở (`buysell.txt`), tính giá theo `KGoods::GetPrice`. | `listen/commands.rs` (`buy`) |
 | `KGoods::GetPrice(CurrencyType)` | `0x082050e0` | Trả về giá bán của mặt hàng trong `goods.txt` (khi cột giá trống thì rơi về giá gốc của vật phẩm). | `item.rs` (`resolve_good_price`), `listen/commands.rs` (`buy` nhánh thuốc) |
 | `KBuySell::AddGoodsToPlayer(...)` | `0x081fc3c0` | Gọi `KItemSet::Add(pGoods, -1, ...)` giữ nguyên giá gốc của `KItem` từ bảng vật phẩm, không ghi đè bằng giá cửa hàng. | `item.rs` (`make_good_instance` đặt `ItemInstance.price = tpl.price`) |
+| `KBuySell::Sell(int, int, int)` | `0x081fbd50` | Kiểm tra sở hữu, `m_FightMode == 0`, không phải vật phẩm nhiệm vụ (`nItemGenre != 4`), không khóa/cấm bán và khớp cửa hàng `m_nBuyIdx`. Tính giá `KItem::GetPrice(pItem) / 4` (chia nguyên có dấu về 0, không ép tối thiểu 1). Bản gốc luôn gọi `KItemList::Remove` + `KItemSet::Remove` để bán cả chồng. Mở rộng Rust (`#475`): hỗ trợ `sell <uid> <qty>` qua cờ `shop_open <id> sell_qty=1`, tính tiền theo đúng số lượng bán `(price * qty) / 4`, chỉ xóa vật phẩm khi bán hết. | `item.rs` (`sell_price_for_qty`), `listen/commands.rs` (`sell`, `shop_open`) |
 
 ---
 

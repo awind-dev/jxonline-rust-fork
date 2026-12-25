@@ -358,10 +358,15 @@ impl ItemInstance {
 
     /// Mirrors `KBuySell::Sell` (`0x081fbd50`): `KItem::GetPrice` (`price * count`) / 4, no min 1.
     pub fn sell_price(&self) -> i32 {
+        self.sell_price_for_qty(self.count)
+    }
+
+    /// Compute sell price for `qty` units using the same rounding rule as `KBuySell::Sell` (`#353`, `#475`).
+    pub fn sell_price_for_qty(&self, qty: u16) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        self.price.max(0).saturating_mul(self.count.max(1) as i32) / BUY_SELL_SCALE
+        self.price.max(0).saturating_mul(qty.max(1) as i32) / BUY_SELL_SCALE
     }
 
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
@@ -3551,6 +3556,27 @@ mod tests {
         assert_eq!(it.sell_price(), 0);
         it.count = 10;
         assert_eq!(it.sell_price(), 7);
+    }
+
+    #[test]
+    fn sell_price_for_qty_rounds_low_price_items_475() {
+        let mut it = ItemCatalog::make_horse(1, "test", 1, "a.spr");
+        it.genre = 1; // sellable potion/misc
+        it.count = 10;
+        it.price = 1;
+        assert_eq!(it.sell_price(), 2); // 10 / 4
+        assert_eq!(it.sell_price_for_qty(1), 0);
+        assert_eq!(it.sell_price_for_qty(3), 0);
+        assert_eq!(it.sell_price_for_qty(4), 1);
+        assert_eq!(it.sell_price_for_qty(7), 1);
+        it.price = 3;
+        assert_eq!(it.sell_price(), 7); // 30 / 4
+        assert_eq!(it.sell_price_for_qty(1), 0);
+        assert_eq!(it.sell_price_for_qty(2), 1);
+        assert_eq!(it.sell_price_for_qty(3), 2);
+        assert_eq!(it.sell_price_for_qty(10), 7);
+        it.genre = ITEM_GENRE_QUEST;
+        assert_eq!(it.sell_price_for_qty(10), 0);
     }
 
     #[test]
