@@ -2,6 +2,71 @@
 
 Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` và `gameserver`, nguồn gốc (`SHXT 2006` / `Server 6.0` / `Tự tạo`), và các nhóm dư thừa có thể dọn.
 
+## Đồng bộ nền nhiệm vụ Đường Môn (#255)
+
+`scripts/tangmen_data_manifest.json` liệt kê 78 script và 18 map: Giang Tân (20),
+Thanh Thành Sơn/Bạch Vân Động/Hưởng Thủy Động (21/22/24), Đường Môn và các phòng
+(25–36), phòng Thiên Nhẫn liên quan (49), chiến đấu Tế Tổ Sảnh (229).
+Map 229 được tham chiếu trực tiếp bằng `NewWorld` trong tmnpc08, có trong MapList
+client SHXT; không mở các map khác theo dữ liệu đời sau.
+
+```sh
+python3 scripts/sync_tangmen.py CLIENT_SHXT SERVER_60 --output data --check --report /tmp/tangmen-sources.json
+python3 scripts/sync_tangmen.py CLIENT_SHXT SERVER_60 --output data --report /tmp/tangmen-sources.json
+python3 -m unittest discover -s scripts -p test_sync_quest_data.py
+python3 -m unittest discover -s scripts -p test_sync_tangmen.py
+cargo test -p gameserver tangmen_manifest_maps_producers_and_two_way_traps
+```
+
+Đầu vào là cây **đã giải nén** bằng pak-export, có các đường dẫn `maps/`, `script/`.
+Đích cần runtime cơ bản với `server/settings/maplist.ini`, `server/maps/worldset.ini`
+và các thư viện Lua dùng chung. ID/thư mục map phải khớp manifest trước khi ghi.
+Phần giao dịch file/kiểm tra nguồn dùng module `scripts/sync_quest_data.py`;
+wrapper Đường Môn và Thiếu Lâm (`sync_shaolin.py`, manifest từ PR #349) chỉ chọn
+manifest, cùng gọi module này để các bản sửa encoding/kiểm tra không bị lặp.
+
+Ưu tiên `.wor`, geometry và script từ client SHXT. Client thiếu các script NPC,
+chiến đấu, obj/trap trong manifest nên chỉ những file thiếu mới lấy từ server 6.0;
+vùng `_Region_S.dat` cũng chỉ lấy server khi client thiếu. Thiếu vùng server thì
+báo lỗi và yêu cầu giải nén `maps.pak`; chỉ map có ID trong `client_only_maps`
+của manifest mới được dùng geometry client mà không có NPC/trap. Manifest Đường
+Môn không có ngoại lệ này. Phải thông báo người dùng
+tên file trước khi dựa vào nguồn server theo AGENTS.md. JSON báo cáo ghi từng tên,
+nguồn được chọn và SHA-256; `giữ nguyên đích` không được xem là chứng minh bản gốc.
+
+Manifest có đủ sáu producer Bạch Vân Động/Hưởng Thủy Động; các tmenemy07, tmnpc11,
+tmnpc13/14, ba tầng Trúc Tơ Động và `trnpc08.lua` của Thiên Nhẫn. Script dùng chung
+với Thiên Nhẫn/Võ Đang, `skills_table.lua` và các bản dịch/bản vá hiện có không bị
+ghi đè. Các Include ngoài manifest cần có sẵn trong runtime chuẩn bị trước;
+công cụ kiểm tra Include tĩnh cả trong hàm/cùng dòng với lệnh khác, bỏ qua chuỗi
+và chú thích, hỗ trợ literal có/không có ngoặc và chuỗi dài Lua. Đường dẫn động
+hoặc dạng đối số chưa hỗ trợ bị từ chối trước khi ghi; dependency tĩnh bị thiếu
+cũng bị từ chối. Công cụ chỉ tìm nguồn server khi thật sự cần, không chép cả
+thư mục sự kiện/skill đời sau để lấp dependency. Chưa chứng minh closure đệ quy
+của mọi Include hoặc đầy đủ callback bằng một lần kiểm kê tĩnh.
+
+Riêng `script/西南北区/唐门/祭祖厅/npc/tmnpc08/tmnpc08.lua` và
+`script/中原北区/天忍教/天忍教室内3/npc/trnpc08/trnpc08.lua` phải dùng bản đã sửa
+trong repo dữ liệu. Bản server 6.0 còn Include `script/task/150skilltask/g_task.lua`
+đời sau; không bổ sung thư viện skill 150 để làm kiểm kê đạt. Chuẩn bị hai bản
+đã sửa tại đích trước khi chạy công cụ; công cụ giữ nguyên file đích.
+
+Công cụ kiểm tra WorldSet theo section và ID không trùng; `.wor` ở cạnh thư mục
+vùng; header/bounds của container Region_C/Region_S; encoding UTF-8/BOM/GBK/TCVN3
+(dùng `convert_data_utf8.py`), `.wor` có BOM; đường
+dẫn hoa/thường. Kiểm tra xong toàn bộ mới ghi, rollback file mới khi lỗi có thể
+bắt được, giữ quyền WorldSet và phát hiện thay đổi đồng thời. Không chạy cùng lúc
+với người sửa runtime; dừng tiến trình đột ngột không phải giao dịch nguyên tử
+cho toàn bộ cây. `--check` không sửa runtime, báo cáo phải nằm ngoài cây dữ liệu.
+
+Kiểm chứng runtime ban đầu: 7.727 file, không có file cần bổ sung. Test Rust nạp
+18 map, kiểm tra NPC/obj producer tại map 22/24 và trnpc08 tại 49, cùng trap được
+đặt thật theo 13 cặp lối đi hai chiều (21↔22/24, 25↔26/29–36, 26↔27, 27↔28).
+Đây là kiểm tra dữ liệu/loader và kết nối trap, không phải thử đi toàn chuỗi trong
+client hoặc chứng minh mọi producer/callback đã chạy. Nội dung task 51/123/124,
+lọc menu/hook và phần thưởng thuộc các issue triển khai; không chuyển logic Lua
+sang Rust hoặc thay dữ liệu phái khác trong PR nền.
+
 ## Hồi quy nhập môn Ngũ Độc và phòng môn phái (#394)
 
 Test `sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step` chạy

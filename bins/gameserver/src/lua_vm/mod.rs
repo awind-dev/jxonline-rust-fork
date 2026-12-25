@@ -868,6 +868,8 @@ pub enum LuaDialog {
 
 #[derive(Clone, Debug)]
 pub struct ScriptPlayerView {
+    /// Character name of the player running the script; empty when there is no player.
+    pub name: String,
     /// Party of the player (spec R9); default = no party.
     pub team: ScriptTeamView,
     pub world: i32,
@@ -948,12 +950,26 @@ pub struct ScriptOutcome {
     pub return_int: Option<i64>,
     /// `PutMessage(msg)` global/local banner messages.
     pub put_messages: Vec<String>,
+    /// Server-wide broadcasts queued by `Msg2SubWorld`, `AddGlobalNews`, `AddGlobalCountNews`.
+    pub broadcasts: Vec<BroadcastOp>,
     /// True if `SetTimer` or `StopTimer` modified the player's `timer_task_id` / `timer_rest_frames`.
     pub timer_changed: bool,
     /// Deferred mission operations queued by Lua (`OpenMission`, `StartMissionTimer`, ...).
     pub mission_ops: Vec<MissionOp>,
     /// Deferred NPC operations queued by Lua (`AddNpc`, `DelNpc`, `RevivalAllNpc`, ...).
     pub npc_ops: Vec<NpcOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BroadcastOp {
+    /// `Msg2SubWorld(msg)` (`0x0811bd10`) -> `KPlayerChat::SendSystemInfo(0, 0, ...)`.
+    /// Sent to all online players in this gameserver; capped at 256 bytes.
+    SystemInfo { msg: String },
+    /// `AddGlobalNews(msg)` (`0x081325c0`) -> `BroadcastGlobal` (`bType = 0`); capped at 300 bytes.
+    GlobalNews { msg: String },
+    /// `AddGlobalCountNews(msg, count)` (`0x081323e0`) -> `BroadcastGlobal` (`bType = 1`);
+    /// capped at 300 bytes; omitted or `<= 0` count defaults to `1`.
+    GlobalCountNews { msg: String, count: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1014,6 +1030,8 @@ pub struct LuaWorldSnapshot {
     pub world_mission_values: HashMap<i32, Vec<i32>>,
     /// Map-level `SubWorld.m_MissionArray.m_szMissionString[100][200]` (`LuaGetMissionString`, `0x0811d5a0`).
     pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
+    /// `(world_id, revive_id) -> (mps_x, mps_y)` from `RevivePos.ini` (`GetRevivalPosFromId`).
+    pub revive_positions: HashMap<(i32, i32), (i32, i32)>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1025,6 +1043,7 @@ impl Default for LuaWorldSnapshot {
             missions: HashMap::new(),
             world_mission_values: HashMap::new(),
             world_mission_strings: HashMap::new(),
+            revive_positions: HashMap::new(),
         }
     }
 }
@@ -1190,14 +1209,15 @@ fn register_jx_api(st: &LuaState) {
         ("CalcItemCount", cb_calc_item_count),
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
-        ("Msg2SubWorld", cb_msg2player),
-        ("AddGlobalNews", cb_msg2player),
-        ("AddGlobalCountNews", cb_msg2player),
+        ("Msg2SubWorld", cb_msg2subworld),
+        ("AddGlobalNews", cb_add_global_news),
+        ("AddGlobalCountNews", cb_add_global_count_news),
         ("NewWorld", cb_new_world),
         ("IsWorldLoaded", cb_is_world_loaded),
         ("GetWorldPos", cb_get_world_pos),
         ("SetPos", cb_set_pos),
         ("SetRevPos", cb_set_rev_pos),
+        ("SetTempRevPos", cb_set_temp_rev_pos),
         ("GetFightState", cb_get_fight_state),
         ("SetFightState", cb_set_fight_state),
         ("SetProtectTime", cb_set_protect_time),
