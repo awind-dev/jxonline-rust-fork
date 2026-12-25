@@ -356,13 +356,12 @@ impl ItemInstance {
         self.genre != ITEM_GENRE_QUEST
     }
 
-    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:225-228`): `(price / 4).max(1)` per unit.
+    /// Mirrors `KBuySell::Sell` (`0x081fbd50`): `KItem::GetPrice` (`price * count`) / 4, no min 1.
     pub fn sell_price(&self) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        let unit = (self.price / BUY_SELL_SCALE).max(1);
-        unit.saturating_mul(self.count.max(1) as i32)
+        self.price.max(0).saturating_mul(self.count.max(1) as i32) / BUY_SELL_SCALE
     }
 
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
@@ -3538,6 +3537,20 @@ mod tests {
         let mut tp_stack = tp_it.clone();
         tp_stack.count = 4;
         assert_eq!(tp_stack.sell_price(), 500);
+    }
+
+    #[test]
+    fn sell_price_rounds_on_full_stack_353() {
+        let mut it = ItemCatalog::make_horse(1, "test", 1, "a.spr");
+        it.genre = 1; // sellable potion/misc
+        it.price = 0;
+        it.count = 1;
+        assert_eq!(it.sell_price(), 0);
+        it.price = 3;
+        it.count = 1;
+        assert_eq!(it.sell_price(), 0);
+        it.count = 10;
+        assert_eq!(it.sell_price(), 7);
     }
 
     #[test]

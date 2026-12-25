@@ -637,6 +637,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `KNpc::CalcLightAttribDamage` | `0x08092960` | `m_CurrentLightEnhance` kéo **min** lên sát **max**: `min = min + (max - min) * enh / 100`, **không** nhân `%` toàn bộ sát thương |
 | `KNpc::CalcFireAttribDamage` | `0x08092c10` | `m_CurrentFireEnhance` nhân `%` vào **max** sát thương hỏa: `max = max + (max * enh) / 100` |
 | `KNpc::AppendSkillEffect` | `0x08092d30` | Snapshot `KnockBack` (`0x45`/`0xc4`), `FatallyStrike` (`0x47`/`0xe4`), `StunStrike` (`0x48`/`0xf4`) cho cả kỹ năng nội/ngoại công |
+| `KProtocolProcess::StoreMoneyCommand` | `0x080f1ee0` | Gọi `KPlayer::CheckTrading` (`0x080bf4b0`) trước khi gọi `KItemList::ExchangeMoney` (`0x08076f50`) |
+| `KItemList::ExchangeMoney` | `0x08076f50` | Từ chối chuyển tiền giữa hành trang và rương khi `m_FightMode != 0` |
+| `LuaOpenBox` | `0x0813ee70` | Chỉ mở rương khi `m_FightMode == 0` (offset `0x15a0`) |
 | `KNpc::CalcDamage` (`m_CurrentManaShield`) | `0x0809e790` | `nManaDmg = pct * dmg / 100`; tính **sau kháng**; nếu `mana >= nManaDmg` thì trừ cả `mana` lẫn `dmg`, nếu thiếu thì `mana = 0` và **không** giảm `dmg` |
 | `PhysicsArmorV`..`LightingArmorV` (`129..=133`) | Minh Phụng `KNpc.cpp:2156-2225` | `jx_linux_y` không còn `ProcessFunc[0x81..=0x85]`; giữ trong Rust để tương thích dữ liệu SHXT cũ |
 
@@ -1110,6 +1113,19 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Áp dụng đồng bộ trong `player.rs`, `combat.rs`, `listen/combat_tick.rs`, `listen/commands.rs`, `pk.rs`.
 - **Mốc thả đạn `60%` hoạt ảnh:**
   - `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`): `nCurrentFrame == (nPercent * nTotalFrame) / 100` với `nPercent = 0x3c` (`60`). Server cộng độ trễ `skill_release_delay_frames` vào `start_life_time` cho cast cấp cao (không áp dụng cho bẫy và skill con) để đạn khớp động tác tay của nhân vật.
+
+---
+
+## Hao mòn trang bị theo `abraderate.ini` (`#296`)
+
+Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` và dữ liệu `data/client/settings/item/abraderate.ini`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemSet::GetAbradeRange` | `0x08081de0` | Tra bảng `abraderate.ini` theo loại `Attack=0`/`Defend=1`/`Move=2` và ô trang bị (`0` = không roll). | `player.rs` (`AbradeKind`, `abrade_equipped`) |
+| `KItem::Abrade(int nRange)` | `0x08070380` | `nRange == 0` hoặc `durability == -1` (bất hoại) hoặc `<= 0` thì bỏ qua; còn lại `g_Random(nRange) == 0` trừ `1` độ bền. | `player.rs` (`abrade_equipped`) |
+
+- Giá trị client SHXT 2006 (`data/client/settings/item/abraderate.ini`): `[Attack]` `Weapon=256`; `[Defend]` `Head/Body/Belt/Cuff=320`, `Foot=0`; `[Move]` `Foot=2560`, `Horse=5120` (khi đang cưỡi); `[Repair]` `WarningBaseline=5`.
 
 ---
 
