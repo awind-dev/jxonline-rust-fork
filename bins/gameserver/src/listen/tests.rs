@@ -885,7 +885,7 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
         assert!(skill.uses_server_missiles());
         spawn_skill_missiles(
             &world, "acc", 53, id, 1, 1, 1, 1, 321, 1, None, 1, skill,
-            0, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 0, percent: 0 }, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
         );
         {
             let missiles = world.missiles.lock().unwrap();
@@ -914,7 +914,7 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
     let skill = world.player_tables.skill_def(362).unwrap();
     spawn_skill_missiles(
         &world, "acc", 53, 362, 1, 1, 1, 1, 321, 1, None, 1, skill,
-        0, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
+        crate::player::AttackRatingSnapshot { base: 0, percent: 0 }, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
     );
     for frame in 1..4 {
         tick_missiles(&world, frame);
@@ -987,6 +987,70 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         trap_scripts: HashMap::new(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
+    }
+}
+
+#[test]
+fn issue282_skill_accuracy_survives_gear_swap_for_projectile_and_pk() {
+    use crate::combat::attack_connects;
+    use crate::player::SkillDef;
+    if std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue282");
+    for (id, level, expected_hit) in [(950, 1, false), (950, 2, true), (951, 1, true)] {
+        let world = world_with_role_from_root("attacker", DataRoot::open(&fixture).unwrap());
+        add_role(&world, "defender", "");
+        let tables = &world.player_tables;
+        let skill = tables.skill_def(id).unwrap();
+        let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+        weapon.attack_rating_pct = 0;
+        weapon.magic = vec![crate::item::MagicLine { attr_id: 56, val: 100, param3: 0 }];
+        let (rating, eval) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let attacker = accounts.get_mut("attacker").unwrap().role.as_mut().unwrap();
+            attacker.stats.dexterity = 7;
+            attacker.stats.equipped.fill(None);
+            attacker.stats.equipped[2] = Some(weapon);
+            let root = world.root.lock().unwrap();
+            let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                &root, Some(tables), &[], Some(skill), id, 100, level, 0,
+                Some(attacker.stats.equipped_weapon_code()), 0,
+            );
+            let rating = attacker.stats.attack_rating_snapshot().with_skill(eval.ar_pct);
+            assert_eq!(rating, if level == 1 { 100 } else { 300 });
+            attacker.stats.equipped[2] = None;
+            assert_eq!(attacker.stats.attack_rating_with(eval.ar_pct), 0);
+            (rating, eval)
+        };
+        assert_eq!(attack_connects(skill.is_use_ar, rating, 200, 0, 0), expected_hit);
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
+        npc.def = 200;
+        world.npcs.lock().unwrap().push(npc);
+        world.projectiles.lock().unwrap().push(PendingProjectile {
+            acct: "attacker".into(), world_id: 53, npc_id: 1, skill_lv: level,
+            impact_tick: 2, player_ar: rating, seed: 0, aoe_cells: 0,
+            uses_ar: skill.is_use_ar, phys_base: eval.phys_dmg, elem_base: eval.elem_dmg,
+            elem: eval.elem, eval_dmg: eval.clone(), prev_temps: [0; 3],
+        });
+        tick_projectiles(&world, 1);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 10_000);
+        tick_projectiles(&world, 2);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp < 10_000, expected_hit);
+        let mut accounts = world.accounts.lock().unwrap();
+        let mut defender = accounts.remove("defender").unwrap().role.unwrap();
+        defender.stats.equipped.fill(None);
+        defender.stats.dexterity = 800;
+        assert_eq!(defender.stats.defense(), 200);
+        let attacker = accounts.get_mut("attacker").unwrap().role.as_mut().unwrap();
+        let blow = crate::pk::Blow {
+            eval: &eval, attack_rating: rating, is_melee: false, uses_ar: skill.is_use_ar,
+            now: 2, seed: 0x7711,
+        };
+        assert_eq!(
+            crate::pk::strike(tables, attacker, "attacker", &mut defender, "defender", &blow).is_some(),
+            expected_hit,
+        );
     }
 }
 
@@ -1631,15 +1695,15 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
         has_skill_cold: true,
         ..Default::default()
     };
-    let blow1 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 100, seed: 1 };
+    let blow1 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 100, seed: 1 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow1);
     assert_eq!(defender.status.slow_until, 117);
 
-    let blow2 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 110, seed: 2 };
+    let blow2 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 110, seed: 2 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow2);
     assert_eq!(defender.status.slow_until, 117, "PK slow must not refresh while active");
 
-    let blow3 = crate::pk::Blow { eval: &eval_17, is_melee: false, uses_ar: false, now: 117, seed: 3 };
+    let blow3 = crate::pk::Blow { eval: &eval_17, attack_rating: 0, is_melee: false, uses_ar: false, now: 117, seed: 3 };
     crate::pk::strike(&world.player_tables, &mut attacker, "atk", &mut defender, "def", &blow3);
     assert_eq!(defender.status.slow_until, 134, "PK slow should re-apply after expiry");
 }
@@ -1698,7 +1762,7 @@ fn cast_at(world: &World, skill_id: u16, lv: i32, aim: (i32, i32)) {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        world, "acc", 53, skill_id, x, y, x, y, aim.0, aim.1, None, lv, &sdef, 100, 7, false, 100, 0,
+        world, "acc", 53, skill_id, x, y, x, y, aim.0, aim.1, None, lv, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0,
         None, &eval, [0; 3], 0, 0,
     );
 }
@@ -2064,7 +2128,7 @@ fn configured_damage_interval_does_not_depend_on_skill_id_252() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, 100, 7, false, 100, 0, None,
+        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0, None,
         &eval, [0; 3], 0, 0,
     );
     let log = fly_for(&world, 40);
@@ -2351,7 +2415,7 @@ fn a_homing_knife_names_its_target_and_splits_in_three_e93c() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     let (x, y) = FLY_ORIGIN;
     spawn_skill_missiles(
-        &world, "acc", 53, 58, x, y, x, y, at.0, at.1, Some(7), 20, &sdef, 100, 7, false, 100, 0,
+        &world, "acc", 53, 58, x, y, x, y, at.0, at.1, Some(7), 20, &sdef, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0,
         None, &eval, [0; 3], 0, 0,
     );
     assert_eq!(new_lines(&rx, 58)[0][11], 7.0);
@@ -3048,7 +3112,7 @@ fn cast_spread_angles_and_level_params_336() {
         let eval = crate::player::EvaluatedSkillDamage::default();
         spawn_skill_missiles(
             &world, "acc", 53, skill_id, x, y, x, y, x + 200, y, None, lv, &sdef,
-            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
         );
         let missiles = world.missiles.lock().unwrap();
         let n = sdef.child_skill_num.max(1) as usize;
@@ -3088,7 +3152,7 @@ fn cast_spread_angles_and_level_params_336() {
         let eval = crate::player::EvaluatedSkillDamage::default();
         spawn_skill_missiles(
             &world, "acc", 53, 165, x, y, x, y, x + 200, y, None, 1, &s_even,
-            100, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
+            crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 10, 0, None, &eval, [0; 3], 0, 0,
         );
         let missiles = world.missiles.lock().unwrap();
         assert_eq!(missiles.len(), 4);
@@ -3218,7 +3282,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval_stop = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval_stop, [0; 3], 0, 0,
     );
     for tick in 1..=40u64 {
@@ -3252,7 +3316,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 120, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
     for tick in 1..=40u64 {
@@ -3287,7 +3351,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
     spawn_skill_missiles(
         &world, "acc", 53, 340, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, 100, 7, false, 100, 0, None,
+        FLY_ORIGIN.0, FLY_ORIGIN.1, None, 10, &s_zone, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 100, 0, None,
         &eval, [0; 3], 0, 0,
     );
     let mut hit_ticks = Vec::new();
@@ -3316,7 +3380,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     make_player(&world, "peace", FLY_ORIGIN.0 + 64, FLY_ORIGIN.1, 1, 0, 1);
     spawn_skill_missiles(
         &world, "acc", 53, 339, FLY_ORIGIN.0, FLY_ORIGIN.1, FLY_ORIGIN.0, FLY_ORIGIN.1,
-        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
+        FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, crate::player::AttackRatingSnapshot { base: 100, percent: 0 }, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
     for tick in 1..=40u64 {
@@ -3691,4 +3755,78 @@ fn chat_near_cooldown_and_max_len_378() {
     world.frames.store(200, Ordering::Relaxed);
     let long = "a".repeat(256);
     assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
+}
+
+#[test]
+fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
+    use crate::player::{PlayerSkill, SkillDef};
+    if std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue274");
+    let world = world_with_role_from_root("atk", DataRoot::open(fixture).unwrap());
+    add_role(&world, "def", "");
+    let tables = &world.player_tables;
+    let mut accounts = world.accounts.lock().unwrap();
+    let mut attacker = accounts.remove("atk").unwrap().role.unwrap();
+    let mut defender = accounts.remove("def").unwrap().role.unwrap();
+    let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.detail = 0;
+    weapon.magic.clear();
+    let verify = |attacker: &mut Role, defender: &mut Role, id, expected, base| {
+        let root = world.root.lock().unwrap();
+        let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root, Some(tables), &attacker.stats.skills, tables.skill_def(id), id,
+            base, 1, 0, Some(attacker.stats.equipped_weapon_code()), 7,
+        );
+        assert_eq!(eval.phys_dmg, expected, "skill {id}");
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
+        assert_eq!(
+            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7),
+            expected,
+        );
+        defender.stats.life = defender.stats.life_max;
+        let resist = defender.stats.resistances(tables).0;
+        let after_res = crate::combat::mitigate_channel(
+            expected, resist, 0, 0, crate::combat::MIN_RESIST_FLOOR, crate::combat::MAX_RESIST_CAP,
+        );
+        let blow = crate::pk::Blow {
+            eval: &eval,
+            attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
+            is_melee: true,
+            uses_ar: false,
+            now: 1,
+            seed: 7,
+        };
+        assert_eq!(
+            crate::pk::strike(tables, attacker, "atk", defender, "def", &blow),
+            Some(tables.pk.scale(after_res)),
+        );
+    };
+
+    // Individual lines and last-write-wins ordering (`KSkill::AddMagicAttribute` `m_DamageAttribs[2]`):
+    // - 950: physicsdamage_v=30 -> 130
+    // - 951: physicsenhance_p=50 -> 150
+    // - 952: v=30 then p=50 -> last-write-wins picks p=50 -> 150
+    // - 958: p=50 then v=30 -> last-write-wins picks v=30 -> 130
+    attacker.stats.skills.clear();
+    for (id, expected) in [(950, 130), (951, 150), (952, 150), (958, 130)] {
+        verify(&mut attacker, &mut defender, id, expected, 100);
+    }
+
+    // Passives + synergy + weapon filtering:
+    // base=100 + addphysicsdamage_v(10) = 110; skill 951 (50%) + synergy 957 (+50%):
+    // - matching weapon (3): 110 * 1.5 * 1.5 + 110 * 0.20 = 247 + 22 = 269 (956: 110 * 1.5 + 110 * 0.20 + 22 = 209)
+    // - wrong weapon (0):    110 * 1.5 * 1.5 = 247 (956: 110 * 1.5 = 165)
+    // - unarmed (None):      110 * 1.5 * 1.5 + 110 * 0.10 = 247 + 11 = 258 (956: 110 * 1.5 + 11 = 176)
+    attacker.stats.skills = [953, 954, 955, 957].map(|id| PlayerSkill { id, level: 1, exp: 0 }).into();
+    for (kind, expected, direct) in [(Some(3), 269, 209), (Some(0), 247, 165), (None, 258, 176)] {
+        attacker.stats.equipped[2] = kind.map(|k| {
+            let mut item = weapon.clone();
+            item.particular = k;
+            item
+        });
+        verify(&mut attacker, &mut defender, 951, expected, 100);
+        verify(&mut attacker, &mut defender, 956, direct, 100);
+    }
 }

@@ -1870,7 +1870,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 .clamp(180, 1200) as u32;
             let a_act = action_kind_for_skill(&world.player_tables, skill_id);
             let attacker_hash = crate::team::fnv1a(attacker_name);
-            let player_ar = attacker.stats.attack_rating();
+            let attack_rating = attacker.stats.attack_rating_snapshot();
             let prev_temps =
                 [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
             let uses_ar = resolved.is_use_ar;
@@ -1900,7 +1900,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 None,
                 skill_lv,
                 &resolved,
-                player_ar,
+                attack_rating,
                 seed,
                 uses_ar,
                 eval.phys_dmg,
@@ -1918,6 +1918,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
 
     let blow = crate::pk::Blow {
         eval: &eval,
+        attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },
         // `KNpc::ReceiveDamage`: only `IsUseAR` of the skill decides if the hit is rolled.
         uses_ar: is_basic || sdef.is_some_and(|d| d.is_use_ar),
@@ -2127,7 +2128,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     role.last_combat_tick = now;
     role.stat_dirty = true;
     let prev_temps = [28, 29, 30].map(|k| role.stats.task_temps.get(&k).copied().unwrap_or(0));
-    let player_ar = role.stats.attack_rating();
+    let attack_rating = role.stats.attack_rating_snapshot();
     let mut out = String::new();
     flush_pending(role, &world.player_tables, &mut out);
     out.push_str(&format!("ok cast {skill_id}\n"));
@@ -2153,7 +2154,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         None,
         lv,
         &resolved,
-        player_ar,
+        attack_rating,
         seed,
         sdef.is_use_ar,
         eval_dmg.phys_dmg,
@@ -3161,7 +3162,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .stats
                     .attack_interval_ms(&world.player_tables, skill_id)
                     .clamp(180, 1200) as u32;
-                let player_ar = role.stats.attack_rating();
                 let seed = now ^ ((skill_id as u64) << 12) ^ (tx as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
@@ -3182,6 +3182,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
+                let attack_rating = role.stats.attack_rating_snapshot();
                 let (worn, notices) =
                     role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
                 if worn {
@@ -3225,7 +3226,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     None,
                     lv,
                     &resolved,
-                    player_ar,
+                    attack_rating,
                     seed,
                     resolved.is_use_ar,
                     eval_dmg.phys_dmg,
@@ -3273,7 +3274,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .stats
                     .attack_interval_ms(&world.player_tables, skill_id)
                     .clamp(180, 1200) as u32;
-                let player_ar = role.stats.attack_rating();
+                let attack_rating = role.stats.attack_rating_snapshot();
                 let seed = now ^ ((skill_id as u64) << 12) ^ (cx as u64);
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
@@ -3330,7 +3331,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     cy,
                     lv,
                     &resolved,
-                    player_ar,
+                    attack_rating,
                     seed,
                     uses_ar,
                     phys_base,
@@ -3390,13 +3391,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
-                                    role.stats.apply_skill_state(skill_id, lv, frames);
-                                    if bonus != crate::player::AuraStateBonus::default() {
-                                        role.stats.set_aura_bonus(skill_id, bonus);
-                                        role.stats.recalc_equip_bonuses(&world.player_tables);
+                                    if role.stats.apply_skill_state(skill_id, lv, frames) {
+                                        if bonus != crate::player::AuraStateBonus::default() {
+                                            role.stats.set_aura_bonus(skill_id, bonus);
+                                            role.stats.recalc_equip_bonuses(&world.player_tables);
+                                        }
+                                        role.stat_dirty = true;
+                                        true
+                                    } else {
+                                        false
                                     }
-                                    role.stat_dirty = true;
-                                    true
                                 } else {
                                     false
                                 }
@@ -3651,7 +3655,8 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.stats.snapshot_equip_elem_damage(&mut ev);
                     ev
                 };
-                let player_ar = role.stats.attack_rating_with(eval_dmg.ar_pct);
+                let attack_rating = role.stats.attack_rating_snapshot();
+                let player_ar = attack_rating.with_skill(eval_dmg.ar_pct);
                 let phys_base = eval_dmg.phys_dmg;
                 let elem_base = eval_dmg.elem_dmg;
                 let elem = eval_dmg.elem;
@@ -3883,7 +3888,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 target_npc_id: npc_id,
                                 aim_x: tx,
                                 aim_y: ty,
-                                player_ar,
+                                attack_rating,
                                 seed,
                                 uses_ar,
                                 phys_base,
@@ -3909,7 +3914,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             Some(npc_id),
                             skill_lv,
                             &resolved,
-                            player_ar,
+                            attack_rating,
                             seed,
                             uses_ar,
                             phys_base,
@@ -3949,7 +3954,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         npc_id,
                         skill_lv,
                         impact_tick: now + flight_frames,
-                        player_ar,
+                        player_ar: attack_rating.with_skill(eval_dmg.ar_pct),
                         seed,
                         aoe_cells,
                         uses_ar,
@@ -3974,14 +3979,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let primary_step = {
                     let npc = &mut npcs[primary_idx];
                     let was_unaggroed = npc.aggro.is_none();
-                    if !uses_ar
-                        || check_hit_target(
-                            player_ar,
-                            (npc.def + npc.status.curse_def_add(now)).max(0),
-                            eval_dmg.ignore_def,
-                            seed,
-                        )
-                    {
+                    if crate::combat::attack_connects(
+                        uses_ar,
+                        player_ar,
+                        (npc.def + npc.status.curse_def_add(now)).max(0),
+                        eval_dmg.ignore_def,
+                        seed,
+                    ) {
                         let dmg = compute_npc_hit_damage(
                             npc,
                             now,

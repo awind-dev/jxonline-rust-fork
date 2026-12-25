@@ -1035,7 +1035,73 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
-## Phần 20 - Sát thương vật lý và chính xác cơ bản (`#268`)
+## Phần 20 - Sát thương vùng PK và kỹ năng Nga My (`#106`)
+
+- `KMissle::ProcessDamage` (`0x0808c720`) / `KMissle::ProcessCollision` (`0x0808c950`): mọi mục tiêu trong vùng ảnh hưởng đều nhận **100%** sát thương và **không** giới hạn số mục tiêu.
+- Đã bỏ hằng số `SPLASH_MAX = 6` và `SPLASH_PCT = 75` khỏi `pk::splash` (`bins/gameserver/src/pk.rs`), giữ nguyên hệ số PK 20%.
+
+
+---
+
+## Phần 20 - Ghi đè trạng thái kỹ năng (`#285`)
+
+Đối chiếu `re/dump/src/KNpc_combat.c` (`KNpc::SetStateSkillEffect` `0x080a11b0`):
+
+| Trường hợp | Điều kiện | Hành vi |
+|---|---|---|
+| Chưa có `skill_id` | `nTime == 0` | Trả `0`, không thêm node. |
+| Chưa có `skill_id` | `nTime > 0` | Thêm node mới với `(skill_id, level, remaining_frames = nTime)`. |
+| Đã có `skill_id` | `nTime == 0` | Xóa state (đặt thời gian còn lại = 0). |
+| Đã có `skill_id` | `nStateType != 0` | Thay thuộc tính, cấp và **cập nhật** `remaining_frames = nTime`. |
+| Đã có `skill_id` | `bForce != 0 && nStateType == 0` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+| Đã có `skill_id` | `level == existing.level` | Làm mới `remaining_frames = nTime`. |
+| Đã có `skill_id` | `level < existing.level` | Từ chối (không đổi cấp, bonus hay thời gian). |
+| Đã có `skill_id` | `level > existing.level` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+
+Đã cập nhật `apply_skill_state` / `apply_skill_state_ex` trong `bins/gameserver/src/player.rs` và kiểm tra kết quả trả về trước khi gọi `set_aura_bonus` trong `bins/gameserver/src/listen/commands.rs`.
+
+
+---
+
+## Phần 20 - Nhịp phát vòng sáng (`#301`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này) và `re/dump/src/KNpc_combat.c`:
+
+- **`KNpc::ProcessState` (`0x0809f6f0`)**:
+  - Tại `0x0809f711..0x0809f731`, kiểm tra chu kỳ `m_LoopFrames % 10 == 0` (nhân với `0x66666667`, chia 10 rồi so sánh lại với `m_LoopFrames`).
+  - Gọi `KNpc::CastAura(this, m_ActiveAuraID, level)` tại `0x0809f885` (NPC) và `0x0809fd1f` (người chơi).
+- **`KNpc::CastAura` (`0x0809f4a0`)**:
+  - Kiểm tra `level > 0`, cờ trạng thái `+0x1878 <= 0` và `m_FightMode == 1` (`0x20388(%edx, %eax) == 1`) trước khi phát gói đồng bộ và gọi `KSkill::Cast`.
+  - Không có logic phát thêm ngoài lịch khi mục tiêu mới vào vùng (`npc_missing_poison`).
+- Đã bỏ `npc_missing_poison` trong `bins/gameserver/src/aura.rs`, chỉ phát vòng sáng đúng nhịp `now % AURA_PULSE_INTERVAL_TICKS == 0` (10 frame).
+
+---
+
+## Độ chính xác theo kỹ năng (`#282`)
+
+Server giữ công thức tính tỉ lệ trúng hiện có. Mỗi lần tung chiêu lưu độ chính xác nền và tổng phần trăm từ trang bị hoặc trạng thái (`AttackRatingSnapshot`). Khi ghép thêm `attackrating_p` của kỹ năng, cộng phần trăm trước khi nhân, chia nguyên theo hướng làm tròn xuống và giới hạn độ chính xác trong `0..=i32::MAX`.
+
+Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chiêu. Sự kiện sinh đạn con dùng cùng chỉ số nền của lần tung chiêu đó, sau đó cộng phần trăm của kỹ năng con. Đích vẫn dùng phòng thủ và trạng thái tại thời điểm trúng. Khi `IsUseAR` tắt, đòn bỏ qua phép kiểm tra độ chính xác.
+
+---
+
+## Tách nguồn sát thương vật lý (`#274`)
+
+Đối chiếu `re/dump/src/KSkill.c:776-783` (`KSkill::AddMagicAttribute`), `KSkill::LoadSkillLevelData` (`0x08102b70`) và `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`):
+
+- Trong cùng một nguồn kỹ năng hoặc bị động, cả `physicsdamage_v` (`0x3b`) và `physicsenhance_p` (`0x41`) đều ghi vào **cùng ô `m_DamageAttribs[2]`** → **ghi sau thắng (last-write-wins theo thứ tự cột `LvlSetting1..N`)**.
+- Hai nguồn riêng biệt (kỹ năng chủ động và từng bị động) vẫn cộng đóng góp riêng vào `PhysicalSkillDamage`.
+- Dùng chung `weapon_matches_add_physics_damage_p` cho cả `addphysicsdamage_p` (kỹ năng/bị động) lẫn thuộc tính trang bị mã `126`.
+- `addphysicsdamage_p` cộng sau `synergy_pct` từ nền `phys_base_in`, không nhân chồng `synergy_pct`.
+
+| Nguồn | Cộng thẳng | Phần trăm |
+|---|---|---|
+| Kỹ năng & từng bị động | `physicsdamage_v` (ô `m_DamageAttribs[2]`), `addphysicsdamage_v` (cộng vào nền ngoại công). | `physicsenhance_p` (ô `m_DamageAttribs[2]`), `addphysicsdamage_p` (lọc theo mã vũ khí thật, cộng sau cộng hưởng). |
+| Trang bị | Mã `121` cộng vào sát thương trang bị. | Mã `126` lọc bằng `weapon_matches_add_physics_damage_p` và nhân sát thương trang bị trước khi tính kỹ năng. |
+
+---
+
+## Sát thương vật lý và chính xác cơ bản (`#268`)
 
 Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này):
 
