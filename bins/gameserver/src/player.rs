@@ -213,6 +213,10 @@ pub struct EvaluatedCurse {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub cast_speed_v: i32,
+    pub range_return_p: i32,
+    pub life_replenish_v: i32,
+    pub mana_replenish_v: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -503,6 +507,10 @@ impl SkillDef {
                 "allres_p" => out.all_res_p += *v1,
                 "adddefense_v" => out.def_add += *v1,
                 "fastwalkrun_p" => out.walk_speed_p += *v1,
+                "castspeed_v" => out.cast_speed_v += *v1,
+                "rangedamagereturn_p" => out.range_return_p += *v1,
+                "lifereplenish_v" => out.life_replenish_v += *v1,
+                "manareplenish_v" => out.mana_replenish_v += *v1,
                 _ => {}
             }
         }
@@ -510,6 +518,16 @@ impl SkillDef {
             out.duration_frames = 18 * 30;
         }
         out
+    }
+
+    /// Extra run speed (`skill_param1_v`) for `MisslesForm == 11` (`KNpc::DoRunAttack` `0x0809b9c0`).
+    /// For skill 40 (Đoạn Hồn Thích): 4 at lv 1, 12 at lv 5, 24 at lv 20.
+    pub fn run_attack_speed_bonus(&self, root: &DataRoot, skill_lv: i32) -> i32 {
+        let lv = skill_lv.max(1);
+        eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv)
+            .get("skill_param1_v")
+            .map(|(v1, _, _)| (*v1).max(0))
+            .unwrap_or(0)
     }
 
     /// Area damage range in grid cells. Zero disables direct splash.
@@ -831,7 +849,7 @@ impl SkillDef {
 
     fn detect_element_from_attrs(
         attrs: &HashMap<String, (i32, i32, i32)>,
-        skill_id: u16,
+        _skill_id: u16,
     ) -> Option<SkillElement> {
         let has_nonzero = |key: &str| {
             attrs
@@ -850,10 +868,7 @@ impl SkillDef {
         if has_nonzero("lightingdamage_v") || has_nonzero("addlightingdamage_v") || has_nonzero("addlightingmagic_v") {
             return Some(SkillElement::Light);
         }
-        if has_nonzero("magicdamage_v") || has_nonzero("addphysicsmagic_v") || has_nonzero("magicdamage_p") {
-            return Self::element_effect(skill_id);
-        }
-        Self::element_effect(skill_id)
+        None
     }
 
     pub fn evaluate_skill_damage(
@@ -951,23 +966,12 @@ impl SkillDef {
         }
         let Some(d) = sdef else {
             let total = (base_dmg + lv * 8).max(1);
-            let elem = Self::element_effect(skill_id);
-            return if elem.is_some() {
-                EvaluatedSkillDamage {
-                    phys_dmg: 0,
-                    elem_dmg: total,
-                    elem,
-                    is_outer: false,
-                    ..Default::default()
-                }
-            } else {
-                EvaluatedSkillDamage {
-                    phys_dmg: total,
-                    elem_dmg: 0,
-                    elem: None,
-                    is_outer: true,
-                    ..Default::default()
-                }
+            return EvaluatedSkillDamage {
+                phys_dmg: total,
+                elem_dmg: 0,
+                elem: None,
+                is_outer: true,
+                ..Default::default()
             };
         };
         // Pure curse/debuff skills (e.g. 72 Xuyên Tâm Độc Thích, 73 Vạn Độc Thực Tâm, 390 Đoạn Cân Hủ Cốt,
@@ -1099,12 +1103,14 @@ impl SkillDef {
             }
             weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
         } else {
-            for (key, salt) in [
-                ("addcoldmagic_v", 0x3303u64),
-                ("addlightingmagic_v", 0x3309),
-            ] {
-                if let Some(&t) = attrs.get(key) {
-                    passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
+            if let Some(&t) = attrs.get("addcoldmagic_v") {
+                passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3303u64);
+            }
+            // `KNpc::CalcLightAttribDamage` (`0x08092960`): `addlightingmagic_v` only applies when
+            // the skill itself has `lightingdamage_v` with `nValue[0] > 0`.
+            if attrs.get("lightingdamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
+                if let Some(&t) = attrs.get("addlightingmagic_v") {
+                    passive_elem_dmg += Self::roll_triple(t, seed ^ 0x3309);
                 }
             }
             // `CalcColdAttribDamage` (`0x08092810`), `CalcFireAttribDamage` (`0x08092c10`),
@@ -1135,12 +1141,11 @@ impl SkillDef {
                     poison_interval = if v3 > 0 { v3 as u64 } else { 10 };
                     poison_ticks = 60u64.div_ceil(poison_interval).clamp(1, 255) as u8;
                 }
-                let contrib = if is_outer {
-                    v1 * (poison_ticks.max(1) as i32) / 4
-                } else {
-                    v1
-                };
-                elem_dmg += contrib.max(1);
+                // Poison is damage-over-time (`poison_dmg` per `poison_interval` for `poison_ticks`);
+                // outer poison skills must not fold a tick fraction into instant `elem_dmg`.
+                if !is_outer {
+                    elem_dmg += v1;
+                }
             }
         }
         // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated,
@@ -1196,7 +1201,11 @@ impl SkillDef {
             .and_then(|(_, v2, _)| (*v2 > 0).then_some(*v2 as u64))
             .unwrap_or(0);
 
-        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 {
+        let has_stun_only = stun_frames > 0
+            || attrs.get("stun_p").is_some_and(|(v1, _, _)| *v1 > 0)
+            || attrs.get("stun_v").is_some_and(|(v1, _, _)| *v1 > 0);
+        let has_poison = poison_dmg > 0;
+        if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only && !has_poison {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
             } else {
@@ -1259,26 +1268,6 @@ impl SkillDef {
             series: d.series,
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             ..Default::default()
-        }
-    }
-
-    pub fn element_effect(skill_id: u16) -> Option<SkillElement> {
-        match skill_id {
-            // Cold / Slow (Nga Mi, Thúy Yên, Đường Môn băng, Côn Lôn bùa làm chậm)
-            56 | 57 | 80 | 82 | 88 | 90 | 91 | 99..=111 | 174 | 175 | 328 | 336 | 337 | 345 | 380 | 1061..=1065 => {
-                Some(SkillElement::Cold)
-            }
-            // Poison / DoT (Ngũ Độc & bùa Ngũ Độc, Đường Môn độc)
-            45 | 54 | 55 | 63..=76 | 302 | 303 | 351 | 353 | 355 | 384 | 390 | 1066 | 1067 | 1069..=1072 => {
-                Some(SkillElement::Poison)
-            }
-            // Lightning / Stun (Thiếu Lâm Sư Tử Hống, Thiên Vương Đoạn Hồn Thích, Võ Đang, Côn Lôn, Đường Môn lôi)
-            20 | 40 | 153..=190 | 349 | 365 | 368 | 372 | 375 | 392 | 393 | 394 | 1078..=1081 => {
-                Some(SkillElement::Light)
-            }
-            // Fire / Burn (Cái Bang, Thiên Nhẫn & bùa Thiên Nhẫn, Đường Môn hỏa)
-            116..=150 | 347 | 357 | 359 | 361 | 362 | 364 | 391 | 1073..=1077 => Some(SkillElement::Fire),
-            _ => None,
         }
     }
 }
@@ -1954,6 +1943,16 @@ pub struct PortalPos {
     pub remaining_frames: i32,
 }
 
+/// Session-only death/temporary revival point (`KPlayer::m_sDeathRevivalPos`).
+/// Initialized from `rev_pos` on login; NOT persisted in `RoleData`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeathRevPos {
+    pub world: i32,
+    pub rev_id: i32,
+    /// Resolved MPS `(x, y)` coordinates when set via `SetTempRevPos` or lookup.
+    pub mps: Option<(i32, i32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -1985,6 +1984,8 @@ pub struct CharacterStats {
     pub sex: i32,
     pub cash: i32,
     pub rev_pos: (i32, i32),
+    /// Session-only death revival point (`KPlayer::m_sDeathRevivalPos`); `None` uses `rev_pos`.
+    pub death_rev_pos: Option<DeathRevPos>,
     pub fight_state: i32,
     /// PK mode (`m_nNormalPKFlag` / `camp_free`): `0` = Luyện công, `1` = Chiến đấu, `2` = Đồ sát.
     pub pk_mode: u8,
@@ -2206,6 +2207,7 @@ impl CharacterStats {
             sex: 0,
             cash: 0,
             rev_pos: (53, 0),
+            death_rev_pos: None,
             fight_state: 0,
             tasks: HashMap::new(),
             task_temps: HashMap::new(),
@@ -4003,18 +4005,29 @@ impl CharacterStats {
         (gained, levels)
     }
 
+    /// Mirrors `KPlayer::DirectAddExp` (`0x080c95e0`) + `KPlayer::LevelUp` (`0x080c8f30`):
+    /// - Uses `i64` intermediates to avoid overflow on large grants.
+    /// - Levels up at most ONCE per call and resets `exp` to `0` (overflow is dropped).
+    /// - Clamps negative EXP debt at `-next_exp`; at `MAX_LEVEL`, positive EXP cannot push `exp > 0`.
     pub fn add_exp(&mut self, amount: i32, tables: &PlayerTables) -> i32 {
-        if amount <= 0 {
+        if amount == 0 {
             return 0;
         }
-        self.exp = self.exp.saturating_add(amount);
-        let mut gained = 0;
-        while self.level < MAX_LEVEL && self.exp >= self.next_exp {
-            self.exp -= self.next_exp;
-            self.shift_level(1, tables);
-            gained += 1;
+        if amount > 0 && self.level >= MAX_LEVEL && self.exp >= 0 {
+            return 0;
         }
-        gained
+        let next = self.next_exp.max(1) as i64;
+        let max_exp = if self.level >= MAX_LEVEL { 0 } else { next };
+        let new_exp = (self.exp as i64)
+            .saturating_add(amount as i64)
+            .clamp(-next, max_exp);
+        if self.level < MAX_LEVEL && new_exp >= next {
+            self.exp = 0;
+            self.shift_level(1, tables);
+            return 1;
+        }
+        self.exp = new_exp as i32;
+        0
     }
 
     /// The level and what comes with it: points, maximums and the EXP of the next level.
@@ -4490,7 +4503,7 @@ mod tests {
         let gained = stats.add_exp(150, &tables);
         assert_eq!(gained, 1);
         assert_eq!(stats.level, 2);
-        assert_eq!(stats.exp, 50);
+        assert_eq!(stats.exp, 0, "KPlayer::LevelUp resets m_nExp to 0 and drops overflow");
         assert_eq!(stats.next_exp, 500);
         assert_eq!(stats.attr_points, 5);
         assert_eq!(stats.skill_points, 1);
@@ -5361,7 +5374,9 @@ mod tests {
         assert!(ev_outer.is_outer);
         assert_eq!(ev_inner.phys_dmg, 0, "inner skill should not scale outer physical weapon damage");
         assert!(ev_outer.phys_dmg > 0, "outer skill should scale physical weapon damage");
-        assert!(ev_inner.elem_dmg > 0 && ev_outer.elem_dmg > 0);
+        assert!(ev_inner.elem_dmg > 0);
+        assert!(ev_outer.poison_dmg > 0 && ev_outer.poison_ticks > 0);
+        assert_eq!(ev_outer.elem_dmg, 0, "outer poison must be DoT only, not added to instant elem_dmg");
         // In SHXT 2006 wudu.lua (`dusha_zhang`), poisondamage_v interpolates from {1,2} to {20,26} => floor(2 + 24*4/19) = 7 at lv.5
         assert_eq!(ev_inner.poison_dmg, 7);
 
@@ -6539,6 +6554,56 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn direct_add_exp_and_level_up_drop_overflow_like_original_292() {
+        let Some(tables) = load_tables() else { return };
+        let mut s = CharacterStats::new_wood(&tables);
+        let next1 = s.next_exp;
+
+        // 0 EXP: no change.
+        assert_eq!(s.add_exp(0, &tables), 0);
+        assert_eq!((s.level, s.exp), (1, 0));
+
+        // Missing 1 EXP: no level up.
+        assert_eq!(s.add_exp(next1 - 1, &tables), 0);
+        assert_eq!((s.level, s.exp), (1, next1 - 1));
+
+        // Exact threshold: +1 level, exp reset to 0.
+        assert_eq!(s.add_exp(1, &tables), 1);
+        assert_eq!((s.level, s.exp), (2, 0));
+        assert_eq!(s.attr_points, 5);
+        assert_eq!(s.skill_points, 1);
+
+        // Huge grant spanning many levels (i32::MAX): levels up ONLY ONCE and drops overflow.
+        s.life = 1;
+        s.mana = 1;
+        s.stamina = 1;
+        assert_eq!(s.add_exp(i32::MAX, &tables), 1);
+        assert_eq!((s.level, s.exp), (3, 0));
+        assert_eq!(s.attr_points, 10);
+        assert_eq!(s.skill_points, 2);
+        assert_eq!(s.life, s.life_max);
+        assert_eq!(s.mana, s.mana_max);
+        assert_eq!(s.stamina, s.stamina_max);
+
+        // Negative EXP clamps floor at -next_exp.
+        let next3 = s.next_exp;
+        assert_eq!(s.add_exp(-50, &tables), 0);
+        assert_eq!(s.exp, -50);
+        assert_eq!(s.add_exp(-100_000_000, &tables), 0);
+        assert_eq!(s.exp, -next3);
+
+        // At MAX_LEVEL: negative debt recovers up to 0, positive EXP cannot exceed 0.
+        s.level = MAX_LEVEL;
+        s.next_exp = tables.next_exp(MAX_LEVEL);
+        s.exp = -50;
+        assert_eq!(s.add_exp(200, &tables), 0);
+        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
+        assert_eq!(s.add_exp(10_000, &tables), 0);
+        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn cold_slow_duration_matches_jx_linux_y_7hc7() {
         assert_eq!(cold_time_from_add_cold_damage_v(0), 0);
         assert_eq!(cold_time_from_add_cold_damage_v(1), 10);
@@ -7180,5 +7245,140 @@ mod tests {
             s375.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Collide, 20),
             Some((387, 20))
         );
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn kunlun_curses_175_392_393_394_and_stun_181_match_spec_339() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        let mut status = crate::combat::CombatStatus::default();
+        for sid in [175u16, 392, 393, 394] {
+            let def = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(def.is_curse(), "skill {sid} must be is_curse()");
+            for lv in [1, 20] {
+                let c = def.evaluate_curse(&root, sid, lv);
+                assert!(c.duration_frames > 0);
+                status.apply_curse(100, &c);
+            }
+        }
+        assert!(status.curse_cast_speed_v(101) < 0, "175 must reduce cast speed");
+        assert!(status.curse_range_return_p(101) < 0, "392/394 must reduce ranged damage return");
+        assert!(status.curse_life_replenish_v(101) < 0, "393/394 must reduce life replenish");
+        assert!(status.curse_mana_replenish_v(101) < 0, "393/394 must reduce mana replenish");
+        // Expired curses return 0
+        assert_eq!(status.curse_cast_speed_v(u64::MAX / 2), 0);
+        assert_eq!(status.curse_range_return_p(u64::MAX / 2), 0);
+        assert_eq!(status.curse_life_replenish_v(u64::MAX / 2), 0);
+        assert_eq!(status.curse_mana_replenish_v(u64::MAX / 2), 0);
+
+        // Skill 181 (Khí Tâm Phù): stun only, ZERO damage even with passives 168 and 275 learned
+        let s181 = tables.skill_def(181).expect("skill 181");
+        let skills = vec![
+            PlayerSkill { id: 168, level: 20, exp: 0 },
+            PlayerSkill { id: 275, level: 20, exp: 0 },
+            PlayerSkill { id: 181, level: 20, exp: 0 },
+        ];
+        let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            &root,
+            Some(&tables),
+            &skills,
+            Some(s181),
+            181,
+            100,
+            20,
+            500,
+            None,
+            0x181,
+        );
+        assert_eq!(eval.phys_dmg, 0, "181 must deal 0 phys damage");
+        assert_eq!(eval.elem_dmg, 0, "181 must deal 0 lightning damage even with 168/275");
+        assert!(eval.stun_pct > 0 && eval.stun_frames > 0, "181 must still apply stun");
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn shaolin_at_firer_skills_11_14_20_319_and_child_22_319() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        for (sid, expect_mid, expect_wait, expect_ar) in [
+            (11u16, 86i32, 0i32, true),
+            (14, 66, 5, false),
+            (20, 77, 5, false),
+            (319, 135, 5, true),
+        ] {
+            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
+            assert_eq!(d.missles_form, 7, "skill {sid} must be MisslesForm=7 (AtFirer)");
+            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
+            assert_eq!(d.wait_time, expect_wait, "skill {sid} WaitTime");
+            assert_eq!(d.is_use_ar, expect_ar, "skill {sid} IsUseAR");
+        }
+
+        // 20 -> 22 always at level 1 (32 visual ring missiles)
+        let s20 = tables.skill_def(20).expect("skill 20").resolved_at_level(&root, 20);
+        assert_eq!(s20.start_event_skill_for(20), Some((22, 1)));
+        let s22 = tables.skill_def(22).expect("skill 22");
+        assert_eq!(s22.missles_form, 3);
+        assert_eq!(s22.child_skill_num, 32);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn wudu_zone_skills_71_353_vanished_354_and_orbit_384_331() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        for (sid, expect_form, expect_mid) in [
+            (71u16, 6i32, 33i32),
+            (353, 6, 163),
+            (354, 0, 164),
+            (384, 7, 190),
+        ] {
+            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
+            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
+            assert_eq!(d.missles_form, expect_form, "skill {sid} MisslesForm");
+            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
+        }
+
+        // 353 -> 354 VanishedEvent: off at lv 10, on at lv 11 and 20 with parent level
+        let s353 = tables.skill_def(353).expect("skill 353");
+        assert_eq!(
+            s353.resolved_at_level(&root, 10).event_skill_for(MissleEventKind::Vanish, 10),
+            None
+        );
+        assert_eq!(
+            s353.resolved_at_level(&root, 11).event_skill_for(MissleEventKind::Vanish, 11),
+            Some((354, 11))
+        );
+        assert_eq!(
+            s353.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Vanish, 20),
+            Some((354, 20))
+        );
+    }
+
+    #[test]
+    fn issue_302_detect_element_uses_attrs_not_skill_id() {
+        // Skill ID 153 (traditionally lightning) with NO element attributes must return None.
+        let empty = HashMap::new();
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 153), None);
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 63), None);
+        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 116), None);
+
+        // Missing SkillDef must not guess element from skill ID either.
+        let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
+        let ev = SkillDef::evaluate_skill_damage(&root, None, 63, 40, 5, 1);
+        assert_eq!(ev.elem, None);
+        assert_eq!(ev.elem_dmg, 0);
+        assert_eq!(ev.phys_dmg, 40 + 5 * 8);
+        assert_eq!(ev.stun_pct, 0);
+        assert_eq!(ev.stun_frames, 0);
+
+        // Attribute-driven detection still works regardless of skill ID.
+        let mut attrs = HashMap::new();
+        attrs.insert("poisondamage_v".to_string(), (10, 50, 10));
+        assert_eq!(SkillDef::detect_element_from_attrs(&attrs, 9999), Some(SkillElement::Poison));
     }
 }
