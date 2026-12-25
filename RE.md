@@ -1035,7 +1035,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
-## Phần 20 - Thiên Nhẫn buff 150 và 6 bùa chú (`#284`)
+## Phần 20 - Sát thương vùng PK và kỹ năng Nga My (`#106`)
+
+- `KMissle::ProcessDamage` (`0x0808c720`) / `KMissle::ProcessCollision` (`0x0808c950`): mọi mục tiêu trong vùng ảnh hưởng đều nhận **100%** sát thương và **không** giới hạn số mục tiêu.
+- Đã bỏ hằng số `SPLASH_MAX = 6` và `SPLASH_PCT = 75` khỏi `pk::splash` (`bins/gameserver/src/pk.rs`), giữ nguyên hệ số PK 20%.
+
+---
+
+## Thiên Nhẫn buff 150 và 6 bùa chú (`#284`)
 
 - `150` Thiên Ma Giải Thể (`SkillStyle=2`, `tianmo_jieti`): toàn bộ các thuộc tính (`adddefense_v`, `attackratingenhance_p`, `addfiremagic_v`, `addfiredamage_v`, `fireenhance_p`, `attackspeed_v`, `castspeed_v`, `fasthitrecover_v`) được nạp qua `extract_timed_bonus_from_attrs` trong `bins/gameserver/src/aura.rs`.
 - 6 bùa chú Thiên Nhẫn (`MisslesForm=6`, `is_curse() == true`): `136` Hỏa Liên Phần Hoa (`meleedamagereturn_p`), `137` Ảo Ảnh Phi Hồ (`attackratingenhance_p`), `140` Phi Hồng Vô Tích (`adddefense_v`), `143` Lịch Ma Đoạt Hồn (`addphysicsdamage_p`), `364` Bi Tô Thanh Phong (`fasthitrecover_v`), `391` Nhiếp Hồn Loạn Tâm (6 thuộc tính gồm cả `lifereplenish_v`, `deadlystrikeenhance_p`).
@@ -1075,4 +1082,28 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
   - Kiểm tra `level > 0`, cờ trạng thái `+0x1878 <= 0` và `m_FightMode == 1` (`0x20388(%edx, %eax) == 1`) trước khi phát gói đồng bộ và gọi `KSkill::Cast`.
   - Không có logic phát thêm ngoài lịch khi mục tiêu mới vào vùng (`npc_missing_poison`).
 - Đã bỏ `npc_missing_poison` trong `bins/gameserver/src/aura.rs`, chỉ phát vòng sáng đúng nhịp `now % AURA_PULSE_INTERVAL_TICKS == 0` (10 frame).
+
+---
+
+## Độ chính xác theo kỹ năng (`#282`)
+
+Server giữ công thức tính tỉ lệ trúng hiện có. Mỗi lần tung chiêu lưu độ chính xác nền và tổng phần trăm từ trang bị hoặc trạng thái (`AttackRatingSnapshot`). Khi ghép thêm `attackrating_p` của kỹ năng, cộng phần trăm trước khi nhân, chia nguyên theo hướng làm tròn xuống và giới hạn độ chính xác trong `0..=i32::MAX`.
+
+Bẫy, đạn vòng và đạn tới chậm lấy chỉ số tại lúc tung chiêu. Sự kiện sinh đạn con dùng cùng chỉ số nền của lần tung chiêu đó, sau đó cộng phần trăm của kỹ năng con. Đích vẫn dùng phòng thủ và trạng thái tại thời điểm trúng. Khi `IsUseAR` tắt, đòn bỏ qua phép kiểm tra độ chính xác.
+
+---
+
+## Tách nguồn sát thương vật lý (`#274`)
+
+Đối chiếu `re/dump/src/KSkill.c:776-783` (`KSkill::AddMagicAttribute`), `KSkill::LoadSkillLevelData` (`0x08102b70`) và `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`):
+
+- Trong cùng một nguồn kỹ năng hoặc bị động, cả `physicsdamage_v` (`0x3b`) và `physicsenhance_p` (`0x41`) đều ghi vào **cùng ô `m_DamageAttribs[2]`** → **ghi sau thắng (last-write-wins theo thứ tự cột `LvlSetting1..N`)**.
+- Hai nguồn riêng biệt (kỹ năng chủ động và từng bị động) vẫn cộng đóng góp riêng vào `PhysicalSkillDamage`.
+- Dùng chung `weapon_matches_add_physics_damage_p` cho cả `addphysicsdamage_p` (kỹ năng/bị động) lẫn thuộc tính trang bị mã `126`.
+- `addphysicsdamage_p` cộng sau `synergy_pct` từ nền `phys_base_in`, không nhân chồng `synergy_pct`.
+
+| Nguồn | Cộng thẳng | Phần trăm |
+|---|---|---|
+| Kỹ năng & từng bị động | `physicsdamage_v` (ô `m_DamageAttribs[2]`), `addphysicsdamage_v` (cộng vào nền ngoại công). | `physicsenhance_p` (ô `m_DamageAttribs[2]`), `addphysicsdamage_p` (lọc theo mã vũ khí thật, cộng sau cộng hưởng). |
+| Trang bị | Mã `121` cộng vào sát thương trang bị. | Mã `126` lọc bằng `weapon_matches_add_physics_damage_p` và nhân sát thương trang bị trước khi tính kỹ năng. |
 

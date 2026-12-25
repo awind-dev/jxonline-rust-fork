@@ -16,7 +16,7 @@ use jx_role::{
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
 
 use crate::combat::{
-    apply_deadly_strike, build_npcs, check_hit_target, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
+    apply_deadly_strike, build_npcs, damage_roll, scene_dist, tick_npcs, NpcDeathEvent,
     NpcGoldTemplateTable, NpcInstance, NpcState, NpcTemplateTable,
 };
 use crate::item::{

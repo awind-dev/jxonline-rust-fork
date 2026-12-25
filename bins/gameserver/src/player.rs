@@ -4,7 +4,7 @@ use jx_data::{DataRoot, IniFile, TabFile};
 use jx_role::{faction_id_from_str, QuickPotionRef};
 
 use crate::combat::damage_roll;
-use crate::lua_vm::eval_skill_script_attribs;
+use crate::lua_vm::{eval_skill_script_attribs, eval_skill_script_attribs_ordered};
 use crate::item::{
     accrues, equip_slots_for_detail, grid_can_place, grid_ensure_all_placed, grid_find_first_fit, plan_exchange,
     grid_free_cells, ItemCatalog, ItemInstance, PotionTemplate, ACTIVATED_BY, BAG_GRID_H,
@@ -49,6 +49,29 @@ impl Default for SeriesGrowth {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AttackRatingSnapshot {
+    pub base: i64,
+    pub percent: i64,
+}
+
+impl AttackRatingSnapshot {
+    pub fn with_skill(self, skill_pct: i32) -> i32 {
+        let multiplier = (100 + self.percent + i64::from(skill_pct)).max(0);
+        (i128::from(self.base.max(0)) * i128::from(multiplier) / 100)
+            .min(i128::from(i32::MAX)) as i32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn issue282_attack_rating_rounds_down_and_clamps() {
+    let rating = AttackRatingSnapshot { base: 103, percent: 10 };
+    assert_eq!(rating.with_skill(3), 116);
+    assert_eq!(rating.with_skill(-120), 0);
+    assert_eq!(AttackRatingSnapshot { base: i64::from(i32::MAX), percent: 10 }.with_skill(i32::MAX), i32::MAX);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillElement {
     Cold,
@@ -69,7 +92,7 @@ pub fn roll_skill_exp_gain(seed: u64) -> bool {
 
 /// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
 pub fn is_trap_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 303 | 345 | 347 | 349 | 351)
+    matches!(skill_id, 303 | 343 | 345 | 347 | 349 | 351)
 }
 
 #[derive(Clone, Debug)]
@@ -295,6 +318,59 @@ pub fn cold_time_from_add_cold_damage_v(v: i32) -> u64 {
         0
     } else {
         ((v / 10) * 4 + 10).min(54) as u64
+    }
+}
+
+/// Mirrors `KSkill::AddMagicAttribute` (`re/dump/src/KSkill.c:776-783`) for the shared
+/// `m_DamageAttribs[2]` slot: within a single skill/passive source, `physicsdamage_v` (`0x3b`)
+/// and `physicsenhance_p` (`0x41`) overwrite each other in `LvlSetting1..N` order (last-write-wins).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PhysicalSlot {
+    #[default]
+    None,
+    Flat((i32, i32, i32)),
+    Percent(i32),
+}
+
+/// Separated physical damage sources accumulated from the active skill and each passive (`#274`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PhysicalSkillDamage {
+    flat: Option<(i32, i32, i32)>,
+    percent: i32,
+    weapon_percent: i32,
+}
+
+impl PhysicalSkillDamage {
+    fn add_source(&mut self, ordered: &[(String, (i32, i32, i32))], weapon_code: Option<i32>) {
+        let mut slot = PhysicalSlot::None;
+        for (key, (v1, v2, v3)) in ordered {
+            match key.as_str() {
+                "physicsdamage_v" => slot = PhysicalSlot::Flat((*v1, *v2, *v3)),
+                "physicsenhance_p" => slot = PhysicalSlot::Percent(*v1),
+                "addphysicsdamage_p" => {
+                    if weapon_code.is_none_or(|wc| weapon_matches_add_physics_damage_p(*v3, wc)) {
+                        self.weapon_percent += *v1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match slot {
+            PhysicalSlot::None => {}
+            PhysicalSlot::Flat((v1, v2, v3)) => {
+                let entry = self.flat.get_or_insert((0, 0, 0));
+                entry.0 += v1;
+                if v2 > 0 && entry.1 == 0 {
+                    entry.1 = v2;
+                }
+                if v3 > 0 && entry.2 == 0 {
+                    entry.2 = v3;
+                }
+            }
+            PhysicalSlot::Percent(pct) => {
+                self.percent += pct;
+            }
+        }
     }
 }
 
@@ -912,7 +988,10 @@ impl SkillDef {
             return EvaluatedSkillDamage::default();
         }
 
-        let mut attrs = eval_skill_script_attribs(root, &d.lvl_set_script, &d.lvl_settings, lv);
+        let ordered_attrs = eval_skill_script_attribs_ordered(root, &d.lvl_set_script, &d.lvl_settings, lv);
+        let mut physical = PhysicalSkillDamage::default();
+        physical.add_source(&ordered_attrs, weapon_code);
+        let mut attrs: HashMap<String, (i32, i32, i32)> = ordered_attrs.into_iter().collect();
         let ar_pct = attrs.get("attackrating_p").map(|(v1, _, _)| *v1).unwrap_or(0);
         let has_skill_cold = attrs.get("colddamage_v").is_some_and(|(v1, _, _)| *v1 > 0);
         let mut passive_add_cold_time = 0u64;
@@ -930,14 +1009,14 @@ impl SkillDef {
                     continue;
                 };
                 if pdef.skill_style == 3 {
-                    let pattrs = eval_skill_script_attribs(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                    let pordered = eval_skill_script_attribs_ordered(root, &pdef.lvl_set_script, &pdef.lvl_settings, sk.level);
+                    physical.add_source(&pordered, weapon_code);
+                    let pattrs: HashMap<String, (i32, i32, i32)> = pordered.into_iter().collect();
                     if let Some(&(cv, _, _)) = pattrs.get("addcolddamage_v") {
                         passive_add_cold_time = passive_add_cold_time.max(cold_time_from_add_cold_damage_v(cv));
                     }
                     for (k, (pv1, pv2, pv3)) in pattrs {
-                        if k == "addphysicsdamage_p"
-                            && weapon_code.is_some_and(|wc| !weapon_matches_add_physics_damage_p(pv3, wc))
-                        {
+                        if matches!(k.as_str(), "addphysicsdamage_p" | "physicsdamage_v" | "physicsenhance_p") {
                             continue;
                         }
                         let entry = attrs.entry(k).or_insert((0, 0, 0));
@@ -964,7 +1043,7 @@ impl SkillDef {
             }
         }
 
-        let is_outer = d.has_physics_enhance_attr(&attrs);
+        let is_outer = d.has_physics_enhance_attr(&attrs) || physical.percent != 0;
         let elem = Self::detect_element_from_attrs(&attrs, skill_id);
 
         let mut phys_dmg = 0i32;
@@ -976,31 +1055,26 @@ impl SkillDef {
         let mut fire_max = 0i32;
 
         if is_outer {
-            let enh_pct = attrs
-                .get("physicsenhance_p")
-                .map(|(v1, _, _)| *v1)
-                .unwrap_or(0);
+            let enh_pct = physical.percent;
             let add_phys_v = attrs
                 .get("addphysicsdamage_v")
                 .map(|&t| Self::roll_triple(t, seed ^ 0x1102))
                 .unwrap_or(0);
             let phys_base_in = base_dmg.max(1) + add_phys_v;
             let mut outer_phys = (phys_base_in * (100 + enh_pct).max(0)) / 100;
-            if let Some(&t) = attrs.get("physicsdamage_v") {
+            if let Some(t) = physical.flat {
                 outer_phys += Self::roll_triple(t, seed ^ 0x1101);
             }
             // Mirrors `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): `GetWeaponEnhance()`
             // (`addphysicsdamage_p`, e.g. Bổng pháp) is added AFTER `synergy_pct`.
-            if let Some(&(pct, _, _)) = attrs.get("addphysicsdamage_p") {
-                weapon_enh_phys = (phys_base_in * pct) / 100;
-            }
+            weapon_enh_phys = (phys_base_in * physical.weapon_percent) / 100;
             phys_dmg = outer_phys.max(1);
         } else {
-            if let Some(&t) = attrs.get("physicsdamage_v") {
+            if let Some(t) = physical.flat {
                 elem_dmg += Self::roll_triple(t, seed ^ 0x2201);
             }
             // `KNpc::CalcPhysicsAttribDamage` (`0x080925f0`): only for a skill with physical damage.
-            let has_phys = attrs.get("physicsdamage_v").is_some_and(|(v1, _, _)| *v1 > 0);
+            let has_phys = physical.flat.is_some_and(|(v1, _, _)| v1 > 0);
             if let Some(&t) = attrs.get("addphysicsmagic_v").filter(|_| has_phys) {
                 passive_elem_dmg += Self::roll_triple(t, seed ^ 0x2202);
             }
@@ -2460,16 +2534,8 @@ impl CharacterStats {
                     126 => {
                         // Mirrors `KNpcAttribModify::AddPhysicsDamageP` (`jx_linux_y` `0x080b18a0` / `minhphung:153`):
                         // `param3.abs()`: 6=all, 7=range, 8=melee, 9=unarmed, 0..=5=specific melee particular.
-                        let wt = line.param3.abs();
-                        let matches = match wt {
-                            6 => true,
-                            7 => equipped_weapon.is_some_and(|w| w.detail == 1),
-                            8 => equipped_weapon.is_some_and(|w| w.detail == 0),
-                            9 => equipped_weapon.is_none(),
-                            0..=5 => equipped_weapon.is_some_and(|w| w.detail == 0 && w.particular == wt as u16),
-                            _ => false,
-                        };
-                        if matches {
+                        let weapon = equipped_weapon.map_or(-1, |_| self.equipped_weapon_code());
+                        if weapon_matches_add_physics_damage_p(line.param3, weapon) {
                             b.dmg_pct += line.val;
                         }
                     }
@@ -2716,14 +2782,15 @@ impl CharacterStats {
 
     /// Attack rating of one skill: `KNpc::AppendSkillEffect` (`0x08092d30`) adds its `attackrating_p`.
     pub fn attack_rating_with(&self, skill_pct: i32) -> i32 {
-        let mut eb = self.compute_equip_bonuses();
-        eb.ar_pct += skill_pct;
-        let eff_dex = self.dexterity + eb.dex_b;
-        let base = (eff_dex * 4 - 28).max(0) + eb.ar;
-        if eb.ar_pct != 0 {
-            (base * (100 + eb.ar_pct).max(0) / 100).max(0)
-        } else {
-            base
+        self.attack_rating_snapshot().with_skill(skill_pct)
+    }
+
+    pub(crate) fn attack_rating_snapshot(&self) -> AttackRatingSnapshot {
+        let eb = self.compute_equip_bonuses();
+        let dex = i64::from(self.dexterity) + i64::from(eb.dex_b);
+        AttackRatingSnapshot {
+            base: (dex * 4 - 28).max(0) + i64::from(eb.ar),
+            percent: i64::from(eb.ar_pct),
         }
     }
 
@@ -7036,6 +7103,63 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn all_six_tangmen_traps_including_343_are_recognized_326() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+        for (trap_id, child_id, expected_mid) in [
+            (303u16, 304u16, 127i32),
+            (343, 344, 153),
+            (345, 346, 155),
+            (347, 348, 157),
+            (349, 350, 159),
+            (351, 352, 161),
+        ] {
+            assert!(is_trap_skill(trap_id), "trap {trap_id} must be recognized");
+            let d = tables.skill_def(trap_id).expect("trap def");
+            assert_eq!(d.missles_form, 7);
+            assert_eq!(d.child_skill_id, expected_mid);
+            assert_eq!(d.collide_skill_id, child_id);
+            let cd = tables.skill_def(child_id).expect("trap child def");
+            assert_eq!(cd.missles_form, 6);
+            assert_eq!(cd.child_skill_num, 4);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn emei_child_skills_243_329_331_match_spec_107() {
+        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
+        let tables = PlayerTables::load(&root);
+
+        // 82 -> 243 always at level 1
+        let s82 = tables.skill_def(82).expect("skill 82").resolved_at_level(&root, 15);
+        assert_eq!(s82.start_event_skill_for(15), Some((243, 1)));
+
+        // 328 -> 329 off at level 10, on at level 11 and 20 (same level as parent)
+        let s328_10 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 10);
+        let s328_11 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 11);
+        let s328_20 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 20);
+        assert_eq!(s328_10.start_event_skill_for(10), None);
+        assert_eq!(s328_11.start_event_skill_for(11), Some((329, 11)));
+        assert_eq!(s328_20.start_event_skill_for(20), Some((329, 20)));
+
+        // 380 -> 331 off at level 10, on at level 11 and 20 (same level as parent)
+        let s380_10 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 10);
+        let s380_11 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 11);
+        let s380_20 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 20);
+        assert_eq!(s380_10.start_event_skill_for(10), None);
+        assert_eq!(s380_11.start_event_skill_for(11), Some((331, 11)));
+        assert_eq!(s380_20.start_event_skill_for(20), Some((331, 20)));
+
+        // 331 missile count: 1 at lv 11, 2 at lv 15, 3 at lv 20
+        let s331 = tables.skill_def(331).expect("skill 331");
+        assert_eq!(s331.resolved_at_level(&root, 11).child_skill_num, 1);
+        assert_eq!(s331.resolved_at_level(&root, 15).child_skill_num, 2);
+        assert_eq!(s331.resolved_at_level(&root, 20).child_skill_num, 3);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn tianren_buff_150_and_six_curses_evaluate_correctly_284() {
         let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
         let tables = PlayerTables::load(&root);
