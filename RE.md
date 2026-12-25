@@ -1335,3 +1335,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KBuySell::Buy(int, int, int, int, int, int)` | `0x081fe950` | Chỉ bán món nằm trong cửa hàng đang mở (`buysell.txt`), tính giá theo `KGoods::GetPrice`. | `listen/commands.rs` (`buy`) |
 | `KGoods::GetPrice(CurrencyType)` | `0x082050e0` | Trả về giá bán của mặt hàng trong `goods.txt` (khi cột giá trống thì rơi về giá gốc của vật phẩm). | `item.rs` (`resolve_good_price`), `listen/commands.rs` (`buy` nhánh thuốc) |
 | `KBuySell::AddGoodsToPlayer(...)` | `0x081fc3c0` | Gọi `KItemSet::Add(pGoods, -1, ...)` giữ nguyên giá gốc của `KItem` từ bảng vật phẩm, không ghi đè bằng giá cửa hàng. | `item.rs` (`make_good_instance` đặt `ItemInstance.price = tpl.price`) |
+
+---
+
+## Phần 20 - Kiểm tra cùng bản đồ, đứng dậy và hủy giao dịch (`#354`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::c2sTradeReplyStart(unsigned char*)` | `0x080cbbb0` | Kiểm tra `SubWorld[target].m_SubWorldID == SubWorld[self].m_SubWorldID` (`0x080cbc9c..0x080cbcc9`); nếu `m_Doing == 8` (`do_sit`) thì gọi `KNpc::SendCommand(do_stand=1, 0, 0, 0)` cho cả hai người chơi (`0x080cbe02..0x080cbe8d`). Không có thời hạn cho giao dịch đã mở. | `trade.rs` (`trade_accept`) |
+| `KPlayer::TradeDecision(unsigned char*)` | `0x080cdcc0` | Kiểm tra `SubWorld[other].m_SubWorldID == SubWorld[self].m_SubWorldID` (`0x080cdd55..0x080cdd89`); khác bản đồ thì return ngay không đổi trạng thái khóa/xác nhận. Không có thời hạn cho giao dịch đã mở. | `trade.rs` (`trade_lock`, `trade_confirm`, `expire_sessions`) |
+| `KNpc::ChangeWorld(unsigned long, int, int)` | `0x0809a510` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809abb9` và `0x0809aef0`. | `trade.rs` (`close_for_player_locked`), `listen/commands.rs` |
+| `KNpc::DoDeath(int, int)` | `0x0809def0` | Gọi `KPlayer::CancelTrade()` (`0x080c2870`) tại `0x0809e30d`. | `pk.rs` (`settle_death`), `listen/mod.rs` (`close_for_dead_players_locked`) |

@@ -1007,7 +1007,9 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
             let mut pushes: Vec<String> = Vec::new();
             {
                 let mut accounts = world.accounts.lock().expect("accounts");
+                let mut map_changed = false;
                 if let Some(role) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) {
+                    map_changed = role.world != pv.world;
                     role.stats = pv.stats;
                     role.world = pv.world;
                     role.x = pv.x;
@@ -1017,6 +1019,9 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                         pushes.push(format!("msg {msg}\n"));
                     }
                     pushes.push(role.stats.stat_line(&world.player_tables));
+                }
+                if map_changed {
+                    crate::trade::close_for_player_locked(world, &mut accounts, &acct, "map_change");
                 }
             }
             for line in pushes {
@@ -2731,8 +2736,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             out.push_str(&format!("ok move {fx} {fy}\n"));
             let self_hash = crate::team::fnv1a(&name);
             let push_line = format!("pmove {self_hash} {fx} {fy} {fstate} {feff_rs} {fdir}\n");
+            let map_changed = fworld != tr_prev_world;
             let mut accounts = accounts;
             let _ = &mut accounts;
+            if map_changed {
+                crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+            }
             push_to_world_others_locked(&accounts, world, &name, fworld, &push_line);
             out
         }
@@ -3103,6 +3112,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &world.next_uid,
                     &mut out,
                 );
+                if prev_world != role.world {
+                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                }
                 out.push_str("ok talk\n");
                 out
             };
@@ -3164,6 +3176,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &mut out,
                 );
                 out.push_str("ok useobj\n");
+                if prev_world != role.world {
+                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                }
                 out
             };
             save_account_snapshot(world, &name);
@@ -3276,6 +3291,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &mut out,
                 );
                 out.push_str("ok choose\n");
+                if prev_world != role.world {
+                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                }
                 out
             };
             save_account_snapshot(world, &name);
@@ -5520,6 +5538,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let out = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
@@ -5888,6 +5909,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         out.push_str(&role.stats.inv_lines());
                     }
                     out.push_str(&format!("ok useitem {uid}\n"));
+                    if prev_world != role.world {
+                        crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    }
                     out
                 }
             };
