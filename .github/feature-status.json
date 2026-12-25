@@ -10,7 +10,9 @@
         { "name": "Chi phí kỹ năng & buff chủ động", "epic": 60 },
         { "name": "Điều kiện mặc đồ, độ bền & chỉ số", "epic": 62 },
         { "name": "Hồi sinh, lịch sử phái & thông báo server", "epic": 67 },
-        { "name": "AI, kỹ năng & chỉ số quái", "epic": 341 }
+        { "name": "AI, kỹ năng & chỉ số quái", "epic": 341 },
+        { "name": "PK & Đại lao", "epics": [357, 359] },
+        { "name": "Giao dịch, cửa hàng & rương đồ", "epics": [353, 354, 355, 377] }
       ]
     },
     {
@@ -24,8 +26,8 @@
         { "name": "Ngũ Độc", "epic": 330 },
         { "name": "Cái Bang", "epic": 334 },
         { "name": "Côn Lôn", "epic": 337 },
-        { "name": "Võ Đang", "status": "planned" },
-        { "name": "Thúy Yên", "status": "planned" }
+        { "name": "Võ Đang", "epic": 291 },
+        { "name": "Thúy Yên", "epic": 131 }
       ]
     },
     {
@@ -37,32 +39,40 @@
         { "name": "Đường Môn", "epic": 254 },
         { "name": "Côn Lôn", "epic": 283 },
         { "name": "Thiên Vương", "epic": 299 },
-        { "name": "Thiên Nhẫn", "epic": 313 }
+        { "name": "Thiên Nhẫn", "epic": 313 },
+        { "name": "Ngũ Độc", "epic": 298 },
+        { "name": "Thúy Yên", "epic": 128 },
+        { "name": "Võ Đang", "epic": 295 }
       ]
     },
     {
       "name": "Hoạt động & Xã hội SHXT",
       "items": [
+        { "name": "Nhiệm vụ Dã Tẩu", "epic": 369 },
         { "name": "Chiến trường Tống Kim (với bot)", "epic": 41, "status": "in_progress" },
         { "name": "Bang hội (với thành viên bot)", "epic": 46, "status": "in_progress" },
+        { "name": "Sát thủ & Thách thức thời gian", "epic": 374, "status": "in_progress" },
         { "name": "Mật ngữ, hảo hữu & kết nghĩa", "epic": 47 },
+        { "name": "Kết hôn & ly hôn (Nguyệt Lão)", "epic": 362 },
         { "name": "Xem trang bị người khác & đi theo", "epic": 48 },
+        { "name": "Bảng xếp hạng (ShowLadder)", "epic": 45 },
         { "name": "Thời tiết, vật thể bản đồ & hệ thống", "epic": 50 },
         { "name": "Tẩy Tủy đảo", "epic": 370 },
         { "name": "Lôi đài (thi đấu 2 đội)", "epic": 371 },
         { "name": "Phong Lăng Độ", "epic": 372 },
         { "name": "Nhiệm vụ Tín sứ", "epic": 373 },
-        { "name": "Sát thủ & Thách thức thời gian", "epic": 374, "status": "in_progress" },
         { "name": "Sự kiện lễ hội SHXT 2006", "epic": 375 },
         { "name": "Thủ thành: Phong Hỏa Liên Thành", "epic": 376 }
       ]
     },
     {
-      "name": "Giao diện & Hình ảnh",
+      "name": "Giao diện, Bản đồ & Hình ảnh",
       "items": [
         { "name": "Cửa sổ UI theo client SHXT 2006", "epic": 78 },
         { "name": "Nâng cấp hình ảnh (tùy chọn JX_NEW_RES=1)", "epic": 262 },
-        { "name": "Chu Tiên Trấn (cảnh quan & 28 NPC)", "epics": [263, 264, 308] }
+        { "name": "Chu Tiên Trấn (cảnh quan & 28 NPC)", "epics": [263, 264, 308] },
+        { "name": "Hệ thống Chat (kênh gần, biểu cảm, lọc kênh)", "epics": [378, 379, 382] },
+        { "name": "Mở rộng bản đồ & động luyện công", "epics": [364, 365, 366, 367, 380] }
       ]
     }
   ]
