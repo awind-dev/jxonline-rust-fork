@@ -358,10 +358,15 @@ impl ItemInstance {
 
     /// Mirrors `KBuySell::Sell` (`0x081fbd50`): `KItem::GetPrice` (`price * count`) / 4, no min 1.
     pub fn sell_price(&self) -> i32 {
+        self.sell_price_for_qty(self.count)
+    }
+
+    /// Compute sell price for `qty` units using the same rounding rule as `KBuySell::Sell` (`#353`, `#475`).
+    pub fn sell_price_for_qty(&self, qty: u16) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        self.price.max(0).saturating_mul(self.count.max(1) as i32) / BUY_SELL_SCALE
+        self.price.max(0).saturating_mul(qty.max(1) as i32) / BUY_SELL_SCALE
     }
 
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
@@ -789,6 +794,7 @@ pub struct SimpleItemTemplate {
     pub desc: String,
     pub stackable: bool,
     pub script: String,
+    pub quickbar_allowed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1312,6 +1318,7 @@ impl ItemCatalog {
                     desc,
                     stackable: true,
                     script: String::new(),
+                    quickbar_allowed: width < 2 && height < 2,
                 });
             }
         }
@@ -1344,6 +1351,7 @@ impl ItemCatalog {
                     desc,
                     stackable: false,
                     script: String::new(),
+                    quickbar_allowed: false,
                 });
             }
         }
@@ -1376,6 +1384,7 @@ impl ItemCatalog {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                let quickbar_allowed = tab.get_int(row, "参数5(是否可放快捷栏)", 0) != 0;
                 simple_items.push(SimpleItemTemplate {
                     name,
                     genre,
@@ -1389,6 +1398,7 @@ impl ItemCatalog {
                     desc,
                     stackable,
                     script,
+                    quickbar_allowed,
                 });
             }
         }
@@ -1809,6 +1819,50 @@ impl ItemCatalog {
         self.find_simple_item(genre, detail, particular)
             .map(|s| s.script.as_str())
             .filter(|s| !s.is_empty() && (s.starts_with('\\') || s.starts_with('/')))
+    }
+
+    /// Validates whether `(genre, detail, particular, level)` may be placed in the 1–9 quickbar,
+    /// mirroring `KItemList::_CheckIsImmediaItemSkill` (`0x08075cb0`), and returns its display name.
+    pub fn validate_quickbar_item(
+        &self,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+    ) -> Result<String, &'static str> {
+        match genre {
+            ITEM_GENRE_MEDICINE => {
+                let d = u8::try_from(detail).map_err(|_| "no_potion")?;
+                let tpl = self.potion(d, level).ok_or("no_potion")?;
+                Ok(tpl.name.clone())
+            }
+            ITEM_GENRE_TOWNPORTAL => {
+                if let Some(tpl) = self.find_simple_item(ITEM_GENRE_TOWNPORTAL, detail, particular) {
+                    if tpl.width >= 2 || tpl.height >= 2 {
+                        return Err("quickbar_size");
+                    }
+                    Ok(tpl.name.clone())
+                } else {
+                    Ok("Thổ Địa Phù".to_string())
+                }
+            }
+            ITEM_GENRE_MAGIC => {
+                let tpl = self
+                    .find_simple_item(ITEM_GENRE_MAGIC, detail, particular)
+                    .ok_or("not_consumable")?;
+                if tpl.width >= 2 || tpl.height >= 2 {
+                    return Err("quickbar_size");
+                }
+                if !tpl.quickbar_allowed {
+                    return Err("not_quickbar");
+                }
+                if self.item_script(ITEM_GENRE_MAGIC, detail, particular).is_none() {
+                    return Err("not_consumable");
+                }
+                Ok(tpl.name.clone())
+            }
+            _ => Err("not_consumable"),
+        }
     }
 
     pub fn resolve_good_price(spec: &ShopGoodSpec, base_price: i32) -> i32 {
@@ -3551,6 +3605,27 @@ mod tests {
         assert_eq!(it.sell_price(), 0);
         it.count = 10;
         assert_eq!(it.sell_price(), 7);
+    }
+
+    #[test]
+    fn sell_price_for_qty_rounds_low_price_items_475() {
+        let mut it = ItemCatalog::make_horse(1, "test", 1, "a.spr");
+        it.genre = 1; // sellable potion/misc
+        it.count = 10;
+        it.price = 1;
+        assert_eq!(it.sell_price(), 2); // 10 / 4
+        assert_eq!(it.sell_price_for_qty(1), 0);
+        assert_eq!(it.sell_price_for_qty(3), 0);
+        assert_eq!(it.sell_price_for_qty(4), 1);
+        assert_eq!(it.sell_price_for_qty(7), 1);
+        it.price = 3;
+        assert_eq!(it.sell_price(), 7); // 30 / 4
+        assert_eq!(it.sell_price_for_qty(1), 0);
+        assert_eq!(it.sell_price_for_qty(2), 1);
+        assert_eq!(it.sell_price_for_qty(3), 2);
+        assert_eq!(it.sell_price_for_qty(10), 7);
+        it.genre = ITEM_GENRE_QUEST;
+        assert_eq!(it.sell_price_for_qty(10), 0);
     }
 
     #[test]
