@@ -1035,6 +1035,26 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Phần 20 - Ghi đè trạng thái kỹ năng (`#285`)
+
+Đối chiếu `re/dump/src/KNpc_combat.c` (`KNpc::SetStateSkillEffect` `0x080a11b0`):
+
+| Trường hợp | Điều kiện | Hành vi |
+|---|---|---|
+| Chưa có `skill_id` | `nTime == 0` | Trả `0`, không thêm node. |
+| Chưa có `skill_id` | `nTime > 0` | Thêm node mới với `(skill_id, level, remaining_frames = nTime)`. |
+| Đã có `skill_id` | `nTime == 0` | Xóa state (đặt thời gian còn lại = 0). |
+| Đã có `skill_id` | `nStateType != 0` | Thay thuộc tính, cấp và **cập nhật** `remaining_frames = nTime`. |
+| Đã có `skill_id` | `bForce != 0 && nStateType == 0` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+| Đã có `skill_id` | `level == existing.level` | Làm mới `remaining_frames = nTime`. |
+| Đã có `skill_id` | `level < existing.level` | Từ chối (không đổi cấp, bonus hay thời gian). |
+| Đã có `skill_id` | `level > existing.level` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+
+Đã cập nhật `apply_skill_state` / `apply_skill_state_ex` trong `bins/gameserver/src/player.rs` và kiểm tra kết quả trả về trước khi gọi `set_aura_bonus` trong `bins/gameserver/src/listen/commands.rs`.
+
+
+---
+
 ## Phần 20 - Nhịp phát vòng sáng (`#301`)
 
 Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này) và `re/dump/src/KNpc_combat.c`:

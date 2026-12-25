@@ -2728,24 +2728,53 @@ impl CharacterStats {
         }
     }
 
-    /// Authentic `KNpc::SetStateSkillEffect` semantics:
-    /// - Same `skill_id` & same `level` -> reset `remaining_frames` (no stacking of duration or potency).
-    /// - Same `skill_id` & higher `level` -> replace with higher level & new duration.
-    /// - Same `skill_id` & lower `level` -> keep existing higher-level state unchanged.
-    /// - New `skill_id` -> insert new state.
+    /// Authentic `KNpc::SetStateSkillEffect` (`0x080a11b0`) semantics:
+    /// - New `skill_id`: inserts when `frames > 0`.
+    /// - Same `skill_id` & `frames == 0`: removes state.
+    /// - Same `skill_id` & `state_type != 0`: replaces level and refreshes `remaining_frames`.
+    /// - Same `skill_id` & `force == true` (`state_type == 0`): replaces level, keeps `remaining_frames`.
+    /// - Same `skill_id` & same `level`: refreshes `remaining_frames`.
+    /// - Same `skill_id` & higher `level`: replaces level, KEEPS existing `remaining_frames`.
+    /// - Same `skill_id` & lower `level`: rejects (keeps existing level and `remaining_frames`).
     pub fn apply_skill_state(&mut self, skill_id: u16, level: i32, frames: i32) -> bool {
-        if skill_id == 0 || level <= 0 || frames <= 0 {
+        self.apply_skill_state_ex(skill_id, level, frames, 0, false)
+    }
+
+    pub fn apply_skill_state_ex(
+        &mut self,
+        skill_id: u16,
+        level: i32,
+        frames: i32,
+        state_type: i32,
+        force: bool,
+    ) -> bool {
+        if skill_id == 0 || level <= 0 || frames < 0 {
             return false;
         }
-        if let Some(existing) = self.skill_states.iter_mut().find(|s| s.skill_id == skill_id) {
+        if let Some(idx) = self.skill_states.iter().position(|s| s.skill_id == skill_id) {
+            if frames == 0 {
+                self.skill_states.remove(idx);
+                return true;
+            }
+            let existing = &mut self.skill_states[idx];
+            if force || state_type != 0 {
+                existing.level = level;
+                if state_type != 0 {
+                    existing.remaining_frames = frames;
+                }
+                return true;
+            }
             if existing.level == level {
                 existing.remaining_frames = frames;
                 return true;
-            } else if existing.level < level {
+            }
+            if existing.level < level {
                 existing.level = level;
-                existing.remaining_frames = frames;
                 return true;
             }
+            return false;
+        }
+        if frames == 0 {
             return false;
         }
         self.skill_states.push(SkillStateEntry {
@@ -5588,12 +5617,24 @@ mod tests {
         assert_eq!(stats.skill_states[0].remaining_frames, 64800);
         assert_eq!(stats.lucky(), 10);
 
-        // Higher level replaces; lower level is ignored
+        // Higher level (normal) replaces level but KEEPS existing remaining_frames (`KNpc::SetStateSkillEffect` `0x080a11b0`).
         assert!(stats.apply_skill_state(441, 2, 1000));
         assert_eq!(stats.skill_states[0].level, 2);
-        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
-        assert!(!stats.apply_skill_state(441, 1, 64800));
+        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
+        // Lower level is rejected and does NOT overwrite level or remaining_frames
+        assert!(!stats.apply_skill_state(441, 1, 1000));
         assert_eq!(stats.skill_states[0].level, 2);
+        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
+        // `force = true` with `state_type = 0` replaces level while keeping remaining_frames
+        assert!(stats.apply_skill_state_ex(441, 1, 500, 0, true));
+        assert_eq!(stats.skill_states[0].level, 1);
+        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
+        // `state_type != 0` replaces level AND updates remaining_frames
+        assert!(stats.apply_skill_state_ex(441, 3, 1000, 1, false));
+        assert_eq!(stats.skill_states[0].level, 3);
+        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
+        // Negative duration is rejected
+        assert!(!stats.apply_skill_state(441, 3, -5));
         assert_eq!(stats.skill_states[0].remaining_frames, 1000);
 
         // Distinct skills 440 (Tiên Thảo Lộ) & 442 (Bách Quả Lộ) coexist
