@@ -461,10 +461,61 @@ struct NetNpc {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DmgElem {
+    #[default]
+    Phys,
+    Fire,
+    Cold,
+    Light,
+    Poison,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HitStyle {
+    elem: DmgElem,
+    crit: bool,
+    fatal: bool,
+}
+
+fn parse_hit_style(parts: &[&str]) -> HitStyle {
+    let mut style = HitStyle::default();
+    for &tok in parts {
+        match tok {
+            "elem=fire" => style.elem = DmgElem::Fire,
+            "elem=cold" => style.elem = DmgElem::Cold,
+            "elem=light" => style.elem = DmgElem::Light,
+            "elem=poison" => style.elem = DmgElem::Poison,
+            "elem=phys" => style.elem = DmgElem::Phys,
+            "crit" => style.crit = true,
+            "fatal" => style.fatal = true,
+            _ => {}
+        }
+    }
+    style
+}
+
+fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
+    let col = match style.elem {
+        DmgElem::Phys => Color::srgb_u8(0xFF, 0xF2, 0xB2),
+        DmgElem::Fire => Color::srgb_u8(0xFF, 0x8C, 0x32),
+        DmgElem::Cold => Color::srgb_u8(0x66, 0xD9, 0xFF),
+        DmgElem::Light => Color::srgb_u8(0xFF, 0xE6, 0x4D),
+        DmgElem::Poison => Color::srgb_u8(0x66, 0xE6, 0x66),
+    };
+    let (msg, px) = match (style.fatal, style.crit) {
+        (false, false) => (format!("-{dmg}"), 18),
+        (false, true) => (format!("-{dmg}!"), 21),
+        (true, false) => (format!("Chí tử -{dmg}"), 22),
+        (true, true) => (format!("Chí tử -{dmg}!"), 22),
+    };
+    (msg, col, px)
+}
+
 #[derive(Clone, Debug)]
 enum CombatEvent {
     /// `srv`: the missile that hit draws the effect itself.
-    Hit { id: u32, dmg: i32, srv: bool },
+    Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
     PlayerHit { npc_id: u32, dmg: i32 },
@@ -1506,6 +1557,7 @@ fn network(
             sync.combat_events.push(CombatEvent::Hit {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                style: parse_hit_style(&parts[3..]),
                 srv: parts.last() == Some(&"srv"),
             });
             continue;
@@ -4400,7 +4452,7 @@ fn show_npcs(
 
     for ev in sync.combat_events.drain(..) {
         match ev {
-            CombatEvent::Hit { id, dmg, srv } => {
+            CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
@@ -4410,12 +4462,8 @@ fn show_npcs(
                             .pending_hit_impacts
                             .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     }
-                    let (col, px) = if dmg >= 400 {
-                        (Color::srgb(1.0, 0.42, 0.12), 21)
-                    } else {
-                        (Color::srgb(1.0, 0.92, 0.25), 18)
-                    };
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
+                    let (msg, col, px) = format_hit_float(dmg, style);
+                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, msg, col, px);
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
                         if !srv {
@@ -4423,12 +4471,8 @@ fn show_npcs(
                                 .pending_hit_impacts
                                 .push((last_attack_skill, rpos));
                         }
-                        let (col, px) = if dmg >= 400 {
-                            (Color::srgb(1.0, 0.42, 0.12), 21)
-                        } else {
-                            (Color::srgb(1.0, 0.92, 0.25), 18)
-                        };
-                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, format!("-{dmg}"), col, px);
+                        let (msg, col, px) = format_hit_float(dmg, style);
+                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, msg, col, px);
                     }
                 }
             }
@@ -5601,5 +5645,28 @@ mod tests {
         assert_eq!(sync.snap, Some(Snap { pos, obstacle: true }));
         sync.take_position_reply(&["ok", "move", "50944", "108064"]);
         assert_eq!(sync.snap, None);
+    }
+
+    #[test]
+    fn hit_style_parses_tokens_and_formats_without_400_threshold() {
+        assert_eq!(parse_hit_style(&["500", "1000"]), HitStyle::default());
+        let style = parse_hit_style(&["0", "1000", "elem=fire", "crit", "fatal", "srv"]);
+        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true });
+
+        // No hard-coded 400 threshold: 100 and 800 physical hits render identically (except value).
+        let (_, c1, px1) = format_hit_float(100, HitStyle::default());
+        let (m2, c2, px2) = format_hit_float(800, HitStyle::default());
+        assert_eq!((c1, px1), (c2, px2));
+        assert_eq!(m2, "-800");
+        assert_eq!(px1, 18);
+
+        let (m_crit, c_fire, px_crit) = format_hit_float(320, HitStyle { elem: DmgElem::Fire, crit: true, fatal: false });
+        assert_eq!(m_crit, "-320!");
+        assert_eq!(px_crit, 21);
+        assert_ne!(c_fire, c1);
+
+        let (m_fatal, _, px_fatal) = format_hit_float(650, style);
+        assert_eq!(m_fatal, "Chí tử -650!");
+        assert_eq!(px_fatal, 22);
     }
 }

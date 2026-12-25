@@ -332,6 +332,18 @@ pub struct Blow<'a> {
 /// `KNpc::ReceiveDamage` and `KNpc::CalcDamage` between two players.
 /// Returns the damage, `None` for a miss. The caller settles the deaths.
 pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: &mut Role, t_acct: &str, blow: &Blow) -> Option<i32> {
+    strike_detailed(tables, attacker, a_acct, target, t_acct, blow).map(|r| r.dmg)
+}
+
+/// Same as [`strike`], preserving element/crit/fatal metadata for floating damage text.
+pub fn strike_detailed(
+    tables: &PlayerTables,
+    attacker: &mut Role,
+    a_acct: &str,
+    target: &mut Role,
+    t_acct: &str,
+    blow: &Blow,
+) -> Option<crate::combat::HitResult> {
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
@@ -372,9 +384,12 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.
-    let phys = apply_deadly_strike(mitigate(eval.phys_dmg, None), hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let m_phys = mitigate(eval.phys_dmg, None);
+    let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
+    let crit = phys > m_phys;
+    let m_skill_elem = mitigate(eval.elem_dmg, eval.elem);
     let sum = phys
-        + mitigate(eval.elem_dmg, eval.elem)
+        + m_skill_elem
         + mitigate(eval.eq_fire, Some(SkillElement::Fire))
         + mitigate(eval.eq_cold, Some(SkillElement::Cold))
         + mitigate(eval.eq_light, Some(SkillElement::Light))
@@ -437,7 +452,16 @@ pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: 
     }
     target.stat_dirty = true;
     target.pending_events.push(format!("phit {} {dmg}", fnv1a(a_acct)));
-    Some(dmg)
+    Some(crate::combat::HitResult {
+        dmg,
+        elem: if m_skill_elem > 0 {
+            crate::combat::HitResult::elem_token(eval.elem)
+        } else {
+            "phys"
+        },
+        crit,
+        fatal: fatal_extra > 0,
+    })
 }
 
 /// Area part of an attack on `main`: other enemies near it, as against monsters.
@@ -490,7 +514,7 @@ pub fn splash(
         }
         let one = Blow { eval: &eval, uses_ar: false, seed: blow.seed ^ fnv1a(&acct) as u64, ..*blow };
         if let Some(dmg) = strike(tables, a, a_acct, t, &acct, &one) {
-            a.pending_events.push(format!("hit {} {dmg} {} {}", fnv1a(&acct), t.stats.life, t.stats.life_max));
+            a.pending_events.push(format!("hit {} {dmg} {} {} elem=poison", fnv1a(&acct), t.stats.life, t.stats.life_max));
         }
         hit.push(acct);
     }
