@@ -8,6 +8,7 @@ mod audio;
 mod bag_layout;
 mod bitmap_font;
 mod char_ui;
+mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
@@ -2424,7 +2425,7 @@ fn send_actions(
 
 fn audio_hotkeys(
     f: Res<Form>,
-    hotkeys: hotkeys::Hotkeys,
+    keys: Res<ButtonInput<KeyCode>>,
     minimap: Res<minimap::MinimapState>,
     chat: Res<chat_ui::ChatState>,
     p0: Res<p0_ui::P0State>,
@@ -2434,13 +2435,10 @@ fn audio_hotkeys(
         return;
     }
     let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
-    if allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleMute) {
-        audio.toggle_mute();
-    }
-    if allow_keys && (hotkeys.keys.just_pressed(KeyCode::Minus) || hotkeys.keys.just_pressed(KeyCode::NumpadSubtract)) {
+    if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
-    if allow_keys && (hotkeys.keys.just_pressed(KeyCode::Equal) || hotkeys.keys.just_pressed(KeyCode::NumpadAdd)) {
+    if allow_keys && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
         audio.adjust_volume(0.1);
     }
 }
@@ -5858,37 +5856,30 @@ mod tests {
     }
 
     #[test]
-    fn n_and_l_toggle_overhead_name_and_life_unless_typing_or_blocked() {
+    fn overhead_name_and_life_toggle_per_shortcut_set_unless_typing_or_blocked() {
         let mut opts = options::Options::default();
+        assert_eq!(opts.shortcut_set, options::ShortcutSet::Default);
         let mut keys = ButtonInput::<KeyCode>::default();
 
-        keys.press(KeyCode::KeyN);
+        // Default mode uses F7/F8.
+        keys.press(KeyCode::F7);
         assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
         assert!(opts.show_player_name);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
         assert!(!opts.show_player_name);
-        keys.clear_just_pressed(KeyCode::KeyN);
+        keys.clear_just_pressed(KeyCode::F7);
 
-        keys.press(KeyCode::KeyL);
+        keys.press(KeyCode::F8);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
         assert!(!opts.show_player_life);
-        keys.clear_just_pressed(KeyCode::KeyL);
+        keys.clear_just_pressed(KeyCode::F8);
 
         keys.press(KeyCode::ControlLeft);
-        keys.press(KeyCode::KeyN);
+        keys.press(KeyCode::F7);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
         assert!(!opts.show_player_name);
-
-        // Default mode uses F7/F8.
-        let mut keys_def = ButtonInput::<KeyCode>::default();
-        opts.shortcut_set = options::ShortcutSet::Default;
-        keys_def.press(KeyCode::F7);
-        assert_eq!(apply_overhead_toggle_keys(&keys_def, false, false, &mut opts), (true, false));
-        keys_def.clear_just_pressed(KeyCode::F7);
-        keys_def.press(KeyCode::F8);
-        assert_eq!(apply_overhead_toggle_keys(&keys_def, false, false, &mut opts), (false, true));
 
         // Mix mode uses L/B.
         let mut keys_mix = ButtonInput::<KeyCode>::default();

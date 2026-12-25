@@ -3,7 +3,7 @@
 //! It opens from the start menu and from the in-game Esc menu, and closes back to them.
 //! The music and sound sliders are the original ones. The two rows of check boxes, which hold
 //! weather and light switches in the original, choose full screen or a window, and the window
-//! size. Brightness and the shortcut set are not supported yet, so their rows are dimmed.
+//! size. The shortcut set cycles between `Mặc định` and `Kết hợp`; brightness stays dimmed.
 
 use bevy::prelude::*;
 use bevy::window::{Monitor, WindowMode};

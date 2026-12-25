@@ -114,6 +114,8 @@ pub struct NpcTemplate {
     pub aura_skill: (u16, i32),
     /// `NpcS.txt` `PasstSkillId` / `PasstSkillLevel`.
     pub passive_skill: (u16, i32),
+    /// 10 base elemental damage columns (`Physical/Poison/Cold/Fire/Lighting` × `DamageBase/MagicBase`).
+    pub base_elem_damage: NpcBaseElemDamage,
     pub revive_ticks: u64,
     pub has_drops: bool,
     pub drop_rate_file: String,
@@ -130,6 +132,85 @@ fn col_f64(tab: &TabFile, row: usize, col: &str, default: f64) -> f64 {
     tab.get(row, col)
         .and_then(|s| s.trim().parse::<f64>().ok())
         .unwrap_or(default)
+}
+
+/// Ten elemental base damage columns from `NpcS.txt` copied by `KNpc::LoadDataFromTemplate` (`0x0809ffe0`).
+/// Channel order: `[0] = Physical, [1] = Poison, [2] = Cold, [3] = Fire, [4] = Lightning`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NpcBaseElemDamage {
+    pub damage_base: [(i32, i32); 5],
+    pub magic_base: [(i32, i32); 5],
+}
+
+fn parse_pipe_range(raw: &str) -> (i32, i32) {
+    let s = raw.trim();
+    if s.is_empty() {
+        return (0, 0);
+    }
+    let mut it = s.split('|');
+    let lo = it
+        .next()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    let hi = it
+        .next()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(lo);
+    if hi < lo { (lo, lo) } else { (lo, hi) }
+}
+
+/// Applies an NPC's `PasstSkillId` / `PasstSkillLevel` passive attributes onto its stats.
+/// Skips post-SHXT passive skills (outside the SHXT skill cap).
+pub fn apply_npc_passive_skill(
+    npc: &mut NpcInstance,
+    root: &jx_data::DataRoot,
+    tables: &crate::player::PlayerTables,
+) {
+    let (sid, lv) = npc.passive_skill;
+    if sid == 0 || lv <= 0 {
+        return;
+    }
+    let Some(sdef) = tables.skill_def(sid) else {
+        return;
+    };
+    if sdef.lvl_set_script.is_empty() && sdef.lvl_settings.is_empty() {
+        return;
+    }
+    let norm_script = sdef.lvl_set_script.replace('/', "\\");
+    let attribs = crate::lua_vm::eval_skill_script_attribs(root, &norm_script, &sdef.lvl_settings, lv);
+    for (k, (v1, _, _)) in attribs {
+        match k.as_str() {
+            "physicsres_p" => npc.phys_res += v1,
+            "fireres_p" => npc.fire_res += v1,
+            "coldres_p" => npc.cold_res += v1,
+            "lightingres_p" => npc.light_res += v1,
+            "poisonres_p" => npc.poison_res += v1,
+            "allres_p" => {
+                npc.phys_res += v1;
+                npc.fire_res += v1;
+                npc.cold_res += v1;
+                npc.light_res += v1;
+                npc.poison_res += v1;
+            }
+            "lifemax_v" => {
+                npc.hp_max = (npc.hp_max + v1).max(1);
+                npc.hp = npc.hp_max;
+            }
+            "lifemax_p" => {
+                let delta = (npc.hp_max as i64 * v1 as i64 / 100) as i32;
+                npc.hp_max = (npc.hp_max + delta).max(1);
+                npc.hp = npc.hp_max;
+            }
+            "lifereplenish_v" => npc.life_replenish += v1,
+            "adddefense_v" => npc.def = (npc.def + v1).max(0),
+            "attackratingenhance_p" => {
+                let delta = (npc.ar as i64 * v1 as i64 / 100) as i32;
+                npc.ar = (npc.ar + delta).max(0);
+            }
+            "fasthitrecover_v" => npc.hit_recover += v1,
+            _ => {}
+        }
+    }
 }
 
 /// Parses an integer column that may contain a `base|slope` expression (e.g. `"1|0.2"` → `1`).
@@ -233,6 +314,23 @@ impl NpcTemplateTable {
             } else {
                 (0, 0)
             };
+            let range_col = |col: &str| parse_pipe_range(tab.get(row, col).unwrap_or(""));
+            let base_elem_damage = NpcBaseElemDamage {
+                damage_base: [
+                    range_col("PhysicalDamageBase"),
+                    range_col("PoisonDamageBase"),
+                    range_col("ColdDamageBase"),
+                    range_col("FireDamageBase"),
+                    range_col("LightingDamageBase"),
+                ],
+                magic_base: [
+                    range_col("PhysicalMagicBase"),
+                    range_col("PoisonMagicBase"),
+                    range_col("ColdMagicBase"),
+                    range_col("FireMagicBase"),
+                    range_col("LightingMagicBase"),
+                ],
+            };
             let revive_frame = tab.get_int(row, "ReviveFrame", 0);
             let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
             let treasure = tab.get_int(row, "Treasure", 0);
@@ -317,6 +415,7 @@ impl NpcTemplateTable {
                 skill_level_exprs,
                 aura_skill,
                 passive_skill,
+                base_elem_damage,
                 revive_ticks,
                 has_drops,
                 drop_rate_file,
@@ -997,6 +1096,8 @@ pub struct NpcInstance {
     pub skills: [(u16, i32); 4],
     pub aura_skill: (u16, i32),
     pub passive_skill: (u16, i32),
+    /// 10 base elemental damage columns from `NpcS.txt`.
+    pub base_elem_damage: NpcBaseElemDamage,
     pub phys_res: i32,
     pub fire_res: i32,
     pub cold_res: i32,
@@ -1079,6 +1180,45 @@ pub struct NpcCurseState {
 }
 
 impl NpcInstance {
+    /// Adds `NpcS.txt` `Physical/Poison/Cold/Fire/Lighting` `*DamageBase` (outer/physical)
+    /// or `*MagicBase` (inner/magic) onto an evaluated NPC skill hit.
+    pub fn apply_base_elem_damage(&self, eval: &mut crate::player::EvaluatedSkillDamage, seed: u64) {
+        let arr = if eval.is_outer {
+            &self.base_elem_damage.damage_base
+        } else {
+            &self.base_elem_damage.magic_base
+        };
+        let roll_ch = |i: usize| {
+            let (lo, hi) = arr[i];
+            if hi > 0 {
+                damage_roll(lo.max(0), hi, seed ^ (0xE1E0_0000u64 + i as u64 * 0x101))
+            } else {
+                0
+            }
+        };
+        let phys = roll_ch(0);
+        let poison = roll_ch(1);
+        let cold = roll_ch(2);
+        let fire = roll_ch(3);
+        let light = roll_ch(4);
+        if phys > 0 {
+            eval.phys_dmg += phys;
+        }
+        if poison > 0 {
+            eval.eq_poison += poison;
+        }
+        if cold > 0 {
+            eval.eq_cold += cold;
+        }
+        if fire > 0 {
+            eval.eq_fire += fire;
+        }
+        if light > 0 {
+            eval.eq_light += light;
+        }
+    }
+
+    /// Mirrors `KNpc::LoadDataFromTemplate` / `KNpc::CalcDamage` resistance math.
     /// Records player/team damage against this NPC (`KNpc.cpp:2340` + `KNpcDeathCalcExp::AddDamage`),
     /// clamped to remaining HP. Call this **before** subtracting `raw_dmg` from `self.hp`.
     pub fn record_damage(&mut self, party_key_acct: &str, raw_dmg: i32) {
@@ -1541,13 +1681,14 @@ impl NpcInstance {
         if matches!(self.state, NpcState::Hurt { .. } | NpcState::Dead { .. }) {
             return false;
         }
-        if self.hit_recover >= 100 {
+        let eff_recover = self.hit_recover + self.status.curse_hit_recover_v(now);
+        if eff_recover >= 100 {
             return false;
         }
         if rng_percent(seed) < 50 {
             return false;
         }
-        let frames = (self.hurt_frame * (100 - self.hit_recover) / 100).max(1) as u64;
+        let frames = (self.hurt_frame * (100 - eff_recover) / 100).max(1) as u64;
         self.state = NpcState::Hurt { until: now + frames };
         true
     }
@@ -1757,6 +1898,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
             };
             let aura_skill = tpl.map(|t| t.aura_skill).unwrap_or((0, 0));
             let passive_skill = tpl.map(|t| t.passive_skill).unwrap_or((0, 0));
+            let base_elem_damage = tpl.map(|t| t.base_elem_damage).unwrap_or_default();
             let has_drops = tpl.is_some_and(|t| t.has_drops);
             let treasure = tpl.map(|t| t.treasure).unwrap_or(0);
             let series = tpl.map(|t| t.series.clamp(0, 4) as u8).unwrap_or(0);
@@ -1800,6 +1942,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 skills,
                 aura_skill,
                 passive_skill,
+                base_elem_damage,
                 phys_res: stats.phys_res,
                 fire_res: stats.fire_res,
                 cold_res: stats.cold_res,
@@ -2436,8 +2579,9 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         role.stats.move_state = crate::player::MoveState::Stand;
     }
     if role.stats.life > 0 && dmg > 0 {
+        let eff_recover = eb.hit_recover + role.status.curse_hit_recover_v(now);
         role.status
-            .try_do_hurt(now, 10, eb.hit_recover, false, seed ^ 0x4855_5254);
+            .try_do_hurt(now, player_tables.hurt_frame, eff_recover, false, seed ^ 0x4855_5254);
     }
     role.pending_events.push(format!("phit {npc_id} {dmg}"));
 
@@ -2448,7 +2592,10 @@ pub fn apply_npc_skill_hit_to_player_with_team(
                 (role.stats.mana + eb.dmg_to_mana * dmg / 100).min(role.stats.mana_max);
         }
         let (ret_flat, ret_pct) = if is_melee {
-            (eb.melee_ret, eb.melee_ret_pct)
+            (
+                eb.melee_ret,
+                (eb.melee_ret_pct + role.status.curse_melee_return_p(now)).max(0),
+            )
         } else {
             (eb.range_ret, eb.range_ret_pct)
         };
@@ -3047,7 +3194,7 @@ pub fn tick_npcs_with_skills(
                     let sdef = (used_skill_id > 0)
                         .then(|| player_tables.skill_def(used_skill_id))
                         .flatten();
-                    let eval = match (root, sdef) {
+                    let mut eval = match (root, sdef) {
                         (Some(r), Some(d)) => crate::player::SkillDef::evaluate_skill_damage(
                             r,
                             Some(d),
@@ -3063,6 +3210,16 @@ pub fn tick_npcs_with_skills(
                             ..Default::default()
                         },
                     };
+                    npc.apply_base_elem_damage(&mut eval, seed ^ 0xBA5E);
+                    let phys_p = npc.status.curse_phys_dmg_p(now);
+                    if phys_p != 0 && eval.phys_dmg > 0 {
+                        eval.phys_dmg = (eval.phys_dmg as i64 * (100 + phys_p as i64).max(0) / 100) as i32;
+                    }
+                    let deadly_p = npc.status.curse_deadly_strike_p(now);
+                    if deadly_p != 0 {
+                        eval.deadly_pct = (eval.deadly_pct + deadly_p).max(0);
+                    }
+                    let eff_npc_ar = ((npc.ar as i64) * (100 + npc.status.curse_ar_pct(now) as i64).max(0) / 100) as i32;
                     let is_melee = sdef.map(|d| d.is_melee).unwrap_or(true);
                     let uses_ar = sdef.map(|d| d.is_use_ar).unwrap_or(true);
                     let flight = sdef
@@ -3078,7 +3235,7 @@ pub fn tick_npcs_with_skills(
                             npc_id: npc.id,
                             npc_world: npc.world,
                             npc_series: npc.series as i32,
-                            npc_ar: npc.ar,
+                            npc_ar: eff_npc_ar,
                             target_acct: acct.clone(),
                             skill_id: used_skill_id,
                             skill_lv: used_skill_lv,
@@ -3102,7 +3259,7 @@ pub fn tick_npcs_with_skills(
                             now,
                             npc.id,
                             npc.series as i32,
-                            npc.ar,
+                            eff_npc_ar,
                             Some(npc),
                             acct,
                             role,
@@ -3377,6 +3534,7 @@ mod tests {
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: NpcBaseElemDamage::default(),
             can_be_gold: false,
             elite: 0,
             gold_type: None,
@@ -3574,6 +3732,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: NpcBaseElemDamage::default(),
             can_be_gold: false,
             elite: 0,
             gold_type: None,
@@ -3731,6 +3890,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: NpcBaseElemDamage::default(),
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,
@@ -3941,6 +4101,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             skills: [(0, 0); 4],
             aura_skill: (0, 0),
             passive_skill: (0, 0),
+            base_elem_damage: NpcBaseElemDamage::default(),
             phys_res: 0,
             fire_res: 0,
             cold_res: 0,
@@ -5074,6 +5235,55 @@ pc\战斗_wul20_罗宵七鬼.lua"
         for seed in 0..500u64 {
             assert!(!npc.try_do_hurt_with_chance(100, 0, seed), "DoHurt=0 must never stagger");
         }
+    }
+
+    #[test]
+    fn npc_base_elem_damage_adds_outer_or_magic_channels_344() {
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 100);
+        npc.base_elem_damage = NpcBaseElemDamage {
+            damage_base: [(10, 10), (20, 20), (0, 0), (0, 0), (0, 0)], // phys, poison
+            magic_base: [(0, 0), (0, 0), (0, 0), (50, 50), (0, 0)],   // fire
+        };
+        let mut outer = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 100,
+            is_outer: true,
+            ..Default::default()
+        };
+        npc.apply_base_elem_damage(&mut outer, 1);
+        assert_eq!(outer.phys_dmg, 110);
+        assert_eq!(outer.eq_poison, 20);
+        assert_eq!(outer.eq_fire, 0);
+
+        let mut inner = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 0,
+            is_outer: false,
+            ..Default::default()
+        };
+        npc.apply_base_elem_damage(&mut inner, 1);
+        assert_eq!(inner.phys_dmg, 0);
+        assert_eq!(inner.eq_poison, 0);
+        assert_eq!(inner.eq_fire, 50);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn npc_passive_and_aura_skills_344() {
+        let dir = std::path::Path::new("../../data/server");
+        if !dir.is_dir() {
+            return;
+        }
+        let root = DataRoot::open(dir).unwrap();
+        let tables = crate::player::PlayerTables::load(&root);
+        // Passive skill 297 (mianyi.lua) grants fasthitrecover_v=100, status time reduce, fatallystrikeres_p=99.
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 5000);
+        npc.passive_skill = (297, 10);
+        assert_eq!(npc.hit_recover, 0);
+        apply_npc_passive_skill(&mut npc, &root, &tables);
+        assert_eq!(npc.hit_recover, 100, "passive skill 297 must apply fasthitrecover_v=100");
+
+        // Aura skill 86 (Lưu Thủy) resolves for NPCs without player stats.
+        let spec = crate::aura::resolve_npc_aura_spec(&tables, &root, 86, 1);
+        assert!(spec.is_some(), "aura skill 86 must resolve for NPC");
     }
 
     #[test]

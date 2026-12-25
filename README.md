@@ -110,7 +110,7 @@ python3 -m unittest discover -s scripts -p 'test_container_*.py'
 
 ### Scenario test harness (headless PvE & PvP/PK)
 
-`gameserver` có sẵn harness chạy kịch bản không cần mở client đồ họa tại `bins/gameserver/src/listen/tests/scenario.rs` (chỉ spawn đúng vùng 3×3 trống, nhân vật và quái dummy cần test):
+`gameserver` có sẵn harness chạy kịch bản không cần mở client đồ họa tại `bins/gameserver/src/listen/tests/scenario/mod.rs` (chỉ spawn đúng vùng 3×3 trống, nhân vật và quái dummy cần test):
 
 - **Chạy các kịch bản mẫu và xem bảng báo cáo Markdown:**
 
@@ -127,7 +127,7 @@ cargo test -p gameserver -- scenario_pve_tianren_outer_skills_500 scenario_pvp_p
   - `ScenarioReport`: ghi nhận từng bước (`kỳ vọng`, `thực tế`, `PASS`/`FAIL`, log protocol khi fail) và in bảng Markdown qua `assert_all_passed()`.
 
 - **Viết kịch bản mới:**
-  - Thêm hàm `#[test]` vào `bins/gameserver/src/listen/tests/scenario.rs`.
+  - Thêm hàm `#[test]` vào module theo phái trong `bins/gameserver/src/listen/tests/scenario/` (ví dụ `wudang.rs`); đăng ký module ở `mod.rs`.
   - Gắn `#[cfg_attr(no_server_data, ignore = "cần data/server")]` cho mọi test cần đọc `data/server` để CI không dữ liệu vẫn chạy xanh.
   - Ví dụ kiểm thử nhanh: `cargo test -p gameserver -- <ten_ham_test> --nocapture`.
 

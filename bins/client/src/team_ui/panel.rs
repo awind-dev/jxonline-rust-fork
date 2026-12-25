@@ -333,10 +333,7 @@ pub struct PanelKeys<'w> {
 impl PanelKeys<'_> {
     /// Toggles the party panel (`P`) when no text input or modal takes the keyboard.
     fn toggle_pressed(&self) -> bool {
-        let set = self
-            .options
-            .as_deref()
-            .map_or(crate::options::ShortcutSet::Modern, |o| o.shortcut_set);
+        let set = crate::hotkeys::active_set(self.options.as_deref());
         !self.chat.typing
             && !self.minimap.blocks_keyboard()
             && !self.p0.blocks_keyboard()

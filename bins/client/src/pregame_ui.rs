@@ -1103,8 +1103,9 @@ pub fn sync_screen(
     let screen = screen_of(&f);
     let deleting = f.notice.as_ref().is_some_and(|n| n.kind == NoticeKind::ConfirmDelete);
     let has_button = f.notice.as_ref().is_none_or(|n| n.kind != NoticeKind::Busy);
-    let want_scale = match (screen, win.iter().next()) {
-        (Some(_), Some(w)) => stage_in(w.width(), w.height()).0,
+    let want_scale = match (screen, f.phase, win.iter().next()) {
+        (Some(_), _, Some(w)) => stage_in(w.width(), w.height()).0,
+        (None, LoginPhase::InGame, Some(w)) => crate::ui_manager::in_game_ui_scale(w.width(), w.height()),
         _ => 1.0,
     };
     if scale.0 != want_scale {

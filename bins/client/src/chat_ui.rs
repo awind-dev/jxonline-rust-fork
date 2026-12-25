@@ -1,5 +1,6 @@
-//! The original chat frame (`KUiMsgCentrePad`): message list, system messages, and the input
-//! row of the player bar.
+//! The original chat frame (`KUiMsgCentrePad`): message list, system messages, inline SHXT
+//! emotes, emote picker (`KUiFaceSelector`), quick phrases (`Alt+0`..`Alt+9`), and the input row
+//! of the player bar.
 
 use std::collections::VecDeque;
 
@@ -9,6 +10,10 @@ use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{text_columns, BitmapText};
+use crate::chat_emotes::{
+    load_quick_phrases, ChatEmoteCatalog, ChatLine, ChatSegment, FacePickerConfig,
+    QUICK_PHRASE_COUNT, SHXT_EMOTE_COUNT,
+};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
@@ -19,6 +24,12 @@ use crate::{Form, Net};
 const FONT: u32 = 12;
 const LINE_H: f32 = 13.0;
 const CHAR_W: f32 = 6.0;
+/// Visual size of an inline emote icon (`16 px` + `1 px` margin each side = `18 px` = `3 * CHAR_W`).
+const EMOTE_INLINE_PX: f32 = 16.0;
+/// Bottom tooltip strip height inside the emote picker window.
+const FACE_TIP_H: f32 = 16.0;
+/// Animation cadence for multi-frame `.spr` emotes (frames per second).
+const EMOTE_ANIM_FPS: f32 = 5.0;
 /// Rows that exist; the frame shows as many as its height allows.
 const ROWS_MAX: usize = 24;
 const HEIGHT_MIN: f32 = 98.0;
@@ -30,6 +41,19 @@ const DRAFT_MAX: usize = 80;
 const MENU_ROW: Vec2 = Vec2::new(110.0, 22.0);
 const SHADE: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
+
+const QUICK_PHRASE_KEYS: [(KeyCode, KeyCode); QUICK_PHRASE_COUNT] = [
+    (KeyCode::Digit0, KeyCode::Numpad0),
+    (KeyCode::Digit1, KeyCode::Numpad1),
+    (KeyCode::Digit2, KeyCode::Numpad2),
+    (KeyCode::Digit3, KeyCode::Numpad3),
+    (KeyCode::Digit4, KeyCode::Numpad4),
+    (KeyCode::Digit5, KeyCode::Numpad5),
+    (KeyCode::Digit6, KeyCode::Numpad6),
+    (KeyCode::Digit7, KeyCode::Numpad7),
+    (KeyCode::Digit8, KeyCode::Numpad8),
+    (KeyCode::Digit9, KeyCode::Numpad9),
+];
 
 pub struct Channel {
     /// Name in the `say` command.
@@ -53,17 +77,22 @@ pub const CHANNELS: [Channel; 5] = [
 ];
 
 /// Lines of one list, the newest last.
-#[derive(Default)]
-struct Log {
-    lines: VecDeque<(usize, RichLine)>,
+struct Log<T> {
+    lines: VecDeque<(usize, T)>,
     /// Lines below the shown ones.
     back: usize,
 }
 
-impl Log {
+impl<T> Default for Log<T> {
+    fn default() -> Self {
+        Self { lines: VecDeque::new(), back: 0 }
+    }
+}
+
+impl<T> Log<T> {
     /// A reader who scrolled up keeps the lines they look at.
-    fn push(&mut self, channel: usize, chars: &[(char, Color)], columns: usize) {
-        for line in rich_text::wrap(chars, columns) {
+    fn push_lines(&mut self, channel: usize, lines: impl IntoIterator<Item = T>) {
+        for line in lines {
             self.lines.push_back((channel, line));
             if self.back > 0 {
                 self.back += 1;
@@ -92,9 +121,15 @@ impl Log {
     }
 
     /// `TextBottom=1`: a short list is at the bottom.
-    fn row(&self, row: usize, rows: usize) -> Option<&(usize, RichLine)> {
+    fn row(&self, row: usize, rows: usize) -> Option<&(usize, T)> {
         let empty = rows.saturating_sub(self.lines.len());
         self.lines.get(self.top(rows) + row.checked_sub(empty)?)
+    }
+}
+
+impl Log<RichLine> {
+    fn push(&mut self, channel: usize, chars: &[(char, Color)], columns: usize) {
+        self.push_lines(channel, rich_text::wrap(chars, columns));
     }
 }
 
@@ -113,8 +148,12 @@ pub struct ChatState {
     pub draft: String,
     channel: usize,
     menu: bool,
-    chat: Log,
-    system: Log,
+    face_picker: bool,
+    face_expanded: bool,
+    emotes: ChatEmoteCatalog,
+    emotes_synced: bool,
+    chat: Log<ChatLine>,
+    system: Log<RichLine>,
     system_open: bool,
     shade: bool,
     height: f32,
@@ -130,6 +169,10 @@ impl Default for ChatState {
             draft: String::new(),
             channel: 0,
             menu: false,
+            face_picker: false,
+            face_expanded: false,
+            emotes: ChatEmoteCatalog::default(),
+            emotes_synced: false,
             chat: Log::default(),
             system: Log::default(),
             system_open: true,
@@ -139,7 +182,7 @@ impl Default for ChatState {
             drag: None,
         };
         state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
-        state.push_sys("Enter: Chat, H: Lên ngựa, G: Bản đồ, I: Hành trang, 1-9: Uống thuốc");
+        state.push_sys("Enter: Chat, Alt+0..9: Câu nhanh, H: Lên ngựa, G: Bản đồ, I: Hành trang, 1-9: Uống thuốc");
         state
     }
 }
@@ -170,12 +213,34 @@ impl ChatState {
         }
     }
 
-    /// What a player said. Their text is shown as it is: tags in it do nothing.
+    /// Closes open chat popups (emote picker, channel menu). Returns `true` if any was open.
+    pub fn close_popups(&mut self) -> bool {
+        let was_open = self.face_picker || self.menu;
+        self.face_picker = false;
+        self.menu = false;
+        was_open
+    }
+
+    /// Inserts an emote shortcut into the draft and focuses the input box.
+    fn insert_emote(&mut self, code: &str) -> bool {
+        if code.is_empty() {
+            return false;
+        }
+        if self.draft.chars().count() + code.chars().count() > DRAFT_MAX {
+            return false;
+        }
+        self.draft.push_str(code);
+        self.typing = true;
+        true
+    }
+
+    /// What a player said. Colour tags in their text do nothing; SHXT emote shortcuts become icons.
     pub fn push(&mut self, key: &str, sender: &str, body: &str) {
         let channel = CHANNELS.iter().position(|c| c.key == key).unwrap_or(0);
         let tag = if channel == 0 { String::new() } else { format!("[{}] ", CHANNELS[channel].label) };
-        let chars: Vec<_> = format!("{tag}{sender}: {body}").chars().map(|c| (c, Color::WHITE)).collect();
-        self.chat.push(channel, &chars, LIST_COLUMNS);
+        let prefix = format!("{tag}{sender}: ");
+        let lines = self.emotes.wrap_player_message(&prefix, body, LIST_COLUMNS);
+        self.chat.push_lines(channel, lines);
     }
 
     pub fn push_sys(&mut self, msg: impl AsRef<str>) {
@@ -203,7 +268,8 @@ impl ChatState {
     }
 }
 
-/// `消息集合面板_左.ini` and the input row of `UiPlayerBar.ini`, for a window of 800×600.
+/// `消息集合面板_左.ini`, `Ui/ui3/表情符号选择窗口.ini`, `Ui/autoexec.lua`, and the input row of
+/// `UiPlayerBar.ini`, for a window of 800×600.
 #[derive(Resource, Clone)]
 pub struct ChatLayout {
     main: Rect4,
@@ -223,14 +289,30 @@ pub struct ChatLayout {
     system_open: Rect4,
     channel_btn: Rect4,
     input: Rect4,
+    face_btn: Rect4,
     send: Rect4,
     input_color: Color,
     focus_color: Color,
     channel_colors: Vec<(Color, Color)>,
+    picker: FacePickerConfig,
+    emotes: ChatEmoteCatalog,
+    emote_frames: Vec<Vec<Handle<Image>>>,
+    phrases: [String; QUICK_PHRASE_COUNT],
 }
 
 impl ChatLayout {
-    fn load(files: &Files) -> Self {
+    fn load(files: &Files, images: &mut Assets<Image>) -> Self {
+        let mut layout = Self::load_geometry(files);
+        layout.emote_frames = layout
+            .emotes
+            .entries
+            .iter()
+            .map(|e| load_spr_frames(files, images, &e.spr))
+            .collect();
+        layout
+    }
+
+    fn load_geometry(files: &Files) -> Self {
         let pad = Ini::load(files, "消息集合面板_左");
         let bar = Ini::load(files, "UiPlayerBar");
         let mut main = pad.rect("Main");
@@ -242,6 +324,10 @@ impl ChatLayout {
         system.y -= up;
         let scroll = pad.rect("ChatRoom_Scroll");
         let room = pad.rect("ChatRoom");
+        let mut face_btn = bar.rect("Face");
+        if face_btn.w <= 0.0 || face_btn.h <= 0.0 {
+            face_btn = Rect4 { x: 281.0, y: 520.0, w: 20.0, h: 20.0 };
+        }
         Self {
             main,
             list: Rect4 { x: room.x, ..pad.rect("ChatRoom_List") },
@@ -259,6 +345,7 @@ impl ChatLayout {
             system_open: pad.rect("SysRoom_Open"),
             channel_btn: bar.rect("ChannelBtn"),
             input,
+            face_btn,
             send: bar.rect("SendBtn"),
             input_color: bar.color("InputEdit", "Color"),
             focus_color: bar.color("InputEdit", "FocusBKColor").with_alpha(0.7),
@@ -266,7 +353,19 @@ impl ChatLayout {
                 .iter()
                 .map(|c| (pad.color(c.ini, "TextColor"), pad.color(c.ini, "TextBorderColor")))
                 .collect(),
+            picker: FacePickerConfig::load(files),
+            emotes: ChatEmoteCatalog::load(files),
+            emote_frames: Vec::new(),
+            phrases: load_quick_phrases(files),
         }
+    }
+
+    fn emote_frame(&self, idx: usize, anim_tick: usize) -> Option<Handle<Image>> {
+        let frames = self.emote_frames.get(idx)?;
+        if frames.is_empty() {
+            return None;
+        }
+        Some(frames[anim_tick % frames.len()].clone())
     }
 
     /// Where the 800×600 ini frame is in the window: at the left, on the bottom.
@@ -285,6 +384,38 @@ impl ChatLayout {
         let scroll = Rect4 { h: self.scroll.h + grown, ..at(self.scroll, top) };
         let sys = origin + Vec2::new(self.system.x, self.system.y);
         let channel = at(self.channel_btn, origin);
+        let face = at(self.face_btn, origin);
+
+        let cols = if state.face_expanded { self.picker.cols_large } else { self.picker.cols_small };
+        let rows = self.picker.rows;
+        let picker_w = cols as f32 * self.picker.btn_w;
+        let grid_h = rows as f32 * self.picker.btn_h;
+        let picker_h = grid_h + FACE_TIP_H;
+        let picker_x = face.x.clamp(0.0, (win.x - picker_w).max(0.0));
+        let picker_y = (face.y - picker_h - 2.0).max(0.0);
+        let face_picker = Rect4 { x: picker_x, y: picker_y, w: picker_w, h: picker_h };
+        let capacity = cols.saturating_mul(rows).saturating_sub(1);
+        let total = self.emotes.len();
+        let face_visible = total.min(capacity);
+        let cell_at = |slot: usize| Rect4 {
+            x: face_picker.x + (slot % cols) as f32 * self.picker.btn_w,
+            y: face_picker.y + (slot / cols) as f32 * self.picker.btn_h,
+            w: self.picker.btn_w,
+            h: self.picker.btn_h,
+        };
+        let face_more = (!state.face_expanded && total > face_visible).then(|| cell_at(capacity));
+        let face_less = state.face_expanded.then(|| {
+            // Matches `[BtnLess]` (`Left=209, Top=131`, col 8 row 5 on the 10×6 grid).
+            let slot = (cols * rows).saturating_sub(2).max(face_visible);
+            cell_at(slot.min(cols * rows - 1))
+        });
+        let face_tip = Rect4 {
+            x: face_picker.x + 4.0,
+            y: face_picker.y + grid_h + 1.0,
+            w: (face_picker.w - 8.0).max(0.0),
+            h: LINE_H,
+        };
+
         Parts {
             list: Rect4 { h: state.height, ..at(self.list, top) },
             size_btn: at(self.size_btn, top),
@@ -301,6 +432,7 @@ impl ChatLayout {
             system_down: at(self.system_down, sys),
             system_open: at(self.system_open, sys),
             input: at(self.input, origin),
+            face,
             send: at(self.send, origin),
             menu: Rect4 {
                 x: channel.x,
@@ -309,6 +441,16 @@ impl ChatLayout {
                 h: (CHANNELS.len() + 1) as f32 * MENU_ROW.y,
             },
             channel,
+            face_picker,
+            face_cols: cols,
+            face_visible,
+            face_btn_w: self.picker.btn_w,
+            face_btn_h: self.picker.btn_h,
+            face_indent_h: self.picker.indent_h,
+            face_indent_v: self.picker.indent_v,
+            face_more,
+            face_less,
+            face_tip,
             top,
         }
     }
@@ -339,13 +481,52 @@ struct Parts {
     system_open: Rect4,
     channel: Rect4,
     input: Rect4,
+    face: Rect4,
     send: Rect4,
     menu: Rect4,
+    face_picker: Rect4,
+    face_cols: usize,
+    face_visible: usize,
+    face_btn_w: f32,
+    face_btn_h: f32,
+    face_indent_h: f32,
+    face_indent_v: f32,
+    face_more: Option<Rect4>,
+    face_less: Option<Rect4>,
+    face_tip: Rect4,
 }
 
 impl Parts {
     fn menu_row(&self, i: usize) -> Rect4 {
         Rect4 { y: self.menu.y + i as f32 * MENU_ROW.y, h: MENU_ROW.y, ..self.menu }
+    }
+
+    fn face_cell(&self, i: usize) -> Option<Rect4> {
+        if i >= self.face_visible || self.face_cols == 0 {
+            return None;
+        }
+        let col = i % self.face_cols;
+        let row = i / self.face_cols;
+        Some(Rect4 {
+            x: self.face_picker.x + col as f32 * self.face_btn_w,
+            y: self.face_picker.y + row as f32 * self.face_btn_h,
+            w: self.face_btn_w,
+            h: self.face_btn_h,
+        })
+    }
+
+    fn face_icon(&self, i: usize) -> Option<Rect4> {
+        let cell = self.face_cell(i)?;
+        Some(Rect4 {
+            x: cell.x + self.face_indent_h,
+            y: cell.y + self.face_indent_v,
+            w: (cell.w - self.face_indent_h * 2.0).max(1.0),
+            h: (cell.h - self.face_indent_v * 2.0).max(1.0),
+        })
+    }
+
+    fn face_at(&self, p: Vec2) -> Option<usize> {
+        (0..self.face_visible).find(|&i| self.face_cell(i).is_some_and(|r| r.contains(p)))
     }
 }
 
@@ -372,19 +553,36 @@ pub enum ChatPart {
     InputRow,
     Channel,
     Input,
+    Face,
     Send,
     Menu,
     MenuRow(usize),
     MenuIcon(usize),
     MenuLabel(usize),
+    FacePicker,
+    FaceCell(usize),
+    FaceIcon(usize),
+    FaceMore,
+    FaceLess,
+    FaceTip,
 }
 
 /// Frames of a button: normal, pressed or on, under the cursor.
 #[derive(Component)]
 pub struct ChatFrames(Vec<Handle<Image>>);
 
+/// Tracks what `ChatPart::Line(i)` currently displays so children are only rebuilt on change.
+#[derive(Component, Default)]
+pub struct ChatLineView {
+    shown: Option<(usize, ChatLine)>,
+}
+
+/// Dynamically spawned inline emote icon inside a chat line (animated in `sync_chat_ui`).
+#[derive(Component, Clone, Copy)]
+pub struct ChatInlineIcon(usize);
+
 pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
-    let layout = ChatLayout::load(files);
+    let layout = ChatLayout::load(files, images);
     let node = || Node { position_type: PositionType::Absolute, ..default() };
     let z = |by: i32| GlobalZIndex(UiLayer::HUD_CHAT + by);
     for part in [ChatPart::List, ChatPart::SystemList] {
@@ -407,11 +605,38 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
             part,
         ));
     }
-    let lines = (0..ROWS_MAX).map(ChatPart::Line);
+    // Emote picker popup surface (`Ui/ui3/表情符号选择窗口.ini`).
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(layout.picker.bg_color),
+        BorderColor::all(layout.picker.border_color),
+        z(30),
+        UiSurface::new(UiSurfaceKind::Chat, UiLayer::HUD_CHAT + 30),
+        ChatPart::FacePicker,
+    ));
+    for i in 0..ROWS_MAX {
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            z(1),
+            ChatLineView::default(),
+            ChatPart::Line(i),
+        ));
+    }
     let system = (0..(layout.system_list.h / LINE_H) as usize).map(ChatPart::SystemLine);
-    for part in lines.chain(system).chain([ChatPart::Input, ChatPart::Channel]) {
+    for part in system.chain([ChatPart::Input, ChatPart::Channel]) {
         commands.spawn((node(), BitmapText::default(), BackgroundColor(Color::NONE), z(1), part));
     }
+    commands.spawn((node(), BitmapText::default(), BackgroundColor(Color::NONE), z(32), ChatPart::FaceTip));
     let mut art = |part: ChatPart, path: String, above: i32| {
         let frames = load_spr_frames(files, images, &path);
         let image = frames.first().cloned().unwrap_or_default();
@@ -440,16 +665,46 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         art(part, format!(r"\Spr\Ui3\聊天条\{name}.spr"), if part == ChatPart::Bar { 1 } else { 2 });
     }
     art(ChatPart::Thumb, r"\Spr\Ui3\好友qq\通用拖动条.spr".into(), 3);
+    art(ChatPart::Face, r"\Spr\Ui3\表情\01.spr".into(), 1);
     art(ChatPart::Send, r"\Spr\Ui3\主界面\主界面按钮-聊天发送.spr".into(), 1);
     for (i, channel) in CHANNELS.iter().enumerate() {
         let path = format!(r"\Spr\Ui3\主界面\主界面按钮-{}频道选择.spr", channel.icon);
         art(ChatPart::MenuIcon(i), path, 32);
     }
+    art(ChatPart::FaceMore, layout.picker.more_img.clone(), 32);
+    art(ChatPart::FaceLess, layout.picker.less_img.clone(), 32);
     for i in 0..=CHANNELS.len() {
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
     }
+    let emote_count = layout.emotes.len().min(SHXT_EMOTE_COUNT);
+    for i in 0..emote_count {
+        commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::FaceCell(i)));
+        let image = layout.emote_frame(i, 0).unwrap_or_default();
+        commands.spawn((node(), ImageNode { image, ..default() }, z(32), ChatPart::FaceIcon(i)));
+    }
     commands.insert_resource(layout);
+}
+
+/// Returns `0..10` when `Alt+0`..`Alt+9` (digit or numpad) was pressed this frame.
+pub fn pressed_quick_phrase(keys: &ButtonInput<KeyCode>) -> Option<usize> {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    if !alt || ctrl {
+        return None;
+    }
+    QUICK_PHRASE_KEYS
+        .iter()
+        .position(|&(d, n)| keys.just_pressed(d) || keys.just_pressed(n))
+}
+
+/// Formats the `say` command for quick phrase `idx` on the currently selected channel.
+fn quick_phrase_command(chat: &ChatState, phrases: &[String; QUICK_PHRASE_COUNT], idx: usize) -> Option<String> {
+    let phrase = phrases.get(idx)?.trim();
+    if phrase.is_empty() {
+        return None;
+    }
+    Some(format!("say {} {phrase}", CHANNELS[chat.channel].key))
 }
 
 /// Sends the draft, or runs it when it starts with `/`.
@@ -461,6 +716,7 @@ fn submit(
 ) {
     let msg = std::mem::take(&mut chat.draft).trim().to_string();
     chat.typing = false;
+    chat.face_picker = false;
     chat.chat.back = 0;
     if msg.is_empty() {
         return;
@@ -555,6 +811,7 @@ pub struct ChatUiRes<'w> {
     layout: Res<'w, ChatLayout>,
     metrics: Res<'w, UiLayoutMetrics>,
     windows: Res<'w, crate::window_drag::MovedWindows>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -575,16 +832,21 @@ pub fn update_chat_ui(
     inv: Res<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
-    let ChatUiRes { layout, metrics, windows } = res;
+    let ChatUiRes { layout, metrics, windows, keys } = res;
     let notches: f32 =
         wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
     if !f.in_game {
         kb.clear();
         chat.drag = None;
         chat.menu = false;
+        chat.face_picker = false;
         return;
     }
     let chat = &mut *chat;
+    if !chat.emotes_synced {
+        chat.emotes = layout.emotes.clone();
+        chat.emotes_synced = true;
+    }
     let win = Vec2::new(metrics.win_w, metrics.win_h);
     layout.clamp(chat, win);
     let parts = layout.parts(chat, win);
@@ -610,39 +872,57 @@ pub fn update_chat_ui(
         chat.drag = None;
     }
     if let Some(p) = cursor.filter(|_| pressed && ui_pointer.allows_left(UiSurfaceKind::Chat)) {
-        let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
-        let was_open = std::mem::take(&mut chat.menu);
-        if let Some(i) = menu_row {
-            if let Some(command) = select_menu(chat, &mut team, i) { let _ = net.tx.send(command.into()); }
-        } else if parts.channel.contains(p) {
-            chat.menu = !was_open;
-        } else if parts.send.contains(p) {
-            submit(chat, &net, &remote, &inv);
-        } else if parts.input.contains(p) {
-            chat.typing = true;
-        } else if parts.size_btn.contains(p) {
-            chat.drag = Some(Drag::Size(p.y - parts.top.y));
-        } else if parts.move_btn.contains(p) {
-            chat.drag = Some(Drag::Move(p - chat.moved));
-        } else if parts.shade_btn.contains(p) {
-            chat.shade = !chat.shade;
-        } else if parts.system_open.contains(p) {
-            chat.system_open = !chat.system_open;
-        } else if parts.system_up.contains(p) {
-            chat.system.scroll(1, system_rows);
-        } else if parts.system_down.contains(p) {
-            chat.system.scroll(-1, system_rows);
-        } else {
-            match parts.slider.part_at(p) {
-                Some(SliderPart::Up) => chat.chat.scroll(1, rows),
-                Some(SliderPart::Down) => chat.chat.scroll(-1, rows),
-                Some(SliderPart::Track) => chat.drag = Some(Drag::Scroll),
-                None => {}
+        if chat.face_picker && parts.face_picker.contains(p) {
+            if parts.face_more.is_some_and(|r| r.contains(p)) {
+                chat.face_expanded = true;
+            } else if parts.face_less.is_some_and(|r| r.contains(p)) {
+                chat.face_expanded = false;
+            } else if let Some(idx) = parts.face_at(p) {
+                if let Some(emote) = layout.emotes.get(idx) {
+                    chat.insert_emote(&emote.code);
+                    chat.face_picker = false;
+                }
             }
+            audio.play_ui(UiSound::OverOutgameBtn);
+        } else {
+            let menu_row = (0..=CHANNELS.len()).find(|&i| chat.menu && parts.menu_row(i).contains(p));
+            let was_menu_open = std::mem::take(&mut chat.menu);
+            let was_face_open = std::mem::take(&mut chat.face_picker);
+            if let Some(i) = menu_row {
+                if let Some(command) = select_menu(chat, &mut team, i) { let _ = net.tx.send(command.into()); }
+            } else if parts.channel.contains(p) {
+                chat.menu = !was_menu_open;
+            } else if parts.face.contains(p) {
+                chat.face_picker = !was_face_open;
+            } else if parts.send.contains(p) {
+                submit(chat, &net, &remote, &inv);
+            } else if parts.input.contains(p) {
+                chat.typing = true;
+            } else if parts.size_btn.contains(p) {
+                chat.drag = Some(Drag::Size(p.y - parts.top.y));
+            } else if parts.move_btn.contains(p) {
+                chat.drag = Some(Drag::Move(p - chat.moved));
+            } else if parts.shade_btn.contains(p) {
+                chat.shade = !chat.shade;
+            } else if parts.system_open.contains(p) {
+                chat.system_open = !chat.system_open;
+            } else if parts.system_up.contains(p) {
+                chat.system.scroll(1, system_rows);
+            } else if parts.system_down.contains(p) {
+                chat.system.scroll(-1, system_rows);
+            } else {
+                match parts.slider.part_at(p) {
+                    Some(SliderPart::Up) => chat.chat.scroll(1, rows),
+                    Some(SliderPart::Down) => chat.chat.scroll(-1, rows),
+                    Some(SliderPart::Track) => chat.drag = Some(Drag::Scroll),
+                    None => {}
+                }
+            }
+            audio.play_ui(UiSound::OverOutgameBtn);
         }
-        audio.play_ui(UiSound::OverOutgameBtn);
     } else if pressed {
         chat.menu = false;
+        chat.face_picker = false;
     }
     if ui_pointer.allows(UiSurfaceKind::Chat) || chat.drag.is_some() {
         ui_pointer.consume_left();
@@ -656,11 +936,18 @@ pub fn update_chat_ui(
         layout.clamp(chat, win);
     }
 
-    // Enter opens the input; skip while another window takes the keyboard.
+    // Enter opens the input and Alt+0..9 send quick phrases; skip while another window takes the keyboard.
     if dialog.open || minimap.blocks_keyboard() || p0.blocks_keyboard() || ui_pointer.active_modal.is_some() {
         kb.clear();
         return;
     }
+    if let Some(idx) = pressed_quick_phrase(&keys) {
+        if let Some(cmd) = quick_phrase_command(chat, &layout.phrases, idx) {
+            chat.chat.back = 0;
+            let _ = net.tx.send(cmd);
+        }
+    }
+    let alt_held = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     for ev in kb.read().filter(|ev| ev.state.is_pressed()) {
         match &ev.logical_key {
             Key::Enter if chat.typing => submit(chat, &net, &remote, &inv),
@@ -668,7 +955,7 @@ pub fn update_chat_ui(
             Key::Backspace if chat.typing => {
                 chat.draft.pop();
             }
-            _ if chat.typing => {
+            _ if chat.typing && !alt_held => {
                 for ch in ev.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()) {
                     if chat.draft.chars().count() < DRAFT_MAX {
                         chat.draft.push(ch);
@@ -681,20 +968,26 @@ pub fn update_chat_ui(
 }
 
 /// The parts exist only while the game world is shown, as the rest of the HUD.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_chat_ui(
+    mut commands: Commands,
     f: Res<Form>,
+    time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     pointer: Res<UiPointerState>,
     layout: Res<ChatLayout>,
     metrics: Res<UiLayoutMetrics>,
     chat: Res<ChatState>,
+    children_q: Query<&Children>,
+    mut inline_icons: Query<(&ChatInlineIcon, &mut ImageNode), Without<ChatPart>>,
     mut q: Query<(
+        Entity,
         &ChatPart,
         &mut Node,
         Option<&mut BitmapText>,
         Option<&mut BackgroundColor>,
-        Option<(&mut ImageNode, &ChatFrames)>,
+        Option<(&mut ImageNode, Option<&ChatFrames>)>,
+        Option<&mut ChatLineView>,
     )>,
 ) {
     let parts = layout.parts(&chat, Vec2::new(metrics.win_w, metrics.win_h));
@@ -702,10 +995,16 @@ pub fn sync_chat_ui(
     let cursor = pointer.cursor_logical.filter(|_| pointer.allows(UiSurfaceKind::Chat));
     let row_of = |r: Rect4, i: usize| Rect4 { y: r.y + i as f32 * LINE_H, h: LINE_H, ..r };
     let shade = if chat.shade { SHADE } else { Color::NONE };
-    for (part, mut node, label, back, art) in &mut q {
+    let anim_tick = (time.elapsed_secs() * EMOTE_ANIM_FPS) as usize;
+    let hovered_face = chat
+        .face_picker
+        .then(|| cursor.and_then(|p| parts.face_at(p)))
+        .flatten();
+    for (entity, part, mut node, label, back, art, line_view) in &mut q {
         let mut on = false;
         let mut text = None;
         let mut fill = None;
+        let mut custom_image: Option<Handle<Image>> = None;
         let rect = match *part {
             ChatPart::Handles => {
                 let top = parts.size_btn.y;
@@ -716,8 +1015,59 @@ pub fn sync_chat_ui(
                 Some(parts.list)
             }
             ChatPart::Line(i) => {
-                let line = chat.chat.row(i, rows).filter(|_| i < rows);
-                text = line.map(|(channel, l)| l.label(FONT, layout.channel_colors.get(*channel).copied()));
+                let line = chat.chat.row(i, rows).filter(|_| i < rows && f.in_game);
+                if let Some(mut view) = line_view {
+                    if view.shown.as_ref() != line {
+                        if let Ok(children) = children_q.get(entity) {
+                            for child in children.iter() {
+                                commands.entity(child).despawn();
+                            }
+                        }
+                        view.shown = line.cloned();
+                        if let Some((channel, chat_line)) = line {
+                            let (body_color, border_color) = layout
+                                .channel_colors
+                                .get(*channel)
+                                .copied()
+                                .unwrap_or((Color::WHITE, Color::BLACK));
+                            for seg in &chat_line.segments {
+                                match seg {
+                                    ChatSegment::Text(s) => {
+                                        commands.spawn((
+                                            Node {
+                                                flex_shrink: 0.0,
+                                                ..default()
+                                            },
+                                            BitmapText {
+                                                text: s.clone(),
+                                                size: FONT,
+                                                color: body_color,
+                                                border: border_color,
+                                                ..default()
+                                            },
+                                            ChildOf(entity),
+                                        ));
+                                    }
+                                    ChatSegment::Emote(idx) => {
+                                        let image = layout.emote_frame(*idx, anim_tick).unwrap_or_default();
+                                        commands.spawn((
+                                            Node {
+                                                width: Val::Px(EMOTE_INLINE_PX),
+                                                height: Val::Px(EMOTE_INLINE_PX),
+                                                margin: UiRect::horizontal(Val::Px(1.0)),
+                                                flex_shrink: 0.0,
+                                                ..default()
+                                            },
+                                            ImageNode { image, ..default() },
+                                            ChatInlineIcon(*idx),
+                                            ChildOf(entity),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 line.map(|_| row_of(parts.list, i))
             }
             ChatPart::Size => Some(parts.size_btn),
@@ -776,6 +1126,10 @@ pub fn sync_chat_ui(
                 text = Some(BitmapText { text: line, size: FONT, color, ..default() });
                 Some(parts.input)
             }
+            ChatPart::Face => {
+                on = chat.face_picker;
+                Some(parts.face)
+            }
             ChatPart::Send => Some(parts.send),
             ChatPart::Menu => chat.menu.then_some(parts.menu),
             ChatPart::MenuRow(i) => {
@@ -798,6 +1152,39 @@ pub fn sync_chat_ui(
                 let row = parts.menu_row(i);
                 chat.menu.then_some(Rect4 { x: row.x + 26.0, y: row.y + 5.0, w: row.w - 26.0, h: LINE_H })
             }
+            ChatPart::FacePicker => chat.face_picker.then_some(parts.face_picker),
+            ChatPart::FaceCell(i) => {
+                let hot = hovered_face == Some(i);
+                fill = Some(if hot { layout.picker.bg_over } else { Color::NONE });
+                chat.face_picker.then(|| parts.face_cell(i)).flatten()
+            }
+            ChatPart::FaceIcon(i) => {
+                if chat.face_picker {
+                    custom_image = layout.emote_frame(i, anim_tick);
+                }
+                chat.face_picker.then(|| parts.face_icon(i)).flatten()
+            }
+            ChatPart::FaceMore => chat.face_picker.then_some(parts.face_more).flatten(),
+            ChatPart::FaceLess => chat.face_picker.then_some(parts.face_less).flatten(),
+            ChatPart::FaceTip => {
+                if chat.face_picker {
+                    let tip_str = if let Some(idx) = hovered_face {
+                        layout
+                            .emotes
+                            .get(idx)
+                            .map(|e| format!("{} {}", e.tip, e.code))
+                            .unwrap_or_default()
+                    } else if parts.face_more.is_some_and(|r| cursor.is_some_and(|p| r.contains(p))) {
+                        layout.picker.more_tip.clone()
+                    } else if parts.face_less.is_some_and(|r| cursor.is_some_and(|p| r.contains(p))) {
+                        layout.picker.less_tip.clone()
+                    } else {
+                        "Chọn biểu cảm".into()
+                    };
+                    text = Some(BitmapText { text: tip_str, size: FONT, color: layout.input_color, ..default() });
+                }
+                chat.face_picker.then_some(parts.face_tip)
+            }
         };
         let Some(r) = rect.filter(|_| f.in_game) else {
             if node.display != Display::None {
@@ -812,6 +1199,9 @@ pub fn sync_chat_ui(
             top: Val::Px(r.y),
             width: Val::Px(r.w),
             height: Val::Px(r.h),
+            border: node.border,
+            flex_direction: node.flex_direction,
+            align_items: node.align_items,
             // `sync_bitmap_texts` owns it.
             justify_content: node.justify_content,
             ..default()
@@ -824,20 +1214,35 @@ pub fn sync_chat_ui(
             back.set_if_neq(BackgroundColor(fill));
         }
         if let Some((mut image, frames)) = art {
-            let hot = cursor.is_some_and(|p| r.contains(p));
-            let frame = match (on || hot && mouse.pressed(MouseButton::Left), hot) {
-                (true, _) => 1,
-                (_, true) => 2,
-                _ => 0,
-            };
-            let shown = frames.0.get(frame).or(frames.0.first());
-            if let Some(shown) = shown.filter(|h| **h != image.image) {
-                image.image = shown.clone();
+            if let Some(shown) = custom_image {
+                if image.image != shown {
+                    image.image = shown;
+                }
+            } else if let Some(frames) = frames {
+                let hot = cursor.is_some_and(|p| r.contains(p));
+                let frame = match (on || hot && mouse.pressed(MouseButton::Left), hot) {
+                    (true, _) => 1,
+                    (_, true) => 2,
+                    _ => 0,
+                };
+                let shown = frames.0.get(frame).or(frames.0.first());
+                if let Some(shown) = shown.filter(|h| **h != image.image) {
+                    image.image = shown.clone();
+                }
+                let dim = matches!(part, ChatPart::MenuIcon(i) if !CHANNELS[*i].open);
+                let tint = if dim { DIM } else { Color::WHITE };
+                if image.color != tint {
+                    image.color = tint;
+                }
             }
-            let dim = matches!(part, ChatPart::MenuIcon(i) if !CHANNELS[*i].open);
-            let tint = if dim { DIM } else { Color::WHITE };
-            if image.color != tint {
-                image.color = tint;
+        }
+    }
+    if f.in_game {
+        for (icon, mut image) in &mut inline_icons {
+            if let Some(shown) = layout.emote_frame(icon.0, anim_tick) {
+                if image.image != shown {
+                    image.image = shown;
+                }
             }
         }
     }
@@ -849,7 +1254,7 @@ mod tests {
 
     fn layout() -> ChatLayout {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
-        ChatLayout::load(&Files::scan_with_pak(&root, None))
+        ChatLayout::load_geometry(&Files::scan_with_pak(&root, None))
     }
 
     const SMALL: Vec2 = Vec2::new(800.0, 600.0);
@@ -862,11 +1267,38 @@ mod tests {
         assert_eq!((p.list.x, p.list.w, p.list.h), (15.0, 280.0, 140.0));
         assert!(p.list.y + p.list.h <= p.system_list.y + 2.0, "the ini lets them touch by 2 px");
         assert!(p.system_list.y + p.system_list.h <= p.send.y);
-        // The quick slots of the bar start at 545.
-        assert!(p.send.y + p.send.h <= 545.0 && p.input.x + p.input.w < p.send.x);
+        // The quick slots of the bar start at 545, and `[Face]` fits between InputEdit and SendBtn.
+        assert!(p.send.y + p.send.h <= 545.0 && p.input.x + p.input.w < p.face.x && p.face.x + p.face.w < p.send.x);
         assert_eq!(l.channel_colors[1].0, Color::srgb_u8(64, 190, 255));
         // The same distance from the bottom in a larger window.
         assert_eq!(l.parts(&state, Vec2::new(1920.0, 1080.0)).input.y, p.input.y + 480.0);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn face_picker_fits_above_input_and_expands_to_all_58_shxt_emotes() {
+        let (l, mut state) = (layout(), ChatState::default());
+        let compact = l.parts(&state, SMALL);
+        assert_eq!(compact.face_cols, 5);
+        assert_eq!(compact.face_visible, 29);
+        assert!(compact.face_more.is_some() && compact.face_less.is_none());
+        assert!(compact.face_picker.y + compact.face_picker.h <= compact.face.y);
+
+        state.face_expanded = true;
+        let expanded = l.parts(&state, SMALL);
+        assert_eq!(expanded.face_cols, 10);
+        assert_eq!(expanded.face_visible, SHXT_EMOTE_COUNT);
+        assert!(expanded.face_more.is_none() && expanded.face_less.is_some());
+        assert!(expanded.face_picker.x + expanded.face_picker.w <= SMALL.x);
+        assert!(expanded.face_picker.y + expanded.face_picker.h <= expanded.face.y);
+
+        // Clicking a cell hits the exact emote index, and Esc closes the popup.
+        let last_cell = expanded.face_cell(SHXT_EMOTE_COUNT - 1).unwrap();
+        let center = Vec2::new(last_cell.x + last_cell.w * 0.5, last_cell.y + last_cell.h * 0.5);
+        assert_eq!(expanded.face_at(center), Some(SHXT_EMOTE_COUNT - 1));
+        state.face_picker = true;
+        assert!(state.close_popups());
+        assert!(!state.face_picker);
     }
 
     #[test]
@@ -891,8 +1323,8 @@ mod tests {
 
     #[test]
     fn a_reader_who_scrolled_up_keeps_the_lines() {
-        let mut log = Log::default();
-        let say = |log: &mut Log, n: usize| log.push(0, &rich_text::parse(&format!("dòng {n}"), Color::WHITE), 40);
+        let mut log = Log::<RichLine>::default();
+        let say = |log: &mut Log<RichLine>, n: usize| log.push(0, &rich_text::parse(&format!("dòng {n}"), Color::WHITE), 40);
         (0..3).for_each(|n| say(&mut log, n));
         assert!(log.row(0, 5).is_none() && log.row(4, 5).unwrap().1.text() == "dòng 2", "at the bottom");
         (3..20).for_each(|n| say(&mut log, n));
@@ -914,11 +1346,49 @@ mod tests {
         state.push("team", "A", "<color=red>x");
         let (channel, line) = state.chat.lines.back().unwrap();
         assert_eq!((*channel, line.text().as_str()), (1, "[Tổ đội] A: <color=red>x"));
+        assert!(!line.has_emotes());
         for (i, channel) in CHANNELS.iter().enumerate() {
             state.channel = 0;
             select_channel(&mut state, i);
             assert_eq!(state.channel, if channel.open { i } else { 0 });
         }
+    }
+
+    #[test]
+    fn player_emotes_render_for_sender_and_receiver_without_enabling_colour_tags() {
+        let mut state = ChatState::default();
+        state.push("all", "NguoiGui", "<color=red>Chào :) :D");
+        let (ch, line) = state.chat.lines.back().unwrap();
+        assert_eq!(*ch, 0);
+        assert!(line.has_emotes());
+        assert_eq!(line.text(), "NguoiGui: <color=red>Chào  ");
+        assert_eq!(line.emote_indices(), vec![0, 1]);
+    }
+
+    #[test]
+    fn picking_emote_appends_shortcut_to_draft_and_respects_max_len() {
+        let mut state = ChatState::default();
+        assert!(state.insert_emote(":)"));
+        assert!(state.typing);
+        assert_eq!(state.draft, ":)");
+        state.draft = "a".repeat(DRAFT_MAX - 1);
+        assert!(!state.insert_emote(":)"));
+        assert_eq!(state.draft.len(), DRAFT_MAX - 1);
+    }
+
+    #[test]
+    fn alt_digits_trigger_quick_phrases_on_active_channel_without_drinking_potions() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::AltLeft);
+        keys.press(KeyCode::Digit5);
+        assert_eq!(pressed_quick_phrase(&keys), Some(5));
+        assert_eq!(crate::hud_ui::pressed_quick_slot(&keys), None);
+
+        let mut state = ChatState::default();
+        select_channel(&mut state, 1); // team
+        let phrases = crate::chat_emotes::default_quick_phrases();
+        let cmd = quick_phrase_command(&state, &phrases, 5).unwrap();
+        assert_eq!(cmd, format!("say team {}", phrases[5]));
     }
 
     #[test]

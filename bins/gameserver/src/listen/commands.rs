@@ -138,55 +138,61 @@ fn execute_magic_script_item(
         Ok(r) => r,
         Err(e) => return Err(format!("fail lua {}\n", clean_line(&e))),
     };
-    let mut accounts = world.accounts.lock().expect("accounts");
-    let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
-        return Err("fail enter first\n".to_string());
-    };
-    let prev_world = role.world;
-    let prev_fight = role.stats.fight_state;
-    role.world = snap.world;
-    role.x = snap.x;
-    role.y = snap.y;
-    role.stats = snap.stats;
-    let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
-    // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
-    let mut consumed = false;
-    if outcome.return_int != Some(1) {
-        if let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) {
-            if role.stats.bag[pos].count <= 1 {
-                role.stats.bag.remove(pos);
-            } else {
-                role.stats.bag[pos].count -= 1;
+    let (out, other_deliveries) = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
+            return Err("fail enter first\n".to_string());
+        };
+        let prev_world = role.world;
+        let prev_fight = role.stats.fight_state;
+        role.world = snap.world;
+        role.x = snap.x;
+        role.y = snap.y;
+        role.stats = snap.stats;
+        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
+        let mut consumed = false;
+        if outcome.return_int != Some(1) {
+            if let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) {
+                if role.stats.bag[pos].count <= 1 {
+                    role.stats.bag.remove(pos);
+                } else {
+                    role.stats.bag[pos].count -= 1;
+                }
+                consumed = true;
             }
-            consumed = true;
         }
-    }
-    if role.stats.move_state == MoveState::Sit {
-        role.stats.move_state = MoveState::Stand;
-    }
-    let mut out = String::new();
-    emit_script_outcome(
-        script,
-        outcome,
-        role,
-        &world.player_tables,
-        &world.quest_guide,
-        &world.item_catalog,
-        &world.next_uid,
-        &mut out,
-    );
-    if consumed {
-        if !out.lines().any(|l| l.starts_with("stat ")) {
-            out.push_str(&role.stats.stat_line(&world.player_tables));
+        if role.stats.move_state == MoveState::Sit {
+            role.stats.move_state = MoveState::Stand;
         }
-        if !out.contains("inv_end\n") {
-            out.push_str(&role.stats.inv_lines());
+        let mut out = String::new();
+        emit_script_outcome(
+            script.clone(),
+            outcome,
+            role,
+            &world.player_tables,
+            &world.quest_guide,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        if consumed {
+            if !out.lines().any(|l| l.starts_with("stat ")) {
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+            }
+            if !out.contains("inv_end\n") {
+                out.push_str(&role.stats.inv_lines());
+            }
         }
-    }
-    out.push_str(ok_line);
-    if prev_world != role.world {
-        crate::trade::close_for_player_locked(world, &mut accounts, name, "map_change");
-    }
+        out.push_str(ok_line);
+        if prev_world != role.world {
+            crate::trade::close_for_player_locked(world, &mut accounts, name, "map_change");
+        }
+        let other_deliveries =
+            apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+        (out, other_deliveries)
+    };
+    deliver_other_script_players(world, other_deliveries);
     Ok(out)
 }
 
@@ -256,6 +262,31 @@ pub(super) fn emit_script_outcome(
     quest_guide: &QuestGuideIndex,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
+    out: &mut String,
+) {
+    emit_script_outcome_inner(
+        script,
+        outcome,
+        role,
+        tables,
+        quest_guide,
+        item_catalog,
+        next_uid,
+        true,
+        out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_script_outcome_inner(
+    script: String,
+    outcome: ScriptOutcome,
+    role: &mut Role,
+    tables: &PlayerTables,
+    quest_guide: &QuestGuideIndex,
+    item_catalog: &ItemCatalog,
+    next_uid: &AtomicU32,
+    close_dialog_if_none: bool,
     out: &mut String,
 ) {
     for m in &outcome.messages {
@@ -386,6 +417,13 @@ pub(super) fn emit_script_outcome(
             role.stats.apply_skill_state(skill_id as u16, level, frames);
         }
     }
+    if outcome.killed_player {
+        crate::listen::clear_role_effects_on_death(role);
+        role.open_box_at = None;
+        role.open_shop_at = None;
+        role.open_shop_id = 0;
+        role.open_ktc = false;
+    }
     if inv_changed {
         out.push_str(&role.stats.inv_lines());
     }
@@ -494,10 +532,79 @@ pub(super) fn emit_script_outcome(
                 });
             }
             None => {
-                role.dialog = None;
-                out.push_str("dlg_close\n");
+                if close_dialog_if_none {
+                    role.dialog = None;
+                    out.push_str("dlg_close\n");
+                }
             }
         }
+    }
+}
+
+/// Applies all touched other-player snapshots/outcomes under the caller's existing
+/// `world.accounts` lock so every affected player updates atomically together.
+/// Returns `(account_name, push_payload, leave_team)` for post-lock delivery & saving.
+pub(super) fn apply_other_script_players_locked(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    script: &str,
+    others: Vec<OtherPlayerScriptUpdate>,
+) -> Vec<(String, String, bool)> {
+    let mut deliveries = Vec::with_capacity(others.len());
+    for u in others {
+        let Some(acc) = accounts.get_mut(&u.acct) else {
+            continue;
+        };
+        if acc.active_session.is_none() {
+            continue;
+        }
+        let Some(role) = acc.role.as_mut() else {
+            continue;
+        };
+        let prev_world = role.world;
+        let prev_fight = role.stats.fight_state;
+        let bag_changed = role.stats.bag != u.stats.bag;
+        let leave_team = u.outcome.leave_team;
+        role.world = u.world;
+        role.x = u.x;
+        role.y = u.y;
+        role.stats = u.stats;
+        let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+        let mut push = String::new();
+        emit_script_outcome_inner(
+            script.to_string(),
+            u.outcome,
+            role,
+            &world.player_tables,
+            &world.quest_guide,
+            &world.item_catalog,
+            &world.next_uid,
+            false,
+            &mut push,
+        );
+        if bag_changed && !push.contains("inv_end\n") {
+            push.push_str(&role.stats.inv_lines());
+        }
+        if prev_world != role.world {
+            crate::trade::close_for_player_locked(world, accounts, &u.acct, "map_change");
+        }
+        deliveries.push((u.acct, push, leave_team));
+    }
+    deliveries
+}
+
+pub(super) fn deliver_other_script_players(
+    world: &World,
+    deliveries: Vec<(String, String, bool)>,
+) {
+    for (acct, push, leave_team) in deliveries {
+        if leave_team {
+            crate::team::leave_party(world, &acct);
+        }
+        if !push.is_empty() {
+            push_to_account(world, &acct, &push);
+        }
+        save_account_snapshot(world, &acct);
     }
 }
 
@@ -517,52 +624,130 @@ pub(super) fn run_role_script_arg(
     func: &str,
     arg_idx: i64,
 ) -> Result<(ScriptOutcome, RoleSnapshot), String> {
-    let mut pv = {
+    run_role_script_arg_at(
+        world,
+        acct_name,
+        script,
+        func,
+        arg_idx,
+        world.frames.load(Ordering::Relaxed),
+    )
+}
+
+pub(super) fn run_role_script_arg_at(
+    world: &World,
+    acct_name: &str,
+    script: &str,
+    func: &str,
+    arg_idx: i64,
+    now: u64,
+) -> Result<(ScriptOutcome, RoleSnapshot), String> {
+    let caller_pid = crate::team::fnv1a(acct_name);
+    // Lock `root` alone and release before locking `accounts` (never nest `root` -> `accounts`,
+    // because passive refresh locks `accounts` -> `root`).
+    let may_switch_player = func.contains("PlayerIndex") || {
+        let root = world.root.lock().expect("root");
+        crate::lua_vm::script_may_switch_player_index(&root, script)
+    };
+    let (mut pv, pid_to_acct, other_views) = {
         let accounts = world.accounts.lock().expect("accounts");
         let role = accounts
             .get(acct_name)
             .and_then(|a| a.role.as_ref())
             .ok_or_else(|| "enter first".to_string())?;
         // Lock order: accounts -> teams.
-        let team = world
-            .teams
-            .lock()
-            .expect("teams")
-            .team_of(acct_name)
-            .map(|t| crate::lua_vm::ScriptTeamView {
-                id: t.id,
-                is_leader: t.leader == acct_name,
-                members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
-            })
-            .unwrap_or_default();
-        ScriptPlayerView {
+        let teams = world.teams.lock().expect("teams");
+        let build_team = |acct: &str| {
+            teams
+                .team_of(acct)
+                .map(|t| crate::lua_vm::ScriptTeamView {
+                    id: t.id,
+                    is_leader: t.leader == acct,
+                    members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
+                })
+                .unwrap_or_default()
+        };
+        let caller_view = ScriptPlayerView {
             name: role.name.clone(),
-            team,
+            team: build_team(acct_name),
             world: role.world,
             x: role.x,
             y: role.y,
             stats: role.stats.clone(),
+        };
+        let mut pid_to_acct = HashMap::new();
+        let mut other_views = HashMap::new();
+        if may_switch_player {
+            for (other_acct, acc) in accounts.iter() {
+                if other_acct == acct_name || acc.active_session.is_none() {
+                    continue;
+                }
+                let Some(other_role) = acc.role.as_ref() else {
+                    continue;
+                };
+                let pid = crate::team::fnv1a(other_acct);
+                if pid == 0 || pid == caller_pid {
+                    continue;
+                }
+                pid_to_acct.insert(pid, other_acct.clone());
+                other_views.insert(
+                    pid,
+                    ScriptPlayerView {
+                        name: other_role.name.clone(),
+                        team: build_team(other_acct),
+                        world: other_role.world,
+                        x: other_role.x,
+                        y: other_role.y,
+                        stats: other_role.stats.clone(),
+                    },
+                );
+            }
         }
+        (caller_view, pid_to_acct, other_views)
     };
     let world_snap = build_lua_world_snapshot(world, acct_name);
-    let outcome = {
+    let multi = {
         let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
-        crate::lua_vm::run_script_with_arg(
+        crate::lua_vm::run_script_multi(
             &root,
             &world.player_tables,
             &world.loaded_worlds,
             script,
             func,
             arg_idx,
+            caller_pid,
             &mut pv,
+            other_views,
         )?
     };
-    if outcome.leave_team {
+    if multi.caller.leave_team {
         crate::team::leave_party(world, acct_name);
     }
-    apply_mission_and_npc_ops(world, acct_name, &outcome, world.frames.load(Ordering::Relaxed));
-    Ok((outcome, RoleSnapshot { world: pv.world, x: pv.x, y: pv.y, stats: pv.stats }))
+    apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
+    let mut others = Vec::with_capacity(multi.others.len());
+    for (pid, (view, out)) in multi.others {
+        if let Some(other_acct) = pid_to_acct.get(&pid) {
+            others.push(OtherPlayerScriptUpdate {
+                acct: other_acct.clone(),
+                world: view.world,
+                x: view.x,
+                y: view.y,
+                stats: view.stats,
+                outcome: out,
+            });
+        }
+    }
+    Ok((
+        multi.caller,
+        RoleSnapshot {
+            world: pv.world,
+            x: pv.x,
+            y: pv.y,
+            stats: pv.stats,
+            others,
+        },
+    ))
 }
 
 /// Matches `KPlayer::AddSkillPoint` (`0x080ca3e0`): when a skill defines `LevelUpScript`,
@@ -604,15 +789,18 @@ fn add_skill_with_script(
         }
     };
     let new_lv = snap.stats.have_magic(skill_id);
-    let points_changed = {
+    let (points_changed, other_deliveries) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(role) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) else {
             return ("fail enter first\n".to_string(), false);
         };
         let pts_changed = role.stats.skill_points != snap.stats.skill_points;
         role.stats = snap.stats;
-        pts_changed
+        let deliveries =
+            apply_other_script_players_locked(world, &mut accounts, level_up_script, snap.others);
+        (pts_changed, deliveries)
     };
+    deliver_other_script_players(world, other_deliveries);
     let mut out = String::new();
     for m in &outcome.messages {
         out.push_str(&format!("msg {}\n", clean_line(m)));
@@ -1006,6 +1194,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         skills: [(0, 0); 4],
                         aura_skill: (0, 0),
                         passive_skill: (0, 0),
+                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
                         phys_res: 0,
                         fire_res: 0,
                         cold_res: 0,
@@ -1091,7 +1280,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
 
 pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
     // 1. Advance player `KTimerTaskFun` timers (18 FPS).
-    let mut fired_players: Vec<(String, u32, ScriptPlayerView)> = Vec::new();
+    let mut fired_players: Vec<(String, u32)> = Vec::new();
     {
         let mut accounts = world.accounts.lock().expect("accounts");
         for (acct, acc) in accounts.iter_mut() {
@@ -1103,22 +1292,11 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
             }
             role.stats.timer_rest_frames -= 1;
             if role.stats.timer_rest_frames == 0 {
-                fired_players.push((
-                    acct.clone(),
-                    role.stats.timer_task_id,
-                    ScriptPlayerView {
-                        name: role.name.clone(),
-                        team: Default::default(),
-                        world: role.world,
-                        x: role.x,
-                        y: role.y,
-                        stats: role.stats.clone(),
-                    },
-                ));
+                fired_players.push((acct.clone(), role.stats.timer_task_id));
             }
         }
     }
-    for (acct, timer_id, mut pv) in fired_players {
+    for (acct, timer_id) in fired_players {
         let script_opt = {
             let mgr = world.missions.lock().expect("missions");
             mgr.timer_scripts.get(&timer_id).cloned()
@@ -1126,31 +1304,17 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
         let Some(script) = script_opt else {
             continue;
         };
-        let world_snap = build_lua_world_snapshot(world, &acct);
-        let outcome = {
-            let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
-            let root = world.root.lock().expect("root");
-            crate::lua_vm::run_script_with_arg(
-                &root,
-                &world.player_tables,
-                &world.loaded_worlds,
-                &script,
-                "OnTimer",
-                0,
-                &mut pv,
-            )
-        };
-        if let Ok(outcome) = outcome {
+        if let Ok((outcome, snap)) = run_role_script_arg_at(world, &acct, &script, "OnTimer", 0, now) {
             let mut pushes: Vec<String> = Vec::new();
-            {
+            let other_deliveries = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let mut map_changed = false;
                 if let Some(role) = accounts.get_mut(&acct).and_then(|a| a.role.as_mut()) {
-                    map_changed = role.world != pv.world;
-                    role.stats = pv.stats;
-                    role.world = pv.world;
-                    role.x = pv.x;
-                    role.y = pv.y;
+                    map_changed = role.world != snap.world;
+                    role.stats = snap.stats;
+                    role.world = snap.world;
+                    role.x = snap.x;
+                    role.y = snap.y;
                     role.stat_dirty = true;
                     for msg in &outcome.messages {
                         pushes.push(format!("msg {msg}\n"));
@@ -1160,11 +1324,12 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                 if map_changed {
                     crate::trade::close_for_player_locked(world, &mut accounts, &acct, "map_change");
                 }
-            }
+                apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
+            };
             for line in pushes {
                 push_to_account(world, &acct, &line);
             }
-            apply_mission_and_npc_ops(world, &acct, &outcome, now);
+            deliver_other_script_players(world, other_deliveries);
         }
     }
 
@@ -1209,11 +1374,21 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
     }
 }
 
+pub(super) struct OtherPlayerScriptUpdate {
+    pub(super) acct: String,
+    pub(super) world: i32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) stats: CharacterStats,
+    pub(super) outcome: ScriptOutcome,
+}
+
 pub(super) struct RoleSnapshot {
     pub(super) world: i32,
     pub(super) x: i32,
     pub(super) y: i32,
     pub(super) stats: CharacterStats,
+    pub(super) others: Vec<OtherPlayerScriptUpdate>,
 }
 
 pub(super) fn compute_jump_pos(
@@ -2189,7 +2364,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 .clamp(180, 1200) as u32;
             let a_act = action_kind_for_skill(&world.player_tables, skill_id);
             let attacker_hash = crate::team::fnv1a(attacker_name);
-            let attack_rating = attacker.stats.attack_rating_snapshot();
+            let attack_rating = apply_curse_ar_snapshot(attacker.stats.attack_rating_snapshot(), &attacker.status, now);
             let prev_temps =
                 [28, 29, 30].map(|k| attacker.stats.task_temps.get(&k).copied().unwrap_or(0));
             let uses_ar = resolved.is_use_ar;
@@ -2237,7 +2412,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
 
     let blow = crate::pk::Blow {
         eval: &eval,
-        attack_rating: attacker.stats.attack_rating_with(eval.ar_pct),
+        attack_rating: apply_curse_ar_snapshot(attacker.stats.attack_rating_snapshot(), &attacker.status, now).with_skill(eval.ar_pct),
         is_melee: if is_basic { skill_id != 2 } else { sdef.map(|d| d.is_melee).unwrap_or(true) },
         // `KNpc::ReceiveDamage`: only `IsUseAR` of the skill decides if the hit is rolled.
         uses_ar: is_basic || sdef.is_some_and(|d| d.is_use_ar),
@@ -2823,83 +2998,92 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .as_ref()
                 .and_then(|vp| run_role_script(world, &name, vp, "main").ok());
 
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                return "fail enter first\n".to_string();
-            };
-            let mut out = String::new();
-            let mut tr_prev_world = role.world;
-            let mut tr_prev_fight = role.stats.fight_state;
-            if let Some((outcome, snap)) = trap_result {
-                tr_prev_world = role.world;
-                tr_prev_fight = role.stats.fight_state;
-                let keep_move = role.stats.move_state;
-                role.world = snap.world;
-                role.x = snap.x;
-                role.y = snap.y;
-                role.stats = snap.stats;
-                role.stats.move_state = keep_move;
-                if outcome.warped.is_some() {
-                    role.last_trap_id = 0;
-                }
-                for m in outcome.messages {
-                    out.push_str(&format!("msg {}\n", clean_line(&m)));
-                }
-                if let Some((w, mut wx, mut wy)) = outcome.warped {
-                    if wx == 0 && wy == 0 {
-                        let (rw, rx, ry) = world.resolve_revive_pos(w, role.stats.rev_pos.1, 53);
-                        role.world = rw;
-                        role.x = rx;
-                        role.y = ry;
-                        wx = rx;
-                        wy = ry;
+            let (out, other_deliveries) = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                let mut out = String::new();
+                let mut tr_prev_world = role.world;
+                let mut tr_prev_fight = role.stats.fight_state;
+                let mut trap_others = Vec::new();
+                if let Some((outcome, snap)) = trap_result {
+                    tr_prev_world = role.world;
+                    tr_prev_fight = role.stats.fight_state;
+                    let keep_move = role.stats.move_state;
+                    role.world = snap.world;
+                    role.x = snap.x;
+                    role.y = snap.y;
+                    role.stats = snap.stats;
+                    role.stats.move_state = keep_move;
+                    trap_others = snap.others;
+                    if outcome.warped.is_some() {
+                        role.last_trap_id = 0;
                     }
-                    out.push_str(&format!("warp {w} {wx} {wy}\n"));
-                    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                    for m in outcome.messages {
+                        out.push_str(&format!("msg {}\n", clean_line(&m)));
+                    }
+                    if let Some((w, mut wx, mut wy)) = outcome.warped {
+                        if wx == 0 && wy == 0 {
+                            let (rw, rx, ry) = world.resolve_revive_pos(w, role.stats.rev_pos.1, 53);
+                            role.world = rw;
+                            role.x = rx;
+                            role.y = ry;
+                            wx = rx;
+                            wy = ry;
+                        }
+                        out.push_str(&format!("warp {w} {wx} {wy}\n"));
+                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                    }
                 }
-            }
-            let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
-            if role.stats.fight_state != 0 {
-                role.open_ktc = false;
-            }
-            if role.open_box_at.is_some() && !role.is_near_open_box() {
-                role.open_box_at = None;
-            }
-            if role.open_shop_at.is_some() && !role.is_near_open_shop() {
-                role.open_shop_at = None;
-                role.open_shop_id = 0;
-            }
-            if role.stats.fight_state != prev_fight {
+                let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
                 if role.stats.fight_state != 0 {
-                    out.push_str("msg Bạn đã rời khu an toàn trong thành (Chiến đấu — chạy sẽ tiêu hao thể lực).\n");
-                } else {
-                    out.push_str("msg Bạn đã vào khu an toàn trong thành (Phi chiến đấu — không thể chiến đấu, chạy không tốn thể lực).\n");
+                    role.open_ktc = false;
                 }
-            }
-            let fx = role.x;
-            let fy = role.y;
-            let fworld = role.world;
-            let fdir = role.dir;
-            let fstate = match role.stats.move_state {
-                MoveState::Run => "run",
-                MoveState::Walk => "walk",
-                MoveState::Sit => "sit",
-                MoveState::Stand => "stand",
+                if role.open_box_at.is_some() && !role.is_near_open_box() {
+                    role.open_box_at = None;
+                }
+                if role.open_shop_at.is_some() && !role.is_near_open_shop() {
+                    role.open_shop_at = None;
+                    role.open_shop_id = 0;
+                }
+                if role.stats.fight_state != prev_fight {
+                    if role.stats.fight_state != 0 {
+                        out.push_str("msg Bạn đã rời khu an toàn trong thành (Chiến đấu — chạy sẽ tiêu hao thể lực).\n");
+                    } else {
+                        out.push_str("msg Bạn đã vào khu an toàn trong thành (Phi chiến đấu — không thể chiến đấu, chạy không tốn thể lực).\n");
+                    }
+                }
+                let fx = role.x;
+                let fy = role.y;
+                let fworld = role.world;
+                let fdir = role.dir;
+                let fstate = match role.stats.move_state {
+                    MoveState::Run => "run",
+                    MoveState::Walk => "walk",
+                    MoveState::Sit => "sit",
+                    MoveState::Stand => "stand",
+                };
+                let feff_rs = role.stats.run_speed + if role.stats.horse { 6 } else { 0 };
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                role.stat_dirty = false;
+                flush_pending(role, &world.player_tables, &mut out);
+                out.push_str(&format!("ok move {fx} {fy}\n"));
+                let self_hash = crate::team::fnv1a(&name);
+                let push_line = format!("pmove {self_hash} {fx} {fy} {fstate} {feff_rs} {fdir}\n");
+                let map_changed = fworld != tr_prev_world;
+                if map_changed {
+                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                }
+                let other_deliveries = if let Some(vp) = trap_vpath.as_deref() {
+                    apply_other_script_players_locked(world, &mut accounts, vp, trap_others)
+                } else {
+                    Vec::new()
+                };
+                push_to_world_others_locked(&accounts, world, &name, fworld, &push_line);
+                (out, other_deliveries)
             };
-            let feff_rs = role.stats.run_speed + if role.stats.horse { 6 } else { 0 };
-            out.push_str(&role.stats.stat_line(&world.player_tables));
-            role.stat_dirty = false;
-            flush_pending(role, &world.player_tables, &mut out);
-            out.push_str(&format!("ok move {fx} {fy}\n"));
-            let self_hash = crate::team::fnv1a(&name);
-            let push_line = format!("pmove {self_hash} {fx} {fy} {fstate} {feff_rs} {fdir}\n");
-            let map_changed = fworld != tr_prev_world;
-            let mut accounts = accounts;
-            let _ = &mut accounts;
-            if map_changed {
-                crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
-            }
-            push_to_world_others_locked(&accounts, world, &name, fworld, &push_line);
+            deliver_other_script_players(world, other_deliveries);
             out
         }
         "stats" => {
@@ -3258,7 +3442,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 Ok(r) => r,
                 Err(e) => return format!("fail lua {}\n", clean_line(&e)),
             };
-            let out = {
+            let (out, other_deliveries) = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -3272,7 +3456,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(
-                    script,
+                    script.clone(),
                     outcome,
                     role,
                     &world.player_tables,
@@ -3285,8 +3469,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
                 }
                 out.push_str("ok talk\n");
-                out
+                let deliveries =
+                    apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+                (out, deliveries)
             };
+            deliver_other_script_players(world, other_deliveries);
             save_account_snapshot(world, &name);
             out
         }
@@ -3321,7 +3508,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 Ok(r) => r,
                 Err(e) => return format!("fail lua {}\n", clean_line(&e)),
             };
-            let out = {
+            let (out, other_deliveries) = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -3335,7 +3522,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(
-                    script,
+                    script.clone(),
                     outcome,
                     role,
                     &world.player_tables,
@@ -3348,8 +3535,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if prev_world != role.world {
                     crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
                 }
-                out
+                let deliveries =
+                    apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+                (out, deliveries)
             };
+            deliver_other_script_players(world, other_deliveries);
             save_account_snapshot(world, &name);
             out
         }
@@ -3436,7 +3626,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 Ok(r) => r,
                 Err(e) => return format!("fail lua {}\n", clean_line(&e)),
             };
-            let out = {
+            let (out, other_deliveries) = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -3450,7 +3640,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
                 let mut out = String::new();
                 emit_script_outcome(
-                    script,
+                    script.clone(),
                     outcome,
                     role,
                     &world.player_tables,
@@ -3463,8 +3653,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if prev_world != role.world {
                     crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
                 }
-                out
+                let deliveries =
+                    apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+                (out, deliveries)
             };
+            deliver_other_script_players(world, other_deliveries);
             save_account_snapshot(world, &name);
             out
         }
@@ -4443,14 +4636,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         eval_dmg.ignore_def,
                         seed,
                     ) {
+                        let eff_phys = apply_curse_phys_dmg(phys_base, &role.status, now);
+                        let mut eff_eval = eval_dmg.clone();
+                        eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, phys_lost) = compute_npc_hit_damage_split(
                             npc,
                             now,
                             &name,
                             skill_lv,
                             &role.stats,
-                            &eval_dmg,
-                            phys_base,
+                            &eff_eval,
+                            eff_phys,
                             elem_base,
                             elem,
                             seed ^ 0xC817,
@@ -4571,14 +4767,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
                             continue;
                         }
+                        let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
+                        let mut eff_s_eval = eval_dmg.clone();
+                        eff_s_eval.deadly_pct = (eff_s_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
                         let (hit_res, s_phys_lost) = compute_npc_hit_damage_split(
                             other,
                             now,
                             &name,
                             skill_lv,
                             &role.stats,
-                            &eval_dmg,
-                            splash_phys,
+                            &eff_s_eval,
+                            eff_s_phys,
                             splash_elem,
                             elem,
                             seed ^ 0xC817 ^ (other.id as u64),
@@ -5057,52 +5256,62 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 } => {
                     let script_res = run_role_script_arg(world, &name, &script, "PickUp", item.uid as i64);
                     let mut out = String::new();
-                    let (consumed, updated_stats) = match script_res {
+                    let (consumed, updated_stats, pickup_others) = match script_res {
                         Ok((outcome, snap)) => {
                             for m in &outcome.messages {
                                 out.push_str(&format!("msg {}\n", clean_line(m)));
                             }
-                            (outcome.return_int == Some(0), Some(snap.stats))
+                            (outcome.return_int == Some(0), Some(snap.stats), snap.others)
                         }
-                        Err(_) => (false, None),
+                        Err(_) => (false, None, Vec::new()),
                     };
-                    let mut accounts = world.accounts.lock().expect("accounts");
-                    let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                        return "fail enter first\n".to_string();
-                    };
-                    if let Some(new_stats) = updated_stats {
-                        role.stats = new_stats;
-                    }
-                    if consumed {
-                        out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
-                        out.push_str(&role.stats.stat_line(&world.player_tables));
-                        role.stat_dirty = false;
-                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
-                    } else {
-                        let iname = item.name.clone();
-                        match role.stats.add_to_bag(item) {
-                            Ok(_) => {
-                                out.push_str(&format!("msg Nhặt được [{iname}]!\n"));
-                                out.push_str(&role.stats.inv_lines());
-                            }
-                            Err(item) => {
-                                let mut ground = world.ground_items.lock().expect("ground_items");
-                                ground.push(GroundItem {
-                                    id: gid,
-                                    world: gworld,
-                                    x: gx,
-                                    y: gy,
-                                    spawned_tick: gtick,
-                                    owner: gowner,
-                                    belong_until: gbelong,
-                                    life_ticks: glife,
-                                    kind: GroundKind::Item(item),
-                                });
-                                return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                    let (out, other_deliveries) = {
+                        let mut accounts = world.accounts.lock().expect("accounts");
+                        let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                            return "fail enter first\n".to_string();
+                        };
+                        if let Some(new_stats) = updated_stats {
+                            role.stats = new_stats;
+                        }
+                        if consumed {
+                            out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
+                            out.push_str(&role.stats.stat_line(&world.player_tables));
+                            role.stat_dirty = false;
+                            out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                        } else {
+                            let iname = item.name.clone();
+                            match role.stats.add_to_bag(item) {
+                                Ok(_) => {
+                                    out.push_str(&format!("msg Nhặt được [{iname}]!\n"));
+                                    out.push_str(&role.stats.inv_lines());
+                                }
+                                Err(item) => {
+                                    let mut ground = world.ground_items.lock().expect("ground_items");
+                                    ground.push(GroundItem {
+                                        id: gid,
+                                        world: gworld,
+                                        x: gx,
+                                        y: gy,
+                                        spawned_tick: gtick,
+                                        owner: gowner,
+                                        belong_until: gbelong,
+                                        life_ticks: glife,
+                                        kind: GroundKind::Item(item),
+                                    });
+                                    return "msg Hành trang không đủ chỗ trống!\nfail bag_full\n".to_string();
+                                }
                             }
                         }
-                    }
-                    out.push_str(&format!("ok pickup {drop_id}\n"));
+                        out.push_str(&format!("ok pickup {drop_id}\n"));
+                        let deliveries = apply_other_script_players_locked(
+                            world,
+                            &mut accounts,
+                            &script,
+                            pickup_others,
+                        );
+                        (out, deliveries)
+                    };
+                    deliver_other_script_players(world, other_deliveries);
                     out
                 }
             };
@@ -5811,7 +6020,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 Ok(r) => r,
                 Err(e) => return format!("fail lua {}\n", clean_line(&e)),
             };
-            let out = {
+            let (out, other_deliveries) = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -5821,7 +6030,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 out.push_str(&role.stats.inv_lines());
                 out.push_str(&role.stats.stat_line(&world.player_tables));
                 emit_script_outcome(
-                    script,
+                    script.clone(),
                     outcome,
                     role,
                     &world.player_tables,
@@ -5831,8 +6040,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &mut out,
                 );
                 out.push_str("ok dlg_give\n");
-                out
+                let deliveries =
+                    apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
+                (out, deliveries)
             };
+            deliver_other_script_players(world, other_deliveries);
             save_account_snapshot(world, &name);
             out
         }

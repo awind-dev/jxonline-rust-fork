@@ -664,3 +664,120 @@ fn kunlun_630_real_data_pve_and_pvp_350() {
     let expected_low_two = (1 * (100 - rphy) / 100).max(1) + (1 * (100 - rlight) / 100).max(1);
     assert_eq!(strike_detailed(&t, &mut a, "a", &mut b, "b", &blow(&low_two)).unwrap().dmg, expected_low_two);
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn player_stagger_uses_hurt_frame_of_base_value_ini_297() {
+    let t = tables();
+    assert_eq!(t.hurt_frame, 12);
+    let eval = EvaluatedSkillDamage { phys_dmg: 100, do_hurt: 100, ..Default::default() };
+    // HurtFrame * (100 - HitRecover) / 100; the base HitRecover of a player is 0.
+    for (recover, frames) in [(0, 12), (40, 7), (99, 1), (100, 0)] {
+        let target = || {
+            let mut b = person(&t, "B", 2, 1);
+            let mut worn = item(9299, 0);
+            worn.magic = vec![crate::item::MagicLine { attr_id: 113, val: recover, param3: 0 }];
+            b.stats.equipped[2] = Some(worn);
+            b
+        };
+        let (mut pvp, mut pve) = (Vec::new(), Vec::new());
+        for seed in 0..64 {
+            let (mut a, mut b) = (person(&t, "A", 1, 1), target());
+            strike(&t, &mut a, "a", &mut b, "b", &Blow { seed, ..blow(&eval) });
+            pvp.push(b.status.hurt_until.saturating_sub(100));
+            let mut b = target();
+            crate::combat::apply_npc_skill_hit_to_player(
+                100, 1, 0, 1000, None, "b", &mut b, &t, &mut Vec::new(), &std::sync::atomic::AtomicU32::new(1),
+                &HashMap::new(), &eval, false, false, seed,
+            );
+            pve.push(b.status.hurt_until.saturating_sub(100));
+        }
+        for (name, mut got) in [("pvp", pvp), ("pve", pve)] {
+            got.sort_unstable();
+            got.dedup();
+            let want = if frames == 0 { vec![0] } else { vec![0, frames] };
+            assert_eq!(got, want, "{name} HitRecover {recover}");
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn level_resistances_and_speeds_survive_a_save_and_reload_297() {
+    let t = tables();
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).expect("server data");
+    let catalog = crate::item::ItemCatalog::load(&root);
+    let mut a = person(&t, "A", 1, 1);
+    for level in [77, 33] {
+        a.stats.set_level(level, &t);
+        let json = serde_json::to_string(&a.to_role_data("a")).unwrap();
+        let data = serde_json::from_str(&json).unwrap();
+        let b = Role::from_role_data(&data, &t, &catalog, &HashMap::new(), (20, 50_000, 100_000));
+        assert_eq!(b.stats.level, level);
+        assert_eq!(b.stats.resistances(&t), a.stats.resistances(&t));
+        assert_eq!(b.stats.resistances(&t).2, 25 * level / 100);
+        for skill in [53, 912] {
+            assert_eq!(b.stats.attack_interval_ms(&t, skill), 1000);
+        }
+    }
+}
+
+#[test]
+fn tianren_six_curse_helpers_wired_into_pvp_and_combat_284() {
+    use crate::player::{AttackRatingSnapshot, EvaluatedCurse};
+
+    let root = DataRoot::open(std::env::temp_dir()).unwrap();
+    let mut t = PlayerTables::load(&root);
+    t.pk.rate = 100;
+
+    // 1. `curse_phys_dmg_p` lowers physical damage in PvP (`143` Lịch Ma Đoạt Hồn).
+    let phys_eval = EvaluatedSkillDamage { phys_dmg: 1000, is_outer: true, ..Default::default() };
+    let (mut a0, mut b0) = (person(&t, "A0", 1, 1), person(&t, "B0", 2, 1));
+    let dmg_base = strike_detailed(&t, &mut a0, "a0", &mut b0, "b0", &blow(&phys_eval)).unwrap().dmg;
+    let (mut a1, mut b1) = (person(&t, "A1", 1, 1), person(&t, "B1", 2, 1));
+    a1.status.apply_curse(100, &EvaluatedCurse { skill_id: 143, duration_frames: 200, phys_dmg_p: -50, ..Default::default() });
+    let dmg_cursed = strike_detailed(&t, &mut a1, "a1", &mut b1, "b1", &blow(&phys_eval)).unwrap().dmg;
+    assert!(dmg_cursed < dmg_base, "phys curse must reduce PvP damage: {dmg_cursed} vs {dmg_base}");
+    assert!((dmg_cursed - dmg_base / 2).abs() <= 1);
+
+    // 2. `curse_deadly_strike_p` lowers deadly strike chance in PvP (`391` Nhiếp Hồn Loạn Tâm).
+    let crit_eval = EvaluatedSkillDamage { phys_dmg: 1000, deadly_pct: 100, is_outer: true, ..Default::default() };
+    let (mut a2, mut b2) = (person(&t, "A2", 1, 1), person(&t, "B2", 2, 1));
+    assert!(strike_detailed(&t, &mut a2, "a2", &mut b2, "b2", &blow(&crit_eval)).unwrap().crit);
+    let (mut a3, mut b3) = (person(&t, "A3", 1, 1), person(&t, "B3", 2, 1));
+    a3.status.apply_curse(100, &EvaluatedCurse { skill_id: 391, duration_frames: 200, deadly_strike_p: -100, ..Default::default() });
+    assert!(!strike_detailed(&t, &mut a3, "a3", &mut b3, "b3", &blow(&crit_eval)).unwrap().crit);
+
+    // 3. `curse_melee_return_p` reduces defender melee reflect % in PvP (`136` Hỏa Liên Phần Hoa).
+    let (mut a4, mut b4) = (person(&t, "A4", 1, 1), person(&t, "B4", 2, 1));
+    b4.stats.passive_bonuses.push((100, 1, crate::player::AuraStateBonus { melee_ret_pct: 50, ..Default::default() }));
+    let _ = strike_detailed(&t, &mut a4, "a4", &mut b4, "b4", &blow(&phys_eval)).unwrap();
+    let lost_base = 10_000 - a4.stats.life;
+    assert!(lost_base > 0);
+    let (mut a5, mut b5) = (person(&t, "A5", 1, 1), person(&t, "B5", 2, 1));
+    b5.stats.passive_bonuses.push((100, 1, crate::player::AuraStateBonus { melee_ret_pct: 50, ..Default::default() }));
+    b5.status.apply_curse(100, &EvaluatedCurse { skill_id: 136, duration_frames: 200, melee_return_p: -50, ..Default::default() });
+    let _ = strike_detailed(&t, &mut a5, "a5", &mut b5, "b5", &blow(&phys_eval)).unwrap();
+    assert_eq!(10_000 - a5.stats.life, 0, "melee reflect cursed down to 0%");
+
+    // 4. `curse_hit_recover_v` extends hurt duration on player (`364` Bi Tô Thanh Phong).
+    let (mut a6, mut b6) = (person(&t, "A6", 1, 1), person(&t, "B6", 2, 1));
+    b6.status.apply_curse(100, &EvaluatedCurse { skill_id: 364, duration_frames: 200, hit_recover_v: -50, ..Default::default() });
+    let hurt_eval = EvaluatedSkillDamage { phys_dmg: 500, do_hurt: 100, is_outer: true, ..Default::default() };
+    let _ = strike_detailed(&t, &mut a6, "a6", &mut b6, "b6", &blow(&hurt_eval)).unwrap();
+    assert_eq!(b6.status.hurt_until, 100 + 18, "12 * (100 - (-50)) / 100 = 18 frames");
+
+    // 5. `curse_ar_pct` lowers AttackRatingSnapshot (`137` Ảo Ảnh Phi Hồ).
+    let mut st = crate::combat::CombatStatus::default();
+    st.apply_curse(100, &EvaluatedCurse { skill_id: 137, duration_frames: 200, ar_pct: -40, ..Default::default() });
+    let base_ar = AttackRatingSnapshot { base: 1000, percent: 0 };
+    assert_eq!(base_ar.with_skill(0), 1000);
+    assert_eq!(crate::listen::apply_curse_ar_snapshot(base_ar, &st, 100).with_skill(0), 600);
+
+    // 6. `curse_life_replenish_v` and `apply_curse_phys_dmg` (`391`, `143`).
+    st.apply_curse(100, &EvaluatedCurse { skill_id: 391, duration_frames: 200, life_replenish_v: -25, ..Default::default() });
+    assert_eq!(st.curse_life_replenish_v(100), -25);
+    assert_eq!(crate::listen::apply_curse_phys_dmg(1000, &st, 100), 1000);
+    st.apply_curse(100, &EvaluatedCurse { skill_id: 143, duration_frames: 200, phys_dmg_p: -30, ..Default::default() });
+    assert_eq!(crate::listen::apply_curse_phys_dmg(1000, &st, 100), 700);
+}

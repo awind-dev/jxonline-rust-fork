@@ -1022,8 +1022,17 @@ pub const QUICK_SLOT_KEYS: [KeyCode; QUICK_SLOTS] = [
     KeyCode::Digit9,
 ];
 
-/// 1-based quick slot whose key was pressed this frame.
+/// 1-based quick slot whose key was pressed this frame (ignored while Alt/Ctrl is held so
+/// `Alt+1`..`Alt+9` send chat quick phrases instead of drinking potions).
 pub fn pressed_quick_slot(keys: &ButtonInput<KeyCode>) -> Option<u8> {
+    if keys.any_pressed([
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+    ]) {
+        return None;
+    }
     QUICK_SLOT_KEYS.iter().position(|&k| keys.just_pressed(k)).map(|i| i as u8 + 1)
 }
 
@@ -2464,7 +2473,7 @@ pub struct HudInputCtx<'w> {
     options_ui: Option<ResMut<'w, crate::options_ui::OptionsUi>>,
 }
 
-/// Processes hotkeys according to [`crate::options::ShortcutSet`] (`Modern`, `Mặc định`, `Kết hợp`), blocks clicks over UI panels, and dispatches button actions.
+/// Processes hotkeys according to [`crate::options::ShortcutSet`] (`Mặc định`, `Kết hợp`), blocks clicks over UI panels, and dispatches button actions.
 pub fn update_ui_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -2491,9 +2500,7 @@ pub fn update_ui_input(
     >,
 ) {
     let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui } = ctx;
-    let shortcut_set = options
-        .as_deref()
-        .map_or(crate::options::ShortcutSet::Modern, |o| o.shortcut_set);
+    let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
         return;
@@ -2528,15 +2535,6 @@ pub fn update_ui_input(
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::ToggleSkills) {
             ui_state.toggle_skills();
             audio.play_ui(UiSound::WndOpenClose);
-        }
-        if is_action_pressed(&keys, shortcut_set, HotkeyAction::SetPkMode(1)) {
-            actions.set_pk_mode = Some(1);
-        }
-        if is_action_pressed(&keys, shortcut_set, HotkeyAction::SetPkMode(2)) {
-            actions.set_pk_mode = Some(2);
-        }
-        if is_action_pressed(&keys, shortcut_set, HotkeyAction::SetPkMode(0)) {
-            actions.set_pk_mode = Some(0);
         }
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::CyclePkMode) {
             actions.toggle_pk = true;
@@ -2704,7 +2702,7 @@ pub fn update_ui_input(
 
     // Skill hotkeys for the active preset: hovering a learned skill binds it to the pressed key;
     // otherwise `Mặc định` (`ShortcutSkill`) selects it into the right-click slot (or left if `lr_skill == 1`),
-    // while `Modern` and `Kết hợp` (`DirectShortcutSkill`) cast it directly.
+    // while `Kết hợp` (`DirectShortcutSkill`) casts it directly.
     let hovered_skill = ui_state.hovered_skill.filter(|id| stats.skills.iter().any(|s| s.id == *id && s.level >= 1));
     let skill_mods = keys.any_pressed([
         KeyCode::ControlLeft,
@@ -2712,7 +2710,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
@@ -2740,14 +2738,20 @@ pub fn update_ui_input(
                     match skill_key_mode(shortcut_set) {
                         SkillKeyMode::SelectRightSkill => {
                             let lr = catalog.0.get(&sid).map_or(0, |m| m.lr_skill);
-                            if lr == 1 {
+                            let changed = if lr == 1 {
+                                let prev = stats.left_skill;
                                 stats.left_skill = sid;
+                                prev != sid
                             } else {
+                                let prev = stats.right_skill;
                                 stats.right_skill = Some(sid);
-                            }
+                                prev != Some(sid)
+                            };
                             ui_state.skill_picker = None;
-                            stats.save_skill_binds(&f.account, &f.role);
-                            audio.play_ui(UiSound::OverOutgameBtn);
+                            if changed {
+                                stats.save_skill_binds(&f.account, &f.role);
+                                audio.play_ui(UiSound::OverOutgameBtn);
+                            }
                         }
                         SkillKeyMode::DirectCast => {
                             actions.cast_skill = Some(sid);
@@ -2755,12 +2759,6 @@ pub fn update_ui_input(
                         }
                     }
                 }
-            } else if shortcut_set == crate::options::ShortcutSet::Modern
-                && kc == KeyCode::F5
-                && !p0.blocks_keyboard()
-            {
-                ui_state.toggle_skills();
-                audio.play_ui(UiSound::WndOpenClose);
             }
         }
     }
@@ -2796,9 +2794,7 @@ pub fn sync_top_and_bars(
     mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
 ) {
     let HudSyncAssets { catalog, potions, magics, inv, files, options } = assets;
-    let shortcut_set = options
-        .as_deref()
-        .map_or(crate::options::ShortcutSet::Modern, |o| o.shortcut_set);
+    let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         return;
     }
@@ -3227,18 +3223,16 @@ mod tests {
         assert_eq!(st.right_skill, Some(210));
 
         st.bind_quick_key(0, 45);
-        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Modern), Some("F2"));
         assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("Q"));
         assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F2"));
         // Rebinding same skill to index 6 moves it cleanly without duplicates
         st.bind_quick_key(6, 45);
-        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Modern), Some("F8"));
         assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("Z"));
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F8"));
         assert_eq!(st.quick_keys[0], None);
         assert_eq!(st.quick_keys[6], Some(45));
-        // Slots 7 and 8 work in Default and Mix, and return None in Modern.
+        // Slots 7 and 8 work in both Default and Mix.
         st.bind_quick_key(8, 45);
-        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Modern), None);
         assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("C"));
         assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F10"));
         st.bind_quick_key(6, 45);

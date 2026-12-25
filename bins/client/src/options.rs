@@ -29,17 +29,15 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ShortcutSet {
     #[default]
-    Modern,
     Default,
     Mix,
 }
 
 impl ShortcutSet {
-    pub const ALL: [Self; 3] = [Self::Modern, Self::Default, Self::Mix];
+    pub const ALL: [Self; 2] = [Self::Default, Self::Mix];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Modern => "Modern",
             Self::Default => "Mặc định",
             Self::Mix => "Kết hợp",
         }
@@ -47,7 +45,6 @@ impl ShortcutSet {
 
     pub fn ini_value(self) -> &'static str {
         match self {
-            Self::Modern => "Modern",
             Self::Default => "Default",
             Self::Mix => "Mix",
         }
@@ -55,18 +52,17 @@ impl ShortcutSet {
 
     pub fn parse_ini(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "modern" | "0" => Some(Self::Modern),
-            "default" | "1" | "mac_dinh" => Some(Self::Default),
-            "mix" | "2" | "ket_hop" => Some(Self::Mix),
+            "default" | "0" | "mac_dinh" => Some(Self::Default),
+            "mix" | "1" | "ket_hop" => Some(Self::Mix),
             _ => None,
         }
     }
 
-    pub fn step(self, forward: bool) -> Self {
-        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
-        let len = Self::ALL.len();
-        let next = if forward { (idx + 1) % len } else { (idx + len - 1) % len };
-        Self::ALL[next]
+    pub fn step(self, _forward: bool) -> Self {
+        match self {
+            Self::Default => Self::Mix,
+            Self::Mix => Self::Default,
+        }
     }
 }
 
@@ -82,7 +78,7 @@ pub struct Options {
     pub show_player_name: bool,
     /// Toggle overhead player life bars.
     pub show_player_life: bool,
-    /// Active hotkey preset (`Modern`, `Mặc định`, `Kết hợp`).
+    /// Active hotkey preset (`Mặc định`, `Kết hợp`).
     pub shortcut_set: ShortcutSet,
 }
 
@@ -95,7 +91,7 @@ impl Default for Options {
             sound: MAX_VOLUME,
             show_player_name: true,
             show_player_life: true,
-            shortcut_set: ShortcutSet::Modern,
+            shortcut_set: ShortcutSet::Default,
         }
     }
 }
@@ -274,34 +270,37 @@ mod tests {
 
     #[test]
     fn shortcut_set_parses_round_trips_and_defaults_safely() {
-        assert_eq!(Options::default().shortcut_set, ShortcutSet::Modern);
-        // Legacy options.ini without ShortcutSet defaults safely to Modern.
+        assert_eq!(Options::default().shortcut_set, ShortcutSet::Default);
+        // Legacy options.ini without ShortcutSet or with removed Modern falls back to Default.
         assert_eq!(
             Options::parse("[Interface]\nShowPlayerName=0\nShowPlayerLife=1\n").shortcut_set,
-            ShortcutSet::Modern
+            ShortcutSet::Default
         );
-        // Invalid value falls back to Modern.
+        assert_eq!(
+            Options::parse("[Interface]\nShortcutSet=Modern\n").shortcut_set,
+            ShortcutSet::Default
+        );
         assert_eq!(
             Options::parse("[Interface]\nShortcutSet=bogus\n").shortcut_set,
-            ShortcutSet::Modern
+            ShortcutSet::Default
         );
-        // Round-trip all 3 presets plus legacy/numeric aliases.
+        // Round-trip both presets plus numeric/Vietnamese aliases.
         for set in ShortcutSet::ALL {
             let o = Options { shortcut_set: set, ..default() };
             assert_eq!(Options::parse(&o.to_ini()).shortcut_set, set);
         }
-        assert_eq!(ShortcutSet::parse_ini("0"), Some(ShortcutSet::Modern));
+        assert_eq!(ShortcutSet::parse_ini("0"), Some(ShortcutSet::Default));
         assert_eq!(ShortcutSet::parse_ini("mac_dinh"), Some(ShortcutSet::Default));
         assert_eq!(ShortcutSet::parse_ini("DEFAULT"), Some(ShortcutSet::Default));
         assert_eq!(ShortcutSet::parse_ini("ket_hop"), Some(ShortcutSet::Mix));
-        assert_eq!(ShortcutSet::parse_ini("2"), Some(ShortcutSet::Mix));
-        // Cyclic stepping forward and backward.
-        assert_eq!(ShortcutSet::Modern.step(true), ShortcutSet::Default);
+        assert_eq!(ShortcutSet::parse_ini("1"), Some(ShortcutSet::Mix));
+        // Removed Modern returns None from parse_ini.
+        assert_eq!(ShortcutSet::parse_ini("modern"), None);
+        // Stepping toggles between Default and Mix.
         assert_eq!(ShortcutSet::Default.step(true), ShortcutSet::Mix);
-        assert_eq!(ShortcutSet::Mix.step(true), ShortcutSet::Modern);
-        assert_eq!(ShortcutSet::Modern.step(false), ShortcutSet::Mix);
+        assert_eq!(ShortcutSet::Mix.step(true), ShortcutSet::Default);
+        assert_eq!(ShortcutSet::Default.step(false), ShortcutSet::Mix);
         assert_eq!(ShortcutSet::Mix.step(false), ShortcutSet::Default);
-        assert_eq!(ShortcutSet::Default.step(false), ShortcutSet::Modern);
     }
 
     #[test]

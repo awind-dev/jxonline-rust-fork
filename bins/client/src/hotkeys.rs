@@ -1,5 +1,4 @@
-//! Centralized hotkey lookup table supporting the three SHXT shortcut presets:
-//! - `Modern` (default Rust client keys)
+//! Centralized hotkey lookup table supporting the two SHXT 2006 shortcut presets:
 //! - `Default` (`Mặc định`, `\Ui\autoexec.lua`)
 //! - `Mix` (`Kết hợp`, `\Ui\船鳍配置.lua`)
 
@@ -18,13 +17,11 @@ pub enum HotkeyAction {
     ToggleTeam,
     ToggleMinimap,
     ToggleWorldMap,
-    ToggleMute,
     ToggleRun,
     ToggleSit,
     ToggleHorse,
     TogglePlayerName,
     TogglePlayerLife,
-    SetPkMode(u8),
     CyclePkMode,
     ToggleAuto,
     ToggleAutoBuff,
@@ -32,21 +29,11 @@ pub enum HotkeyAction {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillKeyMode {
-    /// Casts the bound skill directly (`Modern`, `Kết hợp` / `DirectShortcutSkill`).
+    /// Casts the bound skill directly (`Kết hợp` / `DirectShortcutSkill`).
     DirectCast,
     /// Selects the bound skill into the right-click slot (`Mặc định` / `ShortcutSkill`).
     SelectRightSkill,
 }
-
-pub const SKILL_KEYS_MODERN: [(KeyCode, &str); 7] = [
-    (KeyCode::F2, "F2"),
-    (KeyCode::F3, "F3"),
-    (KeyCode::F4, "F4"),
-    (KeyCode::F5, "F5"),
-    (KeyCode::F6, "F6"),
-    (KeyCode::F7, "F7"),
-    (KeyCode::F8, "F8"),
-];
 
 pub const SKILL_KEYS_DEFAULT: [(KeyCode, &str); 9] = [
     (KeyCode::KeyQ, "Q"),
@@ -72,9 +59,14 @@ pub const SKILL_KEYS_MIX: [(KeyCode, &str); 9] = [
     (KeyCode::F10, "F10"),
 ];
 
+/// Returns the active [`ShortcutSet`] from an optional [`Options`] resource.
+#[inline]
+pub fn active_set(options: Option<&Options>) -> ShortcutSet {
+    options.map_or_else(ShortcutSet::default, |o| o.shortcut_set)
+}
+
 pub fn skill_hotkeys(set: ShortcutSet) -> &'static [(KeyCode, &'static str)] {
     match set {
-        ShortcutSet::Modern => &SKILL_KEYS_MODERN,
         ShortcutSet::Default => &SKILL_KEYS_DEFAULT,
         ShortcutSet::Mix => &SKILL_KEYS_MIX,
     }
@@ -87,13 +79,12 @@ pub fn skill_key_label(set: ShortcutSet, idx: usize) -> Option<&'static str> {
 pub fn skill_key_mode(set: ShortcutSet) -> SkillKeyMode {
     match set {
         ShortcutSet::Default => SkillKeyMode::SelectRightSkill,
-        ShortcutSet::Modern | ShortcutSet::Mix => SkillKeyMode::DirectCast,
+        ShortcutSet::Mix => SkillKeyMode::DirectCast,
     }
 }
 
 pub fn overhead_key_labels(set: ShortcutSet) -> (&'static str, &'static str) {
     match set {
-        ShortcutSet::Modern => ("N", "L"),
         ShortcutSet::Default => ("F7", "F8"),
         ShortcutSet::Mix => ("L", "B"),
     }
@@ -107,77 +98,57 @@ pub fn is_action_pressed(keys: &ButtonInput<KeyCode>, set: ShortcutSet, action: 
     }
     match action {
         HotkeyAction::OpenOptions => match set {
-            ShortcutSet::Modern => false,
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F2),
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyN),
         },
         HotkeyAction::ToggleStatus => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyC),
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F3),
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyW),
         },
         HotkeyAction::ToggleInventory => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyI),
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F4),
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyQ),
         },
         HotkeyAction::ToggleSkills => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyS),
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F5),
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyE),
         },
         HotkeyAction::ToggleQuests => !ctrl && keys.just_pressed(KeyCode::F12),
         HotkeyAction::ToggleTeam => !ctrl && keys.just_pressed(KeyCode::KeyP),
         HotkeyAction::ToggleMinimap => match set {
-            ShortcutSet::Modern | ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::Tab),
+            ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::Tab),
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyV) || (!ctrl && keys.just_pressed(KeyCode::Tab)),
         },
         HotkeyAction::ToggleWorldMap => !ctrl && keys.just_pressed(KeyCode::KeyG),
-        HotkeyAction::ToggleMute => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyM),
-            ShortcutSet::Default | ShortcutSet::Mix => false,
-        },
         HotkeyAction::ToggleRun => match set {
-            ShortcutSet::Modern | ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyR),
+            ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyR),
             ShortcutSet::Mix => false,
         },
         HotkeyAction::ToggleSit => match set {
-            ShortcutSet::Modern | ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyV),
+            ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyV),
             ShortcutSet::Mix => false,
         },
-        HotkeyAction::ToggleHorse => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyH),
-            ShortcutSet::Default | ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyM),
-        },
+        HotkeyAction::ToggleHorse => !ctrl && keys.just_pressed(KeyCode::KeyM),
         HotkeyAction::TogglePlayerName => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyN),
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F7),
             ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyL),
         },
         HotkeyAction::TogglePlayerLife => match set {
-            ShortcutSet::Modern => !ctrl && keys.just_pressed(KeyCode::KeyL),
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F8),
             ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyB),
         },
-        HotkeyAction::SetPkMode(mode) => match (set, mode) {
-            (ShortcutSet::Modern, 0) => !ctrl && keys.just_pressed(KeyCode::F11),
-            (ShortcutSet::Modern, 1) => !ctrl && keys.just_pressed(KeyCode::F9),
-            (ShortcutSet::Modern, 2) => !ctrl && keys.just_pressed(KeyCode::F10),
-            _ => false,
-        },
         HotkeyAction::CyclePkMode => match set {
-            ShortcutSet::Modern => false,
             ShortcutSet::Default => {
                 (!ctrl && keys.just_pressed(KeyCode::F9)) || (ctrl && keys.just_pressed(KeyCode::KeyH))
             }
             ShortcutSet::Mix => ctrl && keys.just_pressed(KeyCode::KeyH),
         },
         HotkeyAction::ToggleAuto => match set {
-            ShortcutSet::Modern | ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyZ),
             ShortcutSet::Default => false,
+            ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyZ),
         },
         HotkeyAction::ToggleAutoBuff => match set {
-            ShortcutSet::Modern | ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyB),
+            ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::KeyB),
             ShortcutSet::Mix => false,
         },
     }
@@ -203,7 +174,7 @@ pub struct Hotkeys<'w> {
 
 impl Hotkeys<'_> {
     pub fn set(&self) -> ShortcutSet {
-        self.options.as_deref().map_or(ShortcutSet::Modern, |o| o.shortcut_set)
+        active_set(self.options.as_deref())
     }
 
     pub fn pressed(&self, action: HotkeyAction) -> bool {
@@ -220,7 +191,7 @@ impl Hotkeys<'_> {
 mod tests {
     use super::*;
 
-    const ALL_ACTIONS: [HotkeyAction; 20] = [
+    const ALL_ACTIONS: [HotkeyAction; 16] = [
         HotkeyAction::OpenOptions,
         HotkeyAction::ToggleStatus,
         HotkeyAction::ToggleInventory,
@@ -229,15 +200,11 @@ mod tests {
         HotkeyAction::ToggleTeam,
         HotkeyAction::ToggleMinimap,
         HotkeyAction::ToggleWorldMap,
-        HotkeyAction::ToggleMute,
         HotkeyAction::ToggleRun,
         HotkeyAction::ToggleSit,
         HotkeyAction::ToggleHorse,
         HotkeyAction::TogglePlayerName,
         HotkeyAction::TogglePlayerLife,
-        HotkeyAction::SetPkMode(0),
-        HotkeyAction::SetPkMode(1),
-        HotkeyAction::SetPkMode(2),
         HotkeyAction::CyclePkMode,
         HotkeyAction::ToggleAuto,
         HotkeyAction::ToggleAutoBuff,
@@ -263,47 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn modern_mode_preserves_existing_keys_without_conflicts() {
-        let set = ShortcutSet::Modern;
-        assert_eq!(skill_key_mode(set), SkillKeyMode::DirectCast);
-        assert_eq!(skill_hotkeys(set).len(), 7);
-        assert_eq!(skill_key_label(set, 0), Some("F2"));
-        assert_eq!(skill_key_label(set, 6), Some("F8"));
-        assert_eq!(skill_key_label(set, 7), None);
-
-        let expected = [
-            (KeyCode::KeyC, HotkeyAction::ToggleStatus),
-            (KeyCode::KeyI, HotkeyAction::ToggleInventory),
-            (KeyCode::KeyS, HotkeyAction::ToggleSkills),
-            (KeyCode::F12, HotkeyAction::ToggleQuests),
-            (KeyCode::KeyP, HotkeyAction::ToggleTeam),
-            (KeyCode::Tab, HotkeyAction::ToggleMinimap),
-            (KeyCode::KeyG, HotkeyAction::ToggleWorldMap),
-            (KeyCode::KeyM, HotkeyAction::ToggleMute),
-            (KeyCode::KeyR, HotkeyAction::ToggleRun),
-            (KeyCode::KeyV, HotkeyAction::ToggleSit),
-            (KeyCode::KeyH, HotkeyAction::ToggleHorse),
-            (KeyCode::KeyN, HotkeyAction::TogglePlayerName),
-            (KeyCode::KeyL, HotkeyAction::TogglePlayerLife),
-            (KeyCode::F9, HotkeyAction::SetPkMode(1)),
-            (KeyCode::F10, HotkeyAction::SetPkMode(2)),
-            (KeyCode::F11, HotkeyAction::SetPkMode(0)),
-            (KeyCode::KeyZ, HotkeyAction::ToggleAuto),
-            (KeyCode::KeyB, HotkeyAction::ToggleAutoBuff),
-        ];
-        for (kc, act) in expected {
-            let k = make_keys(kc, false, false);
-            assert_eq!(triggered_actions(&k, set), vec![act], "key {kc:?}");
-            assert_eq!(pressed_skill_slot(&k, set), None, "key {kc:?} should not fire skill slot");
-            // Alt always suppresses actions.
-            let k_alt = make_keys(kc, false, true);
-            assert!(triggered_actions(&k_alt, set).is_empty());
-        }
-    }
-
-    #[test]
     fn default_mode_matches_autoexec_and_prevents_conflicts() {
         let set = ShortcutSet::Default;
+        assert_eq!(active_set(None), ShortcutSet::Default);
         assert_eq!(skill_key_mode(set), SkillKeyMode::SelectRightSkill);
         assert_eq!(skill_hotkeys(set).len(), 9);
         assert_eq!(overhead_key_labels(set), ("F7", "F8"));
@@ -328,6 +257,7 @@ mod tests {
             let k = make_keys(kc, false, false);
             assert_eq!(triggered_actions(&k, set), vec![act], "default key {kc:?}");
             assert_eq!(pressed_skill_slot(&k, set), None, "default key {kc:?} must not trigger skill");
+            assert!(triggered_actions(&make_keys(kc, false, true), set).is_empty());
         }
 
         // Ctrl+H cycles PK in Default mode.
@@ -383,6 +313,7 @@ mod tests {
             let k = make_keys(kc, ctrl, false);
             assert_eq!(triggered_actions(&k, set), vec![act], "mix key {kc:?} ctrl={ctrl}");
             assert_eq!(pressed_skill_slot(&k, set), None);
+            assert!(triggered_actions(&make_keys(kc, ctrl, true), set).is_empty());
         }
 
         // F2..F10 map exclusively to skill slots 0..=8 (no PK/window conflict).
