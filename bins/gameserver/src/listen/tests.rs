@@ -2828,7 +2828,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
     assert!(resp.contains("ok attack"), "resp={resp}");
     // No instant damage before missile ticks.
     assert_eq!(world.accounts.lock().unwrap().get("victim").unwrap().role.as_ref().unwrap().stats.life, 1000);
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2865,7 +2865,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_stop, 100, 7, false, 120, 0, None,
         &eval_stop, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2899,7 +2899,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -2963,7 +2963,7 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, None, 10, &s_pierce, 100, 7, false, 120, 0, None,
         &eval, [0; 3], 0, 0,
     );
-    for tick in 1..=20u64 {
+    for tick in 1..=40u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -3035,7 +3035,7 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         &world,
     );
     assert!(resp.contains(&format!("ok cast {free_id}")), "free_id={free_id} resp={resp}");
-    for tick in 1..=25u64 {
+    for tick in 1..=45u64 {
         world.frames.store(tick, Ordering::Relaxed);
         tick_missiles(&world, tick);
     }
@@ -3086,4 +3086,47 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         500,
         "rejected TargetOnly ground cast must not deduct mana"
     );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn skill_release_delay_matches_is_reach_frame_60() {
+    // `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`):
+    // `nCurrentFrame == (60 * nTotalFrame) / 100`.
+    assert_eq!(skill_release_delay_frames(1000), 10); // 18 frames -> 10
+    assert_eq!(skill_release_delay_frames(800), 8);   // 14 frames -> 8
+    assert_eq!(skill_release_delay_frames(50), 0);    // 1 frame  -> 0
+
+    let Some(world) = world_for_missiles() else { return };
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let (tx, ty) = (FLY_ORIGIN.0 + 160, FLY_ORIGIN.1);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
+        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
+        w.detail = 0;
+        w.particular = 1;
+        role.stats.equipped[2] = Some(w);
+    }
+    let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
+    assert!(resp.contains("ok cast 362"), "resp={resp}");
+    let mnew = rx
+        .try_iter()
+        .find(|l| l.starts_with("mnew "))
+        .expect("cast 362 emits mnew");
+    let parts: Vec<&str> = mnew.split_whitespace().collect();
+    let delay: u32 = parts[10].parse().unwrap();
+    let expected = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        skill_release_delay_frames(role.stats.attack_interval_ms(&world.player_tables, 362))
+    };
+    assert!(expected > 0, "expected positive IsReachFrame(60) delay");
+    assert_eq!(delay, expected, "mnew delay must match IsReachFrame(60): {mnew}");
 }

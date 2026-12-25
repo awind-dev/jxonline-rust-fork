@@ -769,6 +769,13 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
 
 /// General `KSkill::CastMissles` spawner supporting all `MisslesForm` layouts (`0..=7`),
 /// `WaitTime`, `MslsGenerate`, `Param1`/`Param2`, and child-skill event chains (`event_depth <= 2`).
+/// `KNpc::OnSkill` (`0x0809bdb0`) + `KNpc::IsReachFrame` (`0x080904d0`):
+/// missiles are released when `nCurrentFrame == (60 * nTotalFrame) / 100`.
+pub(super) fn skill_release_delay_frames(interval_ms: u128) -> u32 {
+    let total_frames = ((interval_ms * 18) / 1000).max(1) as u32;
+    (60 * total_frames) / 100
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_skill_missiles(
     world: &World,
@@ -793,6 +800,61 @@ pub(super) fn spawn_skill_missiles(
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     prev_temps: [i32; 3],
     event_depth: u8,
+    now: u64,
+) {
+    spawn_skill_missiles_delayed(
+        world,
+        acct,
+        world_id,
+        skill_id,
+        launcher_x,
+        launcher_y,
+        origin_x,
+        origin_y,
+        aim_x,
+        aim_y,
+        target_npc_id,
+        skill_lv,
+        sdef,
+        player_ar,
+        seed,
+        uses_ar,
+        phys_base,
+        elem_base,
+        elem,
+        eval_dmg,
+        prev_temps,
+        event_depth,
+        0,
+        now,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_skill_missiles_delayed(
+    world: &World,
+    acct: &str,
+    world_id: i32,
+    skill_id: u16,
+    launcher_x: i32,
+    launcher_y: i32,
+    origin_x: i32,
+    origin_y: i32,
+    aim_x: i32,
+    aim_y: i32,
+    target_npc_id: Option<u32>,
+    skill_lv: i32,
+    sdef: &crate::player::SkillDef,
+    player_ar: i32,
+    seed: u64,
+    uses_ar: bool,
+    phys_base: i32,
+    elem_base: i32,
+    elem: Option<crate::player::SkillElement>,
+    eval_dmg: &crate::player::EvaluatedSkillDamage,
+    prev_temps: [i32; 3],
+    event_depth: u8,
+    cast_delay: u32,
     now: u64,
 ) {
     let exact = sdef.uses_server_missiles().then(|| std::sync::Arc::new(sdef.clone()));
@@ -835,7 +897,7 @@ pub(super) fn spawn_skill_missiles(
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
         let mseed = seed ^ (i as u64).wrapping_mul(0x9E37_79B9);
-        let start_life_time = sdef.missle_generate_time(i, mseed);
+        let start_life_time = sdef.missle_generate_time(i, mseed).saturating_add(cast_delay);
         let total_life = base_life.saturating_add(start_life_time);
         let (sx, sy, angle, cx, cy, orbit_r) = match sdef.missles_form {
             form if is_grid => {
