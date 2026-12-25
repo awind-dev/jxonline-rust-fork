@@ -789,6 +789,7 @@ pub struct SimpleItemTemplate {
     pub desc: String,
     pub stackable: bool,
     pub script: String,
+    pub quickbar_allowed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1312,6 +1313,7 @@ impl ItemCatalog {
                     desc,
                     stackable: true,
                     script: String::new(),
+                    quickbar_allowed: width < 2 && height < 2,
                 });
             }
         }
@@ -1344,6 +1346,7 @@ impl ItemCatalog {
                     desc,
                     stackable: false,
                     script: String::new(),
+                    quickbar_allowed: false,
                 });
             }
         }
@@ -1376,6 +1379,7 @@ impl ItemCatalog {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                let quickbar_allowed = tab.get_int(row, "参数5(是否可放快捷栏)", 0) != 0;
                 simple_items.push(SimpleItemTemplate {
                     name,
                     genre,
@@ -1389,6 +1393,7 @@ impl ItemCatalog {
                     desc,
                     stackable,
                     script,
+                    quickbar_allowed,
                 });
             }
         }
@@ -1809,6 +1814,50 @@ impl ItemCatalog {
         self.find_simple_item(genre, detail, particular)
             .map(|s| s.script.as_str())
             .filter(|s| !s.is_empty() && (s.starts_with('\\') || s.starts_with('/')))
+    }
+
+    /// Validates whether `(genre, detail, particular, level)` may be placed in the 1–9 quickbar,
+    /// mirroring `KItemList::_CheckIsImmediaItemSkill` (`0x08075cb0`), and returns its display name.
+    pub fn validate_quickbar_item(
+        &self,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+    ) -> Result<String, &'static str> {
+        match genre {
+            ITEM_GENRE_MEDICINE => {
+                let d = u8::try_from(detail).map_err(|_| "no_potion")?;
+                let tpl = self.potion(d, level).ok_or("no_potion")?;
+                Ok(tpl.name.clone())
+            }
+            ITEM_GENRE_TOWNPORTAL => {
+                if let Some(tpl) = self.find_simple_item(ITEM_GENRE_TOWNPORTAL, detail, particular) {
+                    if tpl.width >= 2 || tpl.height >= 2 {
+                        return Err("quickbar_size");
+                    }
+                    Ok(tpl.name.clone())
+                } else {
+                    Ok("Thổ Địa Phù".to_string())
+                }
+            }
+            ITEM_GENRE_MAGIC => {
+                let tpl = self
+                    .find_simple_item(ITEM_GENRE_MAGIC, detail, particular)
+                    .ok_or("not_consumable")?;
+                if tpl.width >= 2 || tpl.height >= 2 {
+                    return Err("quickbar_size");
+                }
+                if !tpl.quickbar_allowed {
+                    return Err("not_quickbar");
+                }
+                if self.item_script(ITEM_GENRE_MAGIC, detail, particular).is_none() {
+                    return Err("not_consumable");
+                }
+                Ok(tpl.name.clone())
+            }
+            _ => Err("not_consumable"),
+        }
     }
 
     pub fn resolve_good_price(spec: &ShopGoodSpec, base_price: i32) -> i32 {

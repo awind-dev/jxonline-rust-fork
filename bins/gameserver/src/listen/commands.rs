@@ -124,6 +124,72 @@ pub(super) fn try_use_town_portal(
     ))
 }
 
+/// Shared execution path for usable `magicscript` (`genre == 6`) items from `useitem` and `usepotion`.
+/// Mirrors `KItemList::EatMecidine` (`0x0807c190`): runs Lua `"main"`, consumes 1 unit unless the
+/// script returns `1`, stands up if sitting, syncs `stat`/`inv`, and closes trade on map change.
+fn execute_magic_script_item(
+    world: &World,
+    name: &str,
+    uid: u32,
+    script: String,
+    ok_line: &str,
+) -> Result<String, String> {
+    let (outcome, snap) = match run_role_script(world, name, &script, "main") {
+        Ok(r) => r,
+        Err(e) => return Err(format!("fail lua {}\n", clean_line(&e))),
+    };
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
+        return Err("fail enter first\n".to_string());
+    };
+    let prev_world = role.world;
+    let prev_fight = role.stats.fight_state;
+    role.world = snap.world;
+    role.x = snap.x;
+    role.y = snap.y;
+    role.stats = snap.stats;
+    let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
+    // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
+    let mut consumed = false;
+    if outcome.return_int != Some(1) {
+        if let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) {
+            if role.stats.bag[pos].count <= 1 {
+                role.stats.bag.remove(pos);
+            } else {
+                role.stats.bag[pos].count -= 1;
+            }
+            consumed = true;
+        }
+    }
+    if role.stats.move_state == MoveState::Sit {
+        role.stats.move_state = MoveState::Stand;
+    }
+    let mut out = String::new();
+    emit_script_outcome(
+        script,
+        outcome,
+        role,
+        &world.player_tables,
+        &world.quest_guide,
+        &world.item_catalog,
+        &world.next_uid,
+        &mut out,
+    );
+    if consumed {
+        if !out.lines().any(|l| l.starts_with("stat ")) {
+            out.push_str(&role.stats.stat_line(&world.player_tables));
+        }
+        if !out.contains("inv_end\n") {
+            out.push_str(&role.stats.inv_lines());
+        }
+    }
+    out.push_str(ok_line);
+    if prev_world != role.world {
+        crate::trade::close_for_player_locked(world, &mut accounts, name, "map_change");
+    }
+    Ok(out)
+}
+
 pub(super) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
     for ev in role.pending_events.drain(..) {
         out.push_str(&format!("{ev}\n"));
@@ -1583,7 +1649,12 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                         world.next_uid.fetch_add(1, Ordering::Relaxed)
                     });
                 }
-                s.quick_potions[detail as usize] = Some(QuickPotionRef { genre: ITEM_GENRE_MEDICINE, detail, level: 5 });
+                s.quick_potions[detail as usize] = Some(QuickPotionRef {
+                    genre: ITEM_GENRE_MEDICINE,
+                    detail: detail as u16,
+                    particular: 0,
+                    level: 5,
+                });
             }
             s.faction = vip_faction.to_string();
             let camp = crate::player::faction_camp(&s.faction);
@@ -5851,7 +5922,11 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
                 return "fail usepotion <1-9>\n".to_string();
             };
-            let reply = {
+            enum UsePotionAction {
+                Reply(String),
+                MagicScript { uid: u32, script: String },
+            }
+            let action = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
@@ -5876,19 +5951,46 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         &no_msg,
                         |_| format!("ok usepotion {slot}\n"),
                     ) {
-                        Ok(reply) => reply,
+                        Ok(reply) => UsePotionAction::Reply(reply),
                         Err(err) => return err,
                     }
-                } else {
-                    if role.stats.potion_count(q.detail, q.level) <= 0 {
+                } else if q.genre == ITEM_GENRE_MAGIC {
+                    let Some(uid) = role
+                        .stats
+                        .bag
+                        .iter()
+                        .filter(|i| {
+                            i.genre == ITEM_GENRE_MAGIC
+                                && i.detail == q.detail
+                                && i.particular == q.particular
+                                && i.count > 0
+                        })
+                        .min_by_key(|i| i.count)
+                        .map(|i| i.uid)
+                    else {
+                        return format!(
+                            "msg Đã hết vật phẩm ở phím tắt [{slot}]!\nok usepotion 0\n"
+                        );
+                    };
+                    let Some(script) = world
+                        .item_catalog
+                        .item_script(ITEM_GENRE_MAGIC, q.detail, q.particular)
+                        .map(|s| s.to_string())
+                    else {
+                        return "fail not_consumable\n".to_string();
+                    };
+                    UsePotionAction::MagicScript { uid, script }
+                } else if q.genre == ITEM_GENRE_MEDICINE {
+                    let detail = q.detail as u8;
+                    if role.stats.potion_count(detail, q.level) <= 0 {
                         return format!(
                             "msg Đã hết thuốc ở phím tắt [{slot}]! Hãy gặp Chủ Tiệm Thuốc trong thành hoặc mở Kỳ Trân Các ở khu phi chiến đấu.\nok usepotion 0\n"
                         );
                     }
-                    let Some(tpl) = world.item_catalog.potion(q.detail, q.level) else {
+                    let Some(tpl) = world.item_catalog.potion(detail, q.level) else {
                         return "fail no_potion\n".to_string();
                     };
-                    if !role.stats.consume_potion(q.detail, q.level) {
+                    if !role.stats.consume_potion(detail, q.level) {
                         return "ok usepotion 0\n".to_string();
                     }
                     if let Err(reason) = role.stats.apply_potion_template(tpl) {
@@ -5896,11 +5998,28 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                     role.stat_dirty = false;
                     let msg = format_potion_use_msg(tpl);
-                    format!(
+                    UsePotionAction::Reply(format!(
                         "msg {msg}\n{}{}ok usepotion {slot}\n",
                         role.stats.stat_line(&world.player_tables),
                         role.stats.inv_lines()
-                    )
+                    ))
+                } else {
+                    return "fail not_consumable\n".to_string();
+                }
+            };
+            let reply = match action {
+                UsePotionAction::Reply(r) => r,
+                UsePotionAction::MagicScript { uid, script } => {
+                    match execute_magic_script_item(
+                        world,
+                        &name,
+                        uid,
+                        script,
+                        &format!("ok usepotion {slot}\n"),
+                    ) {
+                        Ok(r) => r,
+                        Err(err) => return err,
+                    }
                 }
             };
             save_account_snapshot(world, &name);
@@ -6005,52 +6124,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let reply = match action {
                 UseItemAction::Reply(r) => r,
                 UseItemAction::MagicScript(script) => {
-                    let (outcome, snap) = match run_role_script(world, &name, &script, "main") {
-                        Ok(r) => r,
-                        Err(e) => return format!("fail lua {}\n", clean_line(&e)),
-                    };
-                    let mut accounts = world.accounts.lock().expect("accounts");
-                    let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                        return "fail enter first\n".to_string();
-                    };
-                    let prev_world = role.world;
-                    let prev_fight = role.stats.fight_state;
-                    role.world = snap.world;
-                    role.x = snap.x;
-                    role.y = snap.y;
-                    role.stats = snap.stats;
-                    let _ = sync_world_transition_fight_state(&world.safe_zones, prev_world, prev_fight, role);
-                    // JX convention: item script returning `1` keeps the item; `0` or nil consumes 1 unit.
-                    let mut consumed = false;
-                    if outcome.return_int != Some(1) {
-                        if let Some(pos) = role.stats.bag.iter().position(|i| i.uid == uid) {
-                            if role.stats.bag[pos].count <= 1 {
-                                role.stats.bag.remove(pos);
-                            } else {
-                                role.stats.bag[pos].count -= 1;
-                            }
-                            consumed = true;
-                        }
-                    }
-                    let mut out = String::new();
-                    emit_script_outcome(
+                    match execute_magic_script_item(
+                        world,
+                        &name,
+                        uid,
                         script,
-                        outcome,
-                        role,
-                        &world.player_tables,
-                        &world.quest_guide,
-                        &world.item_catalog,
-                        &world.next_uid,
-                        &mut out,
-                    );
-                    if consumed && !out.contains("inv_end\n") {
-                        out.push_str(&role.stats.inv_lines());
+                        &format!("ok useitem {uid}\n"),
+                    ) {
+                        Ok(r) => r,
+                        Err(err) => return err,
                     }
-                    out.push_str(&format!("ok useitem {uid}\n"));
-                    if prev_world != role.world {
-                        crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
-                    }
-                    out
                 }
             };
             save_account_snapshot(world, &name);
@@ -6060,46 +6143,114 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
+            }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
-                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
+                return "fail bindpotion <1-9> <detail> <level> [genre] [particular]\n".to_string();
             };
-            let Some(detail) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
-                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
+            let Some(detail) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
+                return "fail bindpotion <1-9> <detail> <level> [genre] [particular]\n".to_string();
             };
             let Some(level) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
-                return "fail bindpotion <1-9> <detail> <level> [genre]\n".to_string();
+                return "fail bindpotion <1-9> <detail> <level> [genre] [particular]\n".to_string();
             };
             let genre = parts
                 .next()
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(ITEM_GENRE_MEDICINE);
-            let bind_name = if genre == ITEM_GENRE_TOWNPORTAL {
-                world
-                    .item_catalog
-                    .find_simple_item(ITEM_GENRE_TOWNPORTAL, detail as u16, 0)
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| "Thổ Địa Phù".to_string())
-            } else if genre == ITEM_GENRE_MEDICINE {
-                let Some(tpl) = world.item_catalog.potion(detail, level) else {
-                    return "fail no_potion\n".to_string();
-                };
-                tpl.name.clone()
-            } else {
-                return "fail not_consumable\n".to_string();
+            let particular = parts.next().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let bind_name = match world
+                .item_catalog
+                .validate_quickbar_item(genre, detail, particular, level)
+            {
+                Ok(n) => n,
+                Err("quickbar_size") => {
+                    return "msg Chỉ vật phẩm kích thước 1×1 mới có thể đặt vào ô nhanh!\nfail quickbar_size\n"
+                        .to_string();
+                }
+                Err("not_quickbar") => {
+                    return "msg Vật phẩm này không thể đặt vào ô nhanh!\nfail not_quickbar\n"
+                        .to_string();
+                }
+                Err(err) => return format!("fail {err}\n"),
             };
             let reply = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role
+                    .stats
+                    .has_duplicate_quick_gdp(slot - 1, genre, detail, particular)
+                {
+                    return "msg Vật phẩm cùng loại đã nằm ở một ô nhanh khác!\nfail duplicate_quick_slot\n"
+                        .to_string();
+                }
                 role.stats.quick_potions[slot - 1] = Some(QuickPotionRef {
                     genre,
                     detail,
+                    particular,
                     level,
                 });
                 role.stat_dirty = false;
                 format!(
                     "msg Đã gắn [{bind_name}] vào phím tắt [{slot}].\n{}ok bindpotion {slot}\n",
+                    role.stats.stat_line(&world.player_tables)
+                )
+            };
+            save_account_snapshot(world, &name);
+            reply
+        }
+        "swapqpot" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
+            }
+            let (Some(src), Some(dst)) = (
+                parts.next().and_then(parse_quick_slot),
+                parts.next().and_then(parse_quick_slot),
+            ) else {
+                return "fail swapqpot <1-9> <1-9>\n".to_string();
+            };
+            let reply = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if src != dst {
+                    role.stats.quick_potions.swap(src - 1, dst - 1);
+                }
+                role.stat_dirty = false;
+                format!(
+                    "{}ok swapqpot {src} {dst}\n",
+                    role.stats.stat_line(&world.player_tables)
+                )
+            };
+            save_account_snapshot(world, &name);
+            reply
+        }
+        "clearqpot" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            if crate::trade::is_trading(world, &name) {
+                return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
+            }
+            let Some(slot) = parts.next().and_then(parse_quick_slot) else {
+                return "fail clearqpot <1-9>\n".to_string();
+            };
+            let reply = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                role.stats.quick_potions[slot - 1] = None;
+                role.stat_dirty = false;
+                format!(
+                    "{}ok clearqpot {slot}\n",
                     role.stats.stat_line(&world.player_tables)
                 )
             };

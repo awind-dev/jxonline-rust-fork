@@ -1473,3 +1473,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 - Đạn vòng `141` tỏa đúng 16 viên theo `KSkill::CastCircle` (`0x08106490`) và bị chặn trong khu an toàn (`fight_state == 0` trả `fail safe_zone`).
 - `142` và `361` có `IsUseAR=1` (tung roll chính xác theo AR vs né tránh/def mục tiêu); `135` và `141` có `IsUseAR=0` (không trượt do AR).
 - Đã kiểm chứng đầy đủ qua scenario test headless `scenario_pve_tianren_238_full` trong `bins/gameserver/src/listen/tests/scenario.rs`.
+
+---
+
+## Phần 22 - Thanh ô nhanh 1-9 (`KItemList` immediacy bar, `#485`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KItemList::_CheckIsImmediaItemSkill` | `0x08075cb0` | Chỉ cho đặt vật phẩm `1×1` (`nWidth < 2 && nHeight < 2`) thuộc `nItemGenre == 1` (thuốc), `5` (Thổ Địa Phù), hoặc `6` (`magicscript`) khi `m_aryBaseAttrib[4].nValue[0] != 0` (cột `参数5(是否可放快捷栏)` trong `magicscript.txt`). Nếu `>= 2` gửi gói `0x8e` từ chối. | `bins/gameserver/src/item.rs` (`SimpleItemTemplate::quickbar_allowed`, `ItemCatalog::validate_quickbar_item`), `bins/client/src/hud_ui.rs` (`MagicItemCatalog::can_bind_item`) |
+| `KItemList::_CheckImmediaSameGDPItem` | `0x08075e40` | Quét `m_Room[5]` (`nX = 0..9`, bỏ qua ô trống và skill có bit `0x4000000`), trả `1` nếu đã tồn tại cùng bộ `(nItemGenre, nDetailType, nParticularType)`. | `bins/gameserver/src/player.rs` (`has_duplicate_quick_gdp`) |
+| `KItemList::_CheckImmediaExchange` | `0x08075ed0` | Từ chối khi `KPlayer::CheckTrading != 0`; kiểm tra `_CheckIsImmediaItemSkill(5, hand, 1)` và `!_CheckImmediaSameGDPItem(hand, 1)`. | `bins/gameserver/src/listen/commands.rs` (`bindpotion`) |
+| `KItemList::ExchangeItemHand` (`case 7`) | `0x0807e180` | Nhấc, đặt và hoán đổi vật phẩm `1×1` trong `m_Room[5]` (`nPlace = 7`); từ chối khi đang giao dịch (`CheckTrading`), kích thước `>= 2`, trùng GDP (`CheckSameParticularType`) hoặc `genre == 6` thiếu cờ `m_aryBaseAttrib[4].nValue[0]`. | `bins/gameserver/src/listen/commands.rs` (`swapqpot`, `clearqpot`), `bins/client/src/hud_ui.rs` (`HeldOrigin::QuickSlot`) |
+| `KItemList::EatMecidine` | `0x0807c190` / `0x0807c830` | Hỗ trợ `nPlace == 7` cho `genre == 1, 5, 6`. Với `genre == 6`, `detail == 1 \| 2`: gọi Lua `"main"`, tiêu hao 1 đơn vị khi script trả về `0` (nếu trả khác `0` hoặc gọi lỗi thì giữ nguyên); đứng dậy nếu đang `do_sit`. Ghi chú: nhánh `detail == 0` (thi triển skill theo `参数1`) và gắn skill vào ô nhanh (`SetImmediaObj` `nType == 4`) nằm ngoài phạm vi `#485`. | `bins/gameserver/src/listen/commands.rs` (`usepotion`, `execute_magic_script_item`) |

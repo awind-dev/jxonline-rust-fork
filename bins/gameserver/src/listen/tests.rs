@@ -1405,6 +1405,11 @@ fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
         assert!(run(&format!("usepotion {slot}")).starts_with("fail usepotion <1-9>"));
     }
     assert!(run("usepotion 9").ends_with("ok usepotion 0\n"), "slot 9 starts empty");
+    assert!(
+        run("bindpotion 9 0 1").contains("fail duplicate_quick_slot"),
+        "slot 1 already holds (1, 0, 0)"
+    );
+    assert!(run("clearqpot 1").ends_with("ok clearqpot 1\n"));
     let bound = run("bindpotion 9 0 1");
     assert!(bound.ends_with("ok bindpotion 9\n"), "{bound}");
     assert!(bound.contains(" pot9=2 qpot9=0:1 ") && bound.contains(" qpot8=none "), "{bound}");
@@ -1414,9 +1419,157 @@ fn the_ninth_quick_slot_binds_is_used_and_is_saved() {
 
     let accounts = world.accounts.lock().unwrap();
     let saved = accounts["acc"].role.as_ref().unwrap().to_role_data("acc");
-    assert_eq!(saved.quick_potions[8], Some(QuickPotionRef { genre: 1, detail: 0, level: 1 }));
+    assert_eq!(
+        saved.quick_potions[8],
+        Some(QuickPotionRef { genre: 1, detail: 0, particular: 0, level: 1 })
+    );
     let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
     assert_eq!(back.stats.quick_potions, saved.quick_potions);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_clears() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut account = Some("acc".to_string());
+    let mut run = |line: &str| command(line, &mut account, 1, &world);
+
+    let (tpl_ok, tpl_big, tpl_flag_zero, tpl_skill) = (
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 14).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 0).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 1, 15).cloned(),
+        world.item_catalog.find_simple_item(ITEM_GENRE_MAGIC, 0, 1).cloned(),
+    );
+    let (Some(tpl_ok), Some(tpl_big), Some(tpl_flag_zero), Some(tpl_skill)) =
+        (tpl_ok, tpl_big, tpl_flag_zero, tpl_skill)
+    else {
+        panic!("expected magicscript test entries (6:1:14, 6:1:0, 6:1:15, 6:0:1) in data/server");
+    };
+    assert!(tpl_ok.quickbar_allowed && tpl_ok.width == 1 && tpl_ok.height == 1);
+    assert!(tpl_big.width >= 2 || tpl_big.height >= 2);
+    assert!(!tpl_flag_zero.quickbar_allowed);
+    assert_eq!(tpl_skill.detail, 0);
+
+    // Seed two stacks of Tiểu Hồng Bao (6:1:14) plus a level-2 HP potion.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.add_potion(&world.item_catalog, 0, 1, 2, &mut || {
+            world.next_uid.fetch_add(1, Ordering::Relaxed)
+        }).unwrap();
+        role.stats.add_potion(&world.item_catalog, 0, 2, 2, &mut || {
+            world.next_uid.fetch_add(1, Ordering::Relaxed)
+        }).unwrap();
+        let make_stack = |uid: u32, count: u16| crate::item::ItemInstance {
+            uid,
+            name: tpl_ok.name.clone(),
+            genre: ITEM_GENRE_MAGIC,
+            count,
+            detail: 1,
+            particular: 14,
+            series: 0,
+            level: 1,
+            req_level: 0,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 0,
+            price: tpl_ok.price,
+            icon: tpl_ok.icon.clone(),
+            obj_idx: tpl_ok.obj_idx,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: -1,
+            max_durability: 0,
+            width: 1,
+            height: 1,
+            grid_x: u8::MAX,
+            grid_y: u8::MAX,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: tpl_ok.price,
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        };
+        role.stats.add_to_bag(make_stack(9001, 2)).unwrap();
+        role.stats.add_to_bag(make_stack(9002, 1)).unwrap();
+    }
+
+    // 1. Reject invalid magicscript entries (>1x1, param5==0, detail==0 without script).
+    assert!(run("bindpotion 4 1 1 6 0").contains("fail quickbar_size"));
+    assert!(run("bindpotion 4 1 1 6 15").contains("fail not_quickbar"));
+    assert!(run("bindpotion 4 0 1 6 1").contains("fail not_consumable"));
+
+    // 2. Bind valid 1x1 magicscript (6:1:14) into slot 4; count sums both stacks (2 + 1 = 3).
+    let bound = run("bindpotion 4 1 1 6 14");
+    assert!(bound.ends_with("ok bindpotion 4\n"), "{bound}");
+    assert!(bound.contains(" pot4=3 qpot4=6:1:14:1 "), "{bound}");
+
+    // 3. Duplicate GDP on another slot is rejected; replacing the SAME slot is allowed.
+    assert!(run("bindpotion 5 1 1 6 14").contains("fail duplicate_quick_slot"));
+    assert!(run("bindpotion 5 0 2 1 0").contains("fail duplicate_quick_slot")); // slot 1 holds (1, 0, 0)
+    let replaced = run("bindpotion 1 0 2 1 0");
+    assert!(replaced.ends_with("ok bindpotion 1\n"), "{replaced}");
+    assert!(replaced.contains(" qpot1=0:2 "), "{replaced}");
+
+    // 4. Use magicscript via `usepotion 4`: runs lessmoneygift.lua (+10000 cash), consumes 1 unit, syncs stat & inv.
+    let cash_before = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.cash;
+    let used = run("usepotion 4");
+    assert!(used.ends_with("ok usepotion 4\n"), "{used}");
+    assert!(used.contains(" pot4=2 qpot4=6:1:14:1 "), "{used}");
+    assert!(used.contains("inv_end\n"), "{used}");
+    let cash_after = world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.cash;
+    assert_eq!(cash_after - cash_before, 10_000);
+
+    // 5. swapqpot moves to empty slot AND swaps two occupied slots without duplicate GDP error.
+    let moved = run("swapqpot 4 7");
+    assert!(moved.ends_with("ok swapqpot 4 7\n"), "{moved}");
+    assert!(moved.contains(" qpot4=none ") && moved.contains(" pot7=2 qpot7=6:1:14:1 "), "{moved}");
+    let swapped = run("swapqpot 1 7");
+    assert!(swapped.ends_with("ok swapqpot 1 7\n"), "{swapped}");
+    assert!(swapped.contains(" qpot1=6:1:14:1 ") && swapped.contains(" qpot7=0:2 "), "{swapped}");
+
+    // 6. clearqpot clears the slot without deleting bag items.
+    let cleared = run("clearqpot 1");
+    assert!(cleared.ends_with("ok clearqpot 1\n"), "{cleared}");
+    assert!(cleared.contains(" pot1=0 qpot1=none "), "{cleared}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["acc"].role.as_ref().unwrap();
+        assert_eq!(role.stats.bag_gdp_count(ITEM_GENRE_MAGIC, 1, 14), 2);
+        let saved = role.to_role_data("acc");
+        let back = Role::from_role_data(&saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1));
+        assert_eq!(back.stats.quick_potions, saved.quick_potions);
+    }
+
+    // 7. Trading blocks bindpotion, swapqpot, and clearqpot.
+    {
+        let mut trades = world.trades.lock().unwrap();
+        trades.sessions.push(crate::trade::TradeSession {
+            id: 999,
+            requester: "acc".to_string(),
+            target: "other".to_string(),
+            accepted: true,
+            offers: [crate::trade::Offer::default(), crate::trade::Offer::default()],
+            locked: [false, false],
+            confirmed: [false, false],
+            created_tick: 0,
+        });
+    }
+    assert!(run("bindpotion 4 1 1 6 14").contains("fail trading"));
+    assert!(run("swapqpot 2 3").contains("fail trading"));
+    assert!(run("clearqpot 2").contains("fail trading"));
+    world.trades.lock().unwrap().sessions.clear();
 }
 
 #[test]
@@ -1598,6 +1751,7 @@ fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
         role.stats.quick_potions[7] = Some(QuickPotionRef {
             genre: ITEM_GENRE_TOWNPORTAL,
             detail: 0,
+            particular: 0,
             level: 1,
         });
         role.stats
