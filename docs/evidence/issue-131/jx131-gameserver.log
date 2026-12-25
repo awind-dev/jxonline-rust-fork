@@ -1,0 +1,363 @@
+   Compiling jx-data v0.1.0 (/workspaces/jxonline-rust-fork/crates/jx-data)
+   Compiling gameserver v0.1.0 (/workspaces/jxonline-rust-fork/bins/gameserver)
+warning: fields `run_speed`, `ai_max_time`, `aura_skill`, and `passive_skill` are never read
+   --> bins/gameserver/src/combat.rs:843:9
+    |
+815 | pub struct NpcInstance {
+    |            ----------- fields in this struct
+...
+843 |     pub run_speed: i32,
+    |         ^^^^^^^^^
+...
+853 |     pub ai_max_time: u8,
+    |         ^^^^^^^^^^^
+...
+860 |     pub aura_skill: (u16, i32),
+    |         ^^^^^^^^^^
+861 |     pub passive_skill: (u16, i32),
+    |         ^^^^^^^^^^^^^
+    |
+    = note: `NpcInstance` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `player_ar` is never read
+    --> bins/gameserver/src/listen/combat_tick.rs:1219:5
+     |
+1209 | pub(super) struct PendingMissleEvent {
+     |                   ------------------ field in this struct
+...
+1219 |     player_ar: i32,
+     |     ^^^^^^^^^
+     |
+     = note: `PendingMissleEvent` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: `gameserver` (bin "gameserver" test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.13s
+     Running unittests src/main.rs (target/debug/build/gameserver/4b76455cb3c1b904/out/gameserver-4b76455cb3c1b904)
+
+running 321 tests
+test admin_card::tests::gold_admin_menu_keeps_five_piece_dinh_quoc_only ... ok
+test aura::tests::aura_and_other_sect_area_85l6_use_configured_cell_range ... ok
+test aura::tests::poison_mix_uses_stored_interval_not_remaining_ticks ... ok
+test aura::tests::uk2n_aura_86_run_speed_comes_from_aura_state ... ok
+test aura::tests::van_doc_thuc_tam_stacks_poison_duration_after_mix_like_knpc_2435 ... ok
+test combat::skill_cell_tests::cell_range_85l6_counts_the_full_square ... ok
+test combat::skill_cell_tests::cell_range_85l6_explosion_is_round_and_direct_range_one_uses_hit_cell ... ok
+test combat::skill_cell_tests::cell_range_85l6_swept_projectile_respects_cell_edges ... ok
+test aura::tests::aura_pauses_in_safe_zone_resumes_outside_and_clears_on_death ... ok
+test combat::tests::apply_resist_respects_resist_max_and_95_cap ... ok
+test combat::tests::calc_cur_res_and_poison_enh_parity ... ok
+test combat::tests::curse_level_overwrite_def_add_and_walk_speed_p_6w37 ... ok
+test combat::tests::death_calc_exp_tracks_three_parties_clamps_and_expires ... ok
+test combat::tests::do_hurt_follows_jx_linux_y_hit_recover_and_chance ... ok
+test combat::tests::elemental_armor_absorbs_and_breaks_cleanly ... ok
+test combat::tests::fatally_strike_knockback_and_stun_roll_match_receive_damage ... ok
+test combat::tests::follow_attack_keep_range_and_camp_target_k71u ... ok
+test combat::tests::aggressive_npcs_auto_aggro_while_passive_and_safe_zone_stay_calm ... ok
+test combat::tests::knpcai_base_helpers_match_jx_linux_y ... ok
+test combat::tests::mana_shield_matches_calc_damage_0x0809e790 ... ok
+test combat::tests::npc_template_and_level_data_load_from_npcs_txt ... ok
+test combat::tests::gold_npc_templates_load_and_follow_minhphung_defense_and_revive_lifecycle ... ok
+test combat::tests::player_do_hurt_matches_0x08099270_and_locks_actions_ecs8 ... ok
+test combat::tests::poison_damage_reduce_v_matches_0x080ae070 ... ok
+test combat::tests::npcs_txt_loads_ai_params_skills_and_speeds_hb2r ... ok
+test combat::tests::process_ai_types_01_to_06_match_jx_linux_y_47l4 ... ok
+test combat::tests::record_damage_clamps_to_remaining_hp ... ok
+test combat::tests::recover_gold_data_restores_base_resists_and_regen ... ok
+test combat::tests::shared_pve_pvp_combat_status_and_mitigation_q32w ... ok
+test combat::tests::poison_dot_kill_emits_npc_death_event_with_script_and_drops ... ok
+test cuiyan_quest_tests::flower_poison_kills_after_four_stages ... ok
+test combat::tests::wudu_curses_scale_poison_duration_and_reduce_resistance ... ok
+test cuiyan_quest_tests::level_90_grant_has_no_skill_after_shxt ... ok
+test cuiyan_quest_tests::lost_quest_items_can_be_found_again ... ok
+test cuiyan_quest_tests::joining_gives_only_the_two_entry_skills_at_each_level ... ok
+test cuiyan_quest_tests::registered_disciple_brings_one_or_more_flowers ... ok
+test cuiyan_quest_tests::sect_quests_run_from_the_entry_to_the_level_90_reward ... ok
+test cuiyan_quest_tests::quest_maps_place_each_target_and_connect_both_ways ... ok
+test enchase::tests::a_changed_material_or_a_full_bag_stops_the_exchange ... ok
+test enchase::tests::distill_moves_the_line_of_the_ore_slot ... ok
+test enchase::tests::enchase_fills_the_slots_in_order ... ok
+test enchase::tests::extra_items_raise_the_value_and_other_items_are_refused ... ok
+test enchase::tests::failed_enchase_keeps_the_blank_only ... ok
+test enchase::tests::no_money_changes_nothing ... ok
+test enchase::tests::ores_do_not_stack_and_tell_their_attribute ... ok
+test enchase::tests::forge_gives_a_blank_with_the_base_values_of_the_item ... ok
+test enchase::tests::repeated_and_forged_requests_give_nothing ... ok
+test enchase::tests::refine_level_follows_the_value_of_the_jewels ... ok
+test enchase::tests::the_blacksmith_opens_the_window ... ok
+test enchase::tests::the_preview_gives_the_chances_of_the_script_and_takes_nothing ... ok
+test enchase::tests::upgrade_keeps_the_attribute_and_refuses_wrong_stones ... ok
+test enchase::tests::two_requests_at_the_same_time_make_one_item ... ok
+test enchase::tests::upgrade_takes_three_stones_and_loses_one_on_failure ... ok
+test item::tests::bag_has_five_pages ... ok
+test gaibang_data_tests::gaibang_maps_load_server_producers_and_garden_round_trip ... ok
+test item::tests::drop_ownership_money_series_medicine_and_lifetime_match_jx_linux_y ... ok
+test item::tests::gold_equip_004_loads_all_207_items_and_rolls_id_184_and_sect_weapon ... ok
+test item::tests::hydrate_empty_phien_vu_restores_only_the_exact_horse_template ... ok
+test item::tests::issue_65_base_attribs_param3_prices_and_horse ... ok
+test item::tests::ktc_shop_zero_loads_magicscript_questkey_and_resolves_coin_as_silver ... ok
+test item::tests::loads_potions_from_potion_txt ... ok
+test item::tests::loads_real_jx_equipment_tables_covering_all_slots ... ok
+test item::tests::magic_rate_one_rolls_blue_gear_on_world_53_and_lua_luck_works ... ok
+test item::tests::money_drop_respects_money_rate_and_money_scale_from_ini ... ok
+test item::tests::new_item_does_not_fit_when_all_five_pages_are_full ... ok
+test item::tests::new_item_goes_to_page_three_when_pages_one_and_two_are_full ... ok
+test item::tests::old_save_items_keep_their_pages_and_cells ... ok
+test item::tests::map_normal_drop_rate_drops_fresh_meat_on_baling_world_53 ... ok
+test item::tests::repair_rules_and_price_match_jx_linux_y ... ok
+test item::tests::rolls_money_and_equippable_lv1_drops ... ok
+test item::tests::the_first_empty_slot_ends_the_lines_of_a_purple_item ... ok
+test item::tests::purple_items_have_six_different_lines_that_fit ... ok
+test listen::tests::a_homing_knife_names_its_target_and_splits_in_three_e93c ... ok
+test listen::tests::a_ladder_query_returns_the_lines_of_one_board ... ok
+test listen::tests::a_late_player_gets_the_traps_with_the_time_left_90bg ... ok
+test listen::tests::a_late_target_is_hit_on_the_tick_it_arrives_u953 ... ok
+test listen::tests::a_missile_ends_as_gone_when_the_caster_leaves_afwf ... ok
+test listen::tests::a_missile_that_stops_at_its_target_ends_as_hit_afwf ... ok
+test listen::tests::a_trap_goes_quietly_with_its_owner_90bg ... ok
+test listen::tests::a_worn_item_goes_to_the_asked_cell_or_stays_worn ... ok
+test listen::tests::admin_card_redeems_rewards_through_game_commands ... ok
+test listen::tests::admin_card_tianren_stops_at_shxt_90_u33b ... ok
+test listen::tests::a_trap_is_refused_without_cost_90bg ... ok
+test listen::tests::an_arc_tells_the_client_its_height_speed_e93c ... ok
+test listen::tests::an_attack_with_a_trap_lays_it_and_two_traps_live_together_90bg ... ok
+test listen::tests::an_item_put_on_another_one_changes_places_with_it ... ok
+test listen::tests::an_open_shop_stops_the_player_but_accepts_the_same_position ... ok
+test listen::tests::all_ten_sect_hqs_and_five_starters_have_open_revive_positions ... ok
+test listen::tests::bomb_45_flies_an_arc_to_the_target_6qlt ... ok
+test listen::tests::baling_safe_zone_is_watertight_at_all_gates ... ok
+test listen::tests::bomb_45_passes_over_targets_and_ends_on_the_ground_6qlt ... ok
+test listen::tests::burst_340_hits_a_still_target_twice_u953 ... ok
+test listen::tests::cast_spread_angles_and_level_params_336 ... ok
+test listen::tests::check_beyond_region_drops_out_of_bounds_missiles_nf3h ... ok
+test listen::tests::configured_damage_interval_does_not_depend_on_skill_id_252 ... ok
+test listen::tests::cold_slow_does_not_refresh_on_monster_or_pk_7hc7 ... ok
+test listen::tests::cuiyan_ho_the_han_bang_returns_damage_and_does_not_heal ... ok
+test listen::tests::cuiyan_bang_tam_trai_anh_heals_on_each_ten_frame_beat ... ok
+test listen::tests::cuiyan_tuyet_anh_costs_the_mana_of_its_script ... ok
+test listen::tests::death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner ... ok
+test listen::tests::cuiyan_missiles_use_mnew_mend_and_grid_spread_ue7r ... ok
+test listen::tests::emei::emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa ... ok
+test listen::tests::emei::vip_skillbook_preserves_saved_emei_skills_vuwa ... ok
+test listen::tests::eight_targets_in_the_area_of_54_all_take_full_damage_r5mj ... ok
+test listen::tests::every_announced_missile_gets_one_end_afwf ... ok
+test listen::tests::every_trap_blows_up_once_as_sixteen_missiles_90bg ... ok
+test listen::tests::free_warp_is_disabled_and_shenxingfu_works_via_admin_card ... ok
+test listen::tests::ground_cast_target_only_and_skillexp_roll_358 ... ok
+test listen::tests::half_diagonal_wall_keeps_safe_zone_watertight ... ok
+test listen::tests::in_sync_region_matches_3x3_512x1024_grid ... ok
+test listen::tests::legacy_portals_counter_migrates_to_bag_items ... ok
+test listen::tests::melee_318_fires_two_independent_strikes_and_spends_mana_once_318 ... ok
+test listen::tests::missiles_end_without_event_when_the_caster_changes_state_u953 ... ok
+test listen::tests::nhan_dang_son_loads_with_npcs_traps_and_open_entry ... ok
+test listen::tests::npcs_ignores_client_coords_and_uses_server_3x3_region ... ok
+test listen::tests::o3fl_configured_areas_spawn_at_target_and_expire ... ok
+test listen::tests::only_the_people_of_a_channel_read_it ... ok
+test listen::tests::pvp_missiles_straight_pierce_area_and_pk_gate_253 ... ok
+test listen::tests::role_data_roundtrip_preserves_buffed_max_without_double_count ... ok
+test listen::tests::role_data_roundtrip_preserves_horse_slot_10 ... ok
+test listen::tests::server_jump_raycast_leaps_jumpfly_and_stops_at_normal_wall ... ok
+test listen::tests::shadow_339_casts_340_once_for_each_cell_from_level_11_u953 ... ok
+test listen::tests::skill_outside_the_old_list_sends_missile_lifecycle_252 ... ok
+test listen::tests::star_341_hits_again_on_the_way_back_6qlt ... ok
+test listen::tests::star_342_spreads_by_one_direction_step_and_rolls_back_6qlt ... ok
+test listen::tests::every_trap_lies_two_cells_in_front_r5mj ... ok
+test listen::tests::star_342_stops_at_its_first_target_6qlt ... ok
+test listen::tests::starter_spawns_for_baling_and_jiangjin_are_walkable ... ok
+test listen::tests::storm_302_lives_by_level_and_casts_301_at_once_u953 ... ok
+test listen::tests::starter_villages_99_100_101_have_watertight_safe_zones ... ok
+test listen::tests::storm_302_sends_eight_knives_in_a_ring_from_level_11_r5mj ... ok
+test listen::tests::stunned_player_shows_status50_and_cannot_move_cast_or_attack ... ok
+test listen::tests::the_area_is_announced_and_stays_where_the_target_was_r5mj ... ok
+test listen::tests::the_ninth_quick_slot_binds_is_used_and_is_saved ... ok
+test listen::tests::the_same_medicine_still_stacks_instead_of_changing_places ... ok
+test listen::tests::target_zones_have_their_reach_and_damage_rhythm_r5mj ... ok
+test listen::tests::transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state ... ok
+test listen::tests::town_portal_unified_rules_stand_up_and_no_buy_portal ... ok
+test listen::tests::trap_351_hits_an_enemy_out_of_reach_of_the_feet_r5mj ... ok
+test listen::tests::trap_351_waits_without_a_target_and_ends_quietly_90bg ... ok
+test listen::tests::trap_blast_352_is_a_four_by_four_grid_u953 ... ok
+test listen::tests::zero_ne4_ring_cast_uses_resolved_layout_and_weapon_gate ... ok
+test lua_vm::tests::activity_functionlib_loads_lib_table ... ok
+test listen::tests::two_targets_in_two_cells_give_two_collide_events_in_one_tick_u953 ... ok
+test lua_vm::tests::all_10_sect_masters_run_without_vng_event_errors ... ok
+test lua_vm::tests::all_seven_city_stations_offer_clear_skill_island ... ok
+test lua_vm::tests::animal_lua_six_arg_computes_nonzero_damage_and_hp ... ok
+test lua_vm::tests::baling_blacksmith_opens_task_say_dialog ... ok
+test lua_vm::tests::baling_east_gate_trap_toggles_fight_state_and_pos ... ok
+test lua_vm::tests::baling_grocery_opens_dailog_class_dialog ... ok
+test lua_vm::tests::baling_martial_master_quest_teaches_khinh_cong_210 ... ok
+test lua_vm::tests::clear_skill_island_full_flow ... ok
+test lua_vm::tests::collectmeat_pickup_increments_uworld1065_and_consumes_item ... ok
+test lua_vm::tests::cxxc_ladder_validates_board_ids_in_lua ... ok
+test lua_vm::tests::describe_strips_tags_and_newtask_hoang_kim_apis_work ... ok
+test lua_vm::tests::emei::emei_original_client_lua_grants_stop_at_shxt_vuwa ... ok
+test lua_vm::tests::emei::emei_runtime_lua_grants_stop_at_shxt_vuwa ... ok
+test lua_vm::tests::get_price_to_waypoint_allows_same_station_and_waypoint_id ... ok
+test lua_vm::tests::gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply ... ok
+test lua_vm::tests::gwc4_passive_skills_remain_active_across_weapon_swaps ... ok
+test lua_vm::tests::inifile_apis_load_and_get_revivepos_data ... ok
+test lua_vm::tests::long_wu_collectmeat_wushi_to_long_wu_flow ... ok
+test lua_vm::tests::lua4_forin_rewrites_table_iteration_to_pairs ... ok
+test lua_vm::tests::lua_team_functions_and_leave_team ... ok
+test lua_vm::tests::partner_get_cur_partner_reports_no_summoned_companion ... ok
+test lua_vm::tests::player_timer_mission_and_missing_lua_apis_work ... ok
+test lua_vm::tests::reputation_opens_the_quest_that_asks_for_it ... ok
+test lua_vm::tests::rpek_fire_sources_and_enhancement_are_separate ... ok
+test lua_vm::tests::sandbox_blocks_dangerous_libraries ... ok
+test lua_vm::tests::sandbox_blocks_infinite_loop ... ok
+test lua_vm::tests::scan_scripts_reports_unregistered_original_lua_calls ... ok
+test lua_vm::tests::sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step ... ok
+test lua_vm::tests::standard_lua_computes_deer_and_hedgehog_stats ... ok
+test lua_vm::tests::tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest ... ok
+test lua_vm::tests::team_view_values_match_spec_r9 ... ok
+test lua_vm::tests::tianren_client_shxt_grants_stop_before_715_u33b ... ok
+test lua_vm::tests::tianren_lua_grants_stop_before_715_u33b ... ok
+test lua_vm::tests::tianren_script_is_identical_across_all_5_starter_villages ... ok
+test lua_vm::tests::uk2n_action_frames_clamp_at_integer_limits ... ok
+test lua_vm::tests::uk2n_passive_speed_applies_once_without_weapon_gate ... ok
+test lua_vm::tests::use_town_portal_and_return_from_portal_match_jx_linux_y ... ok
+test lua_vm::tests::uworld1000_city_chain_300_to_440_end_to_end ... ok
+test lua_vm::tests::wudu_lv10_sangzhu_accept_and_complete ... ok
+test lua_vm::tests::wudu_lv20_la_tieu_that_quy_ondeath_and_handin ... ok
+test lua_vm::tests::wushi_uworld1000_high9_grants_blue_sword_and_amulet ... ok
+test lua_vm::tests::yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog ... ok
+test lua_vm::tests::zero_ne4_outer_damage_uses_independent_skill_attributes ... ok
+test mission::tests::loads_real_timer_task_and_missions_tables ... ok
+test mission::tests::mission_lifecycle_values_groups_and_timers ... ok
+test pk::tests::a_miss_takes_nothing ... ok
+test pk::tests::camp_relation_matches_gen_one_relation ... ok
+test pk::tests::config_comes_from_the_data_files ... ok
+test pk::tests::deadly_strike_doubles_only_the_physical_part_of_an_outer_skill ... ok
+test pk::tests::killer_gain_follows_death_calc_pk_value ... ok
+test pk::tests::only_do_sat_attacks_people_in_luyen_cong ... ok
+test pk::tests::only_the_launcher_pays_for_a_revenge_kill ... ok
+test pk::tests::party_members_are_allies_also_in_mode_2_and_in_the_free_camp ... ok
+test pk::tests::punish_uses_the_row_and_the_exp_floor ... ok
+test pk::tests::quest_items_a_trade_and_the_horse_are_safe ... ok
+test pk::tests::revenge_checks_run_in_the_original_order ... ok
+test pk::tests::revenge_closes_for_both ... ok
+test pk::tests::revenge_starts_after_180_ticks_and_ignores_camp_and_mode ... ok
+test pk::tests::settle_uses_the_pk_value_before_the_decrease ... ok
+test pk::tests::splash_hits_only_enemies_in_fight_mode_and_at_most_six ... ok
+test pk::tests::strike_lowers_the_resistance_of_a_countered_element ... ok
+test pk::tests::strike_takes_the_resisted_damage_times_the_rate ... ok
+test player::tests::active_skills_do_not_grant_hardcoded_bonuses_in_compute_equip_bonuses ... ok
+test player::tests::add_lead_exp_levels_up_like_kplayer_add_lead_exp ... ok
+test player::tests::addphysicsmagic_v_requires_physical_damage_and_z_speed_loads_m9vk ... ok
+test player::tests::attack_and_cast_speed_follow_base_value_and_equip_attrs ... ok
+test player::tests::can_cast_target_matrix_and_weapon_horse_gates_249 ... ok
+test player::tests::cell_range_to_scene_px_matches_get_next_npc_round_oqhc ... ok
+test player::tests::cold_slow_duration_matches_jx_linux_y_7hc7 ... ok
+test player::tests::emei_skill_list_stops_at_shxt_90_vuwa ... ok
+test player::tests::equip_and_unequip_applies_and_reverts_stats ... ok
+test player::tests::equipment_durability_abrades_and_broken_gear_loses_bonuses ... ok
+test player::tests::fire_inner_145_and_outer_361_levels_1_10_20_300 ... ok
+test player::tests::five_elements_hidden_lines_activate_and_deactivate_accurately ... ok
+test player::tests::gold_equip_reqs_base_167_param3_skill_and_full_set_activation ... ok
+test player::tests::inner_cold_skills_add_energy_after_synergy ... ok
+test player::tests::issue96_elemental_armor_and_enhance_snapshot ... ok
+test player::tests::leadership_table_matches_level_lead_exp ... ok
+test player::tests::level_up_and_stat_allocation_follow_wood_formulas ... ok
+test player::tests::magic_122_125_are_split_elemental_channels_snapshotted_only_for_outer_skills ... ok
+test player::tests::magic_150_adds_flat_defense_and_114_adds_all_five_resists ... ok
+test player::tests::magic_168_172_add_only_to_matching_element_inner_skills ... ok
+test player::tests::male_character_cannot_equip_female_only_item ... ok
+test player::tests::melee_skills_resolve_child_skills_and_missiles_318 ... ok
+test player::tests::missle_lifecycle_events_match_jx_linux_y_woee ... ok
+test player::tests::missles_txt_aoe_matches_wudu_dusha_vs_u_minh_and_chu_cap ... ok
+test player::tests::new_magic_attrib_codes_parse_and_apply ... ok
+test player::tests::non_equip_items_cannot_be_equipped_into_weapon_or_any_slot ... ok
+test player::tests::npc_death_punish_matches_original_minhphung_formula ... ok
+test player::tests::phase4_bonuses_parse_and_poison_enhance_shortens_interval ... ok
+test player::tests::phase4_deadly_skill_bonus_and_steal_helpers ... ok
+test player::tests::phien_vu_attributes_apply_only_while_mounted ... ok
+test player::tests::potion_hot_and_stacking_merge_match_original_minhphung_formula ... ok
+test player::tests::projectile_flight_frames_delays_ranged_but_not_melee_or_stationary ... ok
+test player::tests::ranged_weapon_scales_with_dexterity_and_energy_gear_scales_mana ... ok
+test player::tests::set_level_down_and_up_again_leaves_no_extra_points ... ok
+test player::tests::set_level_down_keeps_bonus_stats_and_limits_the_points_of_free_skills ... ok
+test player::tests::set_level_down_keeps_spent_attributes_when_free_points_are_enough ... ok
+test player::tests::set_level_up_gives_what_the_levels_give ... ok
+test player::tests::skill_def_loads_kmissle_fields_and_generate_styles ... ok
+test player::tests::skill_states_follow_knpc_set_state_skill_effect_no_stacking_and_bonuses ... ok
+test player::tests::split_skill_damage_distinguishes_inner_and_outer_skills ... ok
+test player::tests::stamina_drains_on_run_and_forces_walk_at_zero ... ok
+test player::tests::status_time_reduction_and_hit_recover_follow_knpc_formulas ... ok
+test player::tests::tianren_skill_list_stops_at_shxt_90_u33b ... ok
+test player::tests::uses_server_missiles_selects_real_skills_across_ten_sects_252 ... ok
+test player::tests::wood_starter_stats_match_original_tables ... ok
+test quest_guide::tests::active_notes_caps_to_ten_most_recent_entries ... ok
+test quest_guide::tests::cuiyan_guide_covers_registration_return_and_level_90 ... ok
+test quest_guide::tests::cuiyan_guide_gives_the_next_target_of_each_step ... ok
+test quest_guide::tests::cuiyan_guide_names_each_tower_floor_and_the_graduation_level ... ok
+test quest_guide::tests::long_wu_hoang_kim_guide_tracks_full_uworld1000_steps_and_prizes ... ok
+test quest_guide::tests::outdoor_npcs_never_get_indoor_exit_doorway ... ok
+test quest_guide::tests::quest_guide_uses_vietnamese_city_names_from_maplist ... ok
+test quest_guide::tests::uworld1000_city_steps_route_by_faction_camp ... ok
+test quest_guide::tests::uworld1003_xiepai_main_quest_guide_tracks_all_steps_with_coords ... ok
+test quest_guide::tests::wudang_guide_covers_registration_return_and_level_90 ... ok
+test quest_guide::tests::wudang_guide_gives_the_next_target_of_each_step ... ok
+test quest_guide::tests::wudang_guide_names_the_giver_of_each_quest_and_the_next_tiger ... ok
+test quest_guide::tests::wudu_lv10_guide_advances_after_spiders_86_and_arsenic_220 ... ok
+test quest_guide::tests::wudu_lv10_guide_points_to_mozhuzhai_doorway_and_not_indoor_coords ... ok
+test quest_guide::tests::wudu_lv20_shows_exact_la_tieu_that_quy_coords_and_filters_completed_notes ... ok
+test quest_guide::tests::wudu_lv30_shows_exact_vu_di_son_coords_for_both_steps ... ok
+test quest_guide::tests::wudu_lv40_shows_next_step_for_snake_and_return_to_van_bat_ta ... ok
+test region::tests::baling_loads_its_npcs ... ok
+test region::tests::reads_objects_from_obj_section_without_npc_casting ... ok
+test region::tests::reads_one_npc_from_a_combined_region ... ok
+test region::tests::starter_villages_99_100_101_load_region_s_npcs_and_traps ... ok
+test team::glue::glue_tests::invite_accept_kick_flow_sends_lines_and_moves_camps ... ok
+test team::glue::glue_tests::invite_needs_target_in_3x3_regions_of_same_world ... ok
+test team::glue::glue_tests::invites_are_limited_to_one_per_second_per_inviter ... ok
+test team::glue::glue_tests::leader_disconnect_dismisses_and_member_disconnect_removes_only_member ... ok
+test team::glue::glue_tests::nearby_lists_who_can_be_invited_nearest_first ... ok
+test team::glue::glue_tests::nearby_sends_at_most_eight ... ok
+test team::glue::glue_tests::resend_snapshot_gives_one_player_the_party ... ok
+test team::glue::glue_tests::rule_errors_reply_fail_and_message ... ok
+test team::glue::glue_tests::share_kill_exp_gives_members_exp_and_leader_lead_exp ... ok
+test team::glue::glue_tests::tick_resnapshots_when_the_leader_cap_changes ... ok
+test team::glue::glue_tests::tick_sends_hp_and_resnapshots_on_level_or_map_change ... ok
+test team::share::share_tests::anchor_is_the_member_nearest_to_the_npc ... ok
+test team::share::share_tests::dead_sharer_counts_but_gets_nothing ... ok
+test team::share::share_tests::equal_levels_get_65_percent_each ... ok
+test team::share::share_tests::leader_lead_exp_uses_anchor_series_and_level ... ok
+test team::share::share_tests::level_weights_and_5_percent_floor ... ok
+test team::share::share_tests::nobody_near_the_npc_gets_nothing ... ok
+test team::share::share_tests::other_world_does_not_share ... ok
+test team::share::share_tests::share_range_is_inclusive_1024_from_anchor ... ok
+test team::tests::accept_joins_and_sets_member_camp_to_leader_camp ... ok
+test team::tests::accept_leaves_old_party_first ... ok
+test team::tests::change_leader_accepts_cap_equal_to_member_count ... ok
+test team::tests::change_leader_fails_on_low_cap_and_newbie_camp ... ok
+test team::tests::change_leader_swaps_and_moves_camps ... ok
+test team::tests::decline_tells_leader_and_drops_invite ... ok
+test team::tests::dismiss_is_leader_only_and_party_of_one_stays ... ok
+test team::tests::first_invite_creates_party_and_asks_target ... ok
+test team::tests::full_party_rejects_invite_and_accept ... ok
+test team::tests::invite_rejects_self_member_and_non_leader ... ok
+test team::tests::invite_ring_keeps_last_seven ... ok
+test team::tests::kick_removes_member_and_restores_camp ... ok
+test team::tests::member_cap_never_exceeds_seven ... ok
+test team::tests::member_leave_keeps_party_and_leader_leave_dismisses ... ok
+test team::tests::newbie_leader_rejects_non_newbie_join ... ok
+test tests::boots_the_gameserver_tree ... ok
+test trade::tests::a_trade_keeps_the_cells_and_unlocks_after_a_change ... ok
+test trade::tests::an_item_takes_the_wanted_cell_of_the_trade_room_when_it_is_free ... ok
+test trade::tests::checked_add_cash_rejects_overflow_and_negative ... ok
+test trade::tests::commit_trade_rejects_bag_full_without_mutating_roles ... ok
+test trade::tests::commit_trade_rejects_cash_overflow_without_mutating_roles ... ok
+test trade::tests::commit_trade_transfers_items_and_cash_atomically ... ok
+test trade::tests::the_trade_room_has_8x4_cells ... ok
+test wudang_quest_tests::herb_quest_fails_when_the_timer_ends_and_can_start_again ... ok
+test wudang_quest_tests::joining_gives_only_the_two_entry_skills_at_each_level ... ok
+test wudang_quest_tests::level_90_grant_has_no_skill_after_shxt ... ok
+test wudang_quest_tests::lost_quest_items_can_be_found_again ... ok
+test wudang_quest_tests::quest_maps_place_each_target_and_connect_both_ways ... ok
+test wudang_quest_tests::sect_quests_run_from_the_entry_to_the_level_90_reward ... ok
+test lua_vm::tests::all_117_worlds_dialog_npcs_and_callbacks_work has been running for over 60 seconds
+test lua_vm::tests::all_117_worlds_dialog_npcs_and_callbacks_work ... ok
+
+test result: ok. 321 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 128.12s
+
