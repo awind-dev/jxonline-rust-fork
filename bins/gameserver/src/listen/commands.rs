@@ -1890,9 +1890,12 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             let cast_line = format!(
                 "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y} srv\n"
             );
+            let cast_delay = skill_release_delay_frames(
+                attacker.stats.attack_interval_ms(&world.player_tables, skill_id),
+            );
             push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
             drop(accounts);
-            spawn_skill_missiles(
+            spawn_skill_missiles_delayed(
                 world,
                 attacker_name,
                 a_world,
@@ -1915,6 +1918,7 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 &eval,
                 prev_temps,
                 0,
+                cast_delay,
                 now,
             );
             return out;
@@ -3205,10 +3209,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let cast_line = format!(
                     "pcast {caster_hash} {aact} {cdir} {skill_id} {cdur} {cx} {cy} {tx} {ty} srv\n"
                 );
+                let cast_delay = skill_release_delay_frames(
+                    role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                );
                 push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
                 drop(accounts);
                 // No `add_skill_exp_with_root` on ground cast: EXP is only awarded on actual hit (60% roll).
-                spawn_skill_missiles(
+                spawn_skill_missiles_delayed(
                     world,
                     &name,
                     cworld,
@@ -3231,6 +3238,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     &eval_dmg,
                     prev_temps,
                     0,
+                    cast_delay,
                     now,
                 );
                 return out;
@@ -3861,11 +3869,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     let mut out = String::new();
                     flush_pending(role, &world.player_tables, &mut out);
                     out.push_str(&format!("ok attack {npc_id}\n"));
+                    let cast_delay = skill_release_delay_frames(
+                        role.stats.attack_interval_ms(&world.player_tables, skill_id),
+                    );
                     drop(accounts);
                     if let Some((pw, pline)) = pending_cast_push {
                         push_to_world_others(world, "", pw, &pline);
                     }
-                    spawn_skill_missiles(
+                    spawn_skill_missiles_delayed(
                         world,
                         &name,
                         tworld,
@@ -3888,6 +3899,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         &eval_dmg,
                         prev_temps,
                         0,
+                        cast_delay,
                         now,
                     );
                     return out;

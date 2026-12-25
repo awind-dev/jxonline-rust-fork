@@ -1,0 +1,4 @@
+{
+  "_comment": "Ánh xạ GitHub username (chữ thường) sang Discord user ID để @mention khi có thông báo PR. Cách lấy ID: Discord > Cài đặt > Nâng cao > Chế độ nhà phát triển > chuột phải vào tên bạn > Sao chép ID người dùng.",
+  "hukadev": "391571326231379968"
+}

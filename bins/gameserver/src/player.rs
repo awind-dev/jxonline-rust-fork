@@ -570,6 +570,25 @@ impl SkillDef {
         Some((sid, lv))
     }
 
+    /// Mirrors `KSkill::OnStartEvent` (`0x08107780` in `jx_linux_y`, 6.0 Bạch Kim).
+    /// Called at the end of `CastMissles` (`0x081039e0`) — separate from `OnMissleEvent`
+    /// (`0x081057e0`) — with the parent's launcher and target parameters.
+    /// When `EventSkillLevel == -1`, inherits `parent_lv` (`this->m_ulLevel`).
+    pub fn start_event_skill_for(&self, parent_lv: i32) -> Option<(u16, i32)> {
+        if !self.start_event || self.start_skill_id == 0 || usize::from(self.start_skill_id) >= 2000 {
+            return None;
+        }
+        let lv = if self.event_skill_level == -1 {
+            parent_lv
+        } else {
+            self.event_skill_level
+        };
+        if !(1..64).contains(&lv) {
+            return None;
+        }
+        Some((self.start_skill_id, lv))
+    }
+
     pub fn mana_cost(&self, level: i32) -> i32 {
         let lv = level.max(1);
         if self.req_level >= 150 {
