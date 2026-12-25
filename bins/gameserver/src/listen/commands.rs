@@ -3390,13 +3390,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 let (bonus, frames) =
                                     crate::aura::extract_timed_bonus_from_attrs(&attribs);
                                 if frames > 0 {
-                                    role.stats.apply_skill_state(skill_id, lv, frames);
-                                    if bonus != crate::player::AuraStateBonus::default() {
-                                        role.stats.set_aura_bonus(skill_id, bonus);
-                                        role.stats.recalc_equip_bonuses(&world.player_tables);
+                                    if role.stats.apply_skill_state(skill_id, lv, frames) {
+                                        if bonus != crate::player::AuraStateBonus::default() {
+                                            role.stats.set_aura_bonus(skill_id, bonus);
+                                            role.stats.recalc_equip_bonuses(&world.player_tables);
+                                        }
+                                        role.stat_dirty = true;
+                                        true
+                                    } else {
+                                        false
                                     }
-                                    role.stat_dirty = true;
-                                    true
                                 } else {
                                     false
                                 }
