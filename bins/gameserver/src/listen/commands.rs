@@ -467,6 +467,7 @@ pub(super) fn run_role_script_arg(
             })
             .unwrap_or_default();
         ScriptPlayerView {
+            name: role.name.clone(),
             team,
             world: role.world,
             x: role.x,
@@ -580,6 +581,7 @@ pub(super) fn run_mission_script_hook(
         return;
     }
     let mut pv = ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: world_id,
         x: 0,
@@ -967,6 +969,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                     acct.clone(),
                     role.stats.timer_task_id,
                     ScriptPlayerView {
+                        name: role.name.clone(),
                         team: Default::default(),
                         world: role.world,
                         x: role.x,
@@ -1036,6 +1039,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
             continue;
         };
         let mut pv = ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: fire.world_id,
             x: 0,
