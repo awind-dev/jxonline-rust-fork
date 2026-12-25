@@ -2042,6 +2042,8 @@ pub struct AuraStateBonus {
     pub range_ret_pct: i32,
     /// `manashield_p` (e.g. 157 Tọa Vọng Vô Ngã).
     pub mana_shield_pct: i32,
+    /// `dynamicmagicshield_v` / `magicshield` (e.g. 630 Huyền Thiên Vô Cực).
+    pub dynamic_magic_shield: i32,
     /// `manamax_p` (e.g. 166 Thái Cực Thần Công).
     pub mana_max_pct: i32,
     /// `manareplenish_v` (from passive skills only; auras tick `heal_mana` on their own).
@@ -2242,6 +2244,8 @@ pub struct EquipBonuses {
     pub dmg_to_mana: i32,
     /// `149` (`magic_manashield_p`): mana shield `%`.
     pub mana_shield_pct: i32,
+    /// `181` (`magic_dynamicmagicshield_v` / `magicshield`): flat damage reduction per hit (not consumed).
+    pub dynamic_magic_shield: i32,
     /// `129..=133` (`magic_*armor_v`): flat elemental damage absorption shields.
     pub physics_armor_v: i32,
     pub cold_armor_v: i32,
@@ -2787,6 +2791,7 @@ impl CharacterStats {
                     171 => b.in_light_dmg += line.val,
                     172 => b.in_poison_dmg += line.val,
                     176 => b.exp_pct += line.val,
+                    181 => b.dynamic_magic_shield += line.val,
                     _ => {}
                 }
             }
@@ -2810,6 +2815,7 @@ impl CharacterStats {
             b.melee_ret_pct += ab.melee_ret_pct;
             b.range_ret_pct += ab.range_ret_pct;
             b.mana_shield_pct += ab.mana_shield_pct;
+            b.dynamic_magic_shield += ab.dynamic_magic_shield;
             b.mp_pct += ab.mana_max_pct;
             b.mp_regen += ab.mana_regen;
         }

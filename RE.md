@@ -1403,3 +1403,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `LuaGetLastAddFactionNumber` | `0x08121ff0` | Khi có đối số hoặc player không hợp lệ trả `-1`; ngược lại trả `m_nLastAddFaction` (`+0x25ce8`). | `lua_vm/api/misc.rs` (`cb_get_last_faction_number`) |
 | `LuaSetLastAddFactionNumber` | `0x08121f70` | Ghi trực tiếp `m_nLastAddFaction` (`+0x25ce8`), trả `0`. | `lua_vm/api/misc.rs` (`cb_set_last_faction_number`) |
 | `SavePlayerBaseInfo` | `0x080d7b60` | Lưu `m_nCurFaction` (`+0x66`), `m_nLastAddFaction` (`nLastSect`, `+0x65`), `m_nAddTimes` (`+0x6b`). | `crates/jx-role/src/schema.rs` (`RoleData::last_faction`, mặc định `-1`) |
+
+---
+
+## Phần 21 - Huyền Thiên Vô Cực (630) / `DynamicMagicShieldV` (`#350`)
+
+Đối chiếu `re/dump/src/KNpcAttribModify.c` và `re/dump/src/KNpc_combat.c` (`re/dump/jx_linux_y`, 6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAttribModify::DynamicMagicShieldV` | `0x080acb80` | Slot `0xb5` (`181`): cộng `pMagic->nValue[0]` vào `m_CurrentDynamicMagicShield`. Trong dữ liệu SHXT 2006 (`kunlun.lua`, `Skills.txt`), skill `630` ghi tên `magicshield` (giá trị `50` / `230` / `370` / `550` ở cấp `1` / `10` / `15` / `20`, `v2 = -1`). | `aura.rs` (`extract_timed_bonus_from_attrs` đọc `dynamicmagicshield_v` và `magicshield`), `player.rs` (`dynamic_magic_shield`, attr `181`) |
+| `KNpc::ReceiveDamage` | `0x080a1dd0` | Tính `nTotalDamage` là tổng trung bình `(min + max) / 2` dương của 4 kênh không phải độc (`damage_physics`, `damage_cold`, `damage_fire`, `damage_light`; bỏ qua `7 = damage_poison`). Truyền `&local_1c` cho các kênh này và `NULL` cho độc sát và phản đòn. | `combat.rs` (`damage_channels`, `apply_npc_skill_hit_to_player_with_team`), `pk.rs` (`strike_detailed`) |
+| `KNpc::CalcDamage` | `0x0809e790` | Khi `m_CurrentDynamicMagicShield > 0` và `nTotalDamage > 0`, giảm từng phần **trước khi tính kháng**: `dmg = dmg - (shield * avg) / nTotalDamage`, nếu `<= 0` thì giữ `1` cho phần đó. Khiên **không** bị tiêu hao. Không áp `returnres_p` (ngoài phạm vi SHXT). | `combat.rs` (`apply_dynamic_magic_shield`), `client/src/skill_tooltip.rs` (fallback `dynamicmagicshield_v` ↔ `magicshield`) |
