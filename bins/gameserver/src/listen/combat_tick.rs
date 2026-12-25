@@ -1606,25 +1606,23 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             m.elem,
                             tseed,
                         );
-                        if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
-                            let (exp_gain, leveled) = {
-                                let root = world.root.lock().expect("root");
-                                let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
-                                (
-                                    gain,
+                        if crate::player::roll_skill_exp_gain(tseed) {
+                            if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
+                                let leveled = {
+                                    let root = world.root.lock().expect("root");
+                                    let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
                                     role.stats.add_skill_exp_with_root(
                                         m.skill_id,
                                         gain,
                                         &world.player_tables,
                                         &root,
-                                    ),
-                                )
-                            };
-                            let _ = exp_gain;
-                            if let Some((new_lv, true)) = leveled {
-                                role.pending_msgs
-                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                                role.stat_dirty = true;
+                                    )
+                                };
+                                if let Some((new_lv, true)) = leveled {
+                                    role.pending_msgs
+                                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                    role.stat_dirty = true;
+                                }
                             }
                         }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
@@ -1845,25 +1843,23 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             m.elem,
                             tseed,
                         );
-                        if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
-                            let (exp_gain, leveled) = {
-                                let root = world.root.lock().expect("root");
-                                let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
-                                (
-                                    gain,
+                        if crate::player::roll_skill_exp_gain(tseed) {
+                            if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
+                                let leveled = {
+                                    let root = world.root.lock().expect("root");
+                                    let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
                                     role.stats.add_skill_exp_with_root(
                                         m.skill_id,
                                         gain,
                                         &world.player_tables,
                                         &root,
-                                    ),
-                                )
-                            };
-                            let _ = exp_gain;
-                            if let Some((new_lv, true)) = leveled {
-                                role.pending_msgs
-                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                                role.stat_dirty = true;
+                                    )
+                                };
+                                if let Some((new_lv, true)) = leveled {
+                                    role.pending_msgs
+                                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                    role.stat_dirty = true;
+                                }
                             }
                         }
                         npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
@@ -2024,19 +2020,21 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 &blow,
             );
             if let Some(dmg) = struck {
-                if let Some(msdef) = world.player_tables.skill_def(skill_id) {
-                    let root = world.root.lock().expect("root");
-                    let gain = msdef.skill_exp_gain_at_level(&root, skill_lv);
-                    if let Some((new_lv, true)) = attacker.stats.add_skill_exp_with_root(
-                        skill_id,
-                        gain,
-                        &world.player_tables,
-                        &root,
-                    ) {
-                        attacker
-                            .pending_msgs
-                            .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                        attacker.stat_dirty = true;
+                if crate::player::roll_skill_exp_gain(tseed) {
+                    if let Some(msdef) = world.player_tables.skill_def(skill_id) {
+                        let root = world.root.lock().expect("root");
+                        let gain = msdef.skill_exp_gain_at_level(&root, skill_lv);
+                        if let Some((new_lv, true)) = attacker.stats.add_skill_exp_with_root(
+                            skill_id,
+                            gain,
+                            &world.player_tables,
+                            &root,
+                        ) {
+                            attacker
+                                .pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            attacker.stat_dirty = true;
+                        }
                     }
                 }
                 let t_hash = crate::team::fnv1a(&t_acct);

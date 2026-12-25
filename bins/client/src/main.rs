@@ -2965,7 +2965,43 @@ fn walk(
                         p.last_click_cell = None;
                         p.hold_replan_cd = 0.0;
                     }
-                    None => {}
+                    None => {
+                        // Free ground cast on F2..F8 (`KSkill::CanCastSkill` `0x08101010`):
+                        // `TargetOnly == 0` casts at cursor ground position; `TargetOnly == 1` is ignored.
+                        if quick_cast.is_some() {
+                            if let Some(meta) = nav.catalog.0.get(&sid) {
+                                if !meta.target_only && !meta.is_aura && meta.skill_style == 0 {
+                                    let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                                    if rem_cd > 0.05 {
+                                        nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                                    } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
+                                        nav.chat.push_sys(horse_msg);
+                                    } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
+                                        nav.chat.push_sys(format!(
+                                            "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
+                                        ));
+                                    } else {
+                                        let target_scene = cursor_screen
+                                            .filter(|_| !ui_pointer.pointer_over_ui)
+                                            .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
+                                            .unwrap_or_else(|| {
+                                                p.pos + scene_dir_from_dir8(p.dir) * 240.0
+                                            });
+                                        let (tx, ty) = (
+                                            target_scene.x.round() as i32,
+                                            target_scene.y.round() as i32,
+                                        );
+                                        let cd_s = meta.cooldown_secs(stats.horse);
+                                        if cd_s > 0.0 {
+                                            p.skill_cds.insert(sid, cd_s);
+                                        }
+                                        p.sitting = false;
+                                        let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

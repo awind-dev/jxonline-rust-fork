@@ -2973,3 +2973,117 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         "pk_mode=0 must not damage peaceful same-camp player"
     );
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn ground_cast_target_only_and_skillexp_roll_358() {
+    // 1. 60% roll distribution (`g_Random(100) < 0x3c` at `0x080a2308`).
+    let hits = (0..10_000u64).filter(|&s| crate::player::roll_skill_exp_gain(s)).count();
+    assert!((5700..=6300).contains(&hits), "expected ~60% (5700..=6300), got {hits}");
+
+    // 2. Ground cast on a `TargetOnly == 0` skill spawns missiles and grants 0 SkillExp on empty air.
+    let Some(world) = world_for_missiles() else { return };
+    let free_id = world
+        .player_tables
+        .skills
+        .values()
+        .find(|s| {
+            !s.target_only
+                && !s.target_self
+                && !s.is_aura
+                && s.skill_style == 0
+                && s.uses_server_missiles()
+                && s.is_exp_skill
+                && s.missle_move_kind != 0
+                && s.eqt_limit == -2
+                && s.horse_limit == 0
+        })
+        .or_else(|| {
+            world.player_tables.skills.values().find(|s| {
+                !s.target_only
+                    && !s.target_self
+                    && !s.is_aura
+                    && s.skill_style == 0
+                    && s.uses_server_missiles()
+                    && s.missle_move_kind != 0
+            })
+        })
+        .map(|s| s.id)
+        .expect("need a TargetOnly=0 missile skill");
+    {
+        let eqt = world.player_tables.skill_def(free_id).unwrap().eqt_limit;
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.mana_max = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: free_id, level: 1, exp: 0 });
+        if eqt >= 0 {
+            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
+            w.detail = (eqt / 100) as u16;
+            w.particular = (eqt % 100) as u16;
+            role.stats.equipped[2] = Some(w);
+        }
+    }
+    let rx = listen_to_pushes(&world);
+    let mut acct = Some("acc".to_string());
+    let resp = command(
+        &format!("cast {free_id} {} {}", FLY_ORIGIN.0 + 180, FLY_ORIGIN.1),
+        &mut acct,
+        1,
+        &world,
+    );
+    assert!(resp.contains(&format!("ok cast {free_id}")), "free_id={free_id} resp={resp}");
+    for tick in 1..=25u64 {
+        world.frames.store(tick, Ordering::Relaxed);
+        tick_missiles(&world, tick);
+    }
+    let (new, end) = missile_lines(&rx);
+    assert!(!new.is_empty(), "ground cast must emit mnew");
+    assert_eq!(new.len(), end.len(), "every ground-cast mnew gets one mend");
+    let exp_after = world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("acc")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .skills
+        .iter()
+        .find(|s| s.id == free_id)
+        .unwrap()
+        .exp;
+    assert_eq!(exp_after, 0, "hitting empty air must grant 0 SkillExp");
+
+    // 3. A `TargetOnly == 1, TargetSelf == 0` skill rejects ground coordinates without spending mana.
+    let target_only_id = world
+        .player_tables
+        .skills
+        .values()
+        .find(|s| s.target_only && !s.target_self && !s.is_aura && s.skill_style == 0 && s.eqt_limit == -2 && s.horse_limit == 0)
+        .map(|s| s.id)
+        .expect("need a TargetOnly=1 skill");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.mana = 500;
+        role.last_attack_at = None;
+        role.stats.skills.push(crate::player::PlayerSkill { id: target_only_id, level: 1, exp: 0 });
+    }
+    let resp = command(
+        &format!("cast {target_only_id} {} {}", FLY_ORIGIN.0 + 100, FLY_ORIGIN.1),
+        &mut acct,
+        1,
+        &world,
+    );
+    assert_eq!(resp, "fail target_only\n");
+    assert_eq!(
+        world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.mana,
+        500,
+        "rejected TargetOnly ground cast must not deduct mana"
+    );
+}

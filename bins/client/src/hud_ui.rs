@@ -124,6 +124,7 @@ pub struct SkillMeta {
     /// `Skills.txt` `LRSkill`: `0` both, `1` left only, `2` right only, `3` none/passive.
     pub lr_skill: i32,
     pub target_self: bool,
+    pub target_only: bool,
     pub target_ally: bool,
     pub target_enemy: bool,
     pub attack_radius: i32,
@@ -556,6 +557,7 @@ impl SkillCatalog {
         let c_aura = col("IsAura");
         let c_lr_skill = col("LRSkill");
         let c_target_self = col("TargetSelf");
+        let c_target_only = col("TargetOnly");
         let c_target_ally = col("TargetAlly");
         let c_target_enemy = col("TargetEnemy");
         let c_radius = col("AttackRadius");
@@ -665,6 +667,7 @@ impl SkillCatalog {
                     is_aura: cell_i32(&cells, c_aura) != 0,
                     lr_skill: cell_i32(&cells, c_lr_skill),
                     target_self: cell_i32(&cells, c_target_self) != 0,
+                    target_only: cell_i32(&cells, c_target_only) != 0,
                     target_ally: cell_i32(&cells, c_target_ally) != 0,
                     target_enemy: cell_i32_or(&cells, c_target_enemy, 1) != 0,
                     attack_radius: cell_i32(&cells, c_radius),

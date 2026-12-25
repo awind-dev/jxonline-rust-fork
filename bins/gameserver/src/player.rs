@@ -57,6 +57,16 @@ pub enum SkillElement {
     Fire,
 }
 
+/// `KNpc::ReceiveDamage` (`0x080a2308`) rolls `g_Random(100) < 0x3c` (60%)
+/// before calling `KSkillList::AddSkillExp` (`0x080fdd60`).
+pub fn roll_skill_exp_gain(seed: u64) -> bool {
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    (x % 100) < 60
+}
+
 /// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
 pub fn is_trap_skill(skill_id: u16) -> bool {
     matches!(skill_id, 303 | 345 | 347 | 349 | 351)
