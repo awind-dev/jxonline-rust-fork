@@ -3062,18 +3062,18 @@ fn walk(
                     Player(u32, Vec2),
                     Npc(u32),
                 }
-                let allows_ground_cast = quick_cast.is_some()
-                    && nav
-                        .catalog
-                        .0
-                        .get(&sid)
-                        .is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0);
+                let can_ground_cast = skill_allows_ground_cast(nav.catalog.0.get(&sid));
+                let allow_auto_target = should_auto_target_on_empty_ground(
+                    from_right_click,
+                    quick_cast.is_some(),
+                    can_ground_cast,
+                );
                 let chosen = hovered_remote
                     .filter(|(rid, _)| nav.remote.positions.contains_key(rid))
                     .map(|(rid, rpos)| SkillTarget::Player(rid, rpos))
                     .or_else(|| hovered_monster.map(SkillTarget::Npc))
                     .or_else(|| {
-                        if allows_ground_cast {
+                        if !allow_auto_target {
                             None
                         } else {
                             locked_player
@@ -3115,41 +3115,39 @@ fn walk(
                         p.hold_replan_cd = 0.0;
                     }
                     None => {
-                        // Free ground cast on F2..F8 (`KSkill::CanCastSkill` `0x08101010`):
+                        // Free ground cast on F2..F8 and Right-click (`KSkill::CanCastSkill` `0x08101010`):
                         // `TargetOnly == 0` casts at cursor ground position; `TargetOnly == 1` is ignored.
-                        if quick_cast.is_some() {
+                        if (quick_cast.is_some() || from_right_click) && can_ground_cast {
                             if let Some(meta) = nav.catalog.0.get(&sid) {
-                                if !meta.target_only && !meta.is_aura && meta.skill_style == 0 {
-                                    let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
-                                    if rem_cd > 0.05 {
-                                        nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
-                                    } else if p.attack_cd > 0.0 {
-                                        // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
-                                    } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
-                                        nav.chat.push_sys(horse_msg);
-                                    } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
-                                        nav.chat.push_sys(format!(
-                                            "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
-                                        ));
-                                    } else {
-                                        let target_scene = cursor_screen
-                                            .filter(|_| !ui_pointer.pointer_over_ui)
-                                            .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
-                                            .unwrap_or_else(|| {
-                                                p.pos + scene_dir_from_dir8(p.dir) * 240.0
-                                            });
-                                        let (tx, ty) = (
-                                            target_scene.x.round() as i32,
-                                            target_scene.y.round() as i32,
-                                        );
-                                        let cd_s = meta.cooldown_secs(stats.horse);
-                                        if cd_s > 0.0 {
-                                            p.skill_cds.insert(sid, cd_s);
-                                        }
-                                        p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
-                                        p.sitting = false;
-                                        let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
+                                let rem_cd = p.skill_cds.get(&sid).copied().unwrap_or(0.0);
+                                if rem_cd > 0.05 {
+                                    nav.chat.push_sys(format!("Kỹ năng đang hồi chiêu ({rem_cd:.1}s)."));
+                                } else if p.attack_cd > 0.0 {
+                                    // Match server's `last_attack_at` cadence to avoid `fail too_fast`.
+                                } else if let Err(horse_msg) = meta.check_horse(stats.horse) {
+                                    nav.chat.push_sys(horse_msg);
+                                } else if let Err(req_wp) = meta.check_weapon(nav.inv.equipped_weapon_code()) {
+                                    nav.chat.push_sys(format!(
+                                        "Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí."
+                                    ));
+                                } else {
+                                    let target_scene = cursor_screen
+                                        .filter(|_| !ui_pointer.pointer_over_ui)
+                                        .map(|sc| Vec2::new(sc.x, sc.y * 2.0))
+                                        .unwrap_or_else(|| {
+                                            p.pos + scene_dir_from_dir8(p.dir) * 240.0
+                                        });
+                                    let (tx, ty) = (
+                                        target_scene.x.round() as i32,
+                                        target_scene.y.round() as i32,
+                                    );
+                                    let cd_s = meta.cooldown_secs(stats.horse);
+                                    if cd_s > 0.0 {
+                                        p.skill_cds.insert(sid, cd_s);
                                     }
+                                    p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
+                                    p.sitting = false;
+                                    let _ = net.tx.send(format!("cast {sid} {tx} {ty}"));
                                 }
                             }
                         }
@@ -5663,6 +5661,26 @@ fn animate_remote_players(
     }
 }
 
+/// Whether a skill may be cast freely at ground coordinates (`KSkill::CanCastSkill` `0x08101010`).
+fn skill_allows_ground_cast(meta: Option<&hud_ui::SkillMeta>) -> bool {
+    meta.is_some_and(|m| !m.target_only && !m.is_aura && m.skill_style == 0)
+}
+
+/// Whether a skill trigger with no hovered target may fall back to a locked or nearest target.
+/// - Right-click on empty ground never auto-snaps (#494).
+/// - Quick-cast (`F2..F8`) only auto-snaps when the skill cannot ground-cast (#358).
+fn should_auto_target_on_empty_ground(
+    from_right_click: bool,
+    is_quick_cast: bool,
+    can_ground_cast: bool,
+) -> bool {
+    if from_right_click {
+        false
+    } else {
+        !(is_quick_cast && can_ground_cast)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5793,5 +5811,47 @@ mod tests {
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
         assert_eq!(px_fatal, 17);
+    }
+
+    #[test]
+    fn right_click_ground_cast_respects_target_only_and_never_auto_targets() {
+        let free_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: false,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let target_only_skill = hud_ui::SkillMeta {
+            target_only: true,
+            is_aura: false,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let aura_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: true,
+            skill_style: 0,
+            ..Default::default()
+        };
+        let non_attack_skill = hud_ui::SkillMeta {
+            target_only: false,
+            is_aura: false,
+            skill_style: 2,
+            ..Default::default()
+        };
+
+        assert!(skill_allows_ground_cast(Some(&free_skill)));
+        assert!(!skill_allows_ground_cast(Some(&target_only_skill)));
+        assert!(!skill_allows_ground_cast(Some(&aura_skill)));
+        assert!(!skill_allows_ground_cast(Some(&non_attack_skill)));
+        assert!(!skill_allows_ground_cast(None));
+
+        // Right-click on empty ground never auto-snaps to locked/nearest target.
+        assert!(!should_auto_target_on_empty_ground(true, false, true));
+        assert!(!should_auto_target_on_empty_ground(true, false, false));
+
+        // F2..F8 keeps #358 behavior: free skills ground-cast, TargetOnly skills keep auto-target fallback.
+        assert!(!should_auto_target_on_empty_ground(false, true, true));
+        assert!(should_auto_target_on_empty_ground(false, true, false));
     }
 }
