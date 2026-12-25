@@ -36,6 +36,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 400,
@@ -65,8 +68,6 @@ mod tests {
         });
         let mut tasks = BTreeMap::new();
         tasks.insert(33, 10);
-        let mut task_temps = BTreeMap::new();
-        task_temps.insert(30, 50);
         let mut event_items = BTreeMap::new();
         event_items.insert("key_a".into(), 2);
 
@@ -96,6 +97,7 @@ mod tests {
             attr_points: 5,
             skill_points: 1,
             faction: "唐门".into(),
+            last_faction: 2,
             camp: 3,
             cur_camp: 3,
             rank: 0,
@@ -109,7 +111,6 @@ mod tests {
                 SkillData { id: 210, level: 1, exp: 0 },
             ],
             tasks,
-            task_temps,
             event_items,
             notes: vec![],
             equipped,
@@ -126,6 +127,9 @@ mod tests {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 0,
                 price: 50,
@@ -258,6 +262,35 @@ mod tests {
         let mut json = serde_json::to_value(sample_role()).unwrap();
         json.as_object_mut().unwrap().remove("world_stat");
         assert_eq!(serde_json::from_value::<RoleData>(json).unwrap().world_stat, 0);
+    }
+
+    #[test]
+    fn task_temps_are_omitted_on_save_and_ignored_on_legacy_load() {
+        let role = sample_role();
+        let mut json = serde_json::to_value(&role).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        assert!(obj.get("task_temps").is_none(), "saved RoleData must not contain task_temps");
+
+        // Legacy role JSON carrying non-zero task_temps must still deserialize cleanly.
+        obj.insert("task_temps".into(), serde_json::json!({ "30": 50, "255": 9 }));
+        let legacy: RoleData = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.tasks.get(&33).copied(), Some(10));
+        let reencoded = serde_json::to_value(&legacy).unwrap();
+        assert!(reencoded.get("task_temps").is_none(), "re-saved legacy RoleData must drop task_temps");
+    }
+
+    #[test]
+    fn last_faction_round_trips_and_defaults_to_minus_one_for_legacy_json() {
+        let mut role = sample_role();
+        role.faction.clear();
+        role.last_faction = 2;
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.last_faction, 2);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("last_faction");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.last_faction, -1);
     }
 
     #[test]

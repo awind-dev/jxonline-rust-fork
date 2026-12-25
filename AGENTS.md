@@ -40,13 +40,13 @@ GitHub Issues in `huynq55-v3/jxonline-rust` is the only task tracker. Do not use
 
 The user usually gives an issue URL ("implement this issue") or says "implement open tasks". Do all the steps yourself: the user does not have to know them.
 
-1. **Find.** An issue is ready when it is open, has no assignee, has a priority label (`P1` first, `P4` last), has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. List the ready issues, best first:
+1. **Find.** An issue is ready when it is open, has no assignee, has no `blocked` label, waits for no open issue, and is not an epic that already has sub-issues. A priority label (`P1` first, `P4` last, unlabeled after `P4`) is optional for claiming. List the ready issues, best first:
 
    ```bash
    gh issue list -R huynq55-v3/jxonline-rust --state open --limit 200 \
-     --search 'no:assignee -is:blocked -label:blocked label:P1,P2,P3,P4 sort:created-asc' \
+     --search 'no:assignee -is:blocked -label:blocked sort:created-asc' \
      --json number,title,labels,subIssuesSummary \
-     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by([.labels[].name | select(test("^P[1-4]$"))][0]) | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
+     --jq '[.[] | select(.subIssuesSummary.total == 0)] | sort_by(([.labels[].name | select(test("^P[1-4]$"))][0]) // "P9") | .[] | "#\(.number) \([.labels[].name] | join(",")) \(.title)"'
    ```
 
    - With an issue URL, take that issue. If it is not ready, tell the user why, and propose a ready issue: first from the same epic, then from the top of the list. If the issue is already assigned to the user, continue it.
@@ -90,6 +90,19 @@ If a PR is not shared, do not push to its branch. Pick another issue, or ask its
 **Triage** (write access, only when the user asks). For each open issue without a `P1`-`P4` label: check the scope, the text and duplicates, then set the priority label, the parent and the blocking issues from the first lines of the body.
 
 **Abandoned work.** If a claimed issue has no PR and no comment for 14 days, tell the user. Do not take it over yourself.
+
+**PR review flow.** Use GitHub's native signals so reviewers and AI agents can immediately pick the right PRs without scanning every thread:
+
+- **Skip** draft PRs and your own PRs unless explicitly asked.
+- **First review:** pick open, non-draft PRs with no review yet and green CI (`test`).
+- **Fix comments / fix review:** when asked to `"fix comments"`, `"fix review"`, or similar, list your own open PRs that have feedback (`CHANGES_REQUESTED` first), read their reviews and inline comments, apply fixes, run relevant tests, push, re-request review on GitHub (if possible), and post a short reply mentioning `@<reviewer>`:
+
+  ```bash
+  gh pr list -R huynq55-v3/jxonline-rust --state open --author @me \
+    --json number,title,headRefName,reviewDecision,reviews,comments \
+    --jq '.[] | select(.reviewDecision == "CHANGES_REQUESTED" or (.reviews | length > 0) or (.comments | length > 0)) | "#\(.number) [\(.reviewDecision)] \(.headRefName) - \(.title)"'
+  ```
+- **On approve:** keep detailed review feedback as needed. If the reviewer has merge access, CI is green, and the PR is mergeable, **approve and merge** directly. If an approved PR has merge conflicts, the reviewer's agent may resolve the conflicts (merging `main`, never force-pushing), wait for CI (`test`) to go green, and merge it if it has merge access. After merging a PR, delete its remote branch (e.g. `gh pr merge --delete-branch`). Otherwise (no merge access or intentionally holding merge), approve with a short line like `OK, can merge` and mention `@<author>` (or owner).
 
 ## Runtime data
 

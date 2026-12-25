@@ -106,7 +106,7 @@ pub const ACTIVATED_BY: [[usize; 2]; EQUIP_SLOT_COUNT] = [
     [5, 8], // 7 Nhẫn 2     <- Bao tay, Ngọc bội
     [9, 6], // 8 Ngọc bội   <- Giày, Nhẫn 1
     [2, 0], // 9 Giày       <- Vũ khí, Mũ
-    [3, 9], // 10 Ngựa      <- Áo, Giày
+    [10, 10], // 10 Ngựa    <- `ms_ActivedEquip[10]` (`0x082b1080`); `GetEquipEnhance` (`0x08078f20`) trả 3 trực tiếp
 ];
 
 /// Five-elements mutual generation (`KMath.cpp`: Kim 0 -> Thủy 2 -> Mộc 1 -> Hỏa 3 -> Thổ 4 -> Kim 0).
@@ -160,6 +160,18 @@ pub struct ItemTemplate {
     pub req_level: i32,
     /// `magic_requiresex` (38): `None` = unisex, `Some(0)` = Male, `Some(1)` = Female.
     pub req_sex: Option<u8>,
+    /// `magic_requirestr` (32)
+    pub req_str: i32,
+    /// `magic_requiredex` (33)
+    pub req_dex: i32,
+    /// `magic_requirevit` (34)
+    pub req_vit: i32,
+    /// `magic_requireeng` (35)
+    pub req_eng: i32,
+    /// `magic_requireseries` (37): `Some(0..=4)` (0 = Kim is valid).
+    pub req_series: Option<u8>,
+    /// `magic_requiremenpai` (39): `Some(0..=9)` (0 = Thiếu Lâm is valid).
+    pub req_faction: Option<u8>,
     pub price: i32,
     pub icon: String,
     pub obj_idx: i32,
@@ -198,6 +210,12 @@ pub struct ItemInstance {
     pub req_str: i32,
     /// `magic_requiredex` (33)
     pub req_dex: i32,
+    /// `magic_requirevit` (34)
+    pub req_vit: i32,
+    /// `magic_requireeng` (35)
+    pub req_eng: i32,
+    /// `magic_requireseries` (37): `Some(0..=4)` (0 = Kim is valid).
+    pub req_series: Option<u8>,
     /// `magic_requiremenpai` (39): `Some(0..=9)` for sect-restricted Hoàng Kim gear.
     pub req_faction: Option<u8>,
     pub quality: u8, // 0 = normal (white), 1 = magic (blue), 2 = gold (Hoàng Kim), 3 = purple (enchasable)
@@ -338,13 +356,12 @@ impl ItemInstance {
         self.genre != ITEM_GENRE_QUEST
     }
 
-    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:225-228`): `(price / 4).max(1)` per unit.
+    /// Mirrors `KBuySell::Sell` (`0x081fbd50`): `KItem::GetPrice` (`price * count`) / 4, no min 1.
     pub fn sell_price(&self) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        let unit = (self.price / BUY_SELL_SCALE).max(1);
-        unit.saturating_mul(self.count.max(1) as i32)
+        self.price.max(0).saturating_mul(self.count.max(1) as i32) / BUY_SELL_SCALE
     }
 
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
@@ -937,6 +954,9 @@ pub struct GoldEquipTemplate {
     pub req_sex: Option<u8>,
     pub req_str: i32,
     pub req_dex: i32,
+    pub req_vit: i32,
+    pub req_eng: i32,
+    pub req_series: Option<u8>,
     pub req_faction: Option<u8>,
     pub magic_indices: [i32; 6],
     pub set_id: u16,
@@ -1063,17 +1083,31 @@ impl ItemCatalog {
 
                 let mut req_level = None;
                 let mut req_sex = None;
+                let mut req_str = 0;
+                let mut req_dex = 0;
+                let mut req_vit = 0;
+                let mut req_eng = 0;
+                let mut req_series = None;
+                let mut req_faction = None;
                 for i in 1..=6 {
                     let ty = tab.get_int(row, &format!("需求属性{i}类型"), 0);
+                    let v = tab.get_int(row, &format!("需求属性{i}数值"), -1);
                     match ty {
+                        32 => req_str = v.max(0),
+                        33 => req_dex = v.max(0),
+                        34 => req_vit = v.max(0),
+                        35 => req_eng = v.max(0),
                         36 => {
-                            req_level = Some(tab.get_int(row, &format!("需求属性{i}数值"), 1).max(1));
+                            req_level = Some(v.max(1));
                         }
-                        38 => {
-                            let v = tab.get_int(row, &format!("需求属性{i}数值"), -1);
-                            if v == 0 || v == 1 {
-                                req_sex = Some(v as u8);
-                            }
+                        37 if (0..=4).contains(&v) => {
+                            req_series = Some(v as u8);
+                        }
+                        38 if v == 0 || v == 1 => {
+                            req_sex = Some(v as u8);
+                        }
+                        39 if (0..=9).contains(&v) => {
+                            req_faction = Some(v as u8);
                         }
                         _ => {}
                     }
@@ -1090,6 +1124,12 @@ impl ItemCatalog {
                     level,
                     req_level,
                     req_sex,
+                    req_str,
+                    req_dex,
+                    req_vit,
+                    req_eng,
+                    req_series,
+                    req_faction,
                     price,
                     icon,
                     obj_idx,
@@ -1603,6 +1643,9 @@ impl ItemCatalog {
                 let mut req_sex = None;
                 let mut req_str = 0;
                 let mut req_dex = 0;
+                let mut req_vit = 0;
+                let mut req_eng = 0;
+                let mut req_series = None;
                 let mut req_faction = None;
                 for s in 0..6 {
                     let ty = col_i32(34 + s * 2, 0);
@@ -1613,7 +1656,10 @@ impl ItemCatalog {
                     match ty {
                         32 => req_str = val.max(0),
                         33 => req_dex = val.max(0),
+                        34 => req_vit = val.max(0),
+                        35 => req_eng = val.max(0),
                         36 => req_level = val.max(1),
+                        37 if (0..=4).contains(&val) => req_series = Some(val as u8),
                         38 if val == 0 || val == 1 => req_sex = Some(val as u8),
                         39 if (0..=9).contains(&val) => req_faction = Some(val as u8),
                         _ => {}
@@ -1648,6 +1694,9 @@ impl ItemCatalog {
                     req_sex,
                     req_str,
                     req_dex,
+                    req_vit,
+                    req_eng,
+                    req_series,
                     req_faction,
                     magic_indices,
                     set_id,
@@ -1797,11 +1846,14 @@ impl ItemCatalog {
                         level: tpl.level,
                         req_level: tpl.req_level,
                         req_sex: tpl.req_sex,
-                        req_str: 0,
-                        req_dex: 0,
-                        req_faction: None,
+                        req_str: tpl.req_str,
+                        req_dex: tpl.req_dex,
+                        req_vit: tpl.req_vit,
+                        req_eng: tpl.req_eng,
+                        req_series: tpl.req_series,
+                        req_faction: tpl.req_faction,
                         quality: 0,
-                        price: unit_price,
+                        price: tpl.price,
                         icon: tpl.icon.clone(),
                         obj_idx: tpl.obj_idx,
                         min_dmg: tpl.min_dmg,
@@ -1844,9 +1896,12 @@ impl ItemCatalog {
                         req_sex: None,
                         req_str: 0,
                         req_dex: 0,
+                        req_vit: 0,
+                        req_eng: 0,
+                        req_series: None,
                         req_faction: None,
                         quality: 0,
-                        price: unit_price,
+                        price: tpl.price,
                         icon: tpl.icon.clone(),
                         obj_idx: tpl.obj_idx,
                         min_dmg: 0,
@@ -2057,9 +2112,12 @@ impl ItemCatalog {
             level: tpl.level,
             req_level,
             req_sex: tpl.req_sex,
-            req_str: 0,
-            req_dex: 0,
-            req_faction: None,
+            req_str: tpl.req_str,
+            req_dex: tpl.req_dex,
+            req_vit: tpl.req_vit,
+            req_eng: tpl.req_eng,
+            req_series: tpl.req_series,
+            req_faction: tpl.req_faction,
             quality,
             price,
             icon: tpl.icon.clone(),
@@ -2300,6 +2358,9 @@ impl ItemCatalog {
                     req_sex: None,
                     req_str: 0,
                     req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
                     req_faction: None,
                     quality: 0,
                     price: tpl.price,
@@ -2345,6 +2406,9 @@ impl ItemCatalog {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: tpl.price,
@@ -2443,6 +2507,9 @@ impl ItemCatalog {
             req_sex: tpl.req_sex,
             req_str: tpl.req_str,
             req_dex: tpl.req_dex,
+            req_vit: tpl.req_vit,
+            req_eng: tpl.req_eng,
+            req_series: tpl.req_series,
             req_faction: tpl.req_faction,
             quality: 2,
             price: tpl.price,
@@ -2502,6 +2569,15 @@ impl ItemCatalog {
                 }
                 if it.req_dex == 0 {
                     it.req_dex = ge.req_dex;
+                }
+                if it.req_vit == 0 {
+                    it.req_vit = ge.req_vit;
+                }
+                if it.req_eng == 0 {
+                    it.req_eng = ge.req_eng;
+                }
+                if it.req_series.is_none() {
+                    it.req_series = ge.req_series;
                 }
                 if it.req_faction.is_none() {
                     it.req_faction = ge.req_faction;
@@ -2610,6 +2686,9 @@ impl ItemCatalog {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 2,
             min_dmg: 0,
@@ -2667,6 +2746,9 @@ impl ItemCatalog {
                 req_sex: Some(sex),
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 500_000,
@@ -2710,6 +2792,9 @@ impl ItemCatalog {
                 req_sex: Some(sex),
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 800_000,
@@ -2753,6 +2838,9 @@ impl ItemCatalog {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 1_200_000,
@@ -2798,6 +2886,9 @@ impl ItemCatalog {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 900_000,
@@ -2841,6 +2932,9 @@ impl ItemCatalog {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 650_000,
@@ -2884,6 +2978,9 @@ impl ItemCatalog {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 700_000,
@@ -2934,6 +3031,9 @@ impl ItemCatalog {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 2,
                 price: 1_200_000,
@@ -3235,6 +3335,9 @@ impl ItemCatalog {
                     req_sex: None,
                     req_str: 0,
                     req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
                     req_faction: None,
                     quality: 0,
                     price: simple.price,
@@ -3437,6 +3540,20 @@ mod tests {
     }
 
     #[test]
+    fn sell_price_rounds_on_full_stack_353() {
+        let mut it = ItemCatalog::make_horse(1, "test", 1, "a.spr");
+        it.genre = 1; // sellable potion/misc
+        it.price = 0;
+        it.count = 1;
+        assert_eq!(it.sell_price(), 0);
+        it.price = 3;
+        it.count = 1;
+        assert_eq!(it.sell_price(), 0);
+        it.count = 10;
+        assert_eq!(it.sell_price(), 7);
+    }
+
+    #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn ktc_shop_zero_loads_magicscript_questkey_and_resolves_coin_as_silver() {
         let Some(root) = server_data() else { return };
@@ -3622,6 +3739,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 0,
             price: 1,
@@ -3883,6 +4003,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 600,

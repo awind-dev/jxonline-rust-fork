@@ -83,6 +83,12 @@ pub struct ItemData {
     #[serde(default)]
     pub req_dex: i32,
     #[serde(default)]
+    pub req_vit: i32,
+    #[serde(default)]
+    pub req_eng: i32,
+    #[serde(default)]
+    pub req_series: Option<u8>,
+    #[serde(default)]
     pub req_faction: Option<u8>,
     pub quality: u8,
     pub price: i32,
@@ -166,6 +172,10 @@ pub struct SkillStateData {
     pub remaining_frames: i32,
 }
 
+fn default_last_faction() -> i32 {
+    -1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleData {
     pub version: u32,
@@ -197,6 +207,9 @@ pub struct RoleData {
     pub attr_points: i32,
     pub skill_points: i32,
     pub faction: String,
+    /// Last joined faction id (`KPlayerFaction::m_nLastAddFaction` / `nLastSect`), `-1` if never joined.
+    #[serde(default = "default_last_faction")]
+    pub last_faction: i32,
     pub camp: i32,
     pub cur_camp: i32,
     pub rank: i32,
@@ -211,7 +224,6 @@ pub struct RoleData {
     pub horse: bool,
     pub skills: Vec<SkillData>,
     pub tasks: BTreeMap<i32, i32>,
-    pub task_temps: BTreeMap<i32, i32>,
     pub event_items: BTreeMap<String, i32>,
     #[serde(default)]
     pub notes: Vec<String>,
@@ -374,6 +386,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         attr_points: 0,
         skill_points: 0,
         faction: String::new(),
+        last_faction: -1,
         camp: 0,
         cur_camp: 0,
         rank: 0,
@@ -388,7 +401,6 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
             SkillData { id: 2, level: 1, exp: 0 },
         ],
         tasks: BTreeMap::new(),
-        task_temps: BTreeMap::new(),
         event_items: BTreeMap::new(),
         notes: Vec::new(),
         equipped: [const { None }; EQUIP_SLOTS],

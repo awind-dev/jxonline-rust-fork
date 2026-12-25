@@ -291,13 +291,12 @@ impl ClientItem {
         self.genre != 4
     }
 
-    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:225-228`, `BUY_SELL_SCALE = 4`): `(price / 4).max(1)` per unit.
+    /// Mirrors `KBuySell::Sell` (`0x081fbd50`, `BUY_SELL_SCALE = 4`): `(price * count) / 4`, no min 1.
     pub fn sell_price(&self) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        let unit = (self.price / 4).max(1);
-        unit.saturating_mul(self.count.max(1) as i32)
+        self.price.max(0).saturating_mul(self.count.max(1) as i32) / 4
     }
 
     pub fn parse_fields(p: &[&str]) -> Option<Self> {

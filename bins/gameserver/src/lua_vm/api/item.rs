@@ -273,7 +273,10 @@ lua_cb!(cb_foundry_item, |ctx, _lib, _l| {
 });
 
 lua_cb!(cb_open_box, |ctx, _lib, _l| {
-    ctx.outcome.open_box = true;
+    // Mirrors `LuaOpenBox` (`0x0813ee70`): refuse when player is in fight mode (`m_FightMode != 0`).
+    if ctx.player.stats.fight_state == 0 {
+        ctx.outcome.open_box = true;
+    }
     0
 });
 
