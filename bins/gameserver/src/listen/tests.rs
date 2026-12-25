@@ -1474,6 +1474,7 @@ fn free_warp_is_disabled_and_shenxingfu_works_via_admin_card() {
 
     // Verify shenxingfu.lua loads and opens main dialog in Lua VM for a level 10 player.
     let mut pv = crate::lua_vm::ScriptPlayerView {
+        name: String::new(),
         team: Default::default(),
         world: 53,
         x: 51200,
@@ -2835,6 +2836,7 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         let mut pv = crate::lua_vm::ScriptPlayerView {
+            name: String::new(),
             team: Default::default(),
             world: role.world,
             x: role.x,
@@ -3013,6 +3015,7 @@ fn datau_give_items_guard_restores_and_remove_item_clears_stack() {
         role.stats.add_to_bag(item).unwrap();
         (
             crate::lua_vm::ScriptPlayerView {
+                name: String::new(),
                 team: Default::default(),
                 world: role.world,
                 x: role.x,
@@ -3829,6 +3832,389 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
         verify(&mut attacker, &mut defender, 951, expected, 100);
         verify(&mut attacker, &mut defender, 956, direct, 100);
     }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_pvp_curse_aoe_hits_three_enemies_skips_ally_and_outside() {
+    let Some(world) = world_for_missiles() else { return };
+    // Skill 73 (Vạn Độc Thực Tâm): Wudu curse with DmgRange=3 (is_curse() == true).
+    const CURSE_SKILL: u16 = 73;
+    let sdef = world.player_tables.skill_def(CURSE_SKILL).expect("skill 73");
+    assert!(sdef.is_curse(), "skill 73 must be a curse");
+    assert!(sdef.aoe_cells() >= 3, "skill 73 must have AoE cells >= 3, got {}", sdef.aoe_cells());
+
+    let make_player = |world: &World, acct: &str, x: i32, y: i32, camp: i32, pk_mode: u8, fight: i32| {
+        add_role(world, acct, "少林派");
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = x;
+        role.y = y;
+        role.stats.level = 50;
+        role.stats.cur_camp = camp;
+        role.stats.camp = camp;
+        role.stats.pk_mode = pk_mode;
+        role.stats.fight_state = fight;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    };
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 1; // chiến đấu
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.team_id = 77;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    // 3 hostile players inside DmgRange=3 (3 * 32 = 96 px) of enemy1.
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    make_player(&world, "enemy1", cx, cy, 1, 1, 1);
+    make_player(&world, "enemy2", cx + 32, cy, 1, 1, 1);
+    make_player(&world, "enemy3", cx - 32, cy + 32, 1, 1, 1);
+    // Teammate inside range (must NOT be cursed).
+    make_player(&world, "teammate", cx + 16, cy, 1, 1, 1);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("teammate").unwrap().role.as_mut().unwrap().team_id = 77;
+    }
+    // Enemy player far outside range (must NOT be cursed).
+    make_player(&world, "far_enemy", cx + 400, cy, 1, 1, 1);
+
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy1"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+
+    let accounts = world.accounts.lock().unwrap();
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        let r = accounts.get(name).unwrap().role.as_ref().unwrap();
+        assert!(
+            r.stats.has_skill_state(CURSE_SKILL),
+            "{name} should have curse state {CURSE_SKILL}"
+        );
+    }
+    assert!(
+        !accounts.get("teammate").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "teammate must not be cursed"
+    );
+    assert!(
+        !accounts.get("far_enemy").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL),
+        "far_enemy must not be cursed"
+    );
+    drop(accounts);
+
+    let mut pcurse_targets = std::collections::HashSet::new();
+    while let Ok(line) = rx.try_recv() {
+        for l in line.lines() {
+            let mut parts = l.split_whitespace();
+            if parts.next() == Some("pcurse") {
+                if let Some(h) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
+                    pcurse_targets.insert(h);
+                }
+            }
+        }
+    }
+    for name in ["enemy1", "enemy2", "enemy3"] {
+        assert!(
+            pcurse_targets.contains(&crate::team::fnv1a(name)),
+            "expected pcurse broadcast for {name}, got {pcurse_targets:?}"
+        );
+    }
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("teammate")));
+    assert!(!pcurse_targets.contains(&crate::team::fnv1a("far_enemy")));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_curse_aoe_hits_both_players_and_monsters() {
+    let Some(world) = world_for_missiles() else { return };
+    const CURSE_SKILL: u16 = 73;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "五毒教".into();
+        role.stats.level = 50;
+        role.stats.camp = 3;
+        role.stats.cur_camp = 3;
+        role.stats.pk_mode = 2;
+        role.stats.fight_state = 1;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: CURSE_SKILL, level: 10, exp: 0 });
+    }
+    let (cx, cy) = (FLY_ORIGIN.0 + 100, FLY_ORIGIN.1);
+    add_role(&world, "enemy_near_mob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = cx + 32;
+        role.y = cy;
+        role.stats.level = 50;
+        role.stats.cur_camp = 1;
+        role.stats.camp = 1;
+        role.stats.pk_mode = 0;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 1000;
+        role.stats.life = 1000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+    }
+    let mob_id = {
+        let mut npcs = world.npcs.lock().unwrap();
+        let mob = test_npc(53, 9001, cx, cy, "MobCurse");
+        npcs.push(mob);
+        9001u32
+    };
+
+    // Case 1: cast curse on enemy player -> nearby monster also gets cursed.
+    let rx = listen_to_pushes(&world);
+    let resp = attack_player_target(&world, "acc", crate::team::fnv1a("enemy_near_mob"), CURSE_SKILL, 100);
+    assert!(resp.contains("ok attack"), "resp={resp}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    // Case 2: cast curse on monster -> nearby hostile player also gets cursed and receives pcurse.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
+        r.stats.skill_states.clear();
+        r.status.curses.clear();
+        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        npcs.iter_mut().find(|n| n.id == mob_id).unwrap().status.curses.clear();
+    }
+    let resp2 = run_cmd(&world, &format!("attack {mob_id} {CURSE_SKILL}"));
+    assert!(resp2.contains("ok attack"), "resp2={resp2}");
+    assert!(world.accounts.lock().unwrap().get("enemy_near_mob").unwrap().role.as_ref().unwrap().stats.has_skill_state(CURSE_SKILL));
+    assert!(!world.npcs.lock().unwrap().iter().find(|n| n.id == mob_id).unwrap().status.curses.is_empty());
+
+    let mut saw_pcurse = false;
+    while let Ok(line) = rx.try_recv() {
+        if line.contains(&format!("pcurse {}", crate::team::fnv1a("enemy_near_mob"))) {
+            saw_pcurse = true;
+        }
+    }
+    assert!(saw_pcurse, "expected pcurse push for enemy_near_mob");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn lua_broadcast_apis_route_to_exact_recipients_and_keep_types() {
+    let dir = std::env::temp_dir().join(format!("jx-broadcast-275-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_broadcast_275.lua";
+    std::fs::write(
+        dir.join("script/test_broadcast_275.lua"),
+        r##"
+function main()
+    assert(select("#", Msg2Player("private_only")) == 0)
+    assert(select("#", Msg2SubWorld("sys_all")) == 0)
+    assert(select("#", AddGlobalNews("plain_news")) == 0)
+    assert(select("#", AddGlobalCountNews("count_five", 5)) == 0)
+    assert(select("#", AddGlobalCountNews("count_clamped", 0)) == 0)
+    local long_vn = string.rep("đ", 200) -- 400 UTF-8 bytes
+    Msg2SubWorld(long_vn)
+    AddGlobalNews(long_vn)
+end
+"##,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx_caller, rx_caller) = std::sync::mpsc::channel();
+    let (tx_same, rx_same) = std::sync::mpsc::channel();
+    let (tx_other, rx_other) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx_caller);
+        txs.insert(2, tx_same);
+        txs.insert(3, tx_other);
+    }
+    assert!(enter_role(&world, "caller", "Caller", 1).starts_with("ok "));
+    assert!(enter_role(&world, "same_map", "SameMap", 2).starts_with("ok "));
+    assert!(enter_role(&world, "other_map", "OtherMap", 3).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("caller").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("same_map").unwrap().role.as_mut().unwrap().world = 53;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = 1;
+    }
+
+    let (outcome, _snap) = run_role_script_arg(&world, "caller", script, "main", 0)
+        .expect("run broadcast script");
+    assert_eq!(outcome.messages, vec!["private_only"]);
+
+    let drain = |rx: &std::sync::mpsc::Receiver<String>| {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(line);
+        }
+        out
+    };
+    let caller_lines = drain(&rx_caller);
+    let same_lines = drain(&rx_same);
+    let other_lines = drain(&rx_other);
+
+    // Every player receives each broadcast exactly once, matching SendSystemInfo(0, 0, ...) & BroadcastGlobal.
+    assert_eq!(caller_lines, same_lines);
+    assert_eq!(caller_lines, other_lines);
+    assert_eq!(caller_lines.len(), 6);
+    assert_eq!(caller_lines[0], "msg sys_all\n");
+    assert_eq!(caller_lines[1], "news 0 plain_news\n");
+    assert_eq!(caller_lines[2], "news 1 5 count_five\n");
+    assert_eq!(caller_lines[3], "news 1 1 count_clamped\n");
+
+    let long_sys = caller_lines[4].strip_prefix("msg ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_sys.len(), 256, "SendSystemInfo caps at 256 bytes");
+    let long_news = caller_lines[5].strip_prefix("news 0 ").unwrap().trim_end_matches('\n');
+    assert_eq!(long_news.len(), 300, "AddGlobalNews caps at 300 bytes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn task_temps_stay_in_session_and_clear_on_reenter() {
+    let dir = std::env::temp_dir().join(format!("jx-task-temps-listen-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let role_name = "TempTaskTester";
+    let acct = "temptask";
+    assert!(enter_role(&world, acct, role_name, 1).starts_with("ok "));
+
+    // Set same ID (255) in both persistent tasks and session-only task_temps.
+    let saved = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.tasks.insert(255, 111);
+        role.stats.task_temps.insert(255, 222);
+        role.stats.task_temps.insert(30, 50);
+        role.to_role_data(acct)
+    };
+
+    // Mid-session save must omit task_temps from serialized data while keeping in-memory values intact.
+    let mut json = serde_json::to_value(&saved).unwrap();
+    assert!(json.as_object().unwrap().get("task_temps").is_none());
+    assert_eq!(saved.tasks.get(&255).copied(), Some(111));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+        assert_eq!(role.stats.task_temps.get(&255).copied(), Some(222));
+    }
+
+    // Legacy JSON carrying non-zero task_temps loads without restoring them.
+    json.as_object_mut()
+        .unwrap()
+        .insert("task_temps".into(), serde_json::json!({ "30": 50, "255": 999 }));
+    let legacy: jx_role::RoleData = serde_json::from_value(json).unwrap();
+    let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(loaded.stats.tasks.get(&255).copied(), Some(111));
+    assert!(loaded.stats.task_temps.is_empty());
+
+    // Re-entering the same cached role in memory starts a fresh session and clears task_temps.
+    assert!(enter_role(&world, acct, role_name, 2).starts_with("ok "));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+    assert_eq!(role.stats.tasks.get(&255).copied(), Some(111));
+    assert!(role.stats.task_temps.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

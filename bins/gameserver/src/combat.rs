@@ -467,7 +467,27 @@ impl CombatStatus {
             all_res_p: curse.all_res_p,
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
+            cast_speed_v: curse.cast_speed_v,
+            range_return_p: curse.range_return_p,
+            life_replenish_v: curse.life_replenish_v,
+            mana_replenish_v: curse.mana_replenish_v,
         });
+    }
+
+    pub fn curse_cast_speed_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.cast_speed_v).sum()
+    }
+
+    pub fn curse_range_return_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.range_return_p).sum()
+    }
+
+    pub fn curse_life_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.life_replenish_v).sum()
+    }
+
+    pub fn curse_mana_replenish_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.mana_replenish_v).sum()
     }
 
     pub fn curse_def_add(&self, now: u64) -> i32 {
@@ -927,6 +947,10 @@ pub struct NpcCurseState {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub cast_speed_v: i32,
+    pub range_return_p: i32,
+    pub life_replenish_v: i32,
+    pub mana_replenish_v: i32,
 }
 
 impl NpcInstance {
@@ -3409,6 +3433,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             all_res_p: 0,
             def_add: 0,
             walk_speed_p: 0,
+            ..Default::default()
         };
         npc.apply_curse(100, &curse);
         role_status.apply_curse(100, &curse);

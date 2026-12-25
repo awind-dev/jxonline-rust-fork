@@ -160,6 +160,25 @@ pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
     }
 }
 
+pub(crate) fn broadcast_all_online(world: &World, line: &str) {
+    let sids: Vec<u64> = {
+        let accounts = world.accounts.lock().expect("accounts");
+        let mut seen = HashSet::new();
+        accounts
+            .values()
+            .filter_map(|a| a.active_session)
+            .filter(|&sid| seen.insert(sid))
+            .collect()
+    };
+    let senders: Vec<_> = {
+        let txs = world.push_txs.lock().expect("push_txs");
+        sids.into_iter().filter_map(|sid| txs.get(&sid).cloned()).collect()
+    };
+    for tx in senders {
+        let _ = tx.send(line.to_string());
+    }
+}
+
 /// Lua attributes of `def` at `level`.
 fn skill_attribs(world: &World, def: &SkillDef, level: i32) -> HashMap<String, (i32, i32, i32)> {
     let script = def.lvl_set_script.replace('/', "\\");
@@ -474,12 +493,6 @@ impl Role {
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect::<BTreeMap<_, _>>(),
-            task_temps: self
-                .stats
-                .task_temps
-                .iter()
-                .map(|(&k, &v)| (k, v))
-                .collect::<BTreeMap<_, _>>(),
             event_items: self
                 .stats
                 .event_items
@@ -577,7 +590,7 @@ impl Role {
             }
         }
         stats.tasks = data.tasks.iter().map(|(&k, &v)| (k, v)).collect();
-        stats.task_temps = data.task_temps.iter().map(|(&k, &v)| (k, v)).collect();
+        stats.task_temps.clear();
         stats.event_items = data.event_items.iter().map(|(k, &v)| (k.clone(), v)).collect();
         stats.notes = data.notes.clone();
         stats.equipped = equipped;
