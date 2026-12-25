@@ -1247,6 +1247,61 @@ fn an_item_put_on_another_one_changes_places_with_it() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn box_money_rejected_while_trading_377() {
+    let Some(world) = world_with_role("acc") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.open_box_at = Some((role.world, role.x, role.y));
+        role.stats.fight_state = 0;
+        role.stats.cash = 1000;
+        role.stats.store_cash = 500;
+    }
+    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+        id: 1,
+        requester: "acc".into(),
+        target: "other".into(),
+        accepted: true,
+        created_tick: 0,
+        offers: Default::default(),
+        locked: [false, false],
+        confirmed: [false, false],
+    });
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    assert!(run("box_deposit 100").ends_with("fail trading\n"));
+    assert!(run("box_withdraw 100").ends_with("fail trading\n"));
+    assert!(run("box_put 1").ends_with("fail trading\n"));
+    assert!(run("box_take 1").ends_with("fail trading\n"));
+    assert!(run("box_move 1 0 0").ends_with("fail trading\n"));
+    assert!(run("box_split 1 1").ends_with("fail trading\n"));
+    assert!(run("box_equip 1").ends_with("fail trading\n"));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert_eq!((role.stats.cash, role.stats.store_cash), (1000, 500));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn box_money_and_open_box_rejected_in_fight_mode_377() {
+    let Some(world) = world_with_role("acc") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.open_box_at = Some((role.world, role.x, role.y));
+        role.stats.fight_state = 1;
+        role.stats.cash = 1000;
+        role.stats.store_cash = 500;
+    }
+    let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    assert!(run("box_deposit 100").ends_with("fail fight_mode\n"));
+    assert!(run("box_withdraw 100").ends_with("fail fight_mode\n"));
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert_eq!((role.stats.cash, role.stats.store_cash), (1000, 500));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
@@ -4713,7 +4768,7 @@ fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
         .expect("instantiate diff good");
     assert_eq!(buy_price, expected_shop_price);
     assert_eq!(it.price, expected_base_price);
-    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
+    assert_eq!(it.sell_price(), expected_base_price.max(0).saturating_mul(it.count.max(1) as i32) / 4);
 }
 
 #[test]

@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
-    apply_deadly_strike, apply_elemental_armor, apply_fatally_strike, apply_mana_shield,
-    attack_connects, roll_knockback, scene_dist,
+    apply_deadly_strike, apply_dynamic_magic_shield, apply_elemental_armor, apply_fatally_strike,
+    apply_mana_shield, attack_connects, damage_channels, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -368,10 +368,17 @@ pub fn strike_detailed(
     } else {
         0
     };
+    let ch = damage_channels(eval);
+    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
     let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
         if amount <= 0 {
             return 0;
         }
+        let amount = if elem == Some(SkillElement::Poison) {
+            amount
+        } else {
+            apply_dynamic_magic_shield(amount, tb.dynamic_magic_shield, total_non_poison)
+        };
         let ((base, max_res), armor) = match elem {
             None => (res_pairs[0], tb.physics_armor_v),
             Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
@@ -391,24 +398,14 @@ pub fn strike_detailed(
         apply_elemental_armor(after_res, armor).0
     };
     // Deadly strike doubles only the physical part.
-    let m_phys = mitigate(eval.phys_dmg, None);
+    let m_phys = mitigate(ch[0], None);
     let phys = apply_deadly_strike(m_phys, hit_deadly_pct(&attacker.stats, eval), seed ^ 0xC817);
     let crit = phys > m_phys;
-    let m_skill_elem = if eval.elem_channels.iter().any(|&v| v > 0) {
-        mitigate(eval.elem_channels[0], None)
-            + mitigate(eval.elem_channels[1], Some(SkillElement::Cold))
-            + mitigate(eval.elem_channels[2], Some(SkillElement::Fire))
-            + mitigate(eval.elem_channels[3], Some(SkillElement::Light))
-            + mitigate(eval.elem_channels[4], Some(SkillElement::Poison))
-    } else {
-        mitigate(eval.elem_dmg, eval.elem)
-    };
-    let sum = phys
-        + m_skill_elem
-        + mitigate(eval.eq_fire, Some(SkillElement::Fire))
-        + mitigate(eval.eq_cold, Some(SkillElement::Cold))
-        + mitigate(eval.eq_light, Some(SkillElement::Light))
-        + mitigate(eval.eq_poison, Some(SkillElement::Poison));
+    let m_skill_elem = mitigate(ch[1], Some(SkillElement::Cold))
+        + mitigate(ch[2], Some(SkillElement::Fire))
+        + mitigate(ch[3], Some(SkillElement::Light))
+        + mitigate(ch[4], Some(SkillElement::Poison));
+    let sum = phys + m_skill_elem;
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 

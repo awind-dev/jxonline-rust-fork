@@ -291,13 +291,12 @@ impl ClientItem {
         self.genre != 4
     }
 
-    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:225-228`, `BUY_SELL_SCALE = 4`): `(price / 4).max(1)` per unit.
+    /// Mirrors `KBuySell::Sell` (`0x081fbd50`, `BUY_SELL_SCALE = 4`): `(price * count) / 4`, no min 1.
     pub fn sell_price(&self) -> i32 {
         if !self.is_sellable() {
             return 0;
         }
-        let unit = (self.price / 4).max(1);
-        unit.saturating_mul(self.count.max(1) as i32)
+        self.price.max(0).saturating_mul(self.count.max(1) as i32) / 4
     }
 
     pub fn parse_fields(p: &[&str]) -> Option<Self> {
@@ -1004,7 +1003,7 @@ pub fn update_inventory_ui(
     mut f: ResMut<Form>,
     audio: Res<Audio>,
     dialog: Res<DialogState>,
-    shop: Res<crate::jx_features::ShopState>,
+    mut shop: ResMut<crate::jx_features::ShopState>,
     magics: Res<MagicItemCatalog>,
     mut p0: ResMut<P0State>,
     ui_state: Res<InGameUiState>,
@@ -1038,7 +1037,7 @@ pub fn update_inventory_ui(
         }
     }
 
-    if !f.in_game || !equip_slots_live(ui_state.inventory_open, ui_state.status_open) || dialog.open || dialog.dead {
+    if !f.in_game || !equip_slots_live(ui_state.inventory_open, ui_state.status_open) || dialog.open || dialog.dead || shop.confirm.is_some() {
         inv.hovered = None;
         inv.hovered_bag_cell = None;
         if !p0.box_open && !p0.trade.open && !matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. })) {
@@ -1172,8 +1171,10 @@ pub fn update_inventory_ui(
                     {
                         if shop.open && shop.repair_mode {
                             if repairable {
-                                inv.pending_repair = Some(uid);
-                                audio.play_ui(UiSound::PickPutItem);
+                                if let Some(item) = inv.equipped_in_slot(slot) {
+                                    shop.confirm = Some(crate::jx_features::ShopConfirmState::for_item(item, true));
+                                }
+                                audio.play_ui(UiSound::WndOpenClose);
                             }
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
@@ -1205,15 +1206,15 @@ pub fn update_inventory_ui(
                         let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
                         if shop.open && shop.sell_mode {
                             if sellable && quality < 2 {
-                                inv.pending_sell = Some(uid);
-                                audio.play_ui(UiSound::PickPutItem);
+                                shop.confirm = inv.bag.get(idx).map(|item| crate::jx_features::ShopConfirmState::for_item(item, false));
+                                audio.play_ui(UiSound::WndOpenClose);
                             }
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
                         } else if shop.open && shop.repair_mode {
                             if repairable {
-                                inv.pending_repair = Some(uid);
-                                audio.play_ui(UiSound::PickPutItem);
+                                shop.confirm = inv.bag.get(idx).map(|item| crate::jx_features::ShopConfirmState::for_item(item, true));
+                                audio.play_ui(UiSound::WndOpenClose);
                             }
                             inv.click_consumed = true;
                             ui_pointer.consume_left();
@@ -1247,7 +1248,17 @@ pub fn update_inventory_ui(
         }
     } else if right_click {
         if shop.open && (shop.sell_mode || shop.repair_mode) {
-            // While Sell/Repair cursor is active, lock right-click (left-click only).
+            // Nhấp phải làm ngay, dùng đúng lệnh server hiện có.
+            let item = match inv.hovered {
+                Some(InvSlotRef::Bag(idx)) => inv.bag.get(idx),
+                Some(InvSlotRef::Equip(slot)) => inv.equipped_in_slot(slot),
+                _ => None,
+            };
+            if let Some(item) = item {
+                if shop.repair_mode && item.can_be_repaired() { inv.pending_repair = Some(item.uid); }
+                else if shop.sell_mode && matches!(inv.hovered, Some(InvSlotRef::Bag(_))) && item.is_sellable() && item.quality < 2 { inv.pending_sell = Some(item.uid); }
+            }
+            inv.click_consumed = true;
             ui_pointer.consume_right();
         } else if inv.held.is_some() {
             inv.held = None;
