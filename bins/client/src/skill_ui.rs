@@ -264,6 +264,7 @@ pub fn sync_skill_ui(
     catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mouse: Res<ButtonInput<MouseButton>>,
+    options: Option<Res<crate::options::Options>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
     mut icon_cache: Local<HashMap<String, Handle<Image>>>,
@@ -326,6 +327,7 @@ pub fn sync_skill_ui(
         }
     }
 
+    let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     let pressed = mouse.pressed(MouseButton::Left);
     for (kind, mut t) in &mut texts {
         let (text, color, border) = match *kind {
@@ -343,7 +345,10 @@ pub fn sync_skill_ui(
                 ("+".into(), color, PLUS_BORDER_RGB)
             }
             SkillText::Key(i) => {
-                let key = listed.get(i).and_then(|s| stats.hotkey_label(s.id)).unwrap_or_default();
+                let key = listed
+                    .get(i)
+                    .and_then(|s| stats.hotkey_label(s.id, shortcut_set))
+                    .unwrap_or_default();
                 (key.into(), KEY_RGB, (0, 0, 0))
             }
         };
@@ -550,23 +555,61 @@ mod tests {
     }
 
     #[test]
-    fn f5_binds_the_skill_under_the_mouse_then_casts_it_and_opens_the_window_without_one() {
+    fn default_and_mix_skill_hotkeys_bind_select_cast_and_respect_p0_block() {
         let mut c = client(SkillHit::Btn(SkillBtn::Fight));
+        c.world.insert_resource(crate::options::Options {
+            shortcut_set: crate::options::ShortcutSet::Default,
+            ..Default::default()
+        });
+        // In Default mode, F5 opens/closes Skills while Q binds/selects right-click skill.
         c.press(KeyCode::F5);
         assert!(!c.ui().skills_open);
         c.ui().inventory_open = true;
         c.press(KeyCode::F5);
         assert!(c.ui().skills_open && c.ui().inventory_open);
         c.press(KeyCode::F2);
-        assert!(c.ui().skills_open, "only F5 opens the window");
+        assert!(c.ui().skills_open, "F2 does not toggle skills");
 
         c.over(SkillHit::Cell(2));
-        c.press(KeyCode::F5);
+        c.press(KeyCode::KeyQ);
+        assert_eq!(c.stats().hotkey_label(103, crate::options::ShortcutSet::Default), Some("Q"));
+
+        // While p0.blocks_keyboard() is true (e.g. split modal), letter skill keys are blocked.
+        c.over(SkillHit::Btn(SkillBtn::Fight));
+        c.stats().right_skill = None;
+        c.world.resource_mut::<crate::p0_ui::P0State>().split = Some(crate::p0_ui::SplitPrompt {
+            origin: crate::inv_ui::HeldOrigin::Bag,
+            uid: 1,
+            name: "x".into(),
+            max_qty: 5,
+            input: "1".into(),
+        });
+        c.press(KeyCode::KeyQ);
+        assert_eq!(c.stats().right_skill, None, "p0.blocks_keyboard must block Q skill hotkey");
+        c.world.resource_mut::<crate::p0_ui::P0State>().split = None;
+
+        // With p0 unblocked, Q selects right_skill without direct cast.
+        c.world.resource_mut::<HudActions>().cast_skill = None;
+        c.press(KeyCode::KeyQ);
+        assert_eq!(c.stats().right_skill, Some(103));
+        assert_eq!(c.world.resource::<HudActions>().cast_skill, None);
+
+        // Mix mode uses E to toggle Skills and casts F5/F9 directly.
+        c.world.resource_mut::<crate::options::Options>().shortcut_set =
+            crate::options::ShortcutSet::Mix;
+        c.press(KeyCode::KeyE);
+        assert!(!c.ui().skills_open);
+        c.press(KeyCode::KeyE);
         assert!(c.ui().skills_open);
-        assert_eq!(c.stats().hotkey_label(103), Some("F5"));
+        c.over(SkillHit::Cell(2));
+        c.press(KeyCode::F5);
+        assert_eq!(c.stats().hotkey_label(103, crate::options::ShortcutSet::Mix), Some("F5"));
         c.over(SkillHit::Btn(SkillBtn::Fight));
         c.press(KeyCode::F5);
-        assert!(c.ui().skills_open);
+        assert_eq!(c.world.resource::<HudActions>().cast_skill, Some(103));
+        c.stats().bind_quick_key(7, 103);
+        c.world.resource_mut::<HudActions>().cast_skill = None;
+        c.press(KeyCode::F9);
         assert_eq!(c.world.resource::<HudActions>().cast_skill, Some(103));
     }
 
@@ -635,6 +678,12 @@ mod tests {
         sync.run(&mut world);
         assert!(!root_shown::<SkillsPanel>(&mut world) && root_shown::<SkillPickerRoot>(&mut world));
         assert_eq!(shown(&mut world, is_tile), 11, "left-slot picker excludes passive and right-only skills");
+        assert_eq!(text(&mut world, SkillText::Key(0)), "W");
+        world.insert_resource(crate::options::Options {
+            shortcut_set: crate::options::ShortcutSet::Mix,
+            ..Default::default()
+        });
+        sync.run(&mut world);
         assert_eq!(text(&mut world, SkillText::Key(0)), "F3");
         let list = world.query_filtered::<&Node, With<SkillPickerRoot>>().single(&world).unwrap().clone();
         assert_eq!(list.height, Val::Px(2.0 * ICON * SCALE), "11 icons are 2 rows");

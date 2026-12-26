@@ -25,6 +25,47 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
         .map(|d| d.join("jxonline").join(name))
 }
 
+/// Shortcut key preset chosen in the Options window (`[ShortcutSet]`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ShortcutSet {
+    #[default]
+    Default,
+    Mix,
+}
+
+impl ShortcutSet {
+    pub const ALL: [Self; 2] = [Self::Default, Self::Mix];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Mặc định",
+            Self::Mix => "Kết hợp",
+        }
+    }
+
+    pub fn ini_value(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Mix => "Mix",
+        }
+    }
+
+    pub fn parse_ini(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "0" | "mac_dinh" => Some(Self::Default),
+            "mix" | "1" | "ket_hop" => Some(Self::Mix),
+            _ => None,
+        }
+    }
+
+    pub fn step(self, _forward: bool) -> Self {
+        match self {
+            Self::Default => Self::Mix,
+            Self::Mix => Self::Default,
+        }
+    }
+}
+
 #[derive(Resource, Clone, PartialEq, Debug)]
 pub struct Options {
     pub fullscreen: bool,
@@ -33,10 +74,12 @@ pub struct Options {
     pub music: u8,
     /// Percent.
     pub sound: u8,
-    /// Toggle overhead player name tags (`N`).
+    /// Toggle overhead player name tags.
     pub show_player_name: bool,
-    /// Toggle overhead player life bars (`L`).
+    /// Toggle overhead player life bars.
     pub show_player_life: bool,
+    /// Active hotkey preset (`Mặc định`, `Kết hợp`).
+    pub shortcut_set: ShortcutSet,
 }
 
 impl Default for Options {
@@ -48,6 +91,7 @@ impl Default for Options {
             sound: MAX_VOLUME,
             show_player_name: true,
             show_player_life: true,
+            shortcut_set: ShortcutSet::Default,
         }
     }
 }
@@ -55,8 +99,11 @@ impl Default for Options {
 impl Options {
     fn parse(text: &str) -> Self {
         let sections = parse_ini(text);
+        let raw_str = |name: &str, key: &str| -> Option<&str> {
+            sections.iter().find(|s| s.name == name)?.str(key)
+        };
         let num = |name: &str, key: &str| -> Option<u32> {
-            sections.iter().find(|s| s.name == name)?.str(key)?.parse().ok()
+            raw_str(name, key)?.parse().ok()
         };
         let default = Self::default();
         let size = num("Display", "Width").zip(num("Display", "Height"));
@@ -68,6 +115,9 @@ impl Options {
             sound: volume("Sound").unwrap_or(default.sound),
             show_player_name: num("Interface", "ShowPlayerName").map_or(default.show_player_name, |v| v != 0),
             show_player_life: num("Interface", "ShowPlayerLife").map_or(default.show_player_life, |v| v != 0),
+            shortcut_set: raw_str("Interface", "ShortcutSet")
+                .and_then(ShortcutSet::parse_ini)
+                .unwrap_or(default.shortcut_set),
         }
     }
 
@@ -78,7 +128,7 @@ impl Options {
 
     fn to_ini(&self) -> String {
         format!(
-            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n\n[Interface]\nShowPlayerName={}\nShowPlayerLife={}\n",
+            "[Display]\nFullScreen={}\nWidth={}\nHeight={}\n\n[Audio]\nMusic={}\nSound={}\n\n[Interface]\nShowPlayerName={}\nShowPlayerLife={}\nShortcutSet={}\n",
             self.fullscreen as u8,
             self.size.0,
             self.size.1,
@@ -86,6 +136,7 @@ impl Options {
             self.sound,
             self.show_player_name as u8,
             self.show_player_life as u8,
+            self.shortcut_set.ini_value(),
         )
     }
 
@@ -209,11 +260,47 @@ mod tests {
             sound: 35,
             show_player_name: false,
             show_player_life: true,
+            shortcut_set: ShortcutSet::Mix,
         };
         o.write(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(Options::parse(&text), o);
+    }
+
+    #[test]
+    fn shortcut_set_parses_round_trips_and_defaults_safely() {
+        assert_eq!(Options::default().shortcut_set, ShortcutSet::Default);
+        // Legacy options.ini without ShortcutSet or with removed Modern falls back to Default.
+        assert_eq!(
+            Options::parse("[Interface]\nShowPlayerName=0\nShowPlayerLife=1\n").shortcut_set,
+            ShortcutSet::Default
+        );
+        assert_eq!(
+            Options::parse("[Interface]\nShortcutSet=Modern\n").shortcut_set,
+            ShortcutSet::Default
+        );
+        assert_eq!(
+            Options::parse("[Interface]\nShortcutSet=bogus\n").shortcut_set,
+            ShortcutSet::Default
+        );
+        // Round-trip both presets plus numeric/Vietnamese aliases.
+        for set in ShortcutSet::ALL {
+            let o = Options { shortcut_set: set, ..default() };
+            assert_eq!(Options::parse(&o.to_ini()).shortcut_set, set);
+        }
+        assert_eq!(ShortcutSet::parse_ini("0"), Some(ShortcutSet::Default));
+        assert_eq!(ShortcutSet::parse_ini("mac_dinh"), Some(ShortcutSet::Default));
+        assert_eq!(ShortcutSet::parse_ini("DEFAULT"), Some(ShortcutSet::Default));
+        assert_eq!(ShortcutSet::parse_ini("ket_hop"), Some(ShortcutSet::Mix));
+        assert_eq!(ShortcutSet::parse_ini("1"), Some(ShortcutSet::Mix));
+        // Removed Modern returns None from parse_ini.
+        assert_eq!(ShortcutSet::parse_ini("modern"), None);
+        // Stepping toggles between Default and Mix.
+        assert_eq!(ShortcutSet::Default.step(true), ShortcutSet::Mix);
+        assert_eq!(ShortcutSet::Mix.step(true), ShortcutSet::Default);
+        assert_eq!(ShortcutSet::Default.step(false), ShortcutSet::Mix);
+        assert_eq!(ShortcutSet::Mix.step(false), ShortcutSet::Default);
     }
 
     #[test]

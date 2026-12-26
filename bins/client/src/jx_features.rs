@@ -491,7 +491,7 @@ pub struct WorldMapQueries<'w, 's> {
 #[allow(clippy::too_many_arguments)]
 pub fn update_world_map(
     f: Res<Form>,
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
@@ -509,7 +509,7 @@ pub fn update_world_map(
         wm.current_world = wid;
     }
     if !chat.typing && !minimap.blocks_keyboard() && !dialog.open && ui_pointer.active_modal.is_none() {
-        if keys.just_pressed(KeyCode::KeyG) {
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleWorldMap) {
             wm.open = !wm.open;
             audio.play_ui(UiSound::WndOpenClose);
         }
@@ -2359,7 +2359,7 @@ pub struct HorseAura;
 
 pub fn handle_horse_and_potions(
     f: Res<Form>,
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     dialog: Res<DialogState>,
     chat: Res<ChatState>,
     minimap: Res<crate::minimap::MinimapState>,
@@ -2385,13 +2385,15 @@ pub fn handle_horse_and_potions(
     if dialog.dead || stats.hp <= 0 {
         actions.use_potion = None;
     } else if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !dialog.open {
-        if keys.just_pressed(KeyCode::KeyH) || std::mem::take(&mut actions.toggle_horse) {
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleHorse)
+            || std::mem::take(&mut actions.toggle_horse)
+        {
             let _ = net.tx.send("horse".into());
             audio.play_ui(UiSound::WndOpenClose);
         }
         let allow_pot_hotkeys = !(ui_state.inventory_open && inv.hovered_is_quick_bindable(&magics));
         let pot_slot = allow_pot_hotkeys
-            .then(|| crate::hud_ui::pressed_quick_slot(&keys))
+            .then(|| crate::hud_ui::pressed_quick_slot(&hotkeys.keys))
             .flatten()
             .or_else(|| actions.use_potion.take());
         if let Some(slot) = pot_slot {

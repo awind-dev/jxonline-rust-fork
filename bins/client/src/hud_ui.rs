@@ -17,19 +17,7 @@ use jx_role::QUICK_SLOTS;
 use crate::Player;
 
 pub const GAME_FPS: f32 = 18.0;
-pub const QUICK_KEY_COUNT: usize = 7;
-
-pub const QUICK_KEY_CODES: [KeyCode; QUICK_KEY_COUNT] = [
-    KeyCode::F2,
-    KeyCode::F3,
-    KeyCode::F4,
-    KeyCode::F5,
-    KeyCode::F6,
-    KeyCode::F7,
-    KeyCode::F8,
-];
-
-pub const QUICK_KEY_LABELS: [&str; QUICK_KEY_COUNT] = ["F2", "F3", "F4", "F5", "F6", "F7", "F8"];
+pub const QUICK_KEY_COUNT: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillSlotSide {
@@ -1338,11 +1326,11 @@ impl PlayerStats {
         list
     }
 
-    pub fn hotkey_label(&self, skill_id: u16) -> Option<&'static str> {
+    pub fn hotkey_label(&self, skill_id: u16, set: crate::options::ShortcutSet) -> Option<&'static str> {
         self.quick_keys
             .iter()
             .position(|&s| s == Some(skill_id))
-            .map(|i| QUICK_KEY_LABELS[i])
+            .and_then(|i| crate::hotkeys::skill_key_label(set, i))
     }
 
     pub fn bind_quick_key(&mut self, key_idx: usize, skill_id: u16) {
@@ -1367,37 +1355,21 @@ impl PlayerStats {
             .join(format!("{}__{}.txt", clean(account), clean(role)))
     }
 
-    pub fn save_skill_binds(&self, account: &str, role: &str) {
-        if account.is_empty() || role.is_empty() {
-            return;
-        }
-        let path = Self::skill_binds_path(account, role);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    pub fn format_skill_binds(&self) -> String {
         let right = self.right_skill.unwrap_or(0);
         let keys: Vec<String> = self
             .quick_keys
             .iter()
             .map(|k| k.unwrap_or(0).to_string())
             .collect();
-        let body = format!(
+        format!(
             "left={}\nright={right}\nf={}\n",
             self.left_skill,
             keys.join(",")
-        );
-        let _ = std::fs::write(path, body);
+        )
     }
 
-    pub fn load_skill_binds(&mut self, account: &str, role: &str) {
-        if account.is_empty() || role.is_empty() {
-            return;
-        }
-        self.binds_loaded = true;
-        let path = Self::skill_binds_path(account, role);
-        let Ok(body) = std::fs::read_to_string(path) else {
-            return;
-        };
+    pub fn parse_skill_binds(&mut self, body: &str) {
         for line in body.lines() {
             if let Some(v) = line.strip_prefix("left=") {
                 if let Ok(id) = v.trim().parse::<u16>() {
@@ -1410,6 +1382,7 @@ impl PlayerStats {
                     self.right_skill = (id > 0).then_some(id);
                 }
             } else if let Some(v) = line.strip_prefix("f=") {
+                self.quick_keys = [None; QUICK_KEY_COUNT];
                 for (idx, part) in v.split(',').take(QUICK_KEY_COUNT).enumerate() {
                     if let Ok(id) = part.trim().parse::<u16>() {
                         self.quick_keys[idx] = (id > 0).then_some(id);
@@ -1417,6 +1390,29 @@ impl PlayerStats {
                 }
             }
         }
+    }
+
+    pub fn save_skill_binds(&self, account: &str, role: &str) {
+        if account.is_empty() || role.is_empty() {
+            return;
+        }
+        let path = Self::skill_binds_path(account, role);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, self.format_skill_binds());
+    }
+
+    pub fn load_skill_binds(&mut self, account: &str, role: &str) {
+        if account.is_empty() || role.is_empty() {
+            return;
+        }
+        self.binds_loaded = true;
+        let path = Self::skill_binds_path(account, role);
+        let Ok(body) = std::fs::read_to_string(path) else {
+            return;
+        };
+        self.parse_skill_binds(&body);
     }
 
     /// Keep Left/Right slots valid and auto-populate the empty Right slot when learning Khinh Công or a faction skill.
@@ -2473,9 +2469,11 @@ pub struct HudInputCtx<'w> {
     chat: ResMut<'w, crate::chat_ui::ChatState>,
     dialog: Res<'w, DialogState>,
     audio: Res<'w, Audio>,
+    options: Option<Res<'w, crate::options::Options>>,
+    options_ui: Option<ResMut<'w, crate::options_ui::OptionsUi>>,
 }
 
-/// Processes hotkeys (`C`, `I`, `S`, `F2`..`F8`, `F9`; Esc is in `ui_manager::handle_escape_key`), blocks clicks over UI panels, and dispatches button actions.
+/// Processes hotkeys according to [`crate::options::ShortcutSet`] (`Mặc định`, `Kết hợp`), blocks clicks over UI panels, and dispatches button actions.
 pub fn update_ui_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -2501,7 +2499,8 @@ pub fn update_ui_input(
         Without<UiBlocker>,
     >,
 ) {
-    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio } = ctx;
+    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui } = ctx;
+    let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
         return;
@@ -2516,28 +2515,31 @@ pub fn update_ui_input(
     }
 
     if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
-        if keys.just_pressed(KeyCode::KeyC) {
+        use crate::hotkeys::{is_action_pressed, HotkeyAction};
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
+            && ui_pointer.active_modal.is_none()
+        {
+            if let Some(opt_ui) = options_ui.as_deref_mut() {
+                opt_ui.open = true;
+                audio.play_ui(UiSound::WndOpenClose);
+            }
+        }
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::ToggleStatus) {
             ui_state.status_open = !ui_state.status_open;
             audio.play_ui(UiSound::WndOpenClose);
         }
-        if keys.just_pressed(KeyCode::KeyI) {
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::ToggleInventory) {
             ui_state.inventory_open = !ui_state.inventory_open;
             audio.play_ui(UiSound::WndOpenClose);
         }
-        if keys.just_pressed(KeyCode::KeyS) {
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::ToggleSkills) {
             ui_state.toggle_skills();
             audio.play_ui(UiSound::WndOpenClose);
         }
-        if keys.just_pressed(KeyCode::F9) {
-            actions.set_pk_mode = Some(1);
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::CyclePkMode) {
+            actions.toggle_pk = true;
         }
-        if keys.just_pressed(KeyCode::F10) {
-            actions.set_pk_mode = Some(2);
-        }
-        if keys.just_pressed(KeyCode::F11) {
-            actions.set_pk_mode = Some(0);
-        }
-        if keys.just_pressed(KeyCode::KeyB) {
+        if is_action_pressed(&keys, shortcut_set, HotkeyAction::ToggleAutoBuff) {
             actions.toggle_auto_buff = true;
         }
     }
@@ -2698,11 +2700,19 @@ pub fn update_ui_input(
         *border = BorderColor::all(edge);
     }
 
-    // F2..F8: with the mouse on a learned skill of the skill list or the skill window the key is
-    // bound to it, else it casts its skill. F5 without a skill opens the skill window.
+    // Skill hotkeys for the active preset: hovering a learned skill binds it to the pressed key;
+    // otherwise `Mặc định` (`ShortcutSkill`) selects it into the right-click slot (or left if `lr_skill == 1`),
+    // while `Kết hợp` (`DirectShortcutSkill`) casts it directly.
     let hovered_skill = ui_state.hovered_skill.filter(|id| stats.skills.iter().any(|s| s.id == *id && s.level >= 1));
-    if !chat.typing && !minimap.blocks_keyboard() {
-        for (idx, &kc) in QUICK_KEY_CODES.iter().enumerate() {
+    let skill_mods = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ]);
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+        use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
+        for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
                 continue;
             }
@@ -2720,17 +2730,35 @@ pub fn update_ui_input(
                     } else {
                         catalog.0.get(&sid).map(|m| m.name.as_str()).unwrap_or("Võ công")
                     };
-                    chat.push_sys(format!("Đã gán phím [{}] cho 「{sname}」!", QUICK_KEY_LABELS[idx]));
+                    chat.push_sys(format!("Đã gán phím [{label}] cho 「{sname}」!"));
                     audio.play_ui(UiSound::WndOpenClose);
                 }
             } else if let Some(sid) = stats.quick_keys[idx] {
                 if stats.skills.iter().any(|s| s.id == sid && s.level >= 1 && s.skill_style != 3) {
-                    actions.cast_skill = Some(sid);
-                    ui_state.skill_picker = None;
+                    match skill_key_mode(shortcut_set) {
+                        SkillKeyMode::SelectRightSkill => {
+                            let lr = catalog.0.get(&sid).map_or(0, |m| m.lr_skill);
+                            let changed = if lr == 1 {
+                                let prev = stats.left_skill;
+                                stats.left_skill = sid;
+                                prev != sid
+                            } else {
+                                let prev = stats.right_skill;
+                                stats.right_skill = Some(sid);
+                                prev != Some(sid)
+                            };
+                            ui_state.skill_picker = None;
+                            if changed {
+                                stats.save_skill_binds(&f.account, &f.role);
+                                audio.play_ui(UiSound::OverOutgameBtn);
+                            }
+                        }
+                        SkillKeyMode::DirectCast => {
+                            actions.cast_skill = Some(sid);
+                            ui_state.skill_picker = None;
+                        }
+                    }
                 }
-            } else if kc == KeyCode::F5 && !p0.blocks_keyboard() {
-                ui_state.toggle_skills();
-                audio.play_ui(UiSound::WndOpenClose);
             }
         }
     }
@@ -2743,6 +2771,7 @@ pub struct HudSyncAssets<'w> {
     magics: Res<'w, MagicItemCatalog>,
     inv: Res<'w, crate::inv_ui::InventoryState>,
     files: Res<'w, Files>,
+    options: Option<Res<'w, crate::options::Options>>,
 }
 
 pub fn sync_top_and_bars(
@@ -2764,7 +2793,8 @@ pub fn sync_top_and_bars(
     mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
     mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
 ) {
-    let HudSyncAssets { catalog, potions, magics, inv, files } = assets;
+    let HudSyncAssets { catalog, potions, magics, inv, files, options } = assets;
+    let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         return;
     }
@@ -2797,7 +2827,9 @@ pub fn sync_top_and_bars(
     }
 
     for (tag, mut t) in &mut labels {
-        let hotkey = |skill: Option<u16>| skill.and_then(|id| stats.hotkey_label(id)).unwrap_or("").to_string();
+        let hotkey = |skill: Option<u16>| {
+            skill.and_then(|id| stats.hotkey_label(id, shortcut_set)).unwrap_or("").to_string()
+        };
         let want = match tag.0 {
             HudTextKind::Level => stats.level.to_string(),
             HudTextKind::WorldRank => stats.world_rank.to_string(),
@@ -3191,12 +3223,19 @@ mod tests {
         assert_eq!(st.right_skill, Some(210));
 
         st.bind_quick_key(0, 45);
-        assert_eq!(st.hotkey_label(45), Some("F2"));
-        // Rebinding same skill to F8 moves it cleanly without duplicates
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("Q"));
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F2"));
+        // Rebinding same skill to index 6 moves it cleanly without duplicates
         st.bind_quick_key(6, 45);
-        assert_eq!(st.hotkey_label(45), Some("F8"));
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("Z"));
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F8"));
         assert_eq!(st.quick_keys[0], None);
         assert_eq!(st.quick_keys[6], Some(45));
+        // Slots 7 and 8 work in both Default and Mix.
+        st.bind_quick_key(8, 45);
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Default), Some("C"));
+        assert_eq!(st.hotkey_label(45, crate::options::ShortcutSet::Mix), Some("F10"));
+        st.bind_quick_key(6, 45);
 
         // Equipping a ranged weapon (phi tiêu) switches basic attack 53 -> 2 while keeping passive skill 62 visible in Võ công
         st.set_ranged_weapon(true);
@@ -3262,6 +3301,28 @@ mod tests {
         assert!(!magics.0.get(&(1, 0)).expect("Bảo rương 6:1:0").is_quickbar_bindable());
         assert!(!magics.0.get(&(1, 15)).expect("Phi Phong 6:1:15").is_quickbar_bindable());
         assert!(!magics.0.get(&(0, 1)).expect("Trường Mệnh hoàn 6:0:1").is_quickbar_bindable());
+    }
+
+    #[test]
+    fn skill_binds_loads_legacy_7_entries_and_round_trips_9_entries() {
+        let mut st = PlayerStats::default();
+        st.quick_keys[7] = Some(999);
+        st.quick_keys[8] = Some(998);
+        st.parse_skill_binds("left=53\nright=45\nf=101,102,103,0,0,0,107\n");
+        assert_eq!(st.left_skill, 53);
+        assert_eq!(st.right_skill, Some(45));
+        assert_eq!(
+            st.quick_keys,
+            [Some(101), Some(102), Some(103), None, None, None, Some(107), None, None]
+        );
+
+        st.bind_quick_key(7, 108);
+        st.bind_quick_key(8, 109);
+        let serialized = st.format_skill_binds();
+        let mut loaded = PlayerStats::default();
+        loaded.parse_skill_binds(&serialized);
+        assert_eq!(loaded.quick_keys[7], Some(108));
+        assert_eq!(loaded.quick_keys[8], Some(109));
     }
 
     #[test]
