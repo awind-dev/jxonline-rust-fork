@@ -145,26 +145,30 @@ pub(super) fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<Stri
             // `run_role_script` already forwards `outcome.broadcasts` via `apply_mission_and_npc_ops_depth`.
             death_msgs = outcome.messages;
             death_skills_changed = outcome.skills_changed;
-            let mut accounts = world.accounts.lock().expect("accounts");
-            if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
-                role.stats = snap.stats;
-                for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
-                    .iter()
-                    .enumerate()
-                {
-                    let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
-                    if cur > ev.prev_temps[idx] {
-                        if cur >= 50 {
-                            let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
-                            death_msgs.push(format!(
-                                "Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"
-                            ));
-                        } else {
-                            death_msgs.push(format!("Luyện công {label}: {cur}/50"));
+            let other_deliveries = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
+                    role.stats = snap.stats;
+                    for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
+                        .iter()
+                        .enumerate()
+                    {
+                        let cur = role.stats.task_temps.get(tid).copied().unwrap_or(0);
+                        if cur > ev.prev_temps[idx] {
+                            if cur >= 50 {
+                                let suffix = if *tid == 30 { " để học Khinh Công!" } else { "." };
+                                death_msgs.push(format!(
+                                    "Đã hoàn thành 50/50 {label}! Hãy quay lại gặp Võ Sư{suffix}"
+                                ));
+                            } else {
+                                death_msgs.push(format!("Luyện công {label}: {cur}/50"));
+                            }
                         }
                     }
                 }
-            }
+                apply_other_script_players_locked(world, &mut accounts, &ev.script, snap.others)
+            };
+            deliver_other_script_players(world, other_deliveries);
         }
     }
     if ev.npc_elite >= 2 && !script_announced_news {

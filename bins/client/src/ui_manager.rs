@@ -355,6 +355,7 @@ pub struct PointerResolveParams<'w, 's> {
     win: Query<'w, 's, &'static Window>,
     dialog: Res<'w, DialogState>,
     esc: Res<'w, EscMenuState>,
+    options_ui: Option<Res<'w, crate::options_ui::OptionsUi>>,
     ui_scale: Res<'w, bevy::ui::UiScale>,
     shop: Res<'w, ShopState>,
     wm: Res<'w, WorldMapState>,
@@ -417,7 +418,7 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
     p.pointer.cursor_phys = cursor_phys;
     p.pointer.cursor_logical = cursor_logical.map(|c| c / ui_scale);
 
-    let active_modal = if p.esc.open {
+    let active_modal = if p.esc.open || p.options_ui.as_deref().is_some_and(|o| o.open) {
         Some(UiSurfaceKind::EscMenu)
     } else if p.dialog.dead {
         Some(UiSurfaceKind::DeathModal)
@@ -701,6 +702,10 @@ pub fn handle_escape_key(mut p: EscapeParams) {
         return;
     }
     if p.p0.ktc.close_cart() {
+        p.audio.play_ui(UiSound::WndOpenClose);
+        return;
+    }
+    if p.chat.close_popups() {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
     }

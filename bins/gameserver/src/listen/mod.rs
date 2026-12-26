@@ -819,6 +819,7 @@ pub(crate) struct World {
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
     map_objs: Vec<MapObjInstance>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
+    pub(crate) npc_templates: NpcTemplateTable,
     pub(crate) item_catalog: ItemCatalog,
     /// `[Repair]` scaling parameters loaded from `settings/item/ABradeRate.ini`.
     pub(crate) repair_params: crate::item::RepairParams,
@@ -984,6 +985,7 @@ pub fn serve(
         npcs: Mutex::new(npc_instances),
         map_objs,
         gold_templates,
+        npc_templates: templates,
         item_catalog,
         repair_params,
         ground_items: Mutex::new(Vec::new()),

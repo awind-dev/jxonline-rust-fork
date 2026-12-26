@@ -1397,7 +1397,7 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_p0_buttons_and_keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     mut kb: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
@@ -1468,7 +1468,7 @@ pub fn handle_p0_buttons_and_keys(
 
     // Hotkeys (disabled while typing in chat or the money box, or when a modal is active)
     if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
-        if keys.just_pressed(KeyCode::KeyZ) {
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleAuto) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
     }

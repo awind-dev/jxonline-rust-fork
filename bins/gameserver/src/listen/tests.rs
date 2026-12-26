@@ -37,6 +37,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -249,6 +250,178 @@ fail admin_card_denied
     }
     world.admin_card_accounts.clear();
     assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let root = DataRoot::open(path).expect("server data");
+    let npc_templates = NpcTemplateTable::load(&root);
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        npc_templates,
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    world.push_txs.lock().unwrap().insert(1, tx);
+    world.tickets.lock().unwrap().insert(
+        "boss-ticket".into(),
+        PendingTicket {
+            account: "cardtest".into(),
+            role: "BossTester".into(),
+            expires_at: Instant::now() + Duration::from_secs(30),
+        },
+    );
+
+    let mut account = None;
+    assert!(command("token boss-ticket", &mut account, 1, &world).starts_with("ok BossTester"));
+    let card_uid = world.accounts.lock().unwrap()["cardtest"]
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .bag
+        .iter()
+        .find(|it| crate::admin_card::is_card(it))
+        .unwrap()
+        .uid;
+    let find_opt = |menu: &str, needle: &str| -> usize {
+        menu.lines()
+            .filter_map(|line| line.strip_prefix("dlg_opt "))
+            .find_map(|rest| {
+                let (idx, label) = rest.split_once(' ')?;
+                label.contains(needle).then(|| idx.parse::<usize>().ok())?
+            })
+            .unwrap_or_else(|| panic!("option containing {needle:?} missing from:\n{menu}"))
+    };
+
+    // 1. Real Tiểu Hoàng Kim boss (562: Đạo Thanh Chân Nhân)
+    let menu = command(&format!("useitem {card_uid}"), &mut account, 1, &world);
+    let small_idx = find_opt(&menu, "Triệu hồi Boss Tiểu Hoàng Kim");
+    let small_menu = command(&format!("choose {small_idx}"), &mut account, 1, &world);
+    let dao_idx = find_opt(&small_menu, "Đạo Thanh Chân Nhân");
+    let small_reply = command(&format!("choose {dao_idx}"), &mut account, 1, &world);
+    assert!(small_reply.contains("Tiểu Hoàng Kim Đạo Thanh Chân Nhân (ID 562, cấp 95"), "{small_reply}");
+    assert!(small_reply.contains("ok choose\n"), "{small_reply}");
+    let small_news = rx.try_recv().expect("small boss news delivered");
+    assert!(small_news.starts_with("news 0 Boss Đạo Thanh Chân Nhân"), "{small_news}");
+
+    // 2. Real Đại Hoàng Kim boss (739: Vương Tá)
+    let menu = command(&format!("useitem {card_uid}"), &mut account, 1, &world);
+    let big_idx = find_opt(&menu, "Triệu hồi Boss Đại Hoàng Kim");
+    let big_menu = command(&format!("choose {big_idx}"), &mut account, 1, &world);
+    let vuong_idx = find_opt(&big_menu, "Vương Tá");
+    let big_reply = command(&format!("choose {vuong_idx}"), &mut account, 1, &world);
+    assert!(big_reply.contains("Đại Hoàng Kim Vương Tá (ID 739, cấp 95"), "{big_reply}");
+    assert!(big_reply.contains("ok choose\n"), "{big_reply}");
+    let big_news = rx.try_recv().expect("big boss news delivered");
+    assert!(big_news.starts_with("news 0 Boss Vương Tá"), "{big_news}");
+
+    let npcs = world.npcs.lock().unwrap();
+    let small_boss = npcs.iter().find(|n| n.template == 562).expect("small boss 562 spawned");
+    assert_eq!(small_boss.elite, 1);
+    assert_eq!(small_boss.level, 95);
+    assert!(small_boss.hp_max > 0);
+    assert!(small_boss.drop_rate_file.contains("daoqingzhenrendroprate.ini"));
+
+    let big_boss = npcs.iter().find(|n| n.template == 739).expect("big boss 739 spawned");
+    assert_eq!(big_boss.elite, 2);
+    assert_eq!(big_boss.level, 95);
+    assert!(big_boss.hp_max > 0);
+    assert!(big_boss.drop_rate_file.contains("wangzuodroprate.ini"));
+    drop(npcs);
+
+    // Tick combat and verify the spawned bosses actually aggro and hit the player.
+    let hp_before;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.life_max = 100_000;
+        role.stats.life = 100_000;
+        hp_before = role.stats.life;
+    }
+    let mut projs = Vec::new();
+    for t in 1..=120u64 {
+        world.frames.store(t, Ordering::Relaxed);
+        let mut accounts = world.accounts.lock().unwrap();
+        let mut npcs = world.npcs.lock().unwrap();
+        let mut gitems = world.ground_items.lock().unwrap();
+        let root = world.root.lock().unwrap();
+        let _ = crate::combat::tick_npcs_with_skills(
+            t,
+            Some(&root),
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &world.gold_templates,
+            &world.player_tables,
+            &mut gitems,
+            &world.next_uid,
+            &world.obstacles,
+            &world.safe_zones,
+            &HashMap::new(),
+        );
+        let _ = crate::combat::tick_npc_projectiles(
+            t,
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &world.player_tables,
+            &mut gitems,
+            &world.next_uid,
+            &HashMap::new(),
+        );
+    }
+    let hp_after = world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.life;
+    assert!(hp_after < hp_before, "spawned gold bosses should damage the player (before={hp_before}, after={hp_after})");
+    {
+        let npcs = world.npcs.lock().unwrap();
+        let small_boss = npcs.iter().find(|n| n.template == 562).unwrap();
+        assert_eq!(small_boss.skills[0], (368, 20));
+        let big_boss = npcs.iter().find(|n| n.template == 739).unwrap();
+        assert_eq!(big_boss.skills[0], (323, 35));
+    }
 }
 
 #[test]
@@ -975,6 +1148,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         online_count: Default::default(),
         bishop_tx: None,
         gold_templates: NpcGoldTemplateTable::load(&root),
+        npc_templates: Default::default(),
         quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
         root: Mutex::new(root),
         player_tables,
@@ -1106,6 +1280,7 @@ fn only_the_people_of_a_channel_read_it() {
     assert!(say("say faction a").starts_with("chat faction Tester a\n"));
     assert_eq!(readers(), ["kin"]);
     world.teams.lock().unwrap().make_for_test("me", &["mate"]);
+    world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
 }
@@ -1127,6 +1302,7 @@ fn death_calc_exp_splits_by_damage_checks_range_and_picks_drop_owner() {
             r.stats.level = 10;
             r.stats.exp = 0;
             r.stats.next_exp = 10000;
+            r.stats.fight_state = 1;
         }
     }
     world.teams.lock().unwrap().make_for_test("top", &["mate"]);
@@ -3068,7 +3244,7 @@ fn datau_all_6_quest_types_cancel_and_link_completion() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         let mut pv = crate::lua_vm::ScriptPlayerView {
-            name: String::new(),
+            name: role.name.clone(),
             team: Default::default(),
             world: role.world,
             x: role.x,
@@ -4288,6 +4464,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4414,6 +4591,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4604,6 +4782,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4858,6 +5037,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -5259,6 +5439,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -5381,6 +5562,229 @@ end
     run_ondeath_script(&world, &mk_death_ev(1, "[Tinh Anh] Heo Rừng", death_without_news));
     assert!(drain(&rx1).is_empty());
     assert!(drain(&rx2).is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_handles_logout() {
+    let dir = std::env::temp_dir().join(format!("jx_pidx_listen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script/global")).unwrap();
+    std::fs::write(
+        dir.join("script/global/teamhead.lua"),
+        "function OtherPlayer(Player1Index, Fun, param1, param2)\n\
+         \tOldPlayer = PlayerIndex\n\
+         \tPlayerIndex = Player1Index\n\
+         \tResult = Fun(param1, param2)\n\
+         \tPlayerIndex = OldPlayer\n\
+         \treturn Result\n\
+         end\n",
+    )
+    .unwrap();
+    let ok_script = r"\script\npc_pidx_ok.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_ok.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function give_mate(tid, amt)\n\
+         \tlocal cur = GetTask(tid)\n\
+         \tSetTask(tid, cur + 1)\n\
+         \tPay(50)\n\
+         \tEarn(amt)\n\
+         \tAddEventItem(\"Tín Vật Đồng Đội\")\n\
+         \tMsg2Player(\"Tin nhắn cho đồng đội\")\n\
+         \tSay(\"Hội thoại cho đồng đội\", 1, \"Đồng ý/OnCancel\")\n\
+         \treturn GetName()\n\
+         end\n\
+         function main()\n\
+         \tlocal mate_id = GetTeamMember(2)\n\
+         \tlocal mate_name = OtherPlayer(mate_id, give_mate, 321, 300)\n\
+         \tSetTask(321, 99)\n\
+         \tEarn(120)\n\
+         \tAddEventItem(\"Tín Vật Đội Trưởng\")\n\
+         \tMsg2Player(\"Tin nhắn cho \" .. tostring(mate_name))\n\
+         \tSay(\"Hội thoại cho đội trưởng\", 0)\n\
+         end\n",
+    )
+    .unwrap();
+    let err_script = r"\script\npc_pidx_err.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_err.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function mutate_mate()\n\
+         \tSetTask(321, 777)\n\
+         \tEarn(5000)\n\
+         \tMsg2Player(\"Khong duoc gui\")\n\
+         end\n\
+         function main()\n\
+         \tSetTask(321, 888)\n\
+         \tEarn(4000)\n\
+         \tOtherPlayer(GetTeamMember(2), mutate_mate)\n\
+         \terror(\"abort_transaction\")\n\
+         end\n",
+    )
+    .unwrap();
+    let mate_pid = crate::team::fnv1a("mate");
+    let logout_script = r"\script\npc_pidx_logout.lua";
+    std::fs::write(
+        dir.join("script/npc_pidx_logout.lua"),
+        format!(
+            "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+             function touch_mate()\n\
+             \tlocal t = GetTask(321)\n\
+             \tlocal c = GetCash()\n\
+             \tSetTask(321, 555)\n\
+             \tEarn(999)\n\
+             \tMsg2Player(\"Khong gui cho nguoi da thoat\")\n\
+             \treturn (t == nil and c == 0) and 1 or 0\n\
+             end\n\
+             function main()\n\
+             \tlocal old_mate = {mate_pid}\n\
+             \tlocal safe = OtherPlayer(old_mate, touch_mate)\n\
+             \tSetTask(323, safe)\n\
+             \tMsg2Player(\"Xong kiem tra nguoi thoat\")\n\
+             end\n"
+        ),
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let world = World {
+        accounts: Mutex::new(HashMap::new()),
+        admin_card_accounts: HashSet::new(),
+        spawn_world: 53,
+        spawn_x: 1000,
+        spawn_y: 1000,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (1000, 1000))]),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Mutex::new({
+            let mk_dialog_npc = |id: u32, name: &str, script: &str| {
+                let mut n = test_npc(53, id, 1000, 1000, name);
+                n.kind = 3;
+                n.script = script.into();
+                n
+            };
+            vec![
+                mk_dialog_npc(1, "NpcOk", ok_script),
+                mk_dialog_npc(2, "NpcErr", err_script),
+                mk_dialog_npc(3, "NpcLogout", logout_script),
+            ]
+        }),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        npc_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let (tx1, _rx1) = std::sync::mpsc::channel();
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx1);
+        txs.insert(2, tx2);
+    }
+    assert!(enter_role(&world, "leader", "DoiTruong", 1).starts_with("ok "));
+    assert!(enter_role(&world, "mate", "DongDoi", 2).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get_mut("leader").unwrap().role.as_mut().unwrap();
+        r1.stats.cash = 1000;
+        r1.stats.tasks.insert(321, 5);
+        let r2 = accounts.get_mut("mate").unwrap().role.as_mut().unwrap();
+        r2.stats.cash = 200;
+        r2.stats.tasks.insert(321, 10);
+    }
+
+    // Form a party: leader (slot 1), mate (slot 2).
+    world.teams.lock().unwrap().make_for_test("leader", &["mate"]);
+    let mut a1 = Some("leader".to_string());
+    while rx2.try_recv().is_ok() {}
+
+    // 1. Happy path: talk to NpcOk -> updates both leader and mate atomically & pushes to each.
+    let reply = command("talk 1", &mut a1, 1, &world);
+    assert!(reply.contains("ok talk\n"), "reply={reply}");
+    assert!(reply.contains("msg Tin nhắn cho DongDoi\n"), "reply={reply}");
+    assert!(reply.contains("dlg_text Hội thoại cho đội trưởng\n"), "reply={reply}");
+    assert!(!reply.contains("Tin nhắn cho đồng đội"), "caller must not receive mate's msg");
+
+    let mut mate_push = String::new();
+    while let Ok(chunk) = rx2.try_recv() {
+        mate_push.push_str(&chunk);
+    }
+    assert!(mate_push.contains("msg Tin nhắn cho đồng đội\n"), "mate_push={mate_push}");
+    assert!(mate_push.contains("dlg_text Hội thoại cho đồng đội\n"), "mate_push={mate_push}");
+    assert!(mate_push.contains("stat "), "mate must receive updated stats: {mate_push}");
+
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        let r2 = accounts.get("mate").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99));
+        assert_eq!(r1.stats.cash, 1120);
+        assert_eq!(r1.stats.event_items.get("Tín Vật Đội Trưởng").copied(), Some(1));
+        assert_eq!(r2.stats.tasks.get(&321).copied(), Some(11));
+        assert_eq!(r2.stats.cash, 450); // 200 - 50 + 300
+        assert_eq!(r2.stats.event_items.get("Tín Vật Đồng Đội").copied(), Some(1));
+        assert!(r2.dialog.is_some(), "mate should have active dialog set");
+    }
+
+    // 2. Error mid-script: talk to NpcErr -> NEITHER leader NOR mate changes, no push to mate.
+    let err_reply = command("talk 2", &mut a1, 1, &world);
+    assert!(err_reply.starts_with("fail lua "), "err_reply={err_reply}");
+    assert!(rx2.try_recv().is_err(), "mate must not receive any push on Lua error");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        let r2 = accounts.get("mate").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99));
+        assert_eq!(r1.stats.cash, 1120);
+        assert_eq!(r2.stats.tasks.get(&321).copied(), Some(11));
+        assert_eq!(r2.stats.cash, 450);
+    }
+
+    // 3. Teammate logs out -> script targeting logged-out PlayerIndex sees nil/0, does not mutate caller.
+    disconnect_session(&world, Some("mate"), 2);
+    let logout_reply = command("talk 3", &mut a1, 1, &world);
+    assert!(logout_reply.contains("ok talk\n"), "logout_reply={logout_reply}");
+    assert!(logout_reply.contains("msg Xong kiem tra nguoi thoat\n"), "logout_reply={logout_reply}");
+    assert!(!logout_reply.contains("Khong gui cho nguoi da thoat"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let r1 = accounts.get("leader").unwrap().role.as_ref().unwrap();
+        assert_eq!(r1.stats.tasks.get(&323).copied(), Some(1));
+        assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99), "caller task untouched");
+        assert_eq!(r1.stats.cash, 1120, "caller cash untouched");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -684,7 +684,9 @@ fn settle(
         return Vec::new();
     };
     clear_role_effects_on_death(v);
-    let (lost_exp, lost_money, ground) = if by_player {
+    let (lost_exp, lost_money, ground) = if !v.stats.death_punish {
+        (0, 0, Vec::new())
+    } else if by_player {
         let row = cfg.punish[v.stats.pk_value.clamp(0, MAX_PK_VALUE) as usize];
         let out = punish(v, row, trading, seed);
         let pct_after = exp_percent(v.stats.exp, v.stats.next_exp);

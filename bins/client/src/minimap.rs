@@ -850,7 +850,7 @@ fn try_submit_coord(state: &mut MinimapState, chat: &mut crate::chat_ui::ChatSta
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct MinimapInputCtx<'w, 's> {
-    keys: Res<'w, ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys<'w>,
     key_ev: MessageReader<'w, 's, KeyboardInput>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
     f: Res<'w, Form>,
@@ -929,7 +929,7 @@ pub fn update_minimap_input(
     >,
 ) {
     let MinimapInputCtx {
-        keys,
+        hotkeys,
         mut key_ev,
         mouse,
         f,
@@ -1040,7 +1040,7 @@ pub fn update_minimap_input(
         }
     } else {
         for _ in key_ev.read() {}
-        if keys.just_pressed(KeyCode::Tab)
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleMinimap)
             && matches!(ui_pointer.active_modal, None | Some(UiSurfaceKind::Minimap))
         {
             state.expanded = !state.expanded;

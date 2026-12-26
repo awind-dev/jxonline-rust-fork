@@ -331,7 +331,7 @@ pub fn spawn_quest_panel(
 }
 
 pub fn update_quest_input(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
     f: Res<Form>,
@@ -354,7 +354,7 @@ pub fn update_quest_input(
     }
 
     let allow_keys = !chat.typing && !minimap.blocks_keyboard() && ui_pointer.active_modal.is_none();
-    if (allow_keys && keys.just_pressed(KeyCode::F12)) || std::mem::take(&mut actions.toggle_quests) {
+    if (allow_keys && hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleQuests)) || std::mem::take(&mut actions.toggle_quests) {
         state.open = !state.open;
         if state.open {
             state.dirty = true;
