@@ -2191,6 +2191,12 @@ pub struct CharacterStats {
     pub logout_rv: bool,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
+    /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
+    pub death_punish: bool,
+    /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
+    pub forbid_change_pk: bool,
+    /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
+    pub allow_create_team: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2404,6 +2410,9 @@ impl CharacterStats {
             timer_rest_frames: 0,
             logout_rv: false,
             death_script: String::new(),
+            death_punish: true,
+            forbid_change_pk: false,
+            allow_create_team: true,
         }
     }
 

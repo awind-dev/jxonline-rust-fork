@@ -215,7 +215,7 @@ pub fn handle(
             return out;
         }
         "team_invite" => {
-            if me.stats.disabled_team {
+            if me.stats.disabled_team || !me.stats.allow_create_team {
                 return fail("team_disabled", "Hiện tại không thể tổ đội.");
             }
             if teams.last_invite.get(name).is_some_and(|&at| now < at + INVITE_INTERVAL) {
