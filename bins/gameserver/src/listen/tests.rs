@@ -37,6 +37,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -249,6 +250,178 @@ fail admin_card_denied
     }
     world.admin_card_accounts.clear();
     assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
+    let root = DataRoot::open(path).expect("server data");
+    let npc_templates = NpcTemplateTable::load(&root);
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        npc_templates,
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    world.push_txs.lock().unwrap().insert(1, tx);
+    world.tickets.lock().unwrap().insert(
+        "boss-ticket".into(),
+        PendingTicket {
+            account: "cardtest".into(),
+            role: "BossTester".into(),
+            expires_at: Instant::now() + Duration::from_secs(30),
+        },
+    );
+
+    let mut account = None;
+    assert!(command("token boss-ticket", &mut account, 1, &world).starts_with("ok BossTester"));
+    let card_uid = world.accounts.lock().unwrap()["cardtest"]
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .bag
+        .iter()
+        .find(|it| crate::admin_card::is_card(it))
+        .unwrap()
+        .uid;
+    let find_opt = |menu: &str, needle: &str| -> usize {
+        menu.lines()
+            .filter_map(|line| line.strip_prefix("dlg_opt "))
+            .find_map(|rest| {
+                let (idx, label) = rest.split_once(' ')?;
+                label.contains(needle).then(|| idx.parse::<usize>().ok())?
+            })
+            .unwrap_or_else(|| panic!("option containing {needle:?} missing from:\n{menu}"))
+    };
+
+    // 1. Real Tiểu Hoàng Kim boss (562: Đạo Thanh Chân Nhân)
+    let menu = command(&format!("useitem {card_uid}"), &mut account, 1, &world);
+    let small_idx = find_opt(&menu, "Triệu hồi Boss Tiểu Hoàng Kim");
+    let small_menu = command(&format!("choose {small_idx}"), &mut account, 1, &world);
+    let dao_idx = find_opt(&small_menu, "Đạo Thanh Chân Nhân");
+    let small_reply = command(&format!("choose {dao_idx}"), &mut account, 1, &world);
+    assert!(small_reply.contains("Tiểu Hoàng Kim Đạo Thanh Chân Nhân (ID 562, cấp 95"), "{small_reply}");
+    assert!(small_reply.contains("ok choose\n"), "{small_reply}");
+    let small_news = rx.try_recv().expect("small boss news delivered");
+    assert!(small_news.starts_with("news 0 Boss Đạo Thanh Chân Nhân"), "{small_news}");
+
+    // 2. Real Đại Hoàng Kim boss (739: Vương Tá)
+    let menu = command(&format!("useitem {card_uid}"), &mut account, 1, &world);
+    let big_idx = find_opt(&menu, "Triệu hồi Boss Đại Hoàng Kim");
+    let big_menu = command(&format!("choose {big_idx}"), &mut account, 1, &world);
+    let vuong_idx = find_opt(&big_menu, "Vương Tá");
+    let big_reply = command(&format!("choose {vuong_idx}"), &mut account, 1, &world);
+    assert!(big_reply.contains("Đại Hoàng Kim Vương Tá (ID 739, cấp 95"), "{big_reply}");
+    assert!(big_reply.contains("ok choose\n"), "{big_reply}");
+    let big_news = rx.try_recv().expect("big boss news delivered");
+    assert!(big_news.starts_with("news 0 Boss Vương Tá"), "{big_news}");
+
+    let npcs = world.npcs.lock().unwrap();
+    let small_boss = npcs.iter().find(|n| n.template == 562).expect("small boss 562 spawned");
+    assert_eq!(small_boss.elite, 1);
+    assert_eq!(small_boss.level, 95);
+    assert!(small_boss.hp_max > 0);
+    assert!(small_boss.drop_rate_file.contains("daoqingzhenrendroprate.ini"));
+
+    let big_boss = npcs.iter().find(|n| n.template == 739).expect("big boss 739 spawned");
+    assert_eq!(big_boss.elite, 2);
+    assert_eq!(big_boss.level, 95);
+    assert!(big_boss.hp_max > 0);
+    assert!(big_boss.drop_rate_file.contains("wangzuodroprate.ini"));
+    drop(npcs);
+
+    // Tick combat and verify the spawned bosses actually aggro and hit the player.
+    let hp_before;
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        role.stats.fight_state = 1;
+        role.stats.life_max = 100_000;
+        role.stats.life = 100_000;
+        hp_before = role.stats.life;
+    }
+    let mut projs = Vec::new();
+    for t in 1..=120u64 {
+        world.frames.store(t, Ordering::Relaxed);
+        let mut accounts = world.accounts.lock().unwrap();
+        let mut npcs = world.npcs.lock().unwrap();
+        let mut gitems = world.ground_items.lock().unwrap();
+        let root = world.root.lock().unwrap();
+        let _ = crate::combat::tick_npcs_with_skills(
+            t,
+            Some(&root),
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &world.gold_templates,
+            &world.player_tables,
+            &mut gitems,
+            &world.next_uid,
+            &world.obstacles,
+            &world.safe_zones,
+            &HashMap::new(),
+        );
+        let _ = crate::combat::tick_npc_projectiles(
+            t,
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &world.player_tables,
+            &mut gitems,
+            &world.next_uid,
+            &HashMap::new(),
+        );
+    }
+    let hp_after = world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.life;
+    assert!(hp_after < hp_before, "spawned gold bosses should damage the player (before={hp_before}, after={hp_after})");
+    {
+        let npcs = world.npcs.lock().unwrap();
+        let small_boss = npcs.iter().find(|n| n.template == 562).unwrap();
+        assert_eq!(small_boss.skills[0], (368, 20));
+        let big_boss = npcs.iter().find(|n| n.template == 739).unwrap();
+        assert_eq!(big_boss.skills[0], (323, 35));
+    }
 }
 
 #[test]
@@ -975,6 +1148,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         online_count: Default::default(),
         bishop_tx: None,
         gold_templates: NpcGoldTemplateTable::load(&root),
+        npc_templates: Default::default(),
         quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
         root: Mutex::new(root),
         player_tables,
@@ -4290,6 +4464,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4416,6 +4591,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4606,6 +4782,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -4860,6 +5037,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -5261,6 +5439,7 @@ end
         npcs: Default::default(),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
@@ -5508,6 +5687,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         }),
         map_objs: Default::default(),
         gold_templates: Default::default(),
+        npc_templates: Default::default(),
         repair_params: Default::default(),
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),

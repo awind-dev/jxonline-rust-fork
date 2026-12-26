@@ -3572,8 +3572,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
                             return "dlg_close\nfail admin_card_denied\n".into();
                         }
-                        let (reply, changed) = crate::admin_card::choose(role, world, &name, dialog, idx);
+                        let (reply, changed, global_news) =
+                            crate::admin_card::choose(role, world, &name, dialog, idx);
                         drop(accounts);
+                        if let Some(news) = global_news {
+                            broadcast_global_news(world, &news);
+                        }
                         if changed {
                             save_account_snapshot(world, &name);
                         }

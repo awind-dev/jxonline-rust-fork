@@ -194,6 +194,7 @@ impl ScenarioWorld {
             npcs: Default::default(),
             map_objs: Default::default(),
             gold_templates: Default::default(),
+            npc_templates: Default::default(),
             repair_params: Default::default(),
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
