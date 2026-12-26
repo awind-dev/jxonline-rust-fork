@@ -595,3 +595,26 @@ lua_cb!(cb_st_sync_minimap_obj, |ctx, lib, l| {
     1
 });
 
+// `HideNpc(name, frames)` (`0x0811d400`): hides matching NPCs in current subworld.
+lua_cb!(cb_hide_npc, |ctx, lib, l| {
+    let name = arg_string(lib, l, 1);
+    let frames = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u64;
+    if !name.is_empty() {
+        if let Some(world_id) = ctx.cur_player(l).map(|p| p.world) {
+            ctx.world_npc_ops.push(NpcOp::Hide {
+                world_id,
+                name,
+                frames,
+            });
+        }
+    }
+    0
+});
+
+// `NpcIdx2PIdx(npc_idx)` (`0x08138fb0`): maps player NPC index/id to player index.
+lua_cb!(cb_npc_idx2pidx, |_ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i64;
+    (lib.pushinteger)(l, if idx > 0 { idx } else { 0 });
+    1
+});
+

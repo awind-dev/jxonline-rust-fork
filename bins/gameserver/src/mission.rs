@@ -174,6 +174,16 @@ impl Mission {
             .collect()
     }
 
+    pub fn set_param(&mut self, msd_idx: usize, param_idx: i32, val: i32) {
+        if let Some(Some(m)) = msd_idx.checked_sub(1).and_then(|i| self.members.get_mut(i)) {
+            match param_idx {
+                1 => m.param1 = val,
+                2 => m.param2 = val,
+                _ => {}
+            }
+        }
+    }
+
     /// Mirrors `StartMissionTimer(nMissionId, nTimerId, nTimeInterval)` (`0x08149e30`).
     /// `timer_id` is masked with `0xffff` matching `jx_linux_y`.
     pub fn start_timer(&mut self, timer_id: u32, interval_frames: u64) -> bool {
